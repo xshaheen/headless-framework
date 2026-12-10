@@ -79,14 +79,20 @@ internal sealed class CloudflareCurrentIpLocation(
 
         var torExitNode = verified && feature!.IsTorExitNode;
 
-        // A Tor exit relay's database location is not the visitor's, and two sources naming different countries
-        // cannot both be right: in either case the geolocator adds only who owns the network.
+        // A Tor exit relay's database location is not the visitor's, a countryless Cloudflare location (such as XX
+        // with a city) cannot confirm country agreement, and two sources naming different countries cannot both be
+        // right: in each of those cases the geolocator adds only who owns the network.
         var networkOnly =
             torExitNode
             || (
-                cloudflare?.CountryCode is { } cloudflareCountry
-                && located.CountryCode is { } locatedCountry
-                && !string.Equals(cloudflareCountry, locatedCountry, StringComparison.OrdinalIgnoreCase)
+                cloudflare is not null
+                && (
+                    cloudflare.CountryCode is null
+                    || (
+                        located.CountryCode is { } locatedCountry
+                        && !string.Equals(cloudflare.CountryCode, locatedCountry, StringComparison.OrdinalIgnoreCase)
+                    )
+                )
             );
 
         return _NullIfEmpty(networkOnly ? _AddNetwork(cloudflare, located) : _Fill(cloudflare, located));
@@ -112,10 +118,11 @@ internal sealed class CloudflareCurrentIpLocation(
 
     /// <summary>Cloudflare's <c>XX</c> (unknown) and <c>T1</c> (Tor) are markers, not ISO 3166-1 countries.</summary>
     private static string? _CountryCode(string? country) =>
-        string.Equals(country, "XX", StringComparison.OrdinalIgnoreCase)
+        country is null
+        || string.Equals(country, "XX", StringComparison.OrdinalIgnoreCase)
         || string.Equals(country, "T1", StringComparison.OrdinalIgnoreCase)
             ? null
-            : country;
+            : country.ToUpperInvariant();
 
     /// <summary>Adds only the autonomous system values, an allowlist, so no geographic value crosses over.</summary>
     private static IpLocation _AddNetwork(IpLocation? cloudflare, IpLocation located) =>
@@ -126,7 +133,11 @@ internal sealed class CloudflareCurrentIpLocation(
                 cloudflare?.AutonomousSystemOrganization ?? located.AutonomousSystemOrganization,
         };
 
-    /// <summary>Keeps every value Cloudflare sent and fills the rest from the geolocator.</summary>
+    /// <summary>
+    /// Keeps Cloudflare's values and fills the rest from the geolocator without mixing sub-country places. When
+    /// Cloudflare supplied any place detail (subdivision, city, postal code, or coordinates), only country name,
+    /// time zone, and autonomous system values come from the geolocator.
+    /// </summary>
     private static IpLocation _Fill(IpLocation? cloudflare, IpLocation located)
     {
         if (cloudflare is null)
@@ -134,26 +145,36 @@ internal sealed class CloudflareCurrentIpLocation(
             return located;
         }
 
+        var keepCloudflarePlace = _HasPlace(cloudflare);
+
         return new IpLocation
         {
-            CountryCode = cloudflare.CountryCode ?? located.CountryCode,
+            CountryCode = cloudflare.CountryCode,
             CountryName = cloudflare.CountryName ?? located.CountryName,
-            SubdivisionCode = cloudflare.SubdivisionCode ?? located.SubdivisionCode,
-            SubdivisionName = cloudflare.SubdivisionName ?? located.SubdivisionName,
-            City = cloudflare.City ?? located.City,
-            PostalCode = cloudflare.PostalCode ?? located.PostalCode,
+            SubdivisionCode = keepCloudflarePlace ? cloudflare.SubdivisionCode : located.SubdivisionCode,
+            SubdivisionName = keepCloudflarePlace ? cloudflare.SubdivisionName : located.SubdivisionName,
+            City = keepCloudflarePlace ? cloudflare.City : located.City,
+            PostalCode = keepCloudflarePlace ? cloudflare.PostalCode : located.PostalCode,
             // Coordinates and their accuracy describe one point, so they come from one source.
-            Latitude = cloudflare.Latitude is null ? located.Latitude : cloudflare.Latitude,
-            Longitude = cloudflare.Latitude is null ? located.Longitude : cloudflare.Longitude,
-            AccuracyRadiusKilometers = cloudflare.Latitude is null
-                ? located.AccuracyRadiusKilometers
-                : cloudflare.AccuracyRadiusKilometers,
+            Latitude = keepCloudflarePlace ? cloudflare.Latitude : located.Latitude,
+            Longitude = keepCloudflarePlace ? cloudflare.Longitude : located.Longitude,
+            AccuracyRadiusKilometers = keepCloudflarePlace
+                ? cloudflare.AccuracyRadiusKilometers
+                : located.AccuracyRadiusKilometers,
             TimeZone = cloudflare.TimeZone ?? located.TimeZone,
             AutonomousSystemNumber = cloudflare.AutonomousSystemNumber ?? located.AutonomousSystemNumber,
             AutonomousSystemOrganization =
                 cloudflare.AutonomousSystemOrganization ?? located.AutonomousSystemOrganization,
         };
     }
+
+    private static bool _HasPlace(IpLocation location) =>
+        location.SubdivisionCode is not null
+        || location.SubdivisionName is not null
+        || location.City is not null
+        || location.PostalCode is not null
+        // _FromCloudflare always sets Latitude and Longitude together or leaves both null.
+        || location.Latitude is not null;
 
     private static IpLocation? _NullIfEmpty(IpLocation? location) =>
         location

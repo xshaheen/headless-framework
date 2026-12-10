@@ -220,6 +220,20 @@ public sealed class CloudflareCurrentIpLocationTests : TestBase
     }
 
     [Fact]
+    public async Task should_return_null_for_a_tor_exit_node_when_the_geolocator_has_no_network_owner()
+    {
+        var geolocator = new StubGeolocator(
+            (_Visitor, _NewYorkFromDatabase with { AutonomousSystemNumber = null, AutonomousSystemOrganization = null })
+        );
+        await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.EnrichWithGeolocator, geolocator);
+
+        var context = await _SendAsync(app, EdgeIpv4, headers => headers[CloudflareHeaders.IpCountry] = "T1");
+
+        context.GetCloudflareRequest()!.IsTorExitNode.Should().BeTrue();
+        _Location(context).Should().BeNull();
+    }
+
+    [Fact]
     public async Task should_map_the_unknown_country_marker_to_no_country_without_marking_tor()
     {
         await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.CloudflareOnly, geolocator: null);
@@ -241,7 +255,53 @@ public sealed class CloudflareCurrentIpLocationTests : TestBase
     }
 
     [Fact]
-    public async Task should_fill_what_cloudflare_left_empty_when_both_name_the_same_country()
+    public async Task should_take_only_the_network_owner_when_cloudflare_sends_a_place_with_an_unknown_country()
+    {
+        var geolocator = new StubGeolocator((_Visitor, _NewYorkFromDatabase));
+        await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.EnrichWithGeolocator, geolocator);
+
+        var context = await _SendAsync(
+            app,
+            EdgeIpv4,
+            headers =>
+            {
+                headers[CloudflareHeaders.IpCountry] = "XX";
+                headers[CloudflareHeaders.IpCity] = "Alexandria";
+            }
+        );
+
+        _Location(context)
+            .Should()
+            .Be(
+                new IpLocation
+                {
+                    City = "Alexandria",
+                    AutonomousSystemNumber = _NewYorkFromDatabase.AutonomousSystemNumber,
+                    AutonomousSystemOrganization = _NewYorkFromDatabase.AutonomousSystemOrganization,
+                }
+            );
+    }
+
+    [Fact]
+    public async Task should_fill_the_database_place_and_normalize_country_case_when_cloudflare_sent_only_a_matching_country()
+    {
+        var geolocator = new StubGeolocator((_Visitor, _CairoFromDatabase));
+        await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.EnrichWithGeolocator, geolocator);
+
+        var context = await _SendAsync(app, EdgeIpv4, headers => headers[CloudflareHeaders.IpCountry] = "eg");
+
+        _Location(context).Should().Be(_CairoFromDatabase);
+    }
+
+    [Theory]
+    [InlineData(CloudflareHeaders.RegionCode, "GZ")]
+    [InlineData(CloudflareHeaders.Region, "Giza Governorate")]
+    [InlineData(CloudflareHeaders.IpCity, "Giza")]
+    [InlineData(CloudflareHeaders.PostalCode, "12511")]
+    public async Task should_keep_cloudflare_place_details_without_mixing_in_the_database_place(
+        string header,
+        string value
+    )
     {
         var geolocator = new StubGeolocator((_Visitor, _CairoFromDatabase));
         await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.EnrichWithGeolocator, geolocator);
@@ -251,17 +311,38 @@ public sealed class CloudflareCurrentIpLocationTests : TestBase
             EdgeIpv4,
             headers =>
             {
-                headers[CloudflareHeaders.IpCountry] = "eg";
-                headers[CloudflareHeaders.PostalCode] = "11311";
+                headers[CloudflareHeaders.IpCountry] = "EG";
+                headers[header] = value;
             }
         );
 
-        // Cloudflare's own values win; every other value, the coordinates as one point, comes from the database.
-        _Location(context).Should().Be(_CairoFromDatabase with { CountryCode = "eg", PostalCode = "11311" });
+        // When Cloudflare sent any sub-country place detail, only country name, time zone, and network owner come
+        // from the database so a city or point never inherits another city's postal code, governorate, or coordinates.
+        var location = _Location(context)!;
+        location.CountryCode.Should().Be("EG");
+        location.CountryName.Should().Be(_CairoFromDatabase.CountryName);
+        location.TimeZone.Should().Be(_CairoFromDatabase.TimeZone);
+        location.AutonomousSystemNumber.Should().Be(_CairoFromDatabase.AutonomousSystemNumber);
+        location.AutonomousSystemOrganization.Should().Be(_CairoFromDatabase.AutonomousSystemOrganization);
+        location.Latitude.Should().BeNull();
+        location.Longitude.Should().BeNull();
+        location.AccuracyRadiusKilometers.Should().BeNull();
+        location
+            .SubdivisionCode.Should()
+            .Be(string.Equals(header, CloudflareHeaders.RegionCode, StringComparison.Ordinal) ? value : null);
+        location
+            .SubdivisionName.Should()
+            .Be(string.Equals(header, CloudflareHeaders.Region, StringComparison.Ordinal) ? value : null);
+        location
+            .City.Should()
+            .Be(string.Equals(header, CloudflareHeaders.IpCity, StringComparison.Ordinal) ? value : null);
+        location
+            .PostalCode.Should()
+            .Be(string.Equals(header, CloudflareHeaders.PostalCode, StringComparison.Ordinal) ? value : null);
     }
 
     [Fact]
-    public async Task should_keep_the_cloudflare_coordinates_with_their_own_accuracy()
+    public async Task should_keep_cloudflare_coordinates_without_mixing_in_the_database_place()
     {
         var geolocator = new StubGeolocator((_Visitor, _CairoFromDatabase));
         await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.EnrichWithGeolocator, geolocator);
@@ -277,11 +358,20 @@ public sealed class CloudflareCurrentIpLocationTests : TestBase
             }
         );
 
-        var location = _Location(context)!;
-        location.Latitude.Should().Be(31.2001);
-        location.Longitude.Should().Be(29.9187);
-        location.AccuracyRadiusKilometers.Should().BeNull();
-        location.City.Should().Be("Cairo");
+        _Location(context)
+            .Should()
+            .Be(
+                new IpLocation
+                {
+                    CountryCode = "EG",
+                    CountryName = _CairoFromDatabase.CountryName,
+                    Latitude = 31.2001,
+                    Longitude = 29.9187,
+                    TimeZone = _CairoFromDatabase.TimeZone,
+                    AutonomousSystemNumber = _CairoFromDatabase.AutonomousSystemNumber,
+                    AutonomousSystemOrganization = _CairoFromDatabase.AutonomousSystemOrganization,
+                }
+            );
     }
 
     [Fact]

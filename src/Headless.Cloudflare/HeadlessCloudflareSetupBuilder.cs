@@ -37,6 +37,9 @@ public sealed class HeadlessCloudflareSetupBuilder
     /// <summary>Records a feature another package adds to the builder; <see langword="false"/> when it is already added.</summary>
     internal bool TryAddFeature(string feature) => _features.Add(feature);
 
+    /// <summary>Returns <see langword="true"/> when another package added <paramref name="feature"/> to the builder.</summary>
+    internal bool HasFeature(string feature) => _features.Contains(feature);
+
     #region IP ranges
 
     /// <summary>

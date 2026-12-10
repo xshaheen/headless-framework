@@ -16,7 +16,7 @@ public sealed class CloudflareGeolocationSetupTests : TestBase
     public void should_register_a_scoped_current_ip_location_that_enriches_with_the_geolocator_by_default()
     {
         var services = new ServiceCollection();
-        services.AddHeadlessCloudflare(cloudflare => cloudflare.UseCloudflareGeolocation());
+        services.AddHeadlessCloudflare(cloudflare => cloudflare.UseCloudflareProxy().UseCloudflareGeolocation());
 
         services
             .Should()
@@ -63,6 +63,27 @@ public sealed class CloudflareGeolocationSetupTests : TestBase
         _Mode(bound).Should().Be(CloudflareGeolocationFallbackMode.CloudflareOnly);
         _Mode(direct).Should().Be(CloudflareGeolocationFallbackMode.FallbackWhenUnavailable);
         _Mode(withServices).Should().Be(CloudflareGeolocationFallbackMode.CloudflareOnly);
+    }
+
+    [Fact]
+    public void should_allow_registering_geolocation_before_the_proxy()
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessCloudflare(cloudflare => cloudflare.UseCloudflareGeolocation().UseCloudflareProxy());
+
+        using var provider = services.BuildServiceProvider(validateScopes: true);
+        using var scope = provider.CreateScope();
+
+        scope.ServiceProvider.GetRequiredService<ICurrentIpLocation>().Should().BeOfType<CloudflareCurrentIpLocation>();
+    }
+
+    [Fact]
+    public void should_require_the_cloudflare_proxy_registration()
+    {
+        var register = () =>
+            new ServiceCollection().AddHeadlessCloudflare(cloudflare => cloudflare.UseCloudflareGeolocation());
+
+        register.Should().Throw<InvalidOperationException>().WithMessage("*UseCloudflareProxy*");
     }
 
     [Fact]
@@ -115,7 +136,11 @@ public sealed class CloudflareGeolocationSetupTests : TestBase
     private static ServiceProvider _Build(Action<HeadlessCloudflareSetupBuilder> configure)
     {
         var services = new ServiceCollection();
-        services.AddHeadlessCloudflare(configure);
+        services.AddHeadlessCloudflare(cloudflare =>
+        {
+            cloudflare.UseCloudflareProxy();
+            configure(cloudflare);
+        });
 
         return services.BuildServiceProvider();
     }

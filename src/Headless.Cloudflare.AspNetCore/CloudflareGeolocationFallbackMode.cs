@@ -26,10 +26,13 @@ public enum CloudflareGeolocationFallbackMode
     FallbackWhenUnavailable = 1,
 
     /// <summary>
-    /// Read the location a verified Cloudflare request carries, then fill each value Cloudflare left empty from
-    /// <see cref="IIpGeolocator"/>, such as the autonomous system. When Cloudflare and the geolocator name different
-    /// countries, only the autonomous system values are filled, so the location never mixes two countries. A request
-    /// that is not verified gets the geolocator's location alone. The default.
+    /// Read the location a verified Cloudflare request carries, then enrich it from <see cref="IIpGeolocator"/>. When
+    /// Cloudflare sent only a country (and optional time zone) matching the geolocator's country, the geolocator fills
+    /// the remaining fields; when Cloudflare also sent sub-country place details (city, subdivision, postal code, or
+    /// coordinates), the geolocator adds only country name, time zone, and autonomous system values so sub-country
+    /// places are never mixed. When countries disagree, or Cloudflare sent a place without a country, only the
+    /// autonomous system values are added. A request that is not verified gets the geolocator's location alone. The
+    /// default.
     /// </summary>
     EnrichWithGeolocator = 2,
 }
