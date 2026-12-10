@@ -186,19 +186,48 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Fact]
-    public async Task should_leave_a_malformed_form_read_by_middleware_to_the_host_default()
+    public async Task should_answer_400_bad_request_when_middleware_reads_a_malformed_form()
     {
-        // given - the form reader's malformed-form error is not a limit, so the handler does not claim it
+        // given - multipart without a boundary is malformed, and middleware reads it before any endpoint binds it
         await using var app = await _CreateAppAsync();
         using var client = _CreateClient(app);
-        using var content = new ByteArrayContent("name=a"u8.ToArray());
-        content.Headers.ContentType = new MediaTypeHeaderValue("multipart/form-data");
+        using var content = _CreateMalformedForm();
 
         // when
         using var response = await client.PostAsync("/middleware/form-limits", content, AbortToken);
 
+        // then - the same answer an MVC action or a Minimal API endpoint gives when it binds that body
+        var json = await response.Content.ReadAsStringAsync(AbortToken);
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest, json);
+        response.Content.Headers.ContentType!.MediaType.Should().Be(ContentTypes.Applications.ProblemJson);
+        using var doc = JsonDocument.Parse(json);
+        doc.RootElement.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.BadRequest);
+        // The form reader's message stays out of the body.
+        json.Should().NotContain("boundary");
+    }
+
+    [Theory]
+    [InlineData("application/json")]
+    [InlineData("text/plain")]
+    public async Task should_log_a_malformed_form_read_by_middleware_at_debug_and_never_as_an_error(string accept)
+    {
+        // given - a client error, so it must not page anyone, whatever the client accepts
+        using var logs = new RecordingLoggerProvider();
+        await using var app = await _CreateAppAsync(logs: logs);
+        using var client = _CreateClient(app);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/middleware/form-limits")
+        {
+            Content = _CreateMalformedForm(),
+        };
+        request.Headers.Accept.ParseAdd(accept);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
         // then
-        response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        logs.Entries.Should().ContainSingle(e => e.EventId.Id == 5015).Which.Level.Should().Be(LogLevel.Debug);
+        logs.Entries.Should().NotContain(e => e.Level >= LogLevel.Error);
     }
 
     [Theory]
@@ -232,8 +261,7 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         // given - a multipart body without a boundary is malformed, not too large
         await using var app = await _CreateAppAsync();
         using var client = _CreateClient(app);
-        using var content = new ByteArrayContent("name=a"u8.ToArray());
-        content.Headers.ContentType = new MediaTypeHeaderValue("multipart/form-data");
+        using var content = _CreateMalformedForm();
 
         // when
         using var response = await client.PostAsync(path, content, AbortToken);
@@ -264,7 +292,7 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     [Fact]
     public async Task should_answer_500_when_application_code_throws_its_own_invalid_data_exception()
     {
-        // given - InvalidDataException is a general BCL type; only the form reader's limit messages mean 413
+        // given - InvalidDataException is a general BCL type; only the form reader's own errors are the client's fault
         await using var app = await _CreateAppAsync();
         using var client = _CreateClient(app);
 
@@ -290,6 +318,14 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         root.GetProperty("detail").GetString().Should().Be(Messages.problem_payload_too_large);
         // The form reader's message names the configured limit; the body keeps exception text out.
         json.Should().NotContain("exceeded");
+    }
+
+    // Multipart without a boundary: the form reader cannot parse it, whatever its size.
+    private static ByteArrayContent _CreateMalformedForm()
+    {
+        var content = new ByteArrayContent("name=a"u8.ToArray());
+        content.Headers.ContentType = new MediaTypeHeaderValue("multipart/form-data");
+        return content;
     }
 
     private static HttpContent _CreateForm(string form)
