@@ -46,8 +46,9 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
     // and by DropPendingRedeliveries, which drops only those.
     private int _drainGeneration;
 
-    // The delivery the listening loop has read and holds at the pause gate, before its callback starts.
-    private Delivery? _deliveryAtPauseGate;
+    // The delivery the listening loop has read and holds at the pause gate or while it waits for a free slot, before
+    // its callback starts.
+    private Delivery? _deliveryAwaitingStart;
 
     /// <summary>
     /// Initializes a new instance of the InMemoryConsumerClient class.
@@ -123,7 +124,7 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
 
     /// <summary>
     /// Drains all pending messages from the internal queue without processing them, the one the listening loop holds
-    /// at the pause gate included.
+    /// at the pause gate or while it waits for a free slot included.
     /// </summary>
     public void DrainPendingMessages()
     {
@@ -134,7 +135,7 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
 
         Interlocked.Increment(ref _drainGeneration);
         _DropPendingDeliveries();
-        Volatile.Read(ref _deliveryAtPauseGate)?.Drop();
+        Volatile.Read(ref _deliveryAwaitingStart)?.Drop();
     }
 
     /// <summary>
@@ -220,16 +221,9 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
             try
             {
                 // Published while it waits, so a drain drops it with the messages queued behind it: on a paused
-                // client it is no further along than they are.
-                Volatile.Write(ref _deliveryAtPauseGate, delivery);
+                // client, or behind a handler that holds the last free slot, it is no further along than they are.
+                Volatile.Write(ref _deliveryAwaitingStart, delivery);
                 await _pauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
-                Volatile.Write(ref _deliveryAtPauseGate, null);
-
-                if (!delivery.TryStart())
-                {
-                    // A drain dropped it while it waited.
-                    continue;
-                }
 
                 if (_groupConcurrent > 0)
                 {
@@ -242,7 +236,19 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
                         // Shut down while waiting for a slot: the delivery goes with the client.
                         break;
                     }
+                }
 
+                Volatile.Write(ref _deliveryAwaitingStart, null);
+
+                if (!delivery.TryStart())
+                {
+                    // A drain dropped it while it waited; the slot it took goes back for the next delivery.
+                    _ReleaseSemaphore();
+                    continue;
+                }
+
+                if (_groupConcurrent > 0)
+                {
                     var handler = Task.Run(
                         async () =>
                         {

@@ -726,6 +726,12 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// only then clears observations and in-memory storage.
     /// </para>
     /// <para>
+    /// A reset that times out or is canceled still drops the transport messages no consumer has started, before it
+    /// throws, so a caller that catches the <see cref="TimeoutException"/> and moves on never sees them run afterwards.
+    /// A message a consumer is already running finishes on its own, and the reset clears neither observations nor
+    /// storage.
+    /// </para>
+    /// <para>
     /// A paused consumer, such as one whose circuit is open, starts nothing until it resumes, so the reset drops the
     /// messages it holds instead of waiting on them; a paused consumer never holds the reset until its timeout.
     /// </para>
@@ -763,7 +769,8 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// <see cref="MessagingHarnessResetOptions.StorageWait"/> is not a defined <see cref="StorageWaitScope"/>.
     /// </exception>
     /// <exception cref="TimeoutException">
-    /// In-flight work did not settle within <see cref="MessagingHarnessResetOptions.Timeout"/>.
+    /// In-flight work did not settle within <see cref="MessagingHarnessResetOptions.Timeout"/>. The transport messages
+    /// no consumer had started are dropped first.
     /// </exception>
     public async Task ResetAsync(MessagingHarnessResetOptions options, CancellationToken cancellationToken = default)
     {
@@ -792,29 +799,11 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         // message it promised to drop.
         transport?.DropPendingRedeliveries();
 
-        // Batches first: their buffered rows stay in flight until the batch runs, which a frozen clock never allows.
-        // With a monitoring API this is also the wait for in-flight work to settle.
-        await _FlushBatchesAsync(
-                transport,
-                hostWork,
-                dropPausedConsumerMessages: true,
-                nameof(ResetAsync),
-                startedAt,
-                waitBudget,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-
-        transport?.DrainAllPendingMessages();
-
-        if (monitoring is not null)
+        try
         {
-            // A consumer that dequeued a message just before the drain stores its received row next; the second
-            // wait covers that hand-off instead of clearing underneath it.
-            await _WaitForStorageIdleAsync(
-                    monitoring,
-                    hostClock,
-                    _Dispatcher(),
+            // Batches first: their buffered rows stay in flight until the batch runs, which a frozen clock never
+            // allows. With a monitoring API this is also the wait for in-flight work to settle.
+            await _FlushBatchesAsync(
                     transport,
                     hostWork,
                     dropPausedConsumerMessages: true,
@@ -824,6 +813,34 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                     cancellationToken
                 )
                 .ConfigureAwait(false);
+
+            transport?.DrainAllPendingMessages();
+
+            if (monitoring is not null)
+            {
+                // A consumer that dequeued a message just before the drain stores its received row next; the second
+                // wait covers that hand-off instead of clearing underneath it.
+                await _WaitForStorageIdleAsync(
+                        monitoring,
+                        hostClock,
+                        _Dispatcher(),
+                        transport,
+                        hostWork,
+                        dropPausedConsumerMessages: true,
+                        nameof(ResetAsync),
+                        startedAt,
+                        waitBudget,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // A caller whose reset is best effort catches the timeout and moves on, for example to truncate a shared
+            // database; a delivery still queued in the transport would then run against the next test's state.
+            transport?.DrainAllPendingMessages();
+            throw;
         }
 
         _store.Clear();

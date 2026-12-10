@@ -1222,6 +1222,60 @@ public sealed class InMemoryConsumerClientTests : TestBase
         await FluentActions.Awaiting(async () => await listening).Should().ThrowAsync<OperationCanceledException>();
     }
 
+    [Fact]
+    public async Task should_drop_the_delivery_waiting_for_a_slot_behind_a_running_handler_when_drained()
+    {
+        // given: msg-1 holds the client's only slot, and the listening loop read msg-2 and waits for that slot.
+        // ListeningAsync runs on this thread until its first pending await, the slot wait for msg-2, so it returns
+        // with msg-2 parked there.
+        await _client.SubscribeAsync(["slot-drain-messageName"], AbortToken);
+        var receivedIds = new ConcurrentQueue<string>();
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sentinelReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _client.OnMessageCallback = async (message, _) =>
+        {
+            receivedIds.Enqueue(message.Id);
+            if (string.Equals(message.Id, "msg-1", StringComparison.Ordinal))
+            {
+                firstStarted.TrySetResult();
+                await releaseFirst.Task;
+            }
+            else if (string.Equals(message.Id, "sentinel", StringComparison.Ordinal))
+            {
+                sentinelReceived.TrySetResult();
+            }
+        };
+
+        _queue.SendBus(_CreateTestMessage("msg-1", "slot-drain-messageName"));
+        _queue.SendBus(_CreateTestMessage("msg-2", "slot-drain-messageName"));
+        using var cts = new CancellationTokenSource();
+        var listening = _client.ListeningAsync(TimeSpan.FromSeconds(5), cts.Token);
+        await firstStarted.Task.Bounded();
+
+        try
+        {
+            // when
+            _client.DrainPendingMessages();
+
+            // then: only the running msg-1 is still in flight
+            _queue.ReadDeliveryCounts().Should().Be(new InMemoryDeliveryCounts(HandedOver: 2, Outstanding: 1));
+        }
+        finally
+        {
+            // A failed assertion must not leave msg-1 holding the slot, or disposal waits out its shutdown drain.
+            releaseFirst.TrySetResult();
+        }
+
+        // and: msg-2 never runs once the slot frees
+        _queue.SendBus(_CreateTestMessage("sentinel", "slot-drain-messageName"));
+        await sentinelReceived.Task.Bounded();
+        receivedIds.Should().Equal("msg-1", "sentinel");
+
+        await cts.CancelAsync();
+        await FluentActions.Awaiting(async () => await listening).Should().ThrowAsync<OperationCanceledException>();
+    }
+
     // --- Deliveries no consumer has taken in -------------------------------------------------------------
 
     [Fact]
