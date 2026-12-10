@@ -225,9 +225,10 @@ public sealed class BatchConsumerHarnessTests : TestBase
             gate.Release();
         }
 
-        // and once the consumer takes them in, the reset runs both before it clears the round
+        // and: the reset that gave up dropped o-2, which the consumer had not started, so once the consumer takes o-1
+        // in, the next reset runs o-1 alone before it clears the round
         await harness.ResetAsync(cancellationToken: AbortToken);
-        _log.Batches.SelectMany(static batch => batch).Should().BeEquivalentTo(["o-1", "o-2"]);
+        _log.Batches.SelectMany(static batch => batch).Should().Equal("o-1");
         harness.Consumed.Should().BeEmpty();
     }
 
