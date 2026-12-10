@@ -83,7 +83,7 @@ Every claimed time job and cron occurrence holds a lease: a holder, an expiry, a
 - **Chain continuations.** Once a parent settles, its non-timed children with terminal run conditions are started or skipped against that result while any alongside branches continue. A waiting child's lease can expire after its parent stops renewing it, so continuation processing begins without waiting for an alongside branch to finish.
 - **Membership loss cancels at once.** When the node loses coordination membership outside a host stop, every job running on it has its token cancelled immediately, without waiting for the next renewal.
 - **Start check.** Before user code starts, the job checks that the node's live identity is the one that claimed the row. With no live identity the node starts nothing and hands the row back to `Idle` with `RetryCount` unchanged.
-- **Stalled runs.** A job stuck `InProgress` whose lease lapses is reclaimed by its `OnNodeDeath` policy within about one `LeaseDuration`, whether or not its node died.
+- **Stalled runs.** A job stuck `InProgress` whose lease lapses is reclaimed by its `OnNodeDeath` policy within about one `LeaseDuration`, whether or not its node died. On the durable store, add the takeover bound of the [maintenance sweeps](#maintenance-sweeps) when the host that holds the stall sweep hangs.
 - **Claimed but waiting.** A claimed row waits `Queued` for a worker. Keep `LeaseDuration` at least `FallbackIntervalChecker` to give a waiting worker time to admit it. A claim with an expired lease cannot start. When this node reclaims a row already parked behind an ordinary function gate, the fresh claim takes the row's place in that queue.
 - **Database clock.** On the EF store, leases are judged and stamped with the database clock, so cross-node clock skew cannot reclaim a healthy job. The in-memory store uses the registered `TimeProvider`, so in EF tests a fake application clock does not control lease deadlines.
 - **Lease writes bypass EF interceptors.** Claims, renewals, settles, and progress run as raw SQL on the context's connection, so application EF interceptors do not see them.
@@ -117,6 +117,26 @@ The durable (EF) store uses `Headless.Coordination` for node identity and dead-n
 - **Without coordination,** the durable store throws `InvalidOperationException` at startup naming `AddHeadlessCoordination`.
 
 **Verify:** kill a node mid-run. Within about `DeadRetentionWindow` plus one reconcile interval, its runs move by their `OnNodeDeath` policy. An `InProgress` run whose execution lease is still live waits until that lease lapses, so allow up to `LeaseDuration` more. `headless.jobs.reclaims` records each reclaimed run with `headless.jobs.reclaim.reason` = `dead_node` or `orphaned_owner`.
+
+## Maintenance sweeps
+
+On the durable store, three sweeps of the fallback loop run on one host of the coordination cluster per interval, elected through [cluster duties](../coordination.md#cluster-duties):
+
+| Duty | Sweep | Interval |
+| --- | --- | --- |
+| `jobs.stall-reclaim` | Reclaims runs whose lease lapsed, and settles the children of parents that already finished. | `FallbackIntervalChecker` |
+| `jobs.orphan-reclaim` | Reclaims rows stamped by an owner that is neither `Alive` nor `Suspected`. | The resolved `DeadNodeReconcileInterval` |
+| `jobs.reservations` | Deletes expired idempotency reservations. | `FallbackIntervalChecker` |
+
+- Every host keeps its own timer for each sweep and asks the duty when the timer fires. Re-dispatching timed-out work is not a duty: every host still does it.
+- A host whose sweep hangs or keeps throwing while it still heartbeats is replaced within `2 × interval + DeadThreshold + HeartbeatInterval + interval`: 125 seconds for the stall sweep at the defaults. A host that stops heartbeating is replaced within `SuspicionThreshold + HeartbeatInterval + interval`: 50 seconds.
+- While a hung host keeps heartbeating, the replacement runs the sweep about every `2 × interval + DeadThreshold` (90 seconds for the stall sweep at the defaults) instead of every interval, until the hung host makes progress again.
+- A host whose scheduler is stopped through `IJobsHostScheduler` withdraws its duties, so another host takes the sweeps at the normal interval. It declares them again when the scheduler resumes.
+- The orphan sweep decides whether to run from the cached liveness snapshot, then still reads a fresh snapshot after it scans the stamped owners, so a node that registers in between is never reclaimed.
+- The in-memory store keeps its rows in the process, so every host runs every sweep. So does a host with no coordination heartbeat, or whose latest liveness read is older than `DeadThreshold`.
+- Hosts that share a coordination `ClusterName` must share the Jobs store. Give each Jobs store its own cluster name.
+
+**Verify:** with three hosts on one store, `INodeMembership.GetLivenessSnapshotAsync()` lists `jobs.stall-reclaim`, `jobs.orphan-reclaim`, and `jobs.reservations` in every running host's `DutyAges`. For each duty, the age stays below twice its interval on exactly one host.
 
 ## Stop and start the scheduler
 
