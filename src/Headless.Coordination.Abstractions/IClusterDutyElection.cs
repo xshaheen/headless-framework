@@ -36,7 +36,7 @@ public interface IClusterDutyElection
     /// from the duty.
     /// </returns>
     /// <exception cref="ArgumentException"><paramref name="name"/> is empty, padded, or too long.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="interval"/> is not positive.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="interval"/> is negative.</exception>
     /// <exception cref="InvalidOperationException">
     /// <paramref name="name"/> is already declared on this election and its handle is not disposed.
     /// </exception>

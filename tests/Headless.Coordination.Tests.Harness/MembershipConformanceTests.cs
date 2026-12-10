@@ -706,6 +706,46 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     }
 
     [Fact]
+    public virtual async Task should_keep_the_current_duty_ages_when_a_superseded_incarnation_beats()
+    {
+        // given a node id whose first incarnation published ages before a newer incarnation replaced it
+        await using var node = await fixture.CreateNodeAsync(_Cluster(), "node-a", AbortToken);
+        var store = node.Services.GetRequiredService<IMembershipStore>();
+        var nodeId = new NodeId("duty-fenced");
+        var superseded = new NodeIdentity(nodeId, await store.AllocateIncarnationAsync(nodeId, AbortToken));
+        (await store.UpsertDescriptorAsync(_Descriptor(superseded), AbortToken)).Should().BeTrue();
+        (await store.HeartbeatAsync(_DutyBeat(superseded, "a", 1), AbortToken)).Should().BeTrue();
+        var current = new NodeIdentity(nodeId, await store.AllocateIncarnationAsync(nodeId, AbortToken));
+        (await store.UpsertDescriptorAsync(_Descriptor(current), AbortToken)).Should().BeTrue();
+        (await store.HeartbeatAsync(_DutyBeat(current, "a", 2), AbortToken)).Should().BeTrue();
+
+        // when
+        var accepted = await store.HeartbeatAsync(_DutyBeat(superseded, "b", 3), AbortToken);
+
+        // then
+        accepted.Should().BeFalse();
+        var snapshot = await store.ReadLivenessAsync(AbortToken);
+        snapshot.Should().NotContain(x => x.Identity == superseded);
+        snapshot
+            .Should()
+            .ContainSingle(x => x.Identity == current)
+            .Which.DutyAges.Should()
+            .Equal(new Dictionary<string, TimeSpan>(StringComparer.Ordinal) { ["a"] = TimeSpan.FromSeconds(2) });
+    }
+
+    private static MembershipHeartbeatRequest _DutyBeat(NodeIdentity identity, string duty, int ageSeconds)
+    {
+        return new MembershipHeartbeatRequest
+        {
+            Identity = identity,
+            DutyAges = new Dictionary<string, TimeSpan>(StringComparer.Ordinal)
+            {
+                [duty] = TimeSpan.FromSeconds(ageSeconds),
+            },
+        };
+    }
+
+    [Fact]
     public virtual async Task should_round_trip_duty_ages_through_the_heartbeat()
     {
         // given

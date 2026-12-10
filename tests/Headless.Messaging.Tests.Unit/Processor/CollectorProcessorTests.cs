@@ -237,6 +237,30 @@ public sealed class CollectorProcessorTests : TestBase
     }
 
     [Fact]
+    public async Task should_clean_an_outbox_whose_name_is_longer_than_a_duty_name_allows()
+    {
+        // given an outbox name that would overflow the election's duty-name limit
+        var storage = AdditionalOutboxDoubles.CreateRelationalStorage("orders");
+        var outbox = AdditionalOutboxDoubles.CreateOutbox("archive", name: new string('a', 300));
+        var clock = new ImmediateTimeProvider();
+        await using var provider = _CreateProvider(
+            storage,
+            clock,
+            new LocalClusterDutyElection(),
+            AdditionalOutboxDoubles.CreateOutboxes(storage, outbox)
+        );
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+
+        // when
+        await _CreateCollector(provider).ProcessAsync(context);
+
+        // then
+        await outbox
+            .Storage.Received(1)
+            .DeleteExpiresAsync("archive.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+    }
+
+    [Fact]
     public async Task should_record_progress_after_each_delete_call_that_returns()
     {
         // given a first round that deletes a full published batch, then a published batch that throws

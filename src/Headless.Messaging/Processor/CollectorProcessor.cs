@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using Headless.Coordination;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
@@ -16,6 +18,10 @@ internal sealed class CollectorProcessor : IProcessor
     internal const string OutboxDutyPrefix = PrimaryDuty + ":";
 
     private const int _ItemBatch = 1000;
+
+    // An outbox name has no length limit, while a duty name must fit the election's; a longer name is replaced by its
+    // hash, which every host derives the same way.
+    private const int _ReadableOutboxNameLength = 64;
 
     private static readonly CleanupCategory[] _Categories =
     [
@@ -140,6 +146,13 @@ internal sealed class CollectorProcessor : IProcessor
         } while (deletedInRound);
     }
 
+    private static string _OutboxDuty(string outboxName)
+    {
+        return outboxName.Length <= _ReadableOutboxNameLength
+            ? OutboxDutyPrefix + outboxName
+            : OutboxDutyPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(outboxName)));
+    }
+
     private IClusterDuty _GetDuty(string name, bool primary)
     {
         lock (_dutyGate)
@@ -198,16 +211,16 @@ internal sealed class CollectorProcessor : IProcessor
                 continue;
             }
 
-            var duty = _GetDuty(OutboxDutyPrefix + outbox.Name, primary: false);
-
-            if (!duty.ShouldRun())
-            {
-                continue;
-            }
-
             var category = $"{nameof(CleanupCategory.Published)} ({outbox.Name})";
             try
             {
+                var duty = _GetDuty(_OutboxDuty(outbox.Name), primary: false);
+
+                if (!duty.ShouldRun())
+                {
+                    continue;
+                }
+
                 var table = outbox.Initializer.GetPublishedTableName();
                 var time = _timeProvider.GetUtcNow();
                 int deletedCount;

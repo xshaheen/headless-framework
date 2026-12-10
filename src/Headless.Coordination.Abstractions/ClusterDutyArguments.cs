@@ -23,7 +23,8 @@ internal static class ClusterDutyArguments
             );
         }
 
-        Argument.IsPositive(interval);
+        // Zero is a valid sweep cadence (a loop that sweeps back to back), so only a negative interval is refused.
+        Argument.IsPositiveOrZero(interval);
     }
 
     public static InvalidOperationException AlreadyDeclared(string name)

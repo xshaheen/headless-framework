@@ -359,7 +359,7 @@ public sealed class ClusterDutyElectionTests : TestBase
     }
 
     [Fact]
-    public async Task should_reject_a_long_duty_name_or_a_non_positive_interval()
+    public async Task should_reject_a_long_duty_name_or_a_negative_interval_and_accept_a_zero_one()
     {
         using var cluster = new DutyElectionCluster();
         var host = await cluster.AddHostAsync("node-a", cancellationToken: AbortToken);
@@ -368,10 +368,13 @@ public sealed class ClusterDutyElectionTests : TestBase
         foreach (var election in elections)
         {
             var tooLong = () => election.Declare(new string('d', 201), _Interval);
-            var zeroInterval = () => election.Declare(_Duty, TimeSpan.Zero);
+            var negativeInterval = () => election.Declare(_Duty, TimeSpan.FromSeconds(-1));
 
             tooLong.Should().Throw<ArgumentException>();
-            zeroInterval.Should().Throw<ArgumentOutOfRangeException>();
+            negativeInterval.Should().Throw<ArgumentOutOfRangeException>();
+
+            using var backToBack = election.Declare(_Duty, TimeSpan.Zero);
+            backToBack.ShouldRun().Should().BeTrue();
         }
     }
 
@@ -396,6 +399,49 @@ public sealed class ClusterDutyElectionTests : TestBase
 
         using var again = election.Declare(_Duty, _Interval);
         again.ShouldRun().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_let_the_third_host_take_over_only_once_both_hosts_above_it_stall()
+    {
+        // given
+        using var cluster = new DutyElectionCluster();
+        var loops = await _DeclareOnAsync(cluster, _Duty, "node-a", "node-b", "node-c");
+        var ranked = _RankedHosts(cluster, _Duty);
+        var warmUp = await cluster.RunAsync(loops, 2 * _Interval, AbortToken);
+        var hungAt = warmUp.Last(run => run.Host == ranked[0]).At;
+
+        // when the two hosts ranked above it hang while they keep beating
+        loops.Single(loop => loop.Host == ranked[0]).Mode = DutyLoopMode.Hung;
+        loops.Single(loop => loop.Host == ranked[1]).Mode = DutyLoopMode.Hung;
+        var runs = await cluster.RunAsync(loops, 10 * _Interval, AbortToken);
+
+        // then rank 2 waits out two takeover windows, then takes over within the bound
+        var takeoverWindow = _Interval + _Interval + cluster.Options.DeadThreshold;
+        runs.Should().NotBeEmpty().And.OnlyContain(run => run.Host == ranked[2]);
+        runs[0].At.Should().BeGreaterThan(hungAt + (2 * takeoverWindow));
+        runs[0]
+            .At.Should()
+            .BeLessThanOrEqualTo(hungAt + (2 * takeoverWindow) + cluster.Options.HeartbeatInterval + _Interval);
+    }
+
+    [Fact]
+    public async Task should_skip_without_a_live_identity_while_others_hold_the_duty_and_run_once_its_read_is_stale()
+    {
+        // given a host that left membership but still reads a fresh snapshot of the hosts that hold the duty
+        using var cluster = new DutyElectionCluster();
+        var loops = await _DeclareOnAsync(cluster, _Duty, "node-a", "node-b", "node-c");
+        await cluster.RunAsync(loops, 2 * _Interval, AbortToken);
+        var leaving = loops[0];
+        await leaving.Host.Membership.LeaveAsync(AbortToken);
+        await leaving.Host.Membership.GetLivenessSnapshotAsync(AbortToken);
+        leaving.Host.Membership.Identity.Should().BeNull();
+
+        // when, then
+        leaving.Duty.ShouldRun().Should().BeFalse();
+
+        cluster.Advance(cluster.Options.DeadThreshold + TimeSpan.FromSeconds(1));
+        leaving.Duty.ShouldRun().Should().BeTrue();
     }
 
     // The takeover bound for a holder whose loop hangs while it keeps beating: the takeover window, then one beat to

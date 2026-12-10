@@ -11,6 +11,10 @@ namespace Headless.Coordination;
 /// </summary>
 internal static class MembershipDutyAgesFormat
 {
+    // Far above any takeover window, and far enough below TimeSpan.MaxValue that the election's sums over a stored age
+    // cannot overflow. One corrupt or hostile value must not fail the liveness read every snapshot consumer shares.
+    private static readonly long _MaxAgeMilliseconds = (long)TimeSpan.FromDays(3650).TotalMilliseconds;
+
     /// <summary>Returns the stored JSON, or <see langword="null"/> for an empty map so stores keep the column empty.</summary>
     public static string? Serialize(IReadOnlyDictionary<string, TimeSpan> dutyAges)
     {
@@ -67,7 +71,7 @@ internal static class MembershipDutyAgesFormat
                     && milliseconds >= 0
                 )
                 {
-                    ages[property.Name] = TimeSpan.FromMilliseconds(milliseconds);
+                    ages[property.Name] = TimeSpan.FromMilliseconds(Math.Min(milliseconds, _MaxAgeMilliseconds));
                 }
             }
         }

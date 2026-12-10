@@ -49,6 +49,19 @@ public sealed class MembershipDutyAgesFormatTests : TestBase
         MembershipDutyAgesFormat.Parse(stored).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(long.MaxValue)]
+    [InlineData(922337203685477)]
+    public void should_cap_a_stored_age_instead_of_failing_the_read(long milliseconds)
+    {
+        // when
+        var parsed = MembershipDutyAgesFormat.Parse($$"""{"huge": {{milliseconds}}, "good": 40}""");
+
+        // then
+        parsed["huge"].Should().Be(TimeSpan.FromDays(3650));
+        parsed["good"].Should().Be(TimeSpan.FromMilliseconds(40));
+    }
+
     [Fact]
     public void should_skip_entries_that_are_not_a_non_negative_whole_number()
     {
