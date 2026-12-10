@@ -388,9 +388,10 @@ public async Task should_limit_attempts_with_redis_cache()
 - It waits for warm-ups, runs the server's readiness checks, and supports `ResetDatabaseAsync()` with the server's reset configuration.
 - It shares the server's `TimeProvider`, so `App.AdvanceTime(...)` moves both clocks. Pass `timeProvider:` to run it on its own clock instead, such as a second `FakeTimeProvider` for a node whose time must not move with the server's. The clock you pass wins over any clock your delegates register.
 - It always gets its own host name: the server's `IHostIdentityAccessor.HostName` followed by `-variant-` and a number, with the server's `ApplicationName`. Coordination treats two hosts with one host name as one cluster node, so a variant on the server's name would take over its membership. A host name your delegates set is replaced too.
-- It is a separate host with its own background services and connection pools. Dispose it at the end of the test. Disposing it never stops the shared server. Disposing the server disposes every variant still running, and still stops the server when a variant fails to stop; it then throws `AggregateException` with each variant's failure.
+- It is a separate host with its own background services and connection pools. Dispose it at the end of the test. Disposing it never stops the shared server. Disposing the server disposes every variant still running, and still stops the server when a variant fails to stop; it then throws `AggregateException` with each variant's failure, followed by the server's own failure when the server also failed to stop.
+- Each host is disposed once. A `DisposeAsync()` call that overlaps a disposal in progress, such as yours on a variant while the server disposes it, waits for that disposal to finish and does not repeat its failure.
 - Each variant costs a host start. Put additive settings, such as an extra test controller, in the shared server's configuration instead.
-- `DeriveAsync` throws `InvalidOperationException` when the server is not initialized.
+- `DeriveAsync` throws `InvalidOperationException` when the server is not initialized. It throws `ObjectDisposedException` once the server's disposal has begun, including when the disposal begins while the variant starts; that variant is disposed before the exception is thrown.
 
 To run two cluster nodes on separate clocks:
 

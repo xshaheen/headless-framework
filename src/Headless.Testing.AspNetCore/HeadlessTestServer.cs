@@ -1,9 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using System.Security.Claims;
 using Headless.Checks;
 using Headless.Context;
@@ -85,15 +85,25 @@ public sealed class HeadlessTestServer<TProgram>(
     private Func<IServiceProvider, DbConnection>? _resetConnectionProvider;
     private Func<Exception, bool>? _additionalTransientExceptionFilter;
     private volatile bool _disposed;
-    private volatile bool _disposing;
     private TimeProvider? _sharedClock;
     private HostIdentityOptions? _hostIdentity;
     private HeadlessTestServer<TProgram>? _owner;
     private int _variantCount;
-    private readonly ConcurrentDictionary<HeadlessTestServer<TProgram>, byte> _variants = new();
+
+    // Guards _variants and _disposal together, so a variant is either adopted before disposal takes its list of
+    // variants, or refused after it: never both, which would dispose it from two places at once.
+    private readonly Lock _lifecycleLock = new();
+    private readonly HashSet<HeadlessTestServer<TProgram>> _variants = [];
+    private Task? _disposal;
 
     internal Func<DatabaseReset, DbConnection, CancellationToken, Task> ResetAction { get; set; } =
         (reset, connection, cancellationToken) => reset.ResetAsync(connection, cancellationToken);
+
+    /// <summary>
+    /// Runs inside <see cref="DeriveAsync"/> after the variant started and before this server adopts it, so a test can
+    /// start this server's disposal inside that window.
+    /// </summary>
+    internal Func<Task>? VariantStarted { get; set; }
 
     /// <summary>
     /// The <see cref="System.TimeProvider"/> the test host resolves: the <see cref="FakeTimeProvider"/> the server
@@ -289,7 +299,10 @@ public sealed class HeadlessTestServer<TProgram>(
     /// Thrown when this server is not initialized, or when the variant's initialization fails (see
     /// <see cref="InitializeAsync"/>).
     /// </exception>
-    /// <exception cref="ObjectDisposedException">Thrown when this server has been disposed.</exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown when this server's disposal has begun, including while the variant was starting; such a variant is
+    /// disposed before the exception is thrown.
+    /// </exception>
     /// <exception cref="TimeoutException">
     /// Thrown when the variant's warm-ups or a readiness check of the variant do not complete in time.
     /// </exception>
@@ -300,7 +313,8 @@ public sealed class HeadlessTestServer<TProgram>(
         TimeProvider? timeProvider = null
     )
     {
-        Ensure.NotDisposed(_disposed, this);
+        // A disposal in progress would refuse the variant anyway, after paying for its host start.
+        Ensure.NotDisposed(_disposed || Volatile.Read(ref _disposal) is not null, this);
 
         if (_factory is null)
         {
@@ -360,11 +374,21 @@ public sealed class HeadlessTestServer<TProgram>(
             throw;
         }
 
-        _variants.TryAdd(variant, 0);
-
-        // Disposal raises the flag before it walks the variants, so a variant registered after that walk sees it here.
-        if (_disposing)
+        if (VariantStarted is { } variantStarted)
         {
+            await variantStarted().ConfigureAwait(false);
+        }
+
+        bool adopted;
+
+        lock (_lifecycleLock)
+        {
+            adopted = _disposal is null && _variants.Add(variant);
+        }
+
+        if (!adopted)
+        {
+            // This server's disposal already took its list of variants, so it never sees this one.
             await variant.DisposeAsync().ConfigureAwait(false);
             throw new ObjectDisposedException(typeof(HeadlessTestServer<TProgram>).FullName);
         }
@@ -730,25 +754,55 @@ public sealed class HeadlessTestServer<TProgram>(
 
     /// <summary>
     /// Disposes every variant <see cref="DeriveAsync"/> started that is still running, then the underlying factory,
-    /// database connection, and test host. Idempotent.
+    /// database connection, and test host. Idempotent: a call made while a disposal is in progress waits for it to
+    /// finish, and only the first call reports its failures.
     /// </summary>
     /// <exception cref="AggregateException">
-    /// Thrown after this server has stopped when one or more derived servers failed to stop; holds each failure.
+    /// Thrown after this server has stopped when one or more derived servers failed to stop, or when both its database
+    /// reset connection and its host failed to stop; holds each derived server's failure first, then this server's.
+    /// A single failure of this server's own, with every derived server stopped, is thrown as it was raised.
     /// </exception>
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        // Never faulted, so a caller that overlaps the first disposal waits for it without repeating its failures.
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? inProgress;
+        HeadlessTestServer<TProgram>[] variants = [];
+
+        lock (_lifecycleLock)
         {
+            inProgress = _disposal;
+
+            if (inProgress is null)
+            {
+                _disposal = completion.Task;
+                variants = [.. _variants];
+            }
+        }
+
+        if (inProgress is not null)
+        {
+            await inProgress.ConfigureAwait(false);
             return;
         }
 
-        _disposing = true;
+        try
+        {
+            await _DisposeCoreAsync(variants).ConfigureAwait(false);
+        }
+        finally
+        {
+            completion.SetResult();
+        }
+    }
 
+    private async Task _DisposeCoreAsync(HeadlessTestServer<TProgram>[] variants)
+    {
         // Variants first: they run against the same containers and databases, and stop cleanly only while those exist.
         // A variant that fails to stop must not keep this server's host running, so its failure is raised afterwards.
-        List<Exception>? variantFailures = null;
+        List<Exception>? failures = null;
 
-        foreach (var variant in _variants.Keys)
+        foreach (var variant in variants)
         {
             try
             {
@@ -758,9 +812,11 @@ public sealed class HeadlessTestServer<TProgram>(
             catch (Exception ex)
 #pragma warning restore CA1031
             {
-                (variantFailures ??= []).Add(ex);
+                (failures ??= []).Add(ex);
             }
         }
+
+        var variantFailureCount = failures?.Count ?? 0;
 
         // Acquire both gates to ensure no initialization or reset is in flight.
         await _initGate.WaitAsync().ConfigureAwait(false);
@@ -768,26 +824,49 @@ public sealed class HeadlessTestServer<TProgram>(
 
         try
         {
-            if (_disposed)
-            {
-                return;
-            }
-
             _disposed = true;
 
+            // Each step runs even when the one before it failed: a reset connection that fails to close must not
+            // keep the host running.
             if (_resetConnection is not null)
             {
-                await _resetConnection.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await _resetConnection.DisposeAsync().ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // Rethrown below, once the host has stopped
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    (failures ??= []).Add(ex);
+                }
+
                 _resetConnection = null;
             }
 
             if (_factory is not null)
             {
-                await _factory.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await _factory.DisposeAsync().ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // Rethrown below, together with the variants' failures
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    (failures ??= []).Add(ex);
+                }
+
                 _factory = null;
             }
 
-            _owner?._variants.TryRemove(this, out _);
+            if (_owner is { } owner)
+            {
+                lock (owner._lifecycleLock)
+                {
+                    owner._variants.Remove(this);
+                }
+            }
         }
         finally
         {
@@ -797,9 +876,16 @@ public sealed class HeadlessTestServer<TProgram>(
             _resetGate.Dispose();
         }
 
-        if (variantFailures is not null)
+        switch (failures)
         {
-            throw new AggregateException("Disposing a server derived from this one failed.", variantFailures);
+            case null:
+                return;
+            // A server with no failing variant reports its own failure as it was thrown.
+            case [var ownFailure] when variantFailureCount == 0:
+                ExceptionDispatchInfo.Throw(ownFailure);
+                break;
+            default:
+                throw new AggregateException("Disposing this server or a server derived from it failed.", failures);
         }
     }
 
