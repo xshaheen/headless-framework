@@ -45,6 +45,9 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
     // Bumped by every drain, so a rejected message whose delay was pending when the queue was drained is dropped too.
     private int _drainGeneration;
 
+    // The delivery the listening loop has read and holds at the pause gate, before its callback starts.
+    private Delivery? _deliveryAtPauseGate;
+
     /// <summary>
     /// Initializes a new instance of the InMemoryConsumerClient class.
     /// </summary>
@@ -114,8 +117,12 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
         return new ValueTask(_ready.Task.WaitAsync(cancellationToken));
     }
 
+    /// <summary>Whether the client is paused, as an open circuit pauses it, so it starts no message until it resumes.</summary>
+    internal bool IsPaused => _pauseGate.IsPaused;
+
     /// <summary>
-    /// Drains all pending messages from the internal queue without processing them.
+    /// Drains all pending messages from the internal queue without processing them, the one the listening loop holds
+    /// at the pause gate included.
     /// </summary>
     public void DrainPendingMessages()
     {
@@ -126,6 +133,7 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
 
         Interlocked.Increment(ref _drainGeneration);
         _DropPendingDeliveries();
+        Volatile.Read(ref _deliveryAtPauseGate)?.Drop();
     }
 
     private void _DropPendingDeliveries()
@@ -204,7 +212,18 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
             var handlerOwnsDelivery = false;
             try
             {
+                // Published while it waits, so a drain drops it with the messages queued behind it: on a paused
+                // client it is no further along than they are.
+                Volatile.Write(ref _deliveryAtPauseGate, delivery);
                 await _pauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
+                Volatile.Write(ref _deliveryAtPauseGate, null);
+
+                if (!delivery.TryStart())
+                {
+                    // A drain dropped it while it waited.
+                    continue;
+                }
+
                 if (_groupConcurrent > 0)
                 {
                     try
@@ -493,8 +512,13 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
     /// <param name="queue">The queue that counts the delivery outstanding until a consumer takes it in.</param>
     private sealed class Delivery(TransportMessage message, long deliveryCount, MemoryQueue queue)
     {
+        private const int _Pending = 0;
+        private const int _Started = 1;
+        private const int _Dropped = 2;
+
         private int _settled;
         private int _takenIn;
+        private int _start;
 
         public TransportMessage Message { get; } = message;
 
@@ -511,6 +535,21 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
             TakeIn();
 
             return Interlocked.Exchange(ref _settled, 1) == 0;
+        }
+
+        /// <summary>
+        /// Claims the delivery for the consumer callback, or returns <see langword="false"/> when a drain dropped it
+        /// first. One of the two wins, so a dropped delivery never runs and a running one is never counted as dropped.
+        /// </summary>
+        public bool TryStart() => Interlocked.CompareExchange(ref _start, _Started, _Pending) == _Pending;
+
+        /// <summary>Drops the delivery unless the consumer callback already claimed it.</summary>
+        public void Drop()
+        {
+            if (Interlocked.CompareExchange(ref _start, _Dropped, _Pending) == _Pending)
+            {
+                TakeIn();
+            }
         }
 
         /// <summary>

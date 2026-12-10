@@ -193,6 +193,65 @@ public sealed class BatchConsumerHarnessTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_reset_while_a_running_consumer_holds_messages_it_has_not_stored()
+    {
+        // given: the consumer read o-1 and holds it before storing its received row, with o-2 handed over behind it,
+        // while o-1's published row already reads Succeeded, so no storage row says either is still in flight
+        var gate = new ReceiveGate();
+        await using var harness = await _CreateHarnessAsync(maxSize: 100, gate: gate);
+        await harness.Queue.EnqueueAsync(new BatchOrder("o-1"), AbortToken);
+        await gate.Entered.WaitAsync(AbortToken);
+        await harness.Queue.EnqueueAsync(new BatchOrder("o-2"), AbortToken);
+        await harness.WaitForOutboxStatusAsync<BatchOrder>(
+            StatusName.Succeeded,
+            static order => string.Equals(order.Id, "o-2", StringComparison.Ordinal),
+            cancellationToken: AbortToken
+        );
+
+        try
+        {
+            // when
+            var reset = () => harness.ResetAsync(TimeSpan.FromMilliseconds(200), AbortToken);
+
+            // then: it waits for both instead of dropping them, or clearing while they still run
+            await reset
+                .Should()
+                .ThrowAsync<TimeoutException>()
+                .WithMessage("*ResetAsync*transport message*no consumer has taken in*");
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        // and once the consumer takes them in, the reset runs both before it clears the round
+        await harness.ResetAsync(cancellationToken: AbortToken);
+        _log.Batches.SelectMany(static batch => batch).Should().BeEquivalentTo(["o-1", "o-2"]);
+        harness.Consumed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_drop_what_a_paused_consumer_holds_instead_of_waiting_on_it_in_a_reset()
+    {
+        // given: the consumer is paused, as an open circuit pauses it, and the transport handed o-1 to it
+        var clients = new ConsumerClientRecorder();
+        await using var harness = await _CreateHarnessAsync(maxSize: 100, clients: clients);
+        await clients.PauseAllAsync(AbortToken);
+        await harness.Queue.EnqueueAsync(new BatchOrder("o-1"), AbortToken);
+        await harness.WaitForOutboxStatusAsync<BatchOrder>(StatusName.Succeeded, cancellationToken: AbortToken);
+
+        // when
+        await harness.ResetAsync(cancellationToken: AbortToken);
+
+        // then: the reset returned without o-1, and o-1 does not run once the consumer resumes; the consumer reads in
+        // order, so o-1 would reach the batch ahead of o-2
+        await clients.ResumeAllAsync(AbortToken);
+        await harness.Queue.EnqueueAsync(new BatchOrder("o-2"), AbortToken);
+        await harness.FlushBatchesAsync(cancellationToken: AbortToken);
+        _log.Batches.SelectMany(static batch => batch).Should().Equal("o-2");
+    }
+
+    [Fact]
     public async Task should_refuse_to_flush_when_the_host_replaced_the_dispatcher()
     {
         // given: a host whose own dispatcher, not the framework's, owns its batches
@@ -208,7 +267,8 @@ public sealed class BatchConsumerHarnessTests : TestBase
     private Task<MessagingTestHarness> _CreateHarnessAsync(
         int maxSize,
         bool replaceDispatcher = false,
-        ReceiveGate? gate = null
+        ReceiveGate? gate = null,
+        ConsumerClientRecorder? clients = null
     )
     {
         return MessagingTestHarness.CreateAsync(
@@ -243,6 +303,22 @@ public sealed class BatchConsumerHarnessTests : TestBase
                     services.AddSingleton(gate);
                     messaging.AddReceiveMiddleware<ReceiveGateMiddleware>();
                 }
+
+                if (clients is not null)
+                {
+                    // The transport's factory stays the one that creates clients; the recorder only keeps them.
+                    var transportFactory = services.Last(static descriptor =>
+                        descriptor.ServiceType == typeof(IConsumerClientFactory) && !descriptor.IsKeyedService
+                    );
+                    var transportFactoryType = transportFactory.ImplementationType!;
+                    services.Remove(transportFactory);
+                    services.AddSingleton(transportFactoryType);
+                    services.AddSingleton(clients);
+                    services.AddSingleton<IConsumerClientFactory>(sp => new RecordingConsumerClientFactory(
+                        (IConsumerClientFactory)sp.GetRequiredService(transportFactoryType),
+                        sp.GetRequiredService<ConsumerClientRecorder>()
+                    ));
+                }
             },
             AbortToken
         );
@@ -276,6 +352,46 @@ public sealed class ReceiveGateMiddleware(ReceiveGate gate) : IReceiveMiddleware
     {
         await gate.PassAsync().ConfigureAwait(false);
         await next().ConfigureAwait(false);
+    }
+}
+
+/// <summary>Keeps every consumer client the host creates, so a test can pause them as an open circuit does.</summary>
+public sealed class ConsumerClientRecorder
+{
+    private readonly ConcurrentQueue<IConsumerClient> _clients = new();
+
+    public async Task PauseAllAsync(CancellationToken cancellationToken)
+    {
+        _clients.Should().NotBeEmpty("the host creates its consumer clients when it starts");
+        foreach (var client in _clients)
+        {
+            await client.PauseAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public async Task ResumeAllAsync(CancellationToken cancellationToken)
+    {
+        foreach (var client in _clients)
+        {
+            await client.ResumeAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    internal void Add(IConsumerClient client) => _clients.Enqueue(client);
+}
+
+public sealed class RecordingConsumerClientFactory(IConsumerClientFactory inner, ConsumerClientRecorder recorder)
+    : IConsumerClientFactory
+{
+    public async Task<IConsumerClient> CreateAsync(
+        ConsumerClientRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var client = await inner.CreateAsync(request, cancellationToken).ConfigureAwait(false);
+        recorder.Add(client);
+
+        return client;
     }
 }
 

@@ -160,6 +160,27 @@ internal sealed class MemoryQueue(ILogger<MemoryQueue> logger)
     }
 
     /// <summary>
+    /// Drains the pending messages of every paused consumer client, so a caller waiting for the outstanding count to
+    /// reach zero waits only on consumers that will take their messages in.
+    /// </summary>
+    internal void DrainPausedConsumers()
+    {
+        List<InMemoryConsumerClient> snapshot;
+        lock (_lock)
+        {
+            snapshot = [.. _consumerClients.Values.SelectMany(static clients => clients)];
+        }
+
+        foreach (var client in snapshot)
+        {
+            if (client.IsPaused)
+            {
+                client.DrainPendingMessages();
+            }
+        }
+    }
+
+    /// <summary>
     /// Sends a transport message to all subscribed bus consumer groups.
     /// When no subscriber is registered for the message name the message is silently dropped (no-op),
     /// matching real-broker semantics (Kafka, RabbitMQ, Redis all treat publish-without-subscriber as a no-op).
