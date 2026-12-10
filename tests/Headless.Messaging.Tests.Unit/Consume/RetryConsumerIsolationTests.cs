@@ -73,6 +73,7 @@ public sealed class RetryConsumerIsolationTests : TestBase
         var slowInDueOrder = _InDueOrder(failed, slowIds);
 
         // when: one pickup claims every row, the slow consumer's first retry blocks on its gate
+        var keeperArmedAfter = host.Clock.WaitMark;
         await host.RunRetryPickupAsync(_PastRetryDelay, AbortToken, awaitHandedOffWork: false);
 
         // then: every one of the other consumer's retries ran while the slow consumer's first retry was still running
@@ -82,10 +83,13 @@ public sealed class RetryConsumerIsolationTests : TestBase
 
         // and: its queued rows keep their claims well past the lease the pickup stamped, so no pickup can take them
         var policy = host.GetRequiredService<IOptions<MessagingOptions>>().Value.RetryPolicy;
+        var keeperTick = _KeeperTick(policy);
         var pickedUpAt = host.Clock.GetUtcNow();
         while (host.Clock.GetUtcNow() - pickedUpAt < policy.DispatchTimeout * 2)
         {
-            await host.RunRetryPickupAsync(_KeeperTick(policy), AbortToken, awaitHandedOffWork: false);
+            await _WhenKeeperParkedAsync(host, keeperArmedAfter, keeperTick);
+            keeperArmedAfter = host.Clock.WaitMark;
+            await host.RunRetryPickupAsync(keeperTick, AbortToken, awaitHandedOffWork: false);
         }
 
         var claimable = await host.Storage.Inner.GetReceivedMessagesOfNeedRetryAsync(
@@ -268,12 +272,46 @@ public sealed class RetryConsumerIsolationTests : TestBase
         services.ConfigureMessaging(messaging => messaging.Message<IsolatedPipelineOrder>(IsolatedPipelineOrder.Name));
     }
 
-    // The keeper of a queued row passes on this tick, so one pickup per tick moves time no faster than the keeper.
+    // The keeper of a queued row passes on this tick, so one pickup per tick gives it every pass it counts to a renewal.
     private static TimeSpan _KeeperTick(RetryPolicyOptions policy)
     {
         var quarterGrace = policy.InitialDispatchGrace / 4;
         var renewal = policy.ResolveLeaseRenewalInterval();
         return quarterGrace < renewal ? quarterGrace : renewal;
+    }
+
+    /// <summary>
+    /// Waits, without moving time, until the keeper of the queued rows has run the pass the last advance released and
+    /// waits on its next tick: a tick-long wait armed after <paramref name="armedAfter"/>.
+    /// </summary>
+    /// <remarks>
+    /// The keeper's pass runs on a thread-pool continuation after its tick fires on the advancing thread, and nothing else
+    /// the driver waits for depends on it. Under load that continuation can run many steps late; each step it misses is a
+    /// pass it never counts, so its renewal falls past the claim's end and the next pickup takes the queued rows back.
+    /// Each renewal call is bounded by a one-tick timeout too, so the keeper's own wait is told apart once no such timeout
+    /// is pending.
+    /// </remarks>
+    private static async Task _WhenKeeperParkedAsync(SimulationHost host, long armedAfter, TimeSpan keeperTick)
+    {
+        while (true)
+        {
+            var mark = host.Clock.WaitMark;
+            await host.WithinBoundAsync(
+                host.Clock.WhenNoTimerDueWithinAsync(
+                    keeperTick,
+                    static state => state is CancellationTokenSource,
+                    AbortToken
+                ),
+                AbortToken
+            );
+
+            if (host.Clock.WaitMark == mark && host.Clock.PendingWaitsArmedSince(armedAfter).Contains(keeperTick))
+            {
+                return;
+            }
+
+            await host.WithinBoundAsync(host.Clock.WhenWaitArmedAsync(mark, AbortToken), AbortToken);
+        }
     }
 
     private static bool _IsWaitingForRetry(MessageView row) =>
