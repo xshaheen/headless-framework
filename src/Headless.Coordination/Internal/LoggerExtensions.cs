@@ -133,4 +133,12 @@ internal static partial class LoggerExtensions
         TimeSpan effective,
         TimeSpan deadRetentionWindow
     );
+
+    [LoggerMessage(
+        EventId = 15,
+        EventName = "MembershipRegistrationRefusedAfterLoss",
+        Level = LogLevel.Critical,
+        Message = "Coordination membership registration was refused because local membership was lost; restart the process to register a new incarnation."
+    )]
+    internal static partial void MembershipRegistrationRefusedAfterLoss(this ILogger logger, Exception exception);
 }
