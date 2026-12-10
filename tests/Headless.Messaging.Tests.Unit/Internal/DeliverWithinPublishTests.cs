@@ -281,9 +281,11 @@ public sealed class DeliverWithinPublishTests : TestBase
             TimeSpan.FromMinutes(1),
             MessageLane.Queue
         );
+        var named = factory.Create(new OrderPlaced("o-1"), new PublishOptions { MessageName = "orders.placed" });
 
         // then — the contract default counts from the publish call, as a per-call value does
         DeliverByEnvelope.GetDeadline(bus.Message.Headers).Should().Be(_Now.AddMinutes(2));
+        DeliverByEnvelope.GetDeadline(named.Message.Headers).Should().Be(_Now.AddMinutes(2));
         DeliverByEnvelope.GetDeadline(queue.Message.Headers).Should().Be(_Now.AddMinutes(2));
         DeliverByEnvelope.GetDeadline(outbox.Message.Headers).Should().Be(_Now.AddMinutes(2));
         DeliverByEnvelope.GetDeadline(delayed.Message.Headers).Should().Be(_Now.AddMinutes(2));
@@ -308,16 +310,28 @@ public sealed class DeliverWithinPublishTests : TestBase
         DeliverByEnvelope.GetDeadline(prepared.Message.Headers).Should().Be(_Now.AddMinutes(perCallMinutes));
     }
 
-    [Fact]
-    public void should_reject_a_delay_that_reaches_the_contract_deliver_within()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_reject_a_delay_or_schedule_that_reaches_the_contract_deliver_within(bool absoluteSchedule)
     {
         // given
         using var provider = _CreateProviderWithContractDeliverWithin(TimeSpan.FromMinutes(2));
         var factory = provider.GetRequiredService<IMessagePublishRequestFactory>();
 
         // when
-        var act = () =>
-            factory.Create(new OrderPlaced("o-1"), new QueueOptions(), TimeSpan.FromMinutes(5), MessageLane.Queue);
+        Action act = absoluteSchedule
+            ? () =>
+                factory.Create(
+                    new OrderPlaced("o-1"),
+                    typeof(OrderPlaced),
+                    new PublishOptions(),
+                    delayTime: null,
+                    publishAt: _Now.AddMinutes(5),
+                    MessageLane.Bus
+                )
+            : () =>
+                factory.Create(new OrderPlaced("o-1"), new QueueOptions(), TimeSpan.FromMinutes(5), MessageLane.Queue);
 
         // then — the message names the contract default, so the caller knows a longer per-call value fixes it
         act.Should().Throw<ArgumentException>().WithMessage("*contract*DeliverWithin*could never be delivered*");
@@ -336,6 +350,37 @@ public sealed class DeliverWithinPublishTests : TestBase
 
         // then
         prepared.Message.Headers.Should().NotContainKey(Headers.DeliverBy);
+    }
+
+    [Fact]
+    public void should_keep_the_contract_deliver_within_when_a_consumer_registration_joins_the_route()
+    {
+        // given — a generated consumer joins the contract's route and declares no deadline of its own
+        var contract = new MessageRegistration(
+            typeof(OrderPlaced),
+            MessageLane.Bus,
+            "orders.placed",
+            CorrelationSelector: null,
+            new Dictionary<Type, object>(),
+            [],
+            DeliverWithin: TimeSpan.FromMinutes(2)
+        );
+        var consumer = MessageRegistration.ConsumerOnly(
+            typeof(OrderPlaced),
+            MessageLane.Bus,
+            "orders.placed",
+            new MessageConsumerRegistration(typeof(object), MessageLane.Bus, "billing", Dispatch: null),
+            MessageOptions.InitialContractVersion
+        );
+        var route = new MessageRouteKey(typeof(OrderPlaced), "orders.placed", MessageLane.Bus);
+
+        // when — the fold must not let the consumer's missing deadline erase the contract's, in either order
+        new MessageMetadataRegistry([contract, consumer]).TryGet(route, out var contractFirst);
+        new MessageMetadataRegistry([consumer, contract]).TryGet(route, out var consumerFirst);
+
+        // then
+        contractFirst!.DeliverWithin.Should().Be(TimeSpan.FromMinutes(2));
+        consumerFirst!.DeliverWithin.Should().Be(TimeSpan.FromMinutes(2));
     }
 
     private static ServiceProvider _CreateProviderWithContractDeliverWithin(TimeSpan deliverWithin)
