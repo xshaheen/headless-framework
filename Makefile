@@ -550,19 +550,22 @@ test-query: ## Run tests matching QUERY (MTP --filter-query). Solution-wide unle
 # Regression proof for a fix: the tests TEST selects (an MTP class filter by default; PROVE_FILTER=--filter-method
 # selects by method) inside TEST_PROJECT must fail on the merge base with BASE and pass here. The base checkout gets
 # this checkout's changed and new test files copied in, because the new test is the probe and the fix is what the base
-# lacks; a test that does not compile on the base counts as failing there. A base run can also fail for a reason that
-# is not the bug, so the tail of its log is printed for the author to read. The base checkout is a detached worktree
-# under CLI_DIR, removed on exit; --force re-adds it over a registration whose folder an earlier run lost, which a
-# prune would otherwise clear. It restores and builds TEST_PROJECT's closure from cold, so expect minutes. BASE is
+# lacks. The base builds TEST_PROJECT before it runs the tests, because a copied test file that does not compile there
+# (a fake implementing a member the branch renamed, say) would otherwise read as the test failing on the base: that run
+# proves nothing about the bug, so it prints the compiler errors and exits 5, a code no other outcome uses. A base run
+# can also fail for a reason that is not the bug, so the tail of its log is printed for the author to read. The base
+# checkout is a detached worktree under CLI_DIR, removed on exit; --force re-adds it over a registration whose folder
+# an earlier run lost, which a prune would otherwise clear. It restores and builds TEST_PROJECT's closure from cold, so expect minutes. BASE is
 # read with a fallback rather than given a default because bench-compare and messaging-integration-scope read it too.
 # The dry-run check reads only the first word of MAKEFLAGS, which holds the single-letter flags: command-line variable
 # values follow it, and a value such as 'a.cs src/Options.cs' would otherwise put an `n` in the search.
 PROVE_FILTER ?= --filter-class
 PROVE_PATHS ?= tests
+PROVE_BUILD = $(DOTNET) build "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" $(MSBUILD_ARGS)
 PROVE_TEST = $(DOTNET) test --project "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" --results-directory "$(TEST_RESULTS_DIR)/prove" $(TEST_ARGS) $(PROVE_FILTER) '$(TEST)' $(MSBUILD_ARGS)
 
 .PHONY: prove
-prove: ## Prove a fix: the tests TEST selects in TEST_PROJECT fail on the merge base with BASE (default origin/main) and pass here; exit 3 when they also pass on the base.
+prove: ## Prove a fix: the tests TEST selects in TEST_PROJECT fail on the merge base with BASE (default origin/main) and pass here; exit 3 when they also pass on the base, 5 when the copied tests do not build on the base.
 	@[ -n "$(TEST)" ] && [ -n "$(TEST_PROJECT)" ] || { echo "TEST and TEST_PROJECT select the tests that hold the fix. Example: make prove TEST='*SlugTests' TEST_PROJECT=tests/Headless.Slugs.Tests.Unit/Headless.Slugs.Tests.Unit.csproj BASE=origin/main" >&2; exit 2; }
 	@if [ -n "$(findstring n,$(subst -,,$(filter-out --%,$(firstword -$(MAKEFLAGS)))))" ]; then echo "prove: dry run; would run TEST=$(TEST) on the merge base with BASE=$(BASE) and here"; exit 0; fi; \
 	base=$$(git merge-base "$(or $(BASE),origin/main)" HEAD) || { echo "prove: cannot resolve the merge base with BASE=$(or $(BASE),origin/main)" >&2; exit 1; }; \
@@ -572,13 +575,20 @@ prove: ## Prove a fix: the tests TEST selects in TEST_PROJECT fail on the merge 
 	trap 'git worktree remove --force "$$dir" 2>/dev/null || true' EXIT; \
 	{ git diff --name-only --diff-filter=AM "$$base" -- $(PROVE_PATHS); git ls-files --others --exclude-standard -- $(PROVE_PATHS); } | sort -u | \
 	while IFS= read -r f; do mkdir -p "$$dir/$$(dirname "$$f")"; cp "$$f" "$$dir/$$f"; done; \
-	if (cd "$$dir" && $(PROVE_TEST)) > "$$logs/base.log" 2>&1; then b=pass; else b=fail; fi; \
+	: > "$$logs/base.log"; \
+	if ! (cd "$$dir" && $(PROVE_BUILD)) > "$$logs/base-build.log" 2>&1; then b='build failed'; \
+	elif (cd "$$dir" && $(PROVE_TEST) --no-build) > "$$logs/base.log" 2>&1; then b=pass; else b=fail; fi; \
 	if $(PROVE_TEST) > "$$logs/head.log" 2>&1; then h=pass; else h=fail; fi; \
 	printf '| Commit | %s |\n| --- | --- |\n| base %s | %s |\n| head %s | %s |\n' "$(TEST)" "$$(git rev-parse --short "$$base")" "$$b" "$$(git rev-parse --short HEAD)" "$$h"; \
-	echo "Logs: $$logs/base.log $$logs/head.log"; \
+	echo "Logs: $$logs/base-build.log $$logs/base.log $$logs/head.log"; \
 	case "$$b$$h" in \
 	  failpass) echo "prove: fails on base, passes on head. Confirm the base failure is the bug:"; tail -n 15 "$$logs/base.log"; exit 0 ;; \
 	  passpass) echo "prove: the tests pass on base too, so they do not hold the fix" >&2; exit 3 ;; \
+	  'build failedpass') \
+	    echo "prove: the copied test files do not build on base, so the base run proves nothing. Narrow PROVE_PATHS to the files that build there:" >&2; \
+	    errors=$$(grep -E ': error [A-Z]+[0-9]+:' "$$logs/base-build.log" | sed -e "s|$$(cd "$$dir" && pwd -P)/||" -e "s|$$dir/||" -e 's/ \[[^]]*\]$$//' | sort -u | head -n 20 || true); \
+	    if [ -n "$$errors" ]; then printf '%s\n' "$$errors" >&2; else tail -n 15 "$$logs/base-build.log" >&2; fi; \
+	    exit 5 ;; \
 	  *) echo "prove: the tests fail on head" >&2; tail -n 15 "$$logs/head.log" >&2; exit 1 ;; \
 	esac
 
