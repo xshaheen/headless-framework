@@ -15,9 +15,10 @@ namespace Headless.Api.Options;
 /// </summary>
 /// <remarks>
 /// <para>
-/// MVC's form value providers catch the form reader's <see cref="InvalidDataException"/> and file it as a model-state
-/// error under the empty key, which the <c>[ApiController]</c> filter answers as a malformed body. This factory runs
-/// first and reads the same form, so the form is still read once: the request caches the result for the providers
+/// MVC's form value providers catch the form reader's <see cref="InvalidDataException"/>, and the
+/// <see cref="IOException"/> of the stream that buffers a form when <c>FormOptions.BufferBody</c> is on, and file it as
+/// a model-state error under the empty key, which the <c>[ApiController]</c> filter answers as a malformed body. This
+/// factory runs first and reads the same form, so the form is still read once: the request caches the result for the providers
 /// after it. It adds no value provider. A limit error leaves as a 413 <see cref="BadHttpRequestException"/> for
 /// <see cref="HeadlessApiExceptionHandler"/>, and so does the server's own 413 for a body over its size limit. Any
 /// other form error is left for MVC's providers to report as before.
@@ -48,7 +49,9 @@ internal sealed class FormLimitValueProviderFactory : IValueProviderFactory
         {
             await request.ReadFormAsync(httpContext.RequestAborted).ConfigureAwait(false);
         }
-        catch (InvalidDataException e) when (FormLimitExceeded.Is(e))
+        // The form reader's InvalidDataException, or the IOException of the stream that buffers a form when
+        // FormOptions.BufferBody is on: MVC's providers file either as a 400.
+        catch (Exception e) when (FormLimitExceeded.Is(e))
         {
             throw new BadHttpRequestException(
                 "The request form exceeds its limits.",

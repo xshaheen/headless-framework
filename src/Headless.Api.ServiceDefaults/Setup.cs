@@ -481,6 +481,10 @@ public static class SetupApi
         {
             _UseExceptionHandler(app, options);
 
+            // A Minimal API endpoint answers a buffered form over its buffer limit with a bare 400 instead of throwing;
+            // this hands it to the handler above as the 413 every other form limit gets.
+            app.UseMiddleware<BufferedFormLimitMiddleware>();
+
             // A Minimal API binding failure must reach the handler: a bare 400 hides a form over its limits. Only now can
             // it be thrown safely, since without this middleware it reaches the server, which closes the connection.
             // ASP.NET Core reads the option at the first Map* call, after this one.
