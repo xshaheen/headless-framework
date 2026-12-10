@@ -124,8 +124,24 @@ internal sealed class RelationalSequenceStore(
         // settings stay as the caller set them.
         var (connection, transaction) = _RequireLive(unitOfWork);
 
-        return await _ExecuteAsync(connection, transaction, _incrementSql, key, insertValue, delta, cancellationToken)
-            .ConfigureAwait(false);
+        try
+        {
+            return await _ExecuteAsync(
+                    connection,
+                    transaction,
+                    _incrementSql,
+                    key,
+                    insertValue,
+                    delta,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        // SqlClient reports a command it cancelled mid-flight as a provider error; surface the cancellation asked for.
+        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
     }
 
     public async ValueTask<long> AdvanceEnlistedAsync(
@@ -138,6 +154,27 @@ internal sealed class RelationalSequenceStore(
     {
         var (connection, transaction) = _RequireLive(unitOfWork);
 
+        try
+        {
+            return await _AdvanceAsync(connection, transaction, key, value, baseline, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        // SqlClient reports a command it cancelled mid-flight as a provider error; surface the cancellation asked for.
+        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
+    }
+
+    private async Task<long> _AdvanceAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        SequenceKey key,
+        long value,
+        long baseline,
+        CancellationToken cancellationToken
+    )
+    {
         // First make sure the counter exists, so the locked read below always finds a row to lock: two first reports
         // for one key then queue on that row instead of both reading "absent".
         await using (var insert = _Command(connection, transaction, _advanceInsertSql, key))

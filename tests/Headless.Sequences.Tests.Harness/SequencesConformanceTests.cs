@@ -459,6 +459,45 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     [Fact]
+    public virtual async Task should_throw_operation_canceled_when_a_gap_free_call_waiting_on_a_row_lock_is_cancelled()
+    {
+        var name = CreateName("invoice");
+        await using var host = await CreateGapFreeHostAsync(name);
+
+        await using (var seed = await Fixture.BeginUnitAsync(host, AbortToken))
+        {
+            await seed.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
+            await seed.CommitAsync(AbortToken);
+        }
+
+        await using var unitA = await Fixture.BeginUnitAsync(host, AbortToken);
+        await unitA.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
+        await using var unitB = await Fixture.BeginUnitAsync(host, AbortToken);
+        using var cancellation = new CancellationTokenSource();
+
+        var pending = Task.Run(
+            async () => await unitB.Unit.Sequences.NextAsync(name, cancellationToken: cancellation.Token),
+            AbortToken
+        );
+        var first = await Task.WhenAny(
+            pending,
+            // The driver must cancel a command in flight, so the call has to be blocked on unit A's row lock first.
+            // real-wait: only a real lock wait on the server shows the call is blocked in flight.
+            Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
+        );
+
+        first.Should().NotBeSameAs(pending, "the call waits on the row unit A holds");
+
+        await cancellation.CancelAsync();
+
+        // SqlClient reports the command it cancelled as a SqlException; the caller must see the cancellation.
+        var act = async () => await pending.WaitAsync(SequencesFixtureExtensions.ReleaseTimeout, AbortToken);
+        (await act.Should().ThrowAsync<OperationCanceledException>())
+            .Which.CancellationToken.Should()
+            .Be(cancellation.Token);
+    }
+
+    [Fact]
     public virtual async Task should_return_consecutive_values_for_sequential_calls_in_one_unit()
     {
         var name = CreateName("invoice");

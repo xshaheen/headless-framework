@@ -241,7 +241,10 @@ public sealed class SqlAutonomousTelemetryTests : TestBase
                 cancellationToken: cancellation.Token
             );
 
-        await act.Should().ThrowAsync<FakeDbException>();
+        // The caller sees the cancellation; the span and metrics still name the driver fault it wraps.
+        (await act.Should().ThrowAsync<OperationCanceledException>())
+            .Which.InnerException.Should()
+            .BeOfType<FakeDbException>();
 
         _ShouldEndWith(recorder, "canceled", attempts: 1);
         recorder.Of(_Retries).Should().BeEmpty();

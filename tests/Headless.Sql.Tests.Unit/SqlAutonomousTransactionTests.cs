@@ -150,17 +150,73 @@ public sealed class SqlAutonomousTransactionTests : TestBase
         connections.Should().ContainSingle();
     }
 
-    [Fact]
-    public async Task should_not_retry_a_transient_fault_observed_after_the_caller_cancelled()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_surface_a_database_fault_raised_after_the_caller_cancelled_as_the_cancellation(
+        bool isTransient
+    )
     {
         using var cancellation = new CancellationTokenSource();
         var connections = new List<FakeConnection>();
-        var fault = SqlAutonomousFakes.Transient("driver-flag");
+        var fault = new FakeDbException(isTransient);
 
         var act = async () =>
             await SqlAutonomousTransaction.RunAsync<int>(
                 "test.call",
                 () => SqlAutonomousFakes.Track(connections),
+                async (_, _, _) =>
+                {
+                    // SqlClient reports a command it cancelled mid-flight this way: a provider error, not a cancellation.
+                    await cancellation.CancelAsync();
+
+                    throw fault;
+                },
+                TimeProvider.System,
+                cancellation.Token
+            );
+
+        var canceled = (await act.Should().ThrowAsync<OperationCanceledException>()).Which;
+        canceled.CancellationToken.Should().Be(cancellation.Token);
+        canceled.InnerException.Should().BeSameAs(fault);
+        connections.Should().ContainSingle("a cancelled call is never retried");
+    }
+
+    [Fact]
+    public async Task should_keep_a_commit_fault_type_when_the_caller_cancelled_before_the_commit_failed()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var commitFault = new FakeDbException(isTransient: false);
+
+        var act = async () =>
+            await SqlAutonomousTransaction.RunAsync(
+                "test.call",
+                () => SqlAutonomousFakes.Track([], commitFault: commitFault),
+                async (_, _, _) =>
+                {
+                    await cancellation.CancelAsync();
+
+                    return 1;
+                },
+                TimeProvider.System,
+                cancellation.Token
+            );
+
+        (await act.Should().ThrowAsync<FakeDbException>())
+            .Which.Should()
+            .BeSameAs(commitFault, "the commit may have landed, so a cancellation would misreport the outcome");
+    }
+
+    [Fact]
+    public async Task should_keep_a_fault_that_is_not_a_database_fault_when_the_caller_cancelled()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var fault = new InvalidOperationException("not a database fault");
+
+        var act = async () =>
+            await SqlAutonomousTransaction.RunAsync<int>(
+                "test.call",
+                () => SqlAutonomousFakes.Track([]),
                 async (_, _, _) =>
                 {
                     await cancellation.CancelAsync();
@@ -171,8 +227,7 @@ public sealed class SqlAutonomousTransactionTests : TestBase
                 cancellation.Token
             );
 
-        (await act.Should().ThrowAsync<FakeDbException>()).Which.Should().BeSameAs(fault);
-        connections.Should().ContainSingle();
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(fault);
     }
 
     [Fact]

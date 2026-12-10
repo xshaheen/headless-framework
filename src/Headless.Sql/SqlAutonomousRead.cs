@@ -38,6 +38,10 @@ public static class SqlAutonomousRead
     /// <param name="timeProvider">The clock retries wait on.</param>
     /// <param name="cancellationToken">Token used to cancel the call and the waits between attempts.</param>
     /// <returns>The successful attempt's result.</returns>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken" /> was cancelled, including when the driver reported the cancelled command as
+    /// a database exception, which is then the <see cref="Exception.InnerException" />.
+    /// </exception>
     public static ValueTask<T> RunAsync<T>(
         string operation,
         Func<DbConnection> createConnection,
