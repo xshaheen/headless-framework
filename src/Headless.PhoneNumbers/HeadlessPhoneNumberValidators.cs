@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using FluentValidation.Results;
 using Headless.FluentValidation.Resources;
 using Headless.PhoneNumbers;
 using Headless.Primitives;
@@ -48,13 +47,17 @@ public static class HeadlessPhoneNumberValidators
         // rather than leaving a literal "{PropertyValue}" token in the rendered message.
         var message = description.Replace("{PropertyValue}", number, StringComparison.Ordinal);
 
+        // The same value the formatter would have put on a rule's failure, so the 422 carries it as a param.
+        var parameters = new Dictionary<string, object?>(
+            descriptor.Params ?? new Dictionary<string, object?>(),
+            StringComparer.OrdinalIgnoreCase
+        )
+        {
+            ["PropertyValue"] = number,
+        };
+
         context.AddFailure(
-            new ValidationFailure(context.PropertyPath, message)
-            {
-                AttemptedValue = number,
-                ErrorCode = code,
-                Severity = severity.ToSeverity(),
-            }
+            new ErrorDescriptor(code, message, parameters, severity).ToValidationFailure(context.PropertyPath, number)
         );
     }
 

@@ -59,6 +59,8 @@ public sealed class TusFileSystemProvisionerTests : TestBase
             | UnixFileMode.OtherRead
             | UnixFileMode.OtherExecute;
         Directory.CreateDirectory(_Root, open);
+        // CreateDirectory applies the process umask to the mode it is given, so set the mode the test starts from
+        File.SetUnixFileMode(_Root, open);
 
         // when - provisioned without the restriction
         await _Provisioner(restrict: false).ProvisionAsync(AbortToken);

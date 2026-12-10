@@ -24,11 +24,18 @@ public static class HeadlessHttpContextExtensions
     private const string _PublicMaxAge = "public,max-age=";
     private const string _PrivateMaxAge = "private,max-age=";
 
-    /// <summary>Adds the Cache-Control and Pragma HTTP headers by applying the specified cache profile to the HTTP context.</summary>
+    /// <summary>
+    /// Adds the Cache-Control and Pragma HTTP headers by applying the specified cache profile to the HTTP context, and
+    /// adds the profile's <see cref="CacheProfile.VaryByHeader"/> names to the response's <c>Vary</c> header.
+    /// </summary>
     /// <param name="context">The HTTP context.</param>
     /// <param name="cacheProfile">The cache profile.</param>
     /// <returns>The same HTTP context.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="context"/> or <paramref name="cacheProfile"/> is <see langword="null"/>.</exception>
+    /// <remarks>
+    /// <see cref="CacheProfile.VaryByHeader"/> may list several comma-separated names. Each one is appended after the
+    /// names the response already lists, and a name already listed (case-insensitively) is not added again.
+    /// </remarks>
     public static HttpContext ApplyCacheProfile(this HttpContext context, CacheProfile cacheProfile)
     {
         Argument.IsNotNull(context);
@@ -38,7 +45,18 @@ public static class HeadlessHttpContextExtensions
 
         if (!string.IsNullOrEmpty(cacheProfile.VaryByHeader))
         {
-            headers.Vary = cacheProfile.VaryByHeader;
+            // Append, never assign: earlier middleware (tenant header source, CORS, language) has already listed the
+            // request headers the body depends on, and dropping them lets a shared cache serve one caller's response
+            // to another.
+            foreach (
+                var name in cacheProfile.VaryByHeader.Split(
+                    ',',
+                    StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
+                )
+            )
+            {
+                ResponseVary.Append(context.Response, name);
+            }
         }
 
         if (cacheProfile.NoStore == true)

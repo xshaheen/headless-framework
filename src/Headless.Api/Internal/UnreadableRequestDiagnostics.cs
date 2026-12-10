@@ -32,15 +32,16 @@ internal sealed class UnreadableRequestDiagnostics : IPostConfigureOptions<Excep
         var next = options.SuppressDiagnosticsCallback;
 
         options.SuppressDiagnosticsCallback = context =>
-            IsUnreadableRequest(context.Exception)
+            IsUnreadableRequest(context.Exception, context.HttpContext.Request)
             // ASP.NET Core's default when no callback is set: only what an IExceptionHandler handled is suppressed.
             || (next?.Invoke(context) ?? (context.ExceptionHandledBy == ExceptionHandledType.ExceptionHandlerService));
     }
 
     /// <summary>
     /// Whether <paramref name="exception"/> means the client sent a request the server could not read: a
-    /// <see cref="BadHttpRequestException"/>, or the form reader refusing a form over its limits.
+    /// <see cref="BadHttpRequestException"/>, or the form reader refusing a form over its limits or the form
+    /// <paramref name="request"/> carries because it could not parse it.
     /// </summary>
-    public static bool IsUnreadableRequest(Exception exception) =>
-        exception is BadHttpRequestException || FormLimitExceeded.Is(exception);
+    public static bool IsUnreadableRequest(Exception exception, HttpRequest request) =>
+        exception is BadHttpRequestException || FormLimitExceeded.Is(exception) || MalformedForm.Is(exception, request);
 }

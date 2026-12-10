@@ -143,6 +143,38 @@ public sealed class BatchConsumerHarnessTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_return_from_flush_while_the_transport_holds_a_message_no_consumer_has_taken_in()
+    {
+        // given: the transport handed o-1 to the consumer, whose received row is not stored yet, while its published row
+        // already reads Succeeded, so no storage row says it is still in flight
+        var gate = new ReceiveGate();
+        await using var harness = await _CreateHarnessAsync(maxSize: 100, gate: gate);
+        await harness.Queue.EnqueueAsync(new BatchOrder("o-1"), AbortToken);
+        await gate.Entered.WaitAsync(AbortToken);
+        await harness.WaitForOutboxStatusAsync<BatchOrder>(StatusName.Succeeded, cancellationToken: AbortToken);
+
+        try
+        {
+            // when
+            var flush = () => harness.FlushBatchesAsync(TimeSpan.FromMilliseconds(200), AbortToken);
+
+            // then: it waits for the held message instead of reading the storage as idle
+            await flush
+                .Should()
+                .ThrowAsync<TimeoutException>()
+                .WithMessage("*FlushBatchesAsync*transport message*no consumer has taken in*");
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        // and once the consumer takes it in, the flush runs it
+        await harness.FlushBatchesAsync(cancellationToken: AbortToken);
+        harness.Consumed.Select(static message => ((BatchOrder)message.Message).Id).Should().Equal("o-1");
+    }
+
+    [Fact]
     public async Task should_reset_without_the_clock_moving_while_a_batch_is_still_gathering()
     {
         // given
@@ -173,7 +205,11 @@ public sealed class BatchConsumerHarnessTests : TestBase
         await flush.Should().ThrowAsync<InvalidOperationException>().WithMessage("*replaced IDispatcher*");
     }
 
-    private Task<MessagingTestHarness> _CreateHarnessAsync(int maxSize, bool replaceDispatcher = false)
+    private Task<MessagingTestHarness> _CreateHarnessAsync(
+        int maxSize,
+        bool replaceDispatcher = false,
+        ReceiveGate? gate = null
+    )
     {
         return MessagingTestHarness.CreateAsync(
             services =>
@@ -191,7 +227,7 @@ public sealed class BatchConsumerHarnessTests : TestBase
                     messaging.Message<BatchOrder>("tests.messaging-testing.batch-order");
                     messaging.AddModule<BatchOrderModule>();
                 });
-                services.AddHeadlessMessaging(setup =>
+                var messaging = services.AddHeadlessMessaging(setup =>
                 {
                     setup.UseInMemory();
                     setup.UseInMemoryStorage();
@@ -201,9 +237,45 @@ public sealed class BatchConsumerHarnessTests : TestBase
                         consumer => consumer.Batch(maxSize, TimeSpan.FromSeconds(1))
                     );
                 });
+
+                if (gate is not null)
+                {
+                    services.AddSingleton(gate);
+                    messaging.AddReceiveMiddleware<ReceiveGateMiddleware>();
+                }
             },
             AbortToken
         );
+    }
+}
+
+/// <summary>
+/// Holds every delivery in the receive stage, after the transport handed it to the consumer and before its received row
+/// is stored, until the test releases it.
+/// </summary>
+public sealed class ReceiveGate
+{
+    private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes once a delivery reaches the gate.</summary>
+    public Task Entered => _entered.Task;
+
+    public void Release() => _released.TrySetResult();
+
+    internal async ValueTask PassAsync()
+    {
+        _entered.TrySetResult();
+        await _released.Task.ConfigureAwait(false);
+    }
+}
+
+public sealed class ReceiveGateMiddleware(ReceiveGate gate) : IReceiveMiddleware
+{
+    public async ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+    {
+        await gate.PassAsync().ConfigureAwait(false);
+        await next().ConfigureAwait(false);
     }
 }
 

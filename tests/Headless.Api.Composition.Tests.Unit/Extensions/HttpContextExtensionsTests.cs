@@ -412,6 +412,66 @@ public sealed class HttpContextExtensionsTests : TestBase
     }
 
     [Fact]
+    public void should_keep_existing_vary_names_when_profile_adds_vary_header()
+    {
+        // given
+        var context = _CreateContext();
+        context.Response.Headers.Vary = "Origin";
+        var cacheProfile = new CacheProfile
+        {
+            Duration = 3600,
+            Location = ResponseCacheLocation.Any,
+            VaryByHeader = "Accept-Encoding",
+        };
+
+        // when
+        context.ApplyCacheProfile(cacheProfile);
+
+        // then
+        context.Response.Headers.Vary.ToArray().Should().Equal("Origin", "Accept-Encoding");
+    }
+
+    [Fact]
+    public void should_not_duplicate_vary_name_when_profile_repeats_it_in_another_case()
+    {
+        // given
+        var context = _CreateContext();
+        context.Response.Headers.Vary = "Origin, X-Tenant";
+        var cacheProfile = new CacheProfile
+        {
+            Duration = 3600,
+            Location = ResponseCacheLocation.Any,
+            VaryByHeader = "x-tenant",
+        };
+
+        // when
+        context.ApplyCacheProfile(cacheProfile);
+
+        // then
+        context.Response.Headers.Vary.ToArray().Should().Equal("Origin, X-Tenant");
+    }
+
+    [Fact]
+    public void should_append_each_name_once_when_profile_lists_several()
+    {
+        // given
+        var context = _CreateContext();
+        context.Response.Headers.Vary = "Origin";
+        var cacheProfile = new CacheProfile
+        {
+            Duration = 3600,
+            Location = ResponseCacheLocation.Any,
+            VaryByHeader = "Accept-Encoding, origin, , Accept-Language, accept-encoding",
+        };
+
+        // when
+        context.ApplyCacheProfile(cacheProfile);
+
+        // then
+        context.Response.Headers.Vary.ToArray().Should().Equal("Origin", "Accept-Encoding", "Accept-Language");
+    }
+
+    [Fact]
     public void should_throw_when_context_null()
     {
         // given
