@@ -676,6 +676,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         // two only the transport knows the message is still in flight.
         return _FlushBatchesAsync(
             ServiceProvider.GetService<MemoryQueue>(),
+            dropPausedConsumerMessages: false,
             nameof(FlushBatchesAsync),
             TimeProvider.System.GetTimestamp(),
             timeout ?? DefaultTimeout,
@@ -692,9 +693,15 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// Default publishes are durable: <c>PublishAsync</c> returns once the row is stored, and the transport send,
     /// the <see cref="Published"/> observation, and consumption all run afterwards on dispatcher threads. A
     /// synchronous clear would race that tail, so this method first waits until no published row is
-    /// <c>Scheduled</c> or <c>Queued</c> and no received row is <c>Scheduled</c> — those states bracket every
-    /// send and every consumer execution — then drops transport messages no consumer has picked up, waits once
-    /// more for anything picked up in between, and only then clears observations and in-memory storage.
+    /// <c>Scheduled</c> or <c>Queued</c>, no received row is <c>Scheduled</c>, and the in-memory transport holds no
+    /// message a running consumer has not stored yet. Between the transport send and the received row only the
+    /// transport knows a message is in flight, so a message published just before the reset runs before it returns.
+    /// The reset then drops any transport message still pending, waits once more for anything taken in between, and
+    /// only then clears observations and in-memory storage.
+    /// </para>
+    /// <para>
+    /// A paused consumer, such as one whose circuit is open, starts nothing until it resumes, so the reset drops the
+    /// messages it holds instead of waiting on them; a paused consumer never holds the reset until its timeout.
     /// </para>
     /// <para>
     /// The wait reads the registered storage through its <see cref="IMonitoringApi"/>, so it holds on every storage.
@@ -711,8 +718,8 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// its time arrives on the host <see cref="TimeProvider"/>. The wait therefore counts a <c>Queued</c> publish as
     /// in flight only once it is due on that clock. A shared harness should not carry pending delays across tests,
     /// or should advance its <c>FakeTimeProvider</c> past them before resetting. Pending <c>WaitFor*</c> calls
-    /// fault when the reset clears the store. A message the transport handed to a consumer just before the reset
-    /// still runs afterwards, but it is not awaited and its Consumed or Faulted observation is not recorded.
+    /// fault when the reset clears the store. A message a consumer rejected for a later redelivery is not awaited
+    /// and is dropped with the rest.
     /// </para>
     /// <para>
     /// Messages a batch consumer is still gathering would otherwise wait for its maximum wait to pass on the host clock,
@@ -732,14 +739,24 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         var waitBudget = timeout ?? DefaultTimeout;
         var startedAt = TimeProvider.System.GetTimestamp();
 
+        // The transport hands a message to its consumer before the consumer stores the received row, so between the
+        // two only the transport knows the message is still in flight; a drain there would drop it. A paused consumer
+        // takes nothing in until it resumes, so what it holds is dropped on each pass instead of holding the reset.
+        var transport = ServiceProvider.GetService<MemoryQueue>();
+
         // Batches first: their buffered rows stay in flight until the batch runs, which a frozen clock never allows.
         // With a monitoring API this is also the wait for in-flight work to settle.
-        // The transport is not awaited: the reset drops what no consumer has picked up instead of waiting on it, which a
-        // paused consumer would hold until the timeout.
-        await _FlushBatchesAsync(transport: null, nameof(ResetAsync), startedAt, waitBudget, cancellationToken)
+        await _FlushBatchesAsync(
+                transport,
+                dropPausedConsumerMessages: true,
+                nameof(ResetAsync),
+                startedAt,
+                waitBudget,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
-        ServiceProvider.GetService<MemoryQueue>()?.DrainAllPendingMessages();
+        transport?.DrainAllPendingMessages();
 
         if (monitoring is not null)
         {
@@ -749,7 +766,8 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                     monitoring,
                     hostClock,
                     _Dispatcher(),
-                    transport: null,
+                    transport,
+                    dropPausedConsumerMessages: true,
                     nameof(ResetAsync),
                     startedAt,
                     waitBudget,
@@ -982,6 +1000,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// </summary>
     private async Task _FlushBatchesAsync(
         MemoryQueue? transport,
+        bool dropPausedConsumerMessages,
         string operation,
         long startedAt,
         TimeSpan timeout,
@@ -1000,6 +1019,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                     hostClock,
                     dispatcher,
                     transport,
+                    dropPausedConsumerMessages,
                     operation,
                     startedAt,
                     timeout,
@@ -1024,13 +1044,16 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// <summary>
     /// Waits until the storage holds no row in flight and, when <paramref name="transport"/> is given, the transport
     /// holds no message a consumer has not taken in, or throws <see cref="TimeoutException"/> naming
-    /// <paramref name="operation"/> once <paramref name="timeout"/> passes.
+    /// <paramref name="operation"/> once <paramref name="timeout"/> passes. With
+    /// <paramref name="dropPausedConsumerMessages"/>, each pass first drops what paused consumers hold, so only
+    /// consumers that will take their messages in are waited on.
     /// </summary>
     private static async Task _WaitForStorageIdleAsync(
         IMonitoringApi monitoring,
         TimeProvider hostClock,
         Dispatcher? dispatcher,
         MemoryQueue? transport,
+        bool dropPausedConsumerMessages,
         string operation,
         long startedAt,
         TimeSpan timeout,
@@ -1045,6 +1068,11 @@ public sealed class MessagingTestHarness : IAsyncDisposable
             // the consumer after the last flush; each pass closes whatever opened since, and the idle check below waits
             // for the batches it started.
             _ = dispatcher?.FlushBatchesAsync();
+
+            if (dropPausedConsumerMessages)
+            {
+                transport?.DrainPausedConsumers();
+            }
 
             // The transport is read on both sides of the storage probe: a message no consumer has taken in yet has no
             // received row the probe could see, and its published row may already read Succeeded. Outstanding nothing

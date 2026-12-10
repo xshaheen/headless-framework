@@ -1136,6 +1136,45 @@ public sealed class InMemoryConsumerClientTests : TestBase
         act.Should().NotThrow();
     }
 
+    [Fact]
+    public async Task should_drop_the_delivery_a_paused_client_holds_at_its_pause_gate_when_drained()
+    {
+        // given: a paused client whose listening loop read msg-1 and waits at the pause gate, msg-2 queued behind it.
+        // ListeningAsync runs on this thread until its first pending await, so it returns parked at the gate.
+        await _client.SubscribeAsync(["paused-drain-messageName"], AbortToken);
+        var receivedIds = new ConcurrentQueue<string>();
+        var sentinelReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _client.OnMessageCallback = (message, _) =>
+        {
+            receivedIds.Enqueue(message.Id);
+            if (string.Equals(message.Id, "sentinel", StringComparison.Ordinal))
+            {
+                sentinelReceived.TrySetResult();
+            }
+
+            return Task.CompletedTask;
+        };
+
+        await _client.PauseAsync(AbortToken);
+        _queue.SendBus(_CreateTestMessage("msg-1", "paused-drain-messageName"));
+        _queue.SendBus(_CreateTestMessage("msg-2", "paused-drain-messageName"));
+        using var cts = new CancellationTokenSource();
+        var listening = _client.ListeningAsync(TimeSpan.FromSeconds(5), cts.Token);
+
+        // when
+        _client.DrainPendingMessages();
+
+        // then: neither is in flight, and neither runs once the client resumes
+        _queue.ReadDeliveryCounts().Should().Be(new InMemoryDeliveryCounts(HandedOver: 2, Outstanding: 0));
+        await _client.ResumeAsync(AbortToken);
+        _queue.SendBus(_CreateTestMessage("sentinel", "paused-drain-messageName"));
+        await sentinelReceived.Task.Bounded();
+        receivedIds.Should().Equal("sentinel");
+
+        await cts.CancelAsync();
+        await FluentActions.Awaiting(async () => await listening).Should().ThrowAsync<OperationCanceledException>();
+    }
+
     // --- Deliveries no consumer has taken in -------------------------------------------------------------
 
     [Fact]
