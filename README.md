@@ -14,7 +14,7 @@
 
 [اللغة: العربية](README.ar.md)
 
-229 packages &bull; One setup grammar &bull; Swap any provider in one line
+231 packages &bull; One setup grammar &bull; Swap any provider in one line
 
 [Why Headless](#why-headless) &bull; [60-second start](#60-second-start) &bull; [One grammar, every domain](#one-grammar-every-domain) &bull; [What is in the box](#what-is-in-the-box) &bull; [Package catalog](#package-catalog)
 
@@ -44,9 +44,9 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 Every service, repository, and handler that injects `ICache` is untouched by that edit. The same holds for `IBlobStorage` across S3, Azure, Cloudflare R2, the file system, Redis, and SFTP; for `IEmailSender` across SES, Azure Communication Services, and SMTP; and for messaging across seven transports.
 
-**You install three packages, not 229.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
+**You install three packages, not 231.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
 
-**Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 122 unit-test projects and 63 integration-test projects on that split.
+**Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 123 unit-test projects and 63 integration-test projects on that split.
 
 **The hard parts are already written.** Background jobs claim work atomically with `FOR UPDATE SKIP LOCKED` on PostgreSQL and `UPDLOCK, READPAST, ROWLOCK` on SQL Server. Messaging writes to a transactional outbox inside your EF Core save. Distributed locks use PostgreSQL advisory locks and SQL Server application locks rather than an improvised `SET NX`. Node membership reads liveness from the server clock, not the node's clock. Each of these is a place where a plausible-looking implementation loses messages or runs a job twice.
 
@@ -255,7 +255,7 @@ Provider packages are ordinary NuGet packages. To add a custom backend, implemen
 ## Package catalog
 
 <details>
-<summary><strong>All 229 packages, grouped by domain</strong> — expand to browse</summary>
+<summary><strong>All 231 packages, grouped by domain</strong> — expand to browse</summary>
 
 ### API & Web
 
@@ -342,7 +342,7 @@ Multi-tier caching behind one abstraction: in-memory, Redis, and hybrid L1/L2.
 
 ### Captcha
 
-Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA v2/v3 and Cloudflare Turnstile through a single builder.
+Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA v2/v3 and Cloudflare Turnstile through a single builder, and guard endpoints with Minimal API and MVC filters.
 
 | Package | Description |
 |---------|-------------|
@@ -350,6 +350,16 @@ Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA
 | [Headless.Captcha](src/Headless.Captcha/README.md) | CAPTCHA setup and validation pipeline |
 | [Headless.Captcha.ReCaptcha](src/Headless.Captcha.ReCaptcha/README.md) | Google reCAPTCHA v2/v3 provider |
 | [Headless.Captcha.Turnstile](src/Headless.Captcha.Turnstile/README.md) | Cloudflare Turnstile provider |
+| [Headless.Captcha.AspNetCore](src/Headless.Captcha.AspNetCore/README.md) | Minimal API and MVC filters that verify a CAPTCHA token before model binding |
+
+### Cloudflare
+
+Cloudflare header names, edge IP ranges to trust its forwarded headers, zone cache purge, and the ASP.NET Core side: the verified visitor address, Origin Lock, and Cloudflare cache headers.
+
+| Package | Description |
+|---------|-------------|
+| [Headless.Cloudflare](src/Headless.Cloudflare/README.md) | Cloudflare headers, edge IP range checks with opt-in refresh, and zone cache purge |
+| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | Visitor address, scheme, Ray ID, and location from verified Cloudflare requests, Origin Lock, trace and log tags, and `Cloudflare-CDN-Cache-Control` and `Cache-Tag` helpers |
 
 ### Email
 

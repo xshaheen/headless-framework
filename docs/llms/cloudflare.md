@@ -1,0 +1,320 @@
+---
+domain: Cloudflare
+packages: Cloudflare, Cloudflare.AspNetCore
+---
+
+# Cloudflare
+
+> Name Cloudflare's request and response headers, tell a Cloudflare edge address from any other, purge a zone's cache by URL, tag, prefix, host, or everything, and, in an ASP.NET Core host, take the visitor's address and location from a verified Cloudflare request and set Cloudflare's cache headers.
+
+## Orientation
+
+`Headless.Cloudflare` is one package with no ASP.NET Core dependency, so a worker or console host can use it. It holds three independent features:
+
+| Feature | Public API | Register with | Network calls |
+| --- | --- | --- | --- |
+| Header names | `CloudflareHeaders` constants | Nothing | None |
+| Edge IP ranges | `ICloudflareIpRangeProvider`, `CloudflareIpRanges` | `cf.UseIpRanges(…)` | None by default. With `EnableBackgroundRefresh`, a GET to Cloudflare's `ips` endpoint at start and then every `RefreshInterval` |
+| Cache purge | `ICloudflareCachePurger`, `ICloudflareCachePurgerProvider` | `cf.UseCachePurge(…)`, `cf.AddNamedZone(name, …)` | One POST to `zones/{ZoneId}/purge_cache` per batch of 30 entries |
+
+```csharp
+builder.Services.AddHeadlessCloudflare(cf =>
+{
+    cf.UseIpRanges();
+    cf.UseCachePurge(builder.Configuration.GetSection("Cloudflare:CachePurge"));
+});
+```
+
+**Verify:** the host starts. A malformed `ZoneId`, an empty `ApiToken`, or a plain-HTTP `ApiBaseUrl` that is not loopback fails startup with an `OptionsValidationException`.
+
+`Headless.Cloudflare.AspNetCore` adds the web host's side: `UseCloudflareProxy` on the same builder, the `app.UseCloudflareProxy()` middleware that verifies a request came through Cloudflare, and the `Cloudflare-CDN-Cache-Control` and `Cache-Tag` response helpers. See [Headless.Cloudflare.AspNetCore](#headlesscloudflareaspnetcore).
+
+## Agent Rules
+
+- Call `AddHeadlessCloudflare` once, and select at least one feature in it. A second call, or a call that selects nothing, throws `InvalidOperationException` at registration. Selecting the same feature or zone name twice throws too.
+- Register `UseIpRanges` only on hosts that check edge addresses. A purge-only worker calls `UseCachePurge` alone and gets no IP range provider and no refresh service.
+- Trust a `CF-Connecting-IP`, `CF-IPCountry`, or other `CloudflareHeaders` request header only after `ICloudflareIpRangeProvider.IsCloudflareIp(connection remote address)` returns `true`. Any client that reaches the origin directly can send those headers.
+- Pass the socket's remote address to `IsCloudflareIp`, not an address read from a forwarded header. An IPv4 address mapped to IPv6 (`::ffff:104.16.0.1`), as a dual-stack socket reports it, is checked as its IPv4 address.
+- Leave `EnableBackgroundRefresh` off on a host without internet egress or in tests. The compiled-in ranges serve from the first call either way. Turn it on for long-running origins that must follow a Cloudflare range change without a package update.
+- Store `ApiToken` in a secret store, never in committed configuration. Give the token only the `Zone > Cache Purge` permission on the zones it purges.
+- Treat `ZoneId` as the 32-character lowercase hex ID from the zone's Overview page, not the domain name. Any other value fails options validation at startup.
+- Inject `ICloudflareCachePurger` for the default zone. Inject `ICloudflareCachePurgerProvider` and call `GetPurger(name)` for a zone added with `AddNamedZone`. The provider returns named zones only, never the default zone.
+- Catch `CloudflareApiException` around a purge for Cloudflare API rejections, and handle transport or resilience failures (`HttpRequestException`, timeout, circuit breaker) as transient outages. A failed batch stops the call; batches before it are already purged, so retrying the whole call purges them again, which is harmless.
+- In an ASP.NET Core host behind Cloudflare, use `UseCloudflareProxy` instead of checking `IsCloudflareIp` by hand. Call `app.UseCloudflareProxy()` before `app.UseHeadless(options => options.UseForwardedHeaders = false)`; the other order, or leaving `UseForwardedHeaders` on, throws `InvalidOperationException` at startup.
+- Unset `ASPNETCORE_FORWARDEDHEADERS_ENABLED` on hosts that run `UseCloudflareProxy()`, or configure `OriginSecretHeader` and `OriginSecrets`. When `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, ASP.NET Core processes `X-Forwarded-For` with cleared `KnownProxies` ahead of the pipeline, letting any direct client spoof a Cloudflare edge IP; `UseCloudflareProxy()` throws `InvalidOperationException` at startup when `OriginSecrets` is empty.
+- Do not put `[CloudflareCacheControl]`, `[NoCloudflareCache]`, or `[CloudflareCacheTags]` on a Minimal API handler. They are MVC resource filters; Minimal API endpoints and groups use `.WithCloudflareCacheControl(...)`, `.WithNoCloudflareCache()`, and `.WithCloudflareCacheTags(...)`.
+- Read Cloudflare data through `HttpContext.GetCloudflareRequest()` and check `IsFromCloudflare`, not through `CF-*` request headers. The middleware leaves an unverified request's headers in place, and any client can send them.
+- Set an origin secret (`OriginSecretHeader` and `OriginSecrets`) whenever the origin is reachable from outside Cloudflare. Cloudflare's addresses are shared by every Cloudflare customer, so the address check alone proves only that some Cloudflare zone sent the request, not yours.
+- Leave `TrustTrueClientIpHeader` off unless the zone has Cloudflare's Enterprise "True-Client-IP Header" setting on. Otherwise the header is whatever the client sent.
+- Do not wrap a purge in your own retry for a 429 with a long `Retry-After`. The purger already retries transient failures whose `Retry-After` is at most 5 seconds; a longer wait surfaces as `CloudflareApiException.RetryAfter` so the caller can schedule the retry, for example as a job.
+
+---
+
+## Headless.Cloudflare
+
+Cloudflare header names, edge IP range checks, and zone cache purge for any host behind Cloudflare.
+
+### Setup
+
+```bash
+dotnet add package Headless.Cloudflare
+```
+
+Register the features the host uses with `AddHeadlessCloudflare`, as [Orientation](#orientation) shows. The sections below cover each feature.
+
+### Read Cloudflare headers
+
+Use the `CloudflareHeaders` constants instead of string literals:
+
+```csharp
+var country = request.Headers[CloudflareHeaders.IpCountry].ToString();
+var ray = request.Headers[CloudflareHeaders.Ray].ToString();
+```
+
+`CloudflareHeaders` also names the response headers Cloudflare reads from the origin: `CloudflareCdnCacheControl`, `CdnCacheControl`, and `CacheTag`. Set `Cache-Tag` on a response to purge it later with `PurgeTagsAsync`.
+
+### Check edge addresses
+
+```csharp
+builder.Services.AddHeadlessCloudflare(cf => cf.UseIpRanges());
+```
+
+```csharp
+public sealed class VisitorAddressReader(ICloudflareIpRangeProvider ranges)
+{
+    public IPAddress? Read(IPAddress remoteAddress, string? connectingIp)
+    {
+        if (!ranges.IsCloudflareIp(remoteAddress))
+        {
+            return remoteAddress;
+        }
+
+        return IPAddress.TryParse(connectingIp, out var visitor) ? visitor : remoteAddress;
+    }
+}
+```
+
+`ICloudflareIpRangeProvider` is a thread-safe singleton. `IsCloudflareIp` reads an in-memory snapshot and does no I/O. `Current` returns that snapshot: `IPv4Networks`, `IPv6Networks`, and `RefreshedAt`, which is `null` for the compiled-in ranges.
+
+The compiled-in snapshot holds Cloudflare's 15 IPv4 and 7 IPv6 published ranges. It never includes the JD Cloud ranges of Cloudflare's China Network.
+
+**Verify:** `IsCloudflareIp(IPAddress.Parse("104.16.0.1"))` returns `true` and `IsCloudflareIp(IPAddress.Parse("8.8.8.8"))` returns `false`.
+
+#### Refresh the ranges in the background
+
+```csharp
+builder.Services.AddHeadlessCloudflare(cf =>
+    cf.UseIpRanges(options =>
+    {
+        options.EnableBackgroundRefresh = true;
+    })
+);
+```
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `EnableBackgroundRefresh` | `false` | Fetch Cloudflare's list after the host starts, then every `RefreshInterval`. Startup does not wait for the first fetch. |
+| `RefreshInterval` | 24 hours | Wait after a successful refresh (1 hour to 30 days). |
+| `RetryDelay` | 15 minutes | Wait after a failed or rejected refresh (1 minute to 7 days). The last good ranges stay in use. |
+| `IncludeJdCloudRanges` | `false` | Also trust the `jdcloud_cidrs` ranges. Takes effect only with the refresh on. |
+| `ApiBaseUrl` | `https://api.cloudflare.com/client/v4/` | Base URL of the `ips` endpoint. HTTP is accepted only for a loopback test server. |
+
+The refresh needs no API token. It replaces the whole snapshot at once, and only when the published list passes every check: `success` is `true`, both lists are non-empty, every entry is a network address in CIDR notation of the list's address family, no IPv4 network is wider than `/8` and no IPv6 network wider than `/16`, no network overlaps a private, loopback, link-local, documentation, or multicast range, and the list holds at most 4096 networks. A failed check keeps the current ranges. The refresh waits on the registered `TimeProvider`, so a test advances a fake clock to drive it.
+
+**Verify:** the log shows `[Cloudflare] IP ranges refreshed: 15 IPv4 and 7 IPv6 networks` (event ID 1) after start, and `Current.RefreshedAt` is no longer `null`. A rejected or failed fetch logs a warning (event ID 2 or 3) with the retry delay.
+
+### Purge cache
+
+```csharp
+builder.Services.AddHeadlessCloudflare(cf =>
+    cf.UseCachePurge(options =>
+    {
+        options.ZoneId = builder.Configuration["Cloudflare:ZoneId"]!;
+        options.ApiToken = builder.Configuration["Cloudflare:ApiToken"]!;
+    })
+);
+```
+
+```csharp
+public sealed class ProductCacheInvalidator(ICloudflareCachePurger purger)
+{
+    public Task OnProductChangedAsync(string productId, CancellationToken cancellationToken) =>
+        purger.PurgeTagsAsync([$"product-{productId}"], cancellationToken);
+}
+```
+
+| Method | Input | Rules checked before any request |
+| --- | --- | --- |
+| `PurgeUrlsAsync` | URLs | Absolute `http` or `https` |
+| `PurgeFilesAsync` | `CloudflarePurgeFile` (URL plus the request headers its cache key uses) | Absolute `http` or `https` URL |
+| `PurgeTagsAsync` | Cache tags | Not blank, no comma, at most 1024 characters |
+| `PurgePrefixesAsync` | `host/path` prefixes, such as `www.example.com/images` | No scheme, query, fragment, whitespace, or leading `/` |
+| `PurgeHostsAsync` | Host names | A DNS host name |
+| `PurgeEverythingAsync` | None | None |
+
+Every method checks the whole input first. An invalid or `null` entry throws `ArgumentException` naming its index, and nothing is purged. Duplicates are dropped: tags and hosts ignoring case, files by URL and headers. An empty input sends no request. The rest goes out in requests of at most 30 entries, one after another; cancellation is checked between requests.
+
+| Option | Default | Rule |
+| --- | --- | --- |
+| `ZoneId` | none | Required. 32 lowercase hex characters |
+| `ApiToken` | none | Required. No whitespace |
+| `ApiBaseUrl` | `https://api.cloudflare.com/client/v4/` | HTTPS, or HTTP to a loopback test server |
+
+**Verify:** a call to `PurgeUrlsAsync` with one URL on the zone completes without an exception. A token without the Cache Purge permission throws `CloudflareApiException` with `StatusCode` 403.
+
+#### Purge several zones
+
+```csharp
+builder.Services.AddHeadlessCloudflare(cf =>
+{
+    cf.AddNamedZone("marketing", builder.Configuration.GetSection("Cloudflare:Zones:Marketing"));
+    cf.AddNamedZone("docs", builder.Configuration.GetSection("Cloudflare:Zones:Docs"));
+});
+```
+
+```csharp
+public sealed class SiteCachePurger(ICloudflareCachePurgerProvider purgers)
+{
+    public Task PurgeSiteAsync(string site, CancellationToken cancellationToken) =>
+        purgers.GetPurger(site).PurgeEverythingAsync(cancellationToken);
+}
+```
+
+`GetPurger` throws `InvalidOperationException` for a name that was not added. `GetPurgerOrNull` returns `null` instead, and `RegisteredNames` lists the names. A named zone is also a keyed `ICloudflareCachePurger` service under its name. `UseCachePurge` and `AddNamedZone` combine in one call.
+
+**Verify:** `ICloudflareCachePurgerProvider.RegisteredNames` lists every zone name you added.
+
+#### Handle failures and retries
+
+A purge request succeeds only when the HTTP status is 2xx and the body says `"success": true`. Any other HTTP response throws `CloudflareApiException` (transport, timeout, or circuit-breaker failures surface from the HTTP resilience pipeline, such as `HttpRequestException`, and also stop remaining batches):
+
+| Property | Holds |
+| --- | --- |
+| `StatusCode` | The HTTP status, including 200 when the body says `"success": false` |
+| `Errors` | Cloudflare's error codes and messages, empty when the body is not Cloudflare JSON |
+| `CfRay` | The `CF-Ray` response header, for Cloudflare support |
+| `RetryAfter` | The `Retry-After` wait, from seconds or an HTTP date, or `null` |
+| `CompletedBatchCount` | Requests Cloudflare accepted before this one |
+| `TotalBatchCount` | Requests the call needed |
+
+The exception message carries the status and error codes, never a response body or the token. Each failure is also logged as a warning (event ID 4) with the batch number, status, error codes, and `CF-Ray`.
+
+Before throwing, the purger retries transient failures (429, 5xx, timeouts, connection errors) up to 3 times with back-off capped at 5 seconds. A response whose `Retry-After` is longer than 5 seconds is not retried. Every attempt of one request together stops after 60 seconds.
+
+```csharp
+try
+{
+    await purger.PurgeUrlsAsync(urls, cancellationToken);
+}
+catch (CloudflareApiException e) when (e.StatusCode == HttpStatusCode.TooManyRequests)
+{
+    // Schedule the whole call again after e.RetryAfter; the e.CompletedBatchCount batches already purged are purged again harmlessly.
+}
+```
+
+### Test
+
+Point `ApiBaseUrl` at a loopback test server (`http://127.0.0.1:<port>/client/v4/`), or set a stub primary handler on every client with `services.ConfigureAll<HttpClientFactoryOptions>(…)`, and assert on the request path `zones/{ZoneId}/purge_cache`, the `Authorization: Bearer` header, and the JSON body. Keep `EnableBackgroundRefresh` off in tests unless the test drives the refresh: then register a fake `TimeProvider` and advance it past `RefreshInterval` or `RetryDelay`.
+
+---
+
+## Headless.Cloudflare.AspNetCore
+
+Use this package in an ASP.NET Core host that Cloudflare proxies. It verifies that a request came through Cloudflare, then gives every later step the visitor's address and scheme, and the request's Ray ID and location through `ICloudflareRequestFeature`. It can refuse every request that did not come through Cloudflare (Origin Lock), tag spans and log entries with the Ray ID, and write Cloudflare's cache headers.
+
+### Setup
+
+```csharp
+builder.Services.AddHeadlessCloudflare(cf =>
+    cf.UseCloudflareProxy(builder.Configuration.GetSection("Cloudflare:Proxy")));
+
+builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddCloudflareInstrumentation());
+
+var app = builder.Build();
+app.UseCloudflareProxy();
+app.UseHeadless(options => options.UseForwardedHeaders = false);
+```
+
+```json
+{
+  "Cloudflare": {
+    "Proxy": {
+      "RejectUnverifiedRequests": true,
+      "OriginSecretHeader": "X-Origin-Secret",
+      "OriginSecrets": ["<at least 32 bytes, from a secret store>"]
+    }
+  }
+}
+```
+
+- `UseCloudflareProxy` takes the overloads every provider takes: none, `IConfiguration`, `Action<CloudflareProxyOptions>`, and `Action<CloudflareProxyOptions, IServiceProvider>`. It registers the compiled-in edge ranges when the app does not call `UseIpRanges`, before or after it. A second call throws `InvalidOperationException`.
+- `app.UseCloudflareProxy()` throws `InvalidOperationException` when `UseHeadless()` already ran, or when `UseCloudflareProxy` was not called on the builder. A second call adds nothing.
+- `UseHeadless()` throws `InvalidOperationException` after `app.UseCloudflareProxy()` unless `UseForwardedHeaders` is `false`, because a second forwarded-headers pass would accept a client's own `X-Forwarded-For` entry.
+- `AddCloudflareInstrumentation()` copies the `headless.cloudflare.ray_id` and `headless.cloudflare.colo` tags (`CloudflareTelemetry.RayIdTag`, `ColoTag`) from the request span to every span started under it in the process.
+
+**Verify:** a request through Cloudflare to an endpoint that returns `context.GetCloudflareRequest()` shows `IsFromCloudflare: true` and the Ray ID that the response's `CF-Ray` header carries. `curl -H "CF-Connecting-IP: 203.0.113.7" http://<origin-ip>/` sent straight to the origin shows `IsFromCloudflare: false` and the caller's own address, or a 403 under Origin Lock.
+
+### Choose a topology
+
+The middleware trusts the socket peer, never a forwarded header, so match the options to what sits between Cloudflare and the app:
+
+| Topology | Peer the app sees | Options |
+| --- | --- | --- |
+| A. Cloudflare connects to the app (a public origin address) | A Cloudflare edge address | Defaults. Add `RejectUnverifiedRequests` and an origin secret so traffic that skips Cloudflare is refused. |
+| B. Cloudflare connects to a load balancer or reverse proxy that appends to `X-Forwarded-For` and keeps the `CF-*` headers | The load balancer's address (rewritten to the Cloudflare edge by `UseForwardedHeaders`) | Call `app.UseForwardedHeaders(new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor, ForwardLimit = 1, KnownProxies = { <LB> } })` before `app.UseCloudflareProxy()` and `app.UseHeadless(o => o.UseForwardedHeaders = false)`. |
+| C. Cloudflare Tunnel (`cloudflared`) on the same host or as a sidecar | Loopback | `TrustLoopbackProxy = true`. With no public origin address, Origin Lock is optional; an origin secret still keeps other local processes out. |
+
+In topology B, pin `ForwardedHeaders` strictly to `ForwardedHeaders.XForwardedFor` (never `XForwardedHost`, which enables Host header poisoning) with `ForwardLimit = 1` and `KnownProxies` / `KnownIPNetworks` pinned to the load balancer. That strips only the load balancer's hop so `UseCloudflareProxy()` sees the Cloudflare edge address and verifies it against Cloudflare's ranges. Use `AdditionalTrustedProxies` (paired with an origin secret) only as a fallback when a load balancer does not append `X-Forwarded-For`.
+
+### Verification and Origin Lock
+
+- A request is verified when its peer is a Cloudflare edge address, an `AdditionalTrustedProxies` network, or loopback under `TrustLoopbackProxy`, and, when `OriginSecrets` is set, it carries exactly one `OriginSecretHeader` value equal to one of them. The peer check and the secret are both required.
+- An IPv4 peer that a dual-stack socket reports as `::ffff:a.b.c.d`, and a `CF-Connecting-IP` in that form, are read as the IPv4 address.
+- The middleware removes `OriginSecretHeader` from every request, verified or not, so later code and request logs never see the secret.
+- A verified request gets its `RemoteIpAddress` from `CF-Connecting-IP`, its scheme from `CF-Visitor` (strictly `http` or `https`), and an `ICloudflareRequestFeature` with `RayId`, `Colo` (the data center, split from a sanitized, 64-character-capped `CF-Ray`), `Country`, `City`, `Region`, `RegionCode`, `PostalCode`, `Latitude`, `Longitude`, `Timezone`, and `IsTorExitNode` (country `T1`). `CF-IPCountry` follows the zone's IP Geolocation setting; the other location headers arrive only when its "Add visitor location headers" Managed Transform is on.
+- An unverified request keeps its peer address and scheme, and its feature has `IsFromCloudflare = false` and no other value. When a trusted Cloudflare peer arrives with a missing or mismatched origin secret, a Warning entry is logged (without secret material) so broken secret rotations stand out from scanner traffic.
+- With `RejectUnverifiedRequests = true`, an unverified request gets a 403 `application/problem+json` response with `Cache-Control: no-store`, and an Information log entry (for untrusted peers). `ExcludedPaths` (default `/health` and `/alive`, matched by whole segment and case-insensitively) and peers in `BypassNetworks` pass unverified, so a platform's health probe still reaches the app. Setting an empty `ExcludedPaths` list excludes nothing and requires the `Action<CloudflareProxyOptions>` overload (an empty JSON array in `IConfiguration` binds to `null`, which uses the defaults).
+- Options are validated at startup: a secret under 32 UTF-8 bytes, a header without secrets (or the reverse), an excluded path without a leading `/`, equal to `/`, ending with `/`, or containing `//`, whitespace, `?`, or `#`, a CIDR entry with host bits set (`10.0.0.1/8`), and `0.0.0.0/0` or `::/0` each fail the start with `OptionsValidationException`.
+
+### Origin secrets
+
+Create a Cloudflare Transform Rule (Modify Request Header) that sets `OriginSecretHeader` to the secret on every request to the zone, and put the same value in `OriginSecrets`.
+
+- Give each zone and each environment its own secret. One secret shared across zones lets any of them pass as the others, including a zone another tenant controls in a Cloudflare for SaaS setup.
+- Rotate without downtime: add the new secret to `OriginSecrets`, deploy, switch the Transform Rule to it, then remove the old one.
+- Keep the secrets in a secret store, never in committed configuration.
+
+### Logs
+
+When the host enables log enrichment (`AddHeadlessLogging()` does), every entry written during a verified request carries `CfRay` and `CfColo`. Set `EnableLogEnrichment = false` to turn them off. With `UseRayIdAsCorrelationId = true`, a verified request with no `CorrelationId` request header logs its Ray ID as `CorrelationId`, so a support ticket that quotes a Cloudflare error page's Ray ID finds the request's entries.
+
+### Edge cache headers
+
+Use the Cloudflare helpers when Cloudflare should cache a response, or purge it by tag later. `Cloudflare-CDN-Cache-Control` applies only at Cloudflare and wins there over `CDN-Cache-Control` and `Cache-Control`; browsers never see it as a caching rule, so `UseHeadless()`'s `no-store` fallback for browsers still applies. Cloudflare caches a dynamic response only when a Cache Rule marks it eligible for cache.
+
+```csharp
+var catalog = app.MapGroup("/catalog")
+    .WithCloudflareCacheControl(new CdnCacheControlOptions { MaxAge = TimeSpan.FromMinutes(10) })
+    .WithCloudflareCacheTags("catalog");
+
+catalog.MapGet("/products/{id}", (HttpContext context, int id) =>
+{
+    context.AddCloudflareCacheTags($"product-{id}");
+    return GetProduct(id);
+});
+catalog.MapGet("/cart", GetCart).WithNoCloudflareCache();
+
+[CloudflareCacheControl(600), CloudflareCacheTags("catalog")]
+public sealed class ProductsController : ControllerBase { }
+```
+
+- Settings follow the `CdnCacheControlOptions` rules in [CDN caching](api.md#cdn-caching): the innermost setting wins, lifetimes go out only on a `GET` or `HEAD` 2xx response, and a response that sets a cookie, belongs to a signed-in user (unless `AllowAuthenticated`), or is marked `private` or `no-store` gets `Cloudflare-CDN-Cache-Control: no-store` (including tags-only endpoints). When `app.UseCloudflareProxy()` is outermost in the pipeline, it also catches `Set-Cookie` headers added during `Response.OnStarting` by inner middleware (such as session middleware), replacing public directives with `no-store` and stripping `Cache-Tag`; avoid cookie-writing middleware registered *outside* `UseCloudflareProxy()` on cached routes.
+- Tags add up across the group, endpoint, controller, action, and the request's own `AddCloudflareCacheTags()`, each written once whatever its case. `Cache-Tag` goes out only on a response Cloudflare may share. Purge them with `ICloudflareCachePurger.PurgeTagsAsync`.
+- A tag is printable ASCII with no space or comma. Any other tag throws `ArgumentException` where it is declared. When the tags pass Cloudflare's 16 KB `Cache-Tag` limit, `AddCloudflareCacheTags()` throws, and tags declared on endpoints make the response go out with `Cloudflare-CDN-Cache-Control: no-store` and no tags, because Cloudflare would cache it untagged and no tag purge could reach it.
+- Cloudflare keys its cache by URL. Do not cache a response that varies by tenant, by `Accept-Language` or another request culture, or by any other header, unless the zone's cache key includes that input (a tenant host name, a culture route segment). Otherwise one tenant's or locale's response reaches every caller.
+
+**Verify:** `curl -sI https://<host>/catalog/products/1` through Cloudflare shows `CF-Cache-Status: MISS` and then `HIT` on the second call. Sent to the origin, the response shows `Cloudflare-CDN-Cache-Control: max-age=600` and `Cache-Tag: catalog,product-1`. Cloudflare removes `Cache-Tag` before the response reaches the visitor.
+
+### Test
+
+Start the app on `TestServer` and send requests with `server.SendAsync(context => context.Connection.RemoteIpAddress = IPAddress.Parse("173.245.48.10"))` to act as a Cloudflare edge, or any other address to act as a direct client. `173.245.48.0/20` is in the compiled-in ranges, so no network call is needed. Assert on `context.GetCloudflareRequest()`, `context.Connection.RemoteIpAddress`, and the response status.

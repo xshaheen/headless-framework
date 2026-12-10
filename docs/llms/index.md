@@ -44,7 +44,7 @@ Package READMEs only route to these guides; they are not API reference.
 | Resolve tenants from claims, host, route, or catalog; enforce tenant reads/writes | [Multi-tenancy](multi-tenancy.md) |
 | Define and evaluate runtime permissions; integrate with ASP.NET Core authorization | [Permissions](permissions.md) |
 | Serve the operations dashboard shell, write a dashboard module, add built-in modules (Jobs, Messaging, Cluster, Leases, Rate limits, Idempotency, Sequences, Dev inbox), or protect a dashboard a host writes | [Dashboards](dashboards.md) |
-| Verify reCAPTCHA or Turnstile tokens | [CAPTCHA](captcha.md) |
+| Verify reCAPTCHA or Turnstile tokens, or require one on an endpoint | [CAPTCHA](captcha.md) |
 
 ### Data, state, and transactions
 
@@ -88,6 +88,7 @@ Package READMEs only route to these guides; they are not API reference.
 | Implement resumable TUS uploads | [TUS](tus.md) |
 | Resize, encode, or inspect images | [Imaging](imaging.md) |
 | Find the country, city, or network owner of an IP address | [IP Geolocation](ip-geolocation.md) |
+| Trust Cloudflare edge addresses and headers, take the visitor's address behind Cloudflare, lock the origin to Cloudflare, set Cloudflare cache headers and tags, or purge a Cloudflare zone's cache | [Cloudflare](cloudflare.md) |
 | Extract text from documents for indexing | [Media Indexing](media.md) |
 
 ### Foundations and tooling

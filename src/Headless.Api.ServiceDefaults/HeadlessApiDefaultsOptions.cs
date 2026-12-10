@@ -10,7 +10,7 @@ namespace Headless.Api.ServiceDefaults;
 [PublicAPI]
 public sealed class HeadlessApiDefaultsOptions
 {
-    internal const string AppliedKey = "Headless.Api.Defaults.Applied";
+    internal const string AppliedKey = HeadlessApiPipelineKeys.DefaultsApplied;
 
     /// <summary>
     /// Whether to run ASP.NET Core forwarded-headers middleware. It reads the app's

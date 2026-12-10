@@ -35,9 +35,12 @@ Headless.Caching.OutputCache
 Headless.Caching.Redis
 Headless.Captcha
 Headless.Captcha.Abstractions
+Headless.Captcha.AspNetCore
 Headless.Captcha.ReCaptcha
 Headless.Captcha.Turnstile
 Headless.Checks
+Headless.Cloudflare
+Headless.Cloudflare.AspNetCore
 Headless.Cluster.Dashboard
 Headless.Context
 Headless.Context.Abstractions

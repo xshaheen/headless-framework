@@ -1,11 +1,11 @@
 ---
 domain: Captcha
-packages: Captcha.Abstractions, Captcha, Captcha.ReCaptcha, Captcha.Turnstile
+packages: Captcha.Abstractions, Captcha, Captcha.ReCaptcha, Captcha.Turnstile, Captcha.AspNetCore
 ---
 
 # Captcha
 
-> Server-side CAPTCHA verification through `ICaptchaVerifier`, with Google reCAPTCHA (v2 and v3) and Cloudflare Turnstile providers and Razor tag helpers for their widgets.
+> Server-side CAPTCHA verification through `ICaptchaVerifier`, with Google reCAPTCHA (v2 and v3) and Cloudflare Turnstile providers, Razor tag helpers for their widgets, and Minimal API and MVC filters that refuse a request before the endpoint runs.
 
 ## Orientation
 
@@ -16,6 +16,7 @@ Install `Headless.Captcha.Abstractions` and one or more provider packages. Each 
 | A visible "I'm not a robot" challenge | `Headless.Captcha.ReCaptcha` | `UseReCaptchaV2(...)` |
 | An invisible risk score you can act on | `Headless.Captcha.ReCaptcha` | `UseReCaptchaV3(...)`, then inject `IReCaptchaV3Verifier` to read `Score` |
 | A privacy-friendly pass or fail, with token re-verification | `Headless.Captcha.Turnstile` | `UseTurnstile(...)` |
+| Refuse a request without a valid token before the endpoint binds its body | `Headless.Captcha.AspNetCore` | `RequireCaptcha()` on a Minimal API endpoint or group, `[RequireCaptcha]` on an MVC controller or action |
 
 Register every provider in one `AddHeadlessCaptcha` call: at most one **default** provider, chosen by a `Use*` call on the setup builder, plus any number of **named** providers added with `setup.AddNamed(name, i => i.Use…())`. Inject `ICaptchaVerifier` for the default. Resolve a named provider with `ICaptchaProvider.GetVerifier("name")`.
 
@@ -23,7 +24,12 @@ Register every provider in one `AddHeadlessCaptcha` call: at most one **default*
 
 ```csharp
 builder.Services.AddHeadlessCaptcha(captcha =>
-    captcha.UseTurnstile(builder.Configuration.GetSection("Headless:Captcha:Turnstile"))
+    captcha
+        .UseTurnstile(builder.Configuration.GetSection("Headless:Captcha:Turnstile"))
+        .AddNamed(
+            "recaptcha",
+            i => i.UseReCaptchaV3(builder.Configuration.GetSection("Headless:Captcha:ReCaptchaV3"))
+        )
 );
 ```
 
@@ -41,6 +47,11 @@ builder.Services.AddHeadlessCaptcha(captcha =>
 - Set `ExpectedHostName` on each provider. Without it, a token solved on another site that uses your site key verifies.
 - Render widgets only for the default provider. The tag helpers read the default provider's options and ignore named providers, so make a provider the default when a page renders its widget.
 - Register reCAPTCHA through `AddHeadlessCaptcha(c => c.UseReCaptchaV2(...))` or `c.UseReCaptchaV3(...)`. No `AddReCaptchaV2` or `AddReCaptchaV3` method exists on `IServiceCollection`.
+- Protect an HTTP endpoint with `Headless.Captcha.AspNetCore`: `.RequireCaptcha()` on a Minimal API endpoint or route group, `[RequireCaptcha]` on an MVC controller or action. Do not call `VerifyAsync` in the handler: the filters run before model binding, refuse an outage with `503`, and verify the token once per request.
+- Do not put `[RequireCaptcha]` on a Minimal API handler. It is enforced only on MVC controllers and actions; a Minimal API endpoint needs `.RequireCaptcha()`.
+- Behind a proxy or load balancer, call `app.UseForwardedHeaders()` before the endpoints. The filters send `HttpContext.Connection.RemoteIpAddress` as `RemoteIp`, and without it the provider sees the proxy's address.
+- Expect the filters to run when the endpoint runs: after authentication, authorization, and the rate limiter. A request the CAPTCHA refuses still counts against a rate limit.
+- Use Cloudflare's dummy keys in `TurnstileTestKeys` for development and tests, never in production: `AlwaysPassesSecret` passes validation for `DummyToken`, which any client can obtain from a public dummy sitekey.
 
 ---
 
@@ -273,7 +284,12 @@ using Headless.Captcha;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddHeadlessCaptcha(captcha =>
-    captcha.UseTurnstile(builder.Configuration.GetSection("Headless:Captcha:Turnstile"))
+    captcha
+        .UseTurnstile(builder.Configuration.GetSection("Headless:Captcha:Turnstile"))
+        .AddNamed(
+            "recaptcha",
+            i => i.UseReCaptchaV3(builder.Configuration.GetSection("Headless:Captcha:ReCaptchaV3"))
+        )
 );
 
 // Read Turnstile-only data by injecting the provider's interface.
@@ -335,7 +351,116 @@ options.ExpectedHostName = "example.com"; // default null: not checked
 
 - **Verdict.** When set, the token's action must equal `ExpectedAction` (case-sensitive) and its host name must equal `ExpectedHostName` (ignoring case). A mismatch returns `Success = false` with `action-mismatch` or `hostname-mismatch` in `ErrorCodes`. Unset, the verdict says only that the token is valid for the site key.
 - **No score.** `TurnstileVerifyResult` adds `CData` (the `cdata` the widget echoed) and `Metadata` (the Enterprise `metadata` object as a `JsonElement?`), but no score.
-- **Re-verification.** Set `TurnstileVerifyRequest.IdempotencyKey` to verify the same token again without a duplicate-token error, for example on a retried request. Through the base `ICaptchaVerifier`, the key is sent only when the request object is a `TurnstileVerifyRequest`.
+- **Re-verification.** Set `TurnstileVerifyRequest.IdempotencyKey` to verify the same token again without a duplicate-token error, for example on a retried request. Through the base `ICaptchaVerifier`, the key is sent only when the request object is a `TurnstileVerifyRequest`. The `Headless.Captcha.AspNetCore` filters send a plain `CaptchaVerifyRequest` and never forward a client's `idempotency_key`, so a retried request needs a fresh token.
 - **No retry.** The siteverify POST is never retried, and a host-wide resilience handler is removed from this client, as for reCAPTCHA.
 - **HTTP failure.** Logged as for reCAPTCHA: a warning with the status code, and the body only in Development.
-- **Tag helpers.** `<turnstile-script>` (properties `ScriptAsync`, `ScriptDefer`, `ExplicitRender`, `Onload`) renders `turnstile/v0/api.js`. `<turnstile-widget>` (properties `Theme`, `Size`, `Callback`, `ErrorCallback`, `ExpiredCallback`, `Action`, `CData`, `Language`) renders `<div class="cf-turnstile" data-sitekey="…">`. The widget's `data-language` defaults to the value from `ICaptchaLanguageCodeProvider`.
+- **Tag helpers.** `<turnstile-script>` (properties `ScriptAsync`, `ScriptDefer`, `ExplicitRender`, `Onload`) renders `turnstile/v0/api.js`. `<turnstile-widget>` renders `<div class="cf-turnstile" data-sitekey="…">`. The widget's `data-language` defaults to the value from `ICaptchaLanguageCodeProvider`.
+- **Widget attributes.** Each `<turnstile-widget>` attribute renders the matching Cloudflare `data-*` attribute. An unset or blank attribute renders nothing, so Cloudflare's default applies. Booleans render as `true` or `false`, and numbers use the invariant culture.
+
+  | Razor attribute | Renders | Values |
+  | --- | --- | --- |
+  | `theme`, `size` | `data-theme`, `data-size` | `light`, `dark`, `auto`; `normal`, `compact`, `flexible` |
+  | `action`, `c-data`, `language` | `data-action`, `data-cdata`, `data-language` | Free text |
+  | `appearance` | `data-appearance` | `always`, `execute`, `interaction-only` |
+  | `execution` | `data-execution` | `render`, `execute` |
+  | `retry`, `retry-interval` | `data-retry`, `data-retry-interval` | `auto`, `never`; milliseconds below 900000 |
+  | `refresh-expired`, `refresh-timeout` | `data-refresh-expired`, `data-refresh-timeout` | `auto`, `manual`, `never` |
+  | `response-field`, `response-field-name` | `data-response-field`, `data-response-field-name` | `true`, `false`; the hidden input's name |
+  | `tab-index` | `data-tabindex` | An integer |
+  | `feedback-enabled` | `data-feedback-enabled` | `true`, `false` |
+  | `callback`, `error-callback`, `expired-callback`, `timeout-callback`, `before-interactive-callback`, `after-interactive-callback`, `unsupported-callback` | The matching `data-*-callback` | A global JavaScript function name |
+
+  When you set `response-field-name`, add the same name to `CaptchaAspNetCoreOptions.FormFieldNames`, or the filters do not find the token.
+- **Test keys.** `TurnstileTestKeys` holds Cloudflare's dummy keys: sitekeys that always pass, always block, or force an interactive challenge, secrets that pass, fail, or report the token as spent for `DummyToken`, and `DummyToken`, the token every dummy sitekey produces. A production secret rejects `DummyToken`. Dummy-secret responses always report `hostname = "example.com"` and no `action`, so leave `ExpectedAction` unset and leave `ExpectedHostName` unset (or set `"example.com"`) when testing with dummy keys. Use `AlwaysPassesVisibleSiteKey` with `AlwaysPassesSecret` in development, and `AlwaysFailsSecret` to test the refusal path.
+
+---
+
+## Headless.Captcha.AspNetCore
+
+Minimal API and MVC filters that verify a CAPTCHA token before the endpoint binds its body, and refuse the request with a localized `ProblemDetails`.
+
+### Setup
+
+```bash
+dotnet add package Headless.Captcha.AspNetCore
+```
+
+Register a provider with `AddHeadlessCaptcha`, then the filter options with `AddHeadlessCaptchaAspNetCore`. It takes no argument, `IConfiguration`, `Action<CaptchaAspNetCoreOptions>`, or `Action<CaptchaAspNetCoreOptions, IServiceProvider>`. Bind from `Headless:Captcha:AspNetCore`.
+
+```csharp
+using Headless.Captcha;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddHeadlessCaptcha(captcha =>
+    captcha
+        .UseTurnstile(builder.Configuration.GetSection("Headless:Captcha:Turnstile"))
+        .AddNamed(
+            "recaptcha",
+            i => i.UseReCaptchaV3(builder.Configuration.GetSection("Headless:Captcha:ReCaptchaV3"))
+        )
+);
+builder.Services.AddHeadlessCaptchaAspNetCore(builder.Configuration.GetSection("Headless:Captcha:AspNetCore"));
+
+var app = builder.Build();
+
+app.UseForwardedHeaders(); // behind a proxy, so RemoteIp is the client's address
+
+app.MapPost("/login", (LoginRequest request) => Results.Ok()).RequireCaptcha(action: "login");
+
+var forms = app.MapGroup("/forms").RequireCaptcha();
+forms.MapPost("/contact", (ContactRequest request) => Results.Ok());
+forms.MapGet("/health", () => Results.Ok()).SkipCaptcha();
+
+app.MapControllers();
+app.Run();
+
+[ApiController]
+[Route("account")]
+public sealed class AccountController : ControllerBase
+{
+    [HttpPost("register")]
+    [RequireCaptcha(ExpectedAction = "register", ProviderName = "recaptcha")]
+    public IActionResult Register([FromForm] RegisterRequest request) => Ok();
+}
+```
+
+A browser form posts the widget's hidden field (`cf-turnstile-response` or `g-recaptcha-response`). A script or mobile client sends the token in the `X-Captcha-Token` header.
+
+**Verify:** send a request to a protected endpoint with no token and assert `400` with `error.code` equal to `g:captcha_required`. Then send `TurnstileTestKeys.DummyToken` against a host configured with `AlwaysPassesSecret` (leaving `ExpectedHostName` unset or `"example.com"`) to an endpoint with no `action:` requirement (such as `/forms/contact`, because Cloudflare's dummy secret returns no `action`) and assert the endpoint's own response. A host that forgot `AddHeadlessCaptcha` fails every protected request with `InvalidOperationException`.
+
+### Configuration
+
+```csharp
+options.HeaderName = "X-Captcha-Token"; // default; read first
+options.FormFieldNames.Add("captcha"); // default empty: cf-turnstile-response, then g-recaptcha-response
+options.AllowFormToken = true; // default; false reads no body at all
+options.AllowMultipartFormToken = false; // default; true buffers every uploaded file before the check
+options.MaxFormBodyBytes = 64 * 1024; // default; a larger urlencoded body is refused
+options.MaxTokenLength = 4096; // default; a longer token is refused without calling the provider
+options.DefaultProviderName = null; // default: the default provider; set to verify against a named one
+```
+
+- `HeaderName` must not be empty, and no `FormFieldNames` entry may be empty.
+- `MaxFormBodyBytes` and `MaxTokenLength` must be greater than zero.
+- `DefaultProviderName` is `null` or a provider name; a blank name fails validation.
+- Setting `FormFieldNames` replaces the two defaults. List both widget fields when a page can render either.
+
+### Design and runtime behavior
+
+- **Order.** `RequireCaptcha()` wraps the endpoint's request delegate, and `[RequireCaptcha]` is an MVC resource filter. Both run before model binding, so a malformed body without a token answers `g:captcha_required`, not a binding error.
+- **Token source.** The header wins. Without it, an `application/x-www-form-urlencoded` body is read up to `MaxFormBodyBytes`, then a `multipart/form-data` body when `AllowMultipartFormToken` is `true`. The parsed form stays cached, so `[FromForm]` binding still works. Two header values or two values of one form field are refused.
+- **Responses.** Every refusal is a `ProblemDetails` with `error.code` and a `detail` localized for the request culture in English, Arabic, and Egyptian Arabic. When the host registers `IProblemDetailsCreator`, it builds the response.
+
+  | Status | `error.code` | When |
+  | --- | --- | --- |
+  | `400` | `g:captcha_required` | No token in the header or the form. |
+  | `400` | `g:invalid_captcha` | The provider rejected the token, its action differs from the expected action, the token is longer than `MaxTokenLength`, or the body is unreadable or larger than `MaxFormBodyBytes`. |
+  | `503` | `g:captcha_unavailable` | The verifier threw, for example `HttpRequestException` on an outage. A warning is logged. |
+
+  `CaptchaErrorCodes` holds the three codes.
+- **Fail closed.** A missing `AddHeadlessCaptcha` registration or an unknown provider name throws `InvalidOperationException` on every protected request, before the token is read. A verifier exception after the client disconnected propagates instead of answering `503`.
+- **Provider.** `RequireCaptcha(providerName: "name")` and `[RequireCaptcha(ProviderName = "name")]` verify through `ICaptchaProvider.GetVerifier(name)`. Without a name, `DefaultProviderName` applies, then the default `ICaptchaVerifier`. reCAPTCHA v2 reports no `action`, so setting `action` or `ExpectedAction` on an endpoint verified by a v2 provider refuses every token.
+- **Combined requirements.** Every requirement on an endpoint applies: a group's and its endpoint's, a controller's and its action's, or a `MapControllers().RequireCaptcha()` convention's and an attribute's. Each provider sees the token once per request, because tokens are single-use, and each requirement adds its own action check. A group requiring `"login"` and an endpoint requiring `"signup"` refuse every token.
+- **Skip.** `SkipCaptcha()` on a Minimal API endpoint or group and `[SkipCaptcha]` on a controller or action turn the check off, in any order and at any level. Implement `ISkipCaptchaMetadata` on your own attribute for the same effect.
+- **Request sent.** The filters send a plain `CaptchaVerifyRequest` with the token and the client address. An IPv4 address on a dual-stack socket is sent as IPv4. The filters never send a Turnstile `IdempotencyKey`, so a client cannot replay its own token.

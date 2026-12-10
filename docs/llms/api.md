@@ -35,11 +35,12 @@ Other packages:
 
 - Install `Headless.Api.ServiceDefaults` for a new API. Do not register compression, security headers, JSON defaults, OpenTelemetry, OpenAPI, or problem details by hand: `AddHeadless()` and `UseHeadless()` do it. The security headers are listed in [Standard middleware order](#standard-middleware-order). Pass toggles through `AddHeadless(configureServices: options => ...)`.
 - Call `UseHeadless()` first in the pipeline, then add the app's own middleware after it. To drop an edge step, turn off its switch in `UseHeadless(options => ...)`. Do not turn a step off and re-add it by hand, because that breaks the fixed order. See [Standard middleware order](#standard-middleware-order).
-- Configure proxies (`KnownProxies`, `KnownIPNetworks`, `ForwardLimit`, `ForwardedHeaders`) with `builder.Services.Configure<ForwardedHeadersOptions>(...)`. Do not call `app.UseForwardedHeaders()` a second time: each pass consumes one more `X-Forwarded-For` hop.
+- Configure proxies (`KnownProxies`, `KnownIPNetworks`, `ForwardLimit`, `ForwardedHeaders`) with `builder.Services.Configure<ForwardedHeadersOptions>(...)`. Do not call `app.UseForwardedHeaders()` a second time (except when stripping an internal load balancer hop ahead of `app.UseCloudflareProxy()` with `app.UseHeadless(o => o.UseForwardedHeaders = false)`): each pass consumes one more `X-Forwarded-For` hop.
 - Keep `TrustForwardedHeadersFromAnyProxy` off unless only trusted proxy infrastructure can reach the service. With it on, any client can spoof the forwarded host and scheme.
 - Antiforgery is off by default. For cookie-authenticated apps, set `options.Antiforgery.Enabled = true` and call `app.UseAntiforgery()` yourself after `UseAuthentication()` and `UseAuthorization()`. Bearer-token APIs leave it off.
 - Inject `IRequestContext` for the request's user, tenant, locale, time zone, and correlation ID. Do not read `HttpContext` in service code.
 - Branch on a problem's `error.code`, `title`, or `type`, never on `detail` or a description: those are localized. Call a `*MessageDescriber` factory per response, never cache its result in a `static`. See [What clients branch on, and what is localized](#what-clients-branch-on-and-what-is-localized).
+- Mark an endpoint whose body follows the request culture with `.VaryByAcceptLanguage()` (Minimal API, route group, or `MapControllers()`) or `[VaryByAcceptLanguage]` (one MVC action or controller). Do not add `Accept-Language` by assigning `Response.Headers.Vary` or with `[ResponseCache(VaryByHeader = ...)]`: both replace the names already listed. Mark an action that carries `[ResponseCache]` with `[VaryByAcceptLanguage]`, not the convention. See [Vary on the request language](#vary-on-the-request-language).
 - Write a CORS policy in code with ASP.NET Core's `AddCors`, or bind it from configuration with `services.AddHeadlessCors(configuration.GetSection("Cors"))`. Never combine `SetIsOriginAllowed(_ => true)` with `AllowCredentials()`: that reflects every origin and hands it the user's session. Approve origins known only at request time (tenant custom domains) through an `ICorsOriginSource`. See [CORS](#cors).
 - Use `AddHeadlessAllowAnyCors()` in Development only. It never allows credentials and fails startup outside Development unless `AllowAnyOriginOutsideDevelopment` is set for a deliberately public API.
 - Do not treat CORS as protection from non-browser callers. Native mobile clients send no `Origin` header, so no policy applies to them.
@@ -100,6 +101,34 @@ builder.Services.AddSingleton<IErrorDescriptionLocalizer, AppErrorLocalizer>();
 ```
 
 **Verify:** send a request with `Accept-Language: ar` to an endpoint that returns one of your codes, and assert that `errors[].description` is the Arabic text while `errors[].code` is unchanged.
+
+#### Vary on the request language
+
+Every problem response written through `AddHeadlessProblemDetails()` carries `Vary: Accept-Language`, because its `detail` and descriptions follow the request culture. That holds whatever the client's `Accept` header: when no problem-details writer accepts the request (`Accept: text/html`, or an app writer that declines), the body that `Results.Problem`, the status-code rewriter, or the exception handler writes instead carries it too. An `IProblemDetailsService` you register after `AddHeadless()` replaces the one that adds it on those fallback bodies. A shared cache or CDN then stores one copy per requested language. The name is appended once, after any names the response already lists.
+
+Your own endpoints do not vary by language unless you mark them. Mark each endpoint whose success body is localized:
+
+```csharp
+// Minimal API: one endpoint, or every endpoint of a group.
+app.MapGet("/products/{id}", GetProduct).VaryByAcceptLanguage();
+app.MapGroup("/catalog").VaryByAcceptLanguage();
+
+// Every controller action at once.
+app.MapControllers().VaryByAcceptLanguage();
+
+// MVC: one action or one controller (Headless.Api.Mvc).
+[HttpGet("{id}")]
+[VaryByAcceptLanguage]
+public IActionResult GetProduct(int id) => Ok(_products.Find(id));
+```
+
+- The convention adds the name before the handler runs, so `UseResponseCaching()` stores one entry per language. It adds it again just before the response sends its headers, so a handler that assigns `Response.Headers.Vary = "Origin"` still sends `Origin, Accept-Language`. That repair reaches the wire only: a server-side cache already read the assigned value, so append to `Vary` in a handler instead of assigning it.
+- MVC's `[ResponseCache]` clears `Vary` on every action it marks, after the convention's first append, so under `UseResponseCaching()` the convention cannot key that action by language. Mark such an action `[VaryByAcceptLanguage]` instead.
+- The attribute adds the name when the action's result runs, after action filters, `[ResponseCache]` included, so the response cache stores one entry per language.
+- A name already listed is never added twice, whatever its casing and whether it sits in its own header line or a comma-joined one.
+- ASP.NET Core output caching ignores the response `Vary` header. To cache a localized endpoint with `CacheOutput(...)`, also call `SetVaryByHeader("Accept-Language")` on its policy.
+
+**Verify:** request the endpoint and a route that returns 422 or 404, and assert that each response's `Vary` header lists `Accept-Language` exactly once. An endpoint you did not mark lists none.
 
 The framework logs problem-details failures by event ID and exception type, never by the localized `detail` or `description`. Log your own failures by `code` for the same reason.
 
@@ -271,7 +300,7 @@ The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: s
 
 ### API and behavior
 
-- `AddHeadlessProblemDetails()`: registers `IProblemDetailsCreator`, a no-op `IErrorDescriptionLocalizer` (`TryAddSingleton`), the framework exception handler, and the `CustomizeProblemDetails` hook that normalizes every response. When `UseHeadless` adds the exception handler middleware, it also turns on `RouteHandlerOptions.ThrowOnBadRequest` in every environment, so a Minimal API binding failure reaches the exception handler with its cause instead of ending as a bare 400. To keep ASP.NET Core's bare status codes, set `app.Services.GetRequiredService<IOptions<RouteHandlerOptions>>().Value.ThrowOnBadRequest = false` after `UseHeadless` and before you map endpoints. `UseHeadless` overwrites a `services.Configure<RouteHandlerOptions>` value. An app that builds its own pipeline without `UseHeadless`, or turns off its exception handler step with `UseHeadless(options => options.UseExceptionHandler = false)`, keeps ASP.NET Core's default, because a thrown binding failure needs the exception handler middleware. ASP.NET Core reads the option at the first `Map*` call, so call `UseHeadless` before you map endpoints. `AddHeadlessProblemDetails(problems => ...)` adds the application's own mappings (`MapException<TException>(status, describe)`, `MapError<TError>(status)`, read-only `MappedStatusCodes`). See [Map your own exceptions and errors](#map-your-own-exceptions-and-errors).
+- `AddHeadlessProblemDetails()`: registers `IProblemDetailsCreator`, a no-op `IErrorDescriptionLocalizer` (`TryAddSingleton`), the framework exception handler, and the `CustomizeProblemDetails` hook that normalizes every response. Every problem response it writes adds `Accept-Language` to its `Vary` header. When `UseHeadless` adds the exception handler middleware, it also turns on `RouteHandlerOptions.ThrowOnBadRequest` in every environment, so a Minimal API binding failure reaches the exception handler with its cause instead of ending as a bare 400. To keep ASP.NET Core's bare status codes, set `app.Services.GetRequiredService<IOptions<RouteHandlerOptions>>().Value.ThrowOnBadRequest = false` after `UseHeadless` and before you map endpoints. `UseHeadless` overwrites a `services.Configure<RouteHandlerOptions>` value. An app that builds its own pipeline without `UseHeadless`, or turns off its exception handler step with `UseHeadless(options => options.UseExceptionHandler = false)`, keeps ASP.NET Core's default, because a thrown binding failure needs the exception handler middleware. ASP.NET Core reads the option at the first `Map*` call, so call `UseHeadless` before you map endpoints. `AddHeadlessProblemDetails(problems => ...)` adds the application's own mappings (`MapException<TException>(status, describe)`, `MapError<TError>(status)`, read-only `MappedStatusCodes`). See [Map your own exceptions and errors](#map-your-own-exceptions-and-errors).
 - `GeneralMessageDescriber.TenantRequired()` (`g:tenant_required`), `CrossTenantWrite()` (`g:cross_tenant_write`), `TenantMismatch()` (`g:tenant_mismatch`), `InvalidRequestType()` (`g:invalid_request_type`), and `InvalidParameterValue(parameter)` (`g:invalid_parameter_value`, which MVC answers when a request value cannot be bound): per-call localized descriptors. Their codes are on `GeneralErrorCodes`.
 - `AddHeadlessApiResponseCompression()`: Brotli and Gzip at `Fastest` level. Adds `application/problem+json`, `image/svg+xml`, and `image/x-icon` to the compressed MIME types.
 - `AddHeadlessAntiforgery()`: registers antiforgery services.
@@ -289,6 +318,8 @@ The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: s
 - `DefaultEnumLocaleAccessor`: the `IEnumLocaleAccessor` implementation.
 - `MapHostRedirects(mainHost, redirectHosts)`: maps an anonymous catch-all `GET` that answers 301 to the same path and query under `mainHost` for requests whose host is in `redirectHosts`. The entries are host names (`www.example.com`, `example.net:8080`), not URLs.
 - `UseNoCacheWhenMissingCacheHeaders()`: adds `Cache-Control: no-cache,no-store,must-revalidate` when the response sets no `Cache-Control`.
+- `.VaryByAcceptLanguage()`: an endpoint convention that adds `Accept-Language` to the `Vary` header of every response from the endpoint or group. See [Vary on the request language](#vary-on-the-request-language).
+- CDN caching: `WithCdnCacheControl(CdnCacheControlOptions)` and `WithNoCdnCache()` on an endpoint or route group, `[CdnCacheControl(seconds)]` and `[NoCdnCache]` on a controller or action, and `HttpContext.SetCdnCacheControl(options)` and `SetNoCdnCache()` during a request. They write the RFC 9213 `CDN-Cache-Control` header. See [CDN caching](#cdn-caching).
 - HTTP tenant resolution: `ResolveFromClaims()`, `UseHeadlessTenancy()`, `[SkipTenantResolution]`, and `.SkipTenantResolution()`.
 - HTTP tenant catalog resolution (pre-authentication): `ResolveFromCatalog(...)`, `UseHeadlessTenantCatalogResolution()`, and `ITenantIdentifierSource` returning `TenantIdentifierSourceResult` (`None`, `Found`, or `Invalid`). The `HeadlessTenantCatalogResolutionBuilder` members are `AddHostSource(...)`, `AddRouteSource(...)`, `AddHeaderSource(...)`, `AddSource<T>()`, `AddSource(instance)`, and `AddSource(Func<HttpContext, string?>)`. See [Tenant identifier sources](#tenant-identifier-sources).
 - HTTP tenant authorization: `TenantRequirement`, `[AllowMissingTenant]`, `.AllowMissingTenant()`, `[RequireTenant]`, and `.RequireTenant()`.
@@ -618,6 +649,37 @@ builder.Services.AddHeadlessProblemDetails(problems =>
 - Mapping a failure the framework already maps throws `InvalidOperationException`: every exception in the table above or derived from one, and `NotFoundError`, `ValidationError`, `ForbiddenError`, `UnauthorizedError`, `ConflictError`, and `AggregateError`. The framework's statuses never change.
 - The status must be 400 to 599. `Headless.OpenApi` lists every mapped status on every operation, under the same switch as 404, 409, and 422. See [openapi.md](openapi.md#headlessopenapi).
 
+#### CDN caching
+
+Use the `CDN-Cache-Control` helpers when a CDN in front of the app should cache a response that browsers must not. Browsers ignore the header, so `UseHeadless()`'s `Cache-Control: no-cache,no-store,must-revalidate` fallback still reaches them.
+
+```csharp
+var catalog = app.MapGroup("/catalog").WithCdnCacheControl(new CdnCacheControlOptions
+{
+    MaxAge = TimeSpan.FromMinutes(5),
+    StaleWhileRevalidate = TimeSpan.FromMinutes(1),
+});
+catalog.MapGet("/products", GetProducts);
+catalog.MapGet("/products/{id}/price", GetPrice).WithNoCdnCache(); // overrides the group
+
+[CdnCacheControl(300, StaleIfErrorSeconds = 600)]
+public sealed class ProductsController : ControllerBase
+{
+    [HttpGet("cart"), NoCdnCache] // overrides the controller
+    public CartView Cart() => ...;
+}
+```
+
+- The innermost setting wins: `SetCdnCacheControl()` or `SetNoCdnCache()` during the request, then an action attribute, its controller's attribute, an endpoint convention, and its group's convention, outermost last. A convention on `MapControllers()` loses to every controller and action attribute.
+- `NoStore` and `Private` go out on every response. The lifetimes (`max-age`, `stale-while-revalidate`, `stale-if-error`, `must-revalidate`) go out only on a `GET` or `HEAD` 2xx response. Such a response gets `no-store` instead when it sets a cookie, the user is signed in and `AllowAuthenticated` is `false` (the default), or the endpoint's own `Cache-Control` holds `no-store` or `private`. Other methods and statuses get no header.
+- `HttpContext.AddNoCacheHeaders()` in a handler under a cached group therefore answers `CDN-Cache-Control: no-store`. The `UseHeadless()` fallback does not: the header is decided before the fallback fills `Cache-Control`.
+- `[CdnCacheControl]` and `[NoCdnCache]` are MVC resource filters for controllers and actions; Minimal API endpoints and groups use `.WithCdnCacheControl(...)` and `.WithNoCdnCache()`.
+- When `UseHeadless()` (`NoCacheHeadersMiddleware`) runs outside cookie-writing middleware (such as session middleware), it also catches `Set-Cookie` headers added during `Response.OnStarting` and replaces public `CDN-Cache-Control` lifetimes with `no-store`. Avoid cookie-writing middleware registered *outside* `UseHeadless()` on cached routes.
+- A CDN keys its cache by URL. Do not cache a response that varies by `ICurrentTenant`, by `Accept-Language` or another request culture, or by any other header, unless the CDN's cache key includes that input (a tenant host name, a culture route segment). Otherwise one tenant's or locale's response reaches every caller.
+- Setting `SetCdnCacheControl()` after the response started throws `InvalidOperationException`. A negative lifetime throws `ArgumentOutOfRangeException`.
+
+**Verify:** `curl -sI https://<host>/catalog/products` shows `CDN-Cache-Control: max-age=300, stale-while-revalidate=60`, and the same request with an `Authorization` header shows `CDN-Cache-Control: no-store`.
+
 `TenantRequirement` and `[AllowMissingTenant]` work whether authorization passes the `HttpContext` or, under the `Microsoft.AspNetCore.Authorization.SuppressUseHttpContextAsAuthorizationResource` switch, the `Endpoint` as its resource.
 
 ### Runtime behavior
@@ -687,6 +749,7 @@ Forwarded headers:
 - To process no forwarded headers, set `UseForwardedHeaders = false`.
 - `TrustForwardedHeadersFromAnyProxy` (default `false`) and `ConfigureForwardedHeaders` adjust the same options when `UseHeadless()` runs. Turn the trust switch on only when untrusted clients cannot reach the app directly. Otherwise clients can spoof the forwarded host and scheme.
 - Do not add a second `app.UseForwardedHeaders()`. Each pass consumes one more `X-Forwarded-For` hop, and a pass with default options trusts only loopback.
+- Behind Cloudflare, call `app.UseCloudflareProxy()` from `Headless.Cloudflare.AspNetCore` before `UseHeadless()` and set `UseForwardedHeaders = false`. `UseHeadless()` throws `InvalidOperationException` when the Cloudflare step ran and `UseForwardedHeaders` is still `true`. See [Cloudflare](cloudflare.md#headlesscloudflareaspnetcore).
 
 Antiforgery is opt-in and app-owned. `AddHeadless()` registers antiforgery services only when `options.Antiforgery.Enabled = true`, and `UseHeadless()` never calls `app.UseAntiforgery()`. A cookie-authenticated app calls it after `UseAuthentication()` and `UseAuthorization()`, so the middleware sees the authenticated principal. Bearer-token APIs have no CSRF exposure and leave it off.
 
@@ -1070,7 +1133,7 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Ap
   - Before it executes, a result reports `IStatusCodeHttpResult.StatusCode` for the framework's errors only. An application error reports `null`, because only the request's mappings know its status.
 - `ApiResult<T>.ToAcceptedHttpResult()`, `ToAcceptedHttpResult(value => location)`, `ApiResult.ToAcceptedHttpResult()`, and `ToAcceptedHttpResult(location)`: 202 Accepted for work that continues after the response, such as an enqueued job. The valued form writes the value, and the unit form writes no body. The `location` overloads add a `Location` field. They return `ApiResultAcceptedHttpResult<T>` and `ApiResultAcceptedHttpResult`, which publish only the 202 response to OpenAPI. On failure they answer the error's problem with no `Location`, and the location callback never runs.
 - `ISender.DispatchAsync(message, ct)`, `ISender.DispatchCreatedAsync(message, value => location, ct)`, and `ISender.DispatchAcceptedAsync(message, ct)` or `DispatchAcceptedAsync(message, location, ct)`: send a `Mediator` `IRequest`, `ICommand`, or `IQuery` (`DispatchAsync` only for queries) whose handler returns `ApiResult` or `ApiResult<T>`, and return the matching result type. A `null` message answers 400 without reaching the mediator.
-- `MapGetRequest`, `MapDeleteRequest`, `MapPostRequest`, `MapPutRequest`, and `MapPatchRequest` (for `IRequest`), `MapGetQuery` and `MapPostQuery` (for `IQuery`), and `MapDeleteCommand`, `MapPostCommand`, `MapPutCommand`, and `MapPatchCommand` (for `ICommand`): map a route whose whole handler is bind, dispatch, respond. `<TMessage, TResponse>` returns 200 with the value. `<TMessage>` returns 204. The `MapPost*<TMessage, TResponse>(pattern, value => location)` overloads return 201.
+- `MapGetRequest`, `MapDeleteRequest`, `MapPostRequest`, `MapPutRequest`, and `MapPatchRequest` (for `IRequest`), `MapGetQuery` and `MapPostQuery` (for `IQuery`), and `MapDeleteCommand`, `MapPostCommand`, `MapPutCommand`, and `MapPatchCommand` (for `ICommand`): map a route whose whole handler is bind, dispatch, respond. `<TMessage, TResponse>` returns 200 with the value. `<TMessage>` returns 204. The `MapPost*<TMessage, TResponse>(pattern, value => location)` overloads return 201. The message's handler may return `ApiResult<TResponse>` or `ApiResult`, or the plain `TResponse` or Mediator `Unit`: the same call maps either, because the compiler picks the overload whose constraint the message's response type meets. A plain handler reports a failure by throwing, and the Headless exception handler writes the problem response.
 - `.ValidateArguments()` on a route group or endpoint: validates each handler argument that has a registered `IValidator<T>`. `.Validate<T>()` on one endpoint: validates one argument type with `MinimalApiValidatorFilter<T>`. Both answer 422. `.Validate<T>()` also answers 400 when the argument is missing. `Headless.OpenApi` documents the 400 on every operation that binds a value and the 422 on every operation.
 - `.RejectEnumNumbers()` on a route group or endpoint: answers 400 `g:invalid_parameter_value` naming the value when an enum arrives as a number in a route, query, header, or form value. `MapApiSurface(...)` applies it to every surface endpoint.
 - `.WithoutStandardProblemResponses()` and `.WithStandardProblemResponses()` on a route group, endpoint, or `MapApiSurface(...)`: leave the 404, 409, and 422 problem responses out of the OpenAPI document, or put them back. The innermost setting wins.
@@ -1080,7 +1143,8 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Ap
 
 ### Design constraints
 
-- **The dispatch helpers require `ApiResult` or `ApiResult<T>`.** Send a `Mediator` message that returns a plain value directly with `sender.Send(...)`.
+- **The `ISender.Dispatch*Async` helpers require `ApiResult` or `ApiResult<T>`.** In your own handler, send a `Mediator` message that returns a plain value with `sender.Send(...)` and return `TypedResults.Ok(value)`, or map the route with a `Map*` helper.
+- **The `Map*` helpers answer what the plain handler returned.** A `null` value answers 200 with no body. They never turn a value into an error, so a missing entity throws `EntityNotFoundException` rather than returning `null`. The location callback of a 201 route receives the value as the handler returned it. Naming `ApiResult<T>` or `ApiResult` as the `TResponse` of a plain call throws `InvalidOperationException` when the route is mapped: name `T` instead.
 - **No envelope-specific dispatch.** A handler that returns `ApiResult<DataEnvelope<T>>`, `ApiResult<CollectionEnvelope<T>>`, or `ApiResult<MessageEnvelope>` gets that envelope as the 200 body and the OpenAPI schema.
 - **The `Map*Request`, `Map*Query`, and `Map*Command` helpers bind the whole message from one source.** GET and DELETE use `[AsParameters]` (route values and the query string). POST, PUT, and PATCH use the JSON body. A message whose body also needs a route value, such as `PUT /orders/{id}`, needs its own handler that binds both and calls `DispatchAsync`.
 - **A failed result's `Value` is `null`.** The problem body exists only once the result executes against a request. To assert a failure's body in a test, execute the result or call `ApiResultError.ToHttpResult(httpContext)`.
@@ -1116,6 +1180,9 @@ orders.MapGetRequest<GetOrder, OrderView>("/{id:guid}").WithEntityTag();
 orders.MapPostRequest<CreateOrder, OrderView>("/", order => $"/orders/{order.Id}");
 orders.MapDeleteRequest<DeleteOrder>("/{id:guid}");
 
+// A handler that returns the value itself maps the same way, and throws to report a failure.
+orders.MapGetQuery<GetOrderLines, IReadOnlyList<OrderLineView>>("/{id:guid}/lines");
+
 // A handler that binds from two sources dispatches itself.
 orders.MapPut(
     "/{id:guid}",
@@ -1142,6 +1209,8 @@ public sealed record GetOrder(Guid Id) : IRequest<ApiResult<OrderView>>;
 public sealed record CreateOrder(string Name) : IRequest<ApiResult<OrderView>>;
 
 public sealed record DeleteOrder(Guid Id) : IRequest<ApiResult>;
+
+public sealed record GetOrderLines(Guid Id) : IQuery<IReadOnlyList<OrderLineView>>;
 
 public sealed record RenameOrderBody(string Name);
 
@@ -1210,6 +1279,7 @@ ASP.NET Core MVC integration: controllers, filters, JSON configuration, and URL 
   - `ApiResultError.ToActionResult(...)` returns a plain `ActionResult` and publishes nothing.
 - API versioning integration with API Explorer.
 - Opt-in strong `ETag` responses and `If-Match` validation.
+- `[VaryByAcceptLanguage]`: adds `Accept-Language` to the `Vary` header of the action's or controller's responses. See [Vary on the request language](#vary-on-the-request-language).
 
 ### Install
 

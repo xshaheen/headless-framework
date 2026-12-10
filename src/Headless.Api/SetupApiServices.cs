@@ -17,6 +17,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 
 namespace Headless.Api;
 
@@ -96,6 +97,11 @@ public static class SetupApiServices
         /// </list>
         /// All other exceptions return <see langword="false"/> and are left to subsequent handlers.
         /// <para>
+        /// Every problem response written through <see cref="Microsoft.AspNetCore.Http.IProblemDetailsService"/>,
+        /// <c>Results.Problem</c>, or the MVC problem results adds <c>Accept-Language</c> to its <c>Vary</c> header,
+        /// whatever the request's <c>Accept</c> header, because the body follows the request culture.
+        /// </para>
+        /// <para>
         /// Once <c>UseHeadless</c> adds the exception handler middleware, it also turns on
         /// <see cref="RouteHandlerOptions.ThrowOnBadRequest"/> in every environment, so a Minimal API binding failure
         /// reaches the handler instead of ending as a bare 400. To keep ASP.NET Core's bare status codes, set it back to
@@ -122,6 +128,10 @@ public static class SetupApiServices
                     using var cultureScope = RequestCultureScope.Enter(context.HttpContext);
                     var creator = context.HttpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
                     creator.Normalize(context.ProblemDetails);
+
+                    // The body is in the request culture, so a shared cache must key it by the language asked for.
+                    // MVC problem results invoke this hook directly rather than through the service, so it stamps too.
+                    ResponseVary.Append(context.HttpContext.Response, HeaderNames.AcceptLanguage);
 
                     // A body written for an exception can carry its text (the developer exception page writes the
                     // message and the full ToString()), so it is masked like the exception's log entry.
@@ -155,6 +165,17 @@ public static class SetupApiServices
                     UnreadableRequestDiagnostics
                 >()
             );
+
+            // The hook above runs only when a writer accepts the request; a client that does not accept JSON gets the
+            // body from Results.Problem's or the exception handler's own fallback, which still asks this service first.
+            if (!services.IsAdded<AcceptLanguageVaryProblemDetailsService.RegistrationMarker>())
+            {
+                services.AddSingleton(new AcceptLanguageVaryProblemDetailsService.RegistrationMarker());
+                services.TryDecorateWith<
+                    Microsoft.AspNetCore.Http.IProblemDetailsService,
+                    AcceptLanguageVaryProblemDetailsService
+                >();
+            }
 
             return services;
         }
