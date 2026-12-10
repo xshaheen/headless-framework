@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using Microsoft.Net.Http.Headers;
 
 namespace Headless.Cloudflare;
 
@@ -87,12 +88,7 @@ internal sealed class CloudflareAccessAuthenticationHandler(
             return _Fail("the token failed validation (" + (result.Exception?.GetType().Name ?? "no exception") + ")");
         }
 
-        var identity = _CreateIdentity(validated, out failure);
-
-        if (identity is null)
-        {
-            return _Fail(failure!);
-        }
+        var identity = _CreateIdentity(validated);
 
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name));
     }
@@ -116,12 +112,39 @@ internal sealed class CloudflareAccessAuthenticationHandler(
 
         if (Options.AllowCookieFallback)
         {
+            if (_HasDuplicateCookie(Request.Headers.Cookie, CloudflareAccessDefaults.CookieName))
+            {
+                failure = "the Cookie header must not carry more than one CF_Authorization cookie";
+
+                return null;
+            }
+
             var cookie = Request.Cookies[CloudflareAccessDefaults.CookieName];
 
             return string.IsNullOrEmpty(cookie) ? null : cookie;
         }
 
         return null;
+    }
+
+    private static bool _HasDuplicateCookie(Microsoft.Extensions.Primitives.StringValues cookieHeaders, string name)
+    {
+        if (cookieHeaders.Count == 0 || !CookieHeaderValue.TryParseList(cookieHeaders, out var cookies))
+        {
+            return false;
+        }
+
+        var count = 0;
+
+        foreach (var cookie in cookies)
+        {
+            if (cookie.Name.Equals(name, StringComparison.Ordinal) && ++count > 1)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private bool _TryReadClaimsWithoutKey(string token, out string keyId, [NotNullWhen(false)] out string? failure)
@@ -177,14 +200,54 @@ internal sealed class CloudflareAccessAuthenticationHandler(
             return false;
         }
 
-        if (
-            !jwt.TryGetPayloadValue<long>(JwtRegisteredClaimNames.Exp, out _)
-            || jwt.ValidTo + Options.ClockSkew <= TimeProvider.GetUtcNow().UtcDateTime
-        )
+        var now = TimeProvider.GetUtcNow().UtcDateTime;
+        var skew = Options.ClockSkew;
+
+        if (!jwt.TryGetPayloadValue<long>(JwtRegisteredClaimNames.Exp, out _) || jwt.ValidTo <= now - skew)
         {
             failure = "the token has expired or has no expiry";
 
             return false;
+        }
+
+        if (
+            jwt.TryGetPayloadValue<long>(JwtRegisteredClaimNames.Nbf, out _)
+            && (jwt.ValidFrom > jwt.ValidTo || jwt.ValidFrom > now + skew)
+        )
+        {
+            failure = "the token is not valid yet";
+
+            return false;
+        }
+
+        // Access also signs other token types (an organization token for the team's own login); only an application
+        // token proves access to an application. Checking here stops non-app or disabled service tokens from spending a
+        // key fetch on an unknown kid.
+        if (
+            !jwt.TryGetPayloadValue<string>("type", out var type)
+            || !string.Equals(type, "app", StringComparison.Ordinal)
+        )
+        {
+            failure = "the token is not an application token";
+
+            return false;
+        }
+
+        if (_StringClaim(jwt, JwtRegisteredClaimNames.Sub) is null)
+        {
+            if (_StringClaim(jwt, "common_name") is null)
+            {
+                failure = "the token has neither a sub nor a common_name";
+
+                return false;
+            }
+
+            if (!Options.AllowServiceTokens)
+            {
+                failure = "the token is a service token and AllowServiceTokens is off";
+
+                return false;
+            }
         }
 
         keyId = jwt.Kid;
@@ -228,26 +291,15 @@ internal sealed class CloudflareAccessAuthenticationHandler(
         var now = TimeProvider.GetUtcNow().UtcDateTime;
         var skew = Options.ClockSkew;
 
-        return (notBefore is not { } notBeforeAt || (notBeforeAt <= expiresAt && notBeforeAt - skew <= now))
-            && expiresAt + skew > now;
+        // Subtract/add skew only on now, never on clamped DateTime.MaxValue/MinValue from an untrusted token.
+        return (notBefore is not { } notBeforeAt || (notBeforeAt <= expiresAt && notBeforeAt <= now + skew))
+            && expiresAt > now - skew;
     }
 
-    private ClaimsIdentity? _CreateIdentity(JsonWebToken token, out string? failure)
+    // Called only after _TryReadClaimsWithoutKey verified type == "app" and a valid human/service-token identity,
+    // and ValidateTokenAsync verified the signature against the team's signing key.
+    private ClaimsIdentity _CreateIdentity(JsonWebToken token)
     {
-        failure = null;
-
-        // Access also signs other token types (an organization token for the team's own login); only an application
-        // token proves access to an application.
-        if (
-            !token.TryGetPayloadValue<string>("type", out var type)
-            || !string.Equals(type, "app", StringComparison.Ordinal)
-        )
-        {
-            failure = "the token is not an application token";
-
-            return null;
-        }
-
         var issuer = Options.Issuer;
         var subject = _StringClaim(token, JwtRegisteredClaimNames.Sub);
         var claims = new List<Claim>(5);
@@ -281,14 +333,9 @@ internal sealed class CloudflareAccessAuthenticationHandler(
                 )
             );
         }
-        else if (_StringClaim(token, "common_name") is { } commonName)
+        else
         {
-            if (!Options.AllowServiceTokens)
-            {
-                failure = "the token is a service token and AllowServiceTokens is off";
-
-                return null;
-            }
+            var commonName = _StringClaim(token, "common_name")!;
 
             claims.Add(new Claim(ClaimTypes.NameIdentifier, commonName, ClaimValueTypes.String, issuer));
             claims.Add(new Claim(Options.NameClaimType, commonName, ClaimValueTypes.String, issuer));
@@ -300,12 +347,6 @@ internal sealed class CloudflareAccessAuthenticationHandler(
                     issuer
                 )
             );
-        }
-        else
-        {
-            failure = "the token has neither a sub nor a common_name";
-
-            return null;
         }
 
         return new ClaimsIdentity(claims, Scheme.Name, Options.NameClaimType, Options.RoleClaimType);

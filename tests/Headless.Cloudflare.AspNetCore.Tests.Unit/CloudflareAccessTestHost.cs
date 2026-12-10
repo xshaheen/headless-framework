@@ -249,6 +249,10 @@ internal sealed record AccessToken
 
     public TimeSpan Lifetime { get; init; } = TimeSpan.FromHours(1);
 
+    public TimeSpan? NotBeforeOffset { get; init; }
+
+    public DateTime? ExpiresOverride { get; init; }
+
     public static AccessToken ServiceToken { get; } =
         new()
         {
@@ -262,9 +266,10 @@ internal sealed record AccessToken
     public string Sign(SigningCredentials credentials, TimeProvider time)
     {
         var now = time.GetUtcNow().UtcDateTime;
-        var expires = now + Lifetime;
+        var expires = ExpiresOverride ?? (now + Lifetime);
         // An already-expired token was issued before it expired; IdentityModel refuses a not-before after the expiry.
         var issuedAt = expires > now ? now : expires - TimeSpan.FromHours(1);
+        var notBefore = NotBeforeOffset is { } offset ? now + offset : issuedAt;
 
         return _Handler.CreateToken(
             new SecurityTokenDescriptor
@@ -272,12 +277,38 @@ internal sealed record AccessToken
                 Issuer = Issuer,
                 Audience = Audience,
                 IssuedAt = issuedAt,
-                NotBefore = issuedAt,
+                NotBefore = notBefore,
                 Expires = expires,
                 Claims = _Claims(),
                 SigningCredentials = credentials,
             }
         );
+    }
+
+    /// <summary>An unsigned or raw-header JWS with custom <c>alg</c>, <c>kid</c>, and numeric <c>exp</c>/<c>nbf</c> claims.</summary>
+    public string RawJws(string algorithm, string keyId, long expUnixSeconds, long? nbfUnixSeconds = null)
+    {
+        var claims = _Claims();
+        claims["iss"] = Issuer!;
+        claims["aud"] = Audience!;
+        claims["exp"] = expUnixSeconds;
+
+        if (nbfUnixSeconds is { } nbf)
+        {
+            claims["nbf"] = nbf;
+        }
+
+        return _Segment(
+                new Dictionary<string, object>
+                {
+                    ["alg"] = algorithm,
+                    ["typ"] = "JWT",
+                    ["kid"] = keyId,
+                }
+            )
+            + "."
+            + _Segment(claims)
+            + ".ZmFrZS1zaWduYXR1cmU";
     }
 
     /// <summary>An unsigned token (<c>alg: none</c>) naming <paramref name="keyId"/>, as a forger would send.</summary>

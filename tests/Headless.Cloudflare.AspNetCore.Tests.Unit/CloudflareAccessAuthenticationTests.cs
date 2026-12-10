@@ -628,6 +628,188 @@ public sealed class CloudflareAccessAuthenticationTests : TestBase
             .BeEquivalentTo(["partner.cloudflareaccess.com", CloudflareAccessTestHost.TeamDomain]);
     }
 
+    [Fact]
+    public async Task should_not_overflow_when_exp_is_near_datetime_max_value()
+    {
+        using var certs = _Certs();
+        await using var app = await CloudflareAccessTestHost.StartAsync(certs, _time, cancellationToken: AbortToken);
+
+        // Year 9999 unix timestamp (253402300799) clamps ValidTo to 9999-12-31T23:59:59Z; adding ClockSkew must never throw.
+        var forgedMaxExp = new AccessToken().RawJws("RS256", "unknown-kid", 253402300799);
+        var validMaxExp = new AccessToken
+        {
+            ExpiresOverride = new DateTime(9999, 12, 31, 23, 59, 59, DateTimeKind.Utc),
+        }.Sign(_rsa.Credentials, _time);
+
+        using var forgedResponse = await app.GetMeAsync(forgedMaxExp, AbortToken);
+        using var validResponse = await app.GetMeAsync(validMaxExp, AbortToken);
+
+        forgedResponse.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        validResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task should_reject_tokens_before_not_before_or_with_nbf_after_exp_and_accept_once_clock_advances()
+    {
+        using var certs = _Certs();
+        await using var app = await CloudflareAccessTestHost.StartAsync(
+            certs,
+            _time,
+            options => options.ClockSkew = TimeSpan.FromMinutes(2),
+            cancellationToken: AbortToken
+        );
+
+        var futureNbf = new AccessToken
+        {
+            NotBeforeOffset = TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(1),
+            Lifetime = TimeSpan.FromHours(1),
+        }.Sign(_rsa.Credentials, _time);
+        var nbfAfterExp = new AccessToken().RawJws(
+            "RS256",
+            "unknown-kid",
+            expUnixSeconds: _time.GetUtcNow().AddMinutes(10).ToUnixTimeSeconds(),
+            nbfUnixSeconds: _time.GetUtcNow().AddMinutes(20).ToUnixTimeSeconds()
+        );
+
+        using var tooEarly = await app.GetMeAsync(futureNbf, AbortToken);
+        using var inverted = await app.GetMeAsync(nbfAfterExp, AbortToken);
+
+        tooEarly.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        inverted.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        // Neither pre-key failure should have spent a JWKS fetch.
+        certs.CallCount.Should().Be(0);
+
+        _time.Advance(TimeSpan.FromSeconds(2));
+
+        using var nowValid = await app.GetMeAsync(futureNbf, AbortToken);
+        nowValid.StatusCode.Should().Be(HttpStatusCode.OK);
+        certs.CallCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_reject_non_app_and_disabled_service_tokens_before_fetching_keys()
+    {
+        using var certs = _Certs();
+        await using var app = await CloudflareAccessTestHost.StartAsync(certs, _time, cancellationToken: AbortToken);
+
+        var orgToken = new AccessToken { Type = "org" }.Sign(_rotated.Credentials, _time);
+        var serviceToken = AccessToken.ServiceToken.Sign(_rotated.Credentials, _time);
+        var noIdentity = new AccessToken { Subject = "", CommonName = null }.Sign(_rotated.Credentials, _time);
+
+        using var orgResponse = await app.GetMeAsync(orgToken, AbortToken);
+        using var serviceResponse = await app.GetMeAsync(serviceToken, AbortToken);
+        using var noIdResponse = await app.GetMeAsync(noIdentity, AbortToken);
+
+        orgResponse.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        serviceResponse.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        noIdResponse.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        certs.CallCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_reject_duplicate_cf_authorization_cookies_when_cookie_fallback_is_on()
+    {
+        using var certs = _Certs();
+        await using var app = await CloudflareAccessTestHost.StartAsync(
+            certs,
+            _time,
+            options => options.AllowCookieFallback = true,
+            cancellationToken: AbortToken
+        );
+        var token = new AccessToken().Sign(_rsa.Credentials, _time);
+        using var request = new HttpRequestMessage(HttpMethod.Get, CloudflareAccessTestHost.MePath);
+        request.Headers.TryAddWithoutValidation(
+            "Cookie",
+            $"{CloudflareAccessDefaults.CookieName}={token}; {CloudflareAccessDefaults.CookieName}={token}"
+        );
+
+        using var client = app.GetTestClient();
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        certs.CallCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_preserve_cooldown_and_keep_shared_fetch_alive_when_first_caller_aborts()
+    {
+        var fetchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFetch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        using var certs = new BlockingHttpMessageHandler(async cancellationToken =>
+        {
+            Interlocked.Increment(ref calls);
+            fetchStarted.TrySetResult();
+            await releaseFetch.Task.WaitAsync(cancellationToken);
+
+            return CloudflareAccessTestHost.Keys(_rsa);
+        });
+        await using var app = await CloudflareAccessTestHost.StartAsync(
+            certs,
+            _time,
+            options => options.JwksRefreshCooldown = TimeSpan.FromSeconds(30),
+            cancellationToken: AbortToken
+        );
+        var validToken = new AccessToken().Sign(_rsa.Credentials, _time);
+        var unknownKidToken = new AccessToken().Sign(_rotated.Credentials, _time);
+
+        await _RunAbortedFirstCallerAsync(app, validToken, fetchStarted, releaseFetch, AbortToken);
+        calls.Should().Be(1);
+
+        // A follow-up unknown-kid request inside the cooldown must not start a second fetch.
+        using var throttled = await app.GetMeAsync(unknownKidToken, AbortToken);
+        throttled.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        calls.Should().Be(1);
+    }
+
+    private static async Task _RunAbortedFirstCallerAsync(
+        WebApplication app,
+        string validToken,
+        TaskCompletionSource fetchStarted,
+        TaskCompletionSource releaseFetch,
+        CancellationToken abortToken
+    )
+    {
+        using var firstAbort = new CancellationTokenSource();
+        var firstAbortToken = firstAbort.Token;
+        var firstRequest = app.GetMeAsync(validToken, firstAbortToken);
+        await fetchStarted.Task.WaitAsync(abortToken);
+
+        // Second request joins the same in-flight fetch.
+        var secondRequest = app.GetMeAsync(validToken, abortToken);
+
+        // First caller aborts its request; the shared fetch must continue for the second caller and count against cooldown.
+        await firstAbort.CancelAsync();
+
+        var firstCancelled = false;
+
+        try
+        {
+            using var cancelled = await firstRequest;
+        }
+        catch (OperationCanceledException)
+        {
+            firstCancelled = true;
+        }
+        finally
+        {
+            releaseFetch.TrySetResult();
+        }
+
+        firstCancelled.Should().BeTrue();
+        using var secondResponse = await secondRequest;
+        secondResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    private sealed class BlockingHttpMessageHandler(Func<CancellationToken, Task<HttpResponseMessage>> respond)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        ) => respond(cancellationToken);
+    }
+
     protected override ValueTask DisposeAsyncCore()
     {
         _rsa.Dispose();

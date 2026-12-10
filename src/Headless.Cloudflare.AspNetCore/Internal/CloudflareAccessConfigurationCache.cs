@@ -21,7 +21,8 @@ namespace Headless.Cloudflare;
 /// </para>
 /// <para>
 /// A failed fetch keeps the last keys that were fetched; with none ever fetched, every token fails. The caller asks for
-/// a key only after the token passed every check that needs no key, so a forged token cannot spend the cooldown.
+/// a key only after the token passed every check that needs no key, and an in-flight fetch runs independently of any
+/// single caller's abort while still recording the attempt against <see cref="CloudflareAccessOptions.JwksRefreshCooldown"/>.
 /// </para>
 /// </remarks>
 internal sealed class CloudflareAccessConfigurationCache(
@@ -32,6 +33,7 @@ internal sealed class CloudflareAccessConfigurationCache(
     internal const string HttpClientName = "Headless.Cloudflare.Access";
 
     private readonly ConcurrentDictionary<string, SchemeKeys> _schemes = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _disposeCts = new();
 
     /// <summary>
     /// Returns the signing key named <paramref name="keyId"/>, fetching the keys first when they are stale or lack it
@@ -57,38 +59,33 @@ internal sealed class CloudflareAccessConfigurationCache(
                 return key;
             }
 
-            // The keys aged out but still hold this one: one request refreshes them while the rest keep using the
+            // The keys aged out but still hold this one: one request starts the refresh while the rest keep using the
             // current keys instead of queueing behind the fetch.
-            if (!state.Gate.Wait(0, CancellationToken.None))
+            if (
+                !_TryGetOrStartRefresh(
+                    state,
+                    scheme,
+                    options,
+                    keyId,
+                    timeProvider,
+                    joinExisting: false,
+                    out var staleRefresh
+                )
+            )
             {
                 return key;
             }
 
-            try
-            {
-                await _RefreshIfDueAsync(state, scheme, options, keyId, timeProvider, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            finally
-            {
-                state.Gate.Release();
-            }
+            await staleRefresh.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             return state.Snapshot?.Find(keyId);
         }
 
-        // No keys yet, or a key they lack (a rotation): this request cannot authenticate without a fetch, so it waits
-        // for the one in flight or runs it.
-        await state.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-        try
+        // No keys yet, or a key they lack (a rotation): this request cannot authenticate without a fetch, so it joins
+        // the one in flight or starts one if the cooldown allows.
+        if (_TryGetOrStartRefresh(state, scheme, options, keyId, timeProvider, joinExisting: true, out var refresh))
         {
-            await _RefreshIfDueAsync(state, scheme, options, keyId, timeProvider, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            state.Gate.Release();
+            await refresh.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
         return state.Snapshot?.Find(keyId);
@@ -96,46 +93,85 @@ internal sealed class CloudflareAccessConfigurationCache(
 
     public void Dispose()
     {
-        foreach (var state in _schemes.Values)
-        {
-            state.Gate.Dispose();
-        }
+        _disposeCts.Cancel();
+        _disposeCts.Dispose();
     }
 
-    // Runs under the scheme's gate.
-    private async Task _RefreshIfDueAsync(
+    private bool _TryGetOrStartRefresh(
         SchemeKeys state,
         string scheme,
         CloudflareAccessOptions options,
         string keyId,
         TimeProvider timeProvider,
-        CancellationToken cancellationToken
+        bool joinExisting,
+        [NotNullWhen(true)] out Task? refreshTask
     )
     {
-        var now = timeProvider.GetUtcNow();
-        var snapshot = state.Snapshot;
-
-        // The fetch this request waited on may already have brought the key.
-        if (snapshot?.Find(keyId) is not null && !snapshot.IsStale(now, options))
+        lock (state.Gate)
         {
-            return;
+            var now = timeProvider.GetUtcNow();
+            var snapshot = state.Snapshot;
+
+            if (snapshot?.Find(keyId) is not null && !snapshot.IsStale(now, options))
+            {
+                refreshTask = null;
+
+                return false;
+            }
+
+            if (state.InFlightRefresh is { } existing)
+            {
+                refreshTask = joinExisting ? existing : null;
+
+                return refreshTask is not null;
+            }
+
+            if (state.LastAttemptAt is { } lastAttempt && now < lastAttempt + options.JwksRefreshCooldown)
+            {
+                refreshTask = null;
+
+                return false;
+            }
+
+            // Record the attempt before starting the fetch so an aborted caller cannot skip the cooldown.
+            state.LastAttemptAt = now;
+            refreshTask = _RunRefreshAsync(state, scheme, options, now);
+
+            // A synchronous completion already ran its finally block on this thread; only publish an active task.
+            if (!refreshTask.IsCompleted)
+            {
+                state.InFlightRefresh = refreshTask;
+            }
+
+            return true;
         }
+    }
 
-        if (state.LastAttemptAt is { } lastAttempt && now < lastAttempt + options.JwksRefreshCooldown)
+    private async Task _RunRefreshAsync(
+        SchemeKeys state,
+        string scheme,
+        CloudflareAccessOptions options,
+        DateTimeOffset startedAt
+    )
+    {
+        try
         {
-            return;
+            // Driven by the cache's lifetime, not a single caller's RequestAborted, so one client dropping its
+            // connection cannot cancel a shared key rotation fetch other requests are awaiting.
+            var keys = await _FetchAsync(scheme, options, _disposeCts.Token).ConfigureAwait(false);
+
+            if (keys is not null)
+            {
+                state.Snapshot = new KeySnapshot(keys, startedAt);
+                logger.LogAccessKeysRefreshed(scheme, keys.Count);
+            }
         }
-
-        var keys = await _FetchAsync(scheme, options, cancellationToken).ConfigureAwait(false);
-
-        // Recorded only once the fetch ran to an outcome: a fetch the caller cancelled leaves the next request free to
-        // try at once.
-        state.LastAttemptAt = now;
-
-        if (keys is not null)
+        finally
         {
-            state.Snapshot = new KeySnapshot(keys, now);
-            logger.LogAccessKeysRefreshed(scheme, keys.Count);
+            lock (state.Gate)
+            {
+                state.InFlightRefresh = null;
+            }
         }
     }
 
@@ -168,7 +204,7 @@ internal sealed class CloudflareAccessConfigurationCache(
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            throw;
+            return null;
         }
 #pragma warning disable CA1031 // An authentication boundary: any failed fetch (network, timeout, open circuit, oversized body) keeps the last keys and fails the token closed, never the request with a 500.
         catch (Exception e)
@@ -214,7 +250,7 @@ internal sealed class CloudflareAccessConfigurationCache(
 
     private sealed class SchemeKeys
     {
-        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public Lock Gate { get; } = new();
 
         // Read without the gate on the fast path; replaced whole, never mutated.
         public KeySnapshot? Snapshot
@@ -225,6 +261,8 @@ internal sealed class CloudflareAccessConfigurationCache(
 
         // Read and written only under the gate.
         public DateTimeOffset? LastAttemptAt { get; set; }
+
+        public Task? InFlightRefresh { get; set; }
     }
 
     private sealed class KeySnapshot(Dictionary<string, SecurityKey> keys, DateTimeOffset fetchedAt)
