@@ -42,6 +42,14 @@ public static class GeneralMessageDescriber
     public static ErrorDescriptor IfMatchInvalid() =>
         new(GeneralErrorCodes.IfMatchInvalid, Messages.g_if_match_invalid);
 
+    /// <summary>Returns a descriptor for an <c>If-None-Match</c> header a create-only write cannot accept.</summary>
+    public static ErrorDescriptor IfNoneMatchInvalid() =>
+        new(GeneralErrorCodes.IfNoneMatchInvalid, Messages.g_if_none_match_invalid);
+
+    /// <summary>Returns a descriptor for a precondition the request sent that evaluated to false (<c>g:precondition_failed</c>).</summary>
+    public static ErrorDescriptor PreconditionFailed() =>
+        new(GeneralErrorCodes.PreconditionFailed, Messages.g_precondition_failed);
+
     /// <summary>Returns a descriptor for a duplicate or already-processed request (<c>g:duplicated_request</c>).</summary>
     public static ErrorDescriptor DuplicatedRequest()
     {

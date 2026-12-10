@@ -22,7 +22,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     {
         var (context, _) = _CreateContext();
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(context, _UnexpectedNext);
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _UnexpectedNext
+        );
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(428);
     }
@@ -33,7 +36,7 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var (context, ifMatch) = _CreateContext("\"revision-42\"");
         var expected = new object();
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
             context,
             _ => ValueTask.FromResult<object?>(expected)
         );
@@ -50,7 +53,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
             configure: options => options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
         );
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(context, _UnexpectedNext);
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _UnexpectedNext
+        );
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(400);
         context
@@ -71,7 +77,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
             configure: options => options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
         );
 
-        _ = await new IfMatchEndpointFilter().InvokeAsync(context, _ => ValueTask.FromResult<object?>(new object()));
+        _ = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _ => ValueTask.FromResult<object?>(new object())
+        );
 
         ifMatch.EntityTag.Should().Be(expected);
     }
@@ -84,7 +93,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     {
         var (context, _) = _CreateContext(value);
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(context, _UnexpectedNext);
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _UnexpectedNext
+        );
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(400);
     }
@@ -95,7 +107,10 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var (context, _) = _CreateContext();
         context.HttpContext.Request.Headers.IfMatch = new StringValues(["\"one\"", "\"two\""]);
 
-        var result = await new IfMatchEndpointFilter().InvokeAsync(context, _UnexpectedNext);
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
+            context,
+            _UnexpectedNext
+        );
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(400);
     }
@@ -110,6 +125,22 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
             context,
             _ => ValueTask.FromResult<object?>(result)
+        );
+        await _StartResponseAsync(context.HttpContext);
+
+        context.HttpContext.Response.Headers.ETag.ToString().Should().Be(expected.HeaderValue);
+    }
+
+    [Fact]
+    public async Task should_emit_the_entity_tag_of_an_envelope_the_handler_returns_directly()
+    {
+        var (context, _) = _CreateContext();
+        var expected = EntityTag.FromUInt32(0x01020304);
+        var envelope = new DataEnvelope<EntityTaggedResource>(new EntityTaggedResource(expected));
+
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
+            context,
+            _ => ValueTask.FromResult<object?>(envelope)
         );
         await _StartResponseAsync(context.HttpContext);
 
@@ -189,6 +220,50 @@ public sealed class EntityTagEndpointFilterTests : TestBase
 
         var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(static source => source.Endpoints);
         endpoints.Should().ContainSingle().Which.Metadata.GetMetadata<RequireIfMatchAttribute>().Should().NotBeNull();
+    }
+
+    // Each RequireIfMatch(...) call adds a filter built with its own requirement; every filter must enforce the last
+    // one, which is also the one the OpenAPI document shows.
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    public async Task should_enforce_the_last_requirement_when_the_endpoint_calls_require_if_match_twice(
+        bool firstAllowsCreateOnly,
+        bool lastAllowsCreateOnly,
+        bool expectedCreateOnly
+    )
+    {
+        var (context, ifMatch) = _CreateContext();
+        context.HttpContext.Request.Headers.IfNoneMatch = "*";
+        context.HttpContext.SetEndpoint(
+            new Endpoint(
+                _ => Task.CompletedTask,
+                new EndpointMetadataCollection(
+                    new RequireIfMatchAttribute { AllowCreateOnly = firstAllowsCreateOnly },
+                    new RequireIfMatchAttribute { AllowCreateOnly = lastAllowsCreateOnly }
+                ),
+                "PUT"
+            )
+        );
+        var called = false;
+
+        var result = await new IfMatchEndpointFilter(
+            new RequireIfMatchAttribute { AllowCreateOnly = firstAllowsCreateOnly }
+        ).InvokeAsync(
+            context,
+            _ =>
+            {
+                called = true;
+                return ValueTask.FromResult<object?>(null);
+            }
+        );
+
+        called.Should().Be(expectedCreateOnly);
+        ifMatch.IsCreateOnly.Should().Be(expectedCreateOnly);
+        if (!expectedCreateOnly)
+        {
+            result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(428);
+        }
     }
 
     private static (EndpointFilterInvocationContext Context, IIfMatchContext IfMatch) _CreateContext(

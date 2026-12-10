@@ -182,6 +182,24 @@ internal static class SampleApi
             Ok<DataEnvelope<string?>> () => TypedResults.Ok(new DataEnvelope<string?>(null))
         );
         app.MapGet("/envelopes/plain", () => TypedResults.Ok(new DataEnvelope<string>("x")));
+
+        // The framework envelopes, named in full because this file declares its own DataEnvelope<T>.
+        app.MapGet(
+            "/envelopes/tagged",
+            () => TypedResults.Ok(new Headless.Primitives.DataEnvelope<OrderView>(new OrderView()))
+        );
+        app.MapGet("/envelopes/tagged-value", () => TypedResults.Ok(new ValueEnvelope<OrderView>(new OrderView())));
+        app.MapGet(
+            "/envelopes/tagged-operations",
+            () => TypedResults.Ok(new OperationsDataEnvelope<OrderView>(new OrderView()))
+        );
+        app.MapGet(
+            "/envelopes/untagged",
+            () => TypedResults.Ok(new Headless.Primitives.DataEnvelope<CreateOrderRequest>(new CreateOrderRequest()))
+        );
+
+        app.MapPut("/orders/{id:int}/create-only", (int id) => TypedResults.NoContent())
+            .WithMetadata(new RequireIfMatchAttribute { AllowCreateOnly = true });
     }
 
     [OperationId("Explicit_Attributed")]

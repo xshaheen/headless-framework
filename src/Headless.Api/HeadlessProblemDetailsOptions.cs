@@ -38,6 +38,8 @@ public sealed class HeadlessProblemDetailsOptions
         typeof(ForbiddenException),
         typeof(ConflictException),
         typeof(TooManyRequestsException),
+        typeof(IfMatchRequiredException),
+        typeof(PreconditionFailedException),
         typeof(ValidationException),
         typeof(EntityNotFoundException),
         typeof(CrossTenantWriteException),

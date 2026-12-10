@@ -237,7 +237,9 @@ Interfaces and contracts for request context, client information, problem detail
   - Never put an entity name or key in an `EntityNotFound` detail. It belongs in server logs.
   - `ServiceUnavailable` is the 503 for a control that fails closed, such as a limiter whose counter store is unreachable. It writes `Extensions["retryAfter"]` only when you pass `retryAfterSeconds`. Set the matching `Retry-After` header yourself, as with `TooManyRequests`.
 - `IAbsoluteUrlFactory`: builds absolute URLs from the current request.
-- `RequireIfMatchAttribute`: marks a conditional write for the MVC and OpenAPI concurrency profiles.
+- `RequireIfMatchAttribute`: marks a conditional write for the MVC and OpenAPI concurrency profiles. Set `AllowCreateOnly = true` to also accept `If-None-Match: *` as a create-only write. See [ETag concurrency](#etag-concurrency).
+- `IIfMatchContext`: the scoped precondition of the current request. `EntityTag` is the strong `If-Match` tag, and `IsCreateOnly` is `true` for an accepted `If-None-Match: *`. Read a tag the write needs with `GetRequiredEntityTag()`, never `EntityTag!`: it throws `IfMatchRequiredException`, which the exception handler answers with 428 `g:if_match_required`. The filters fill the context only on an endpoint that carries `RequireIfMatchAttribute`; on any other endpoint `GetRequiredEntityTag()` always answers 428.
+- `PreconditionFailedException`: throw it when a precondition the request sent evaluates to false, such as `If-None-Match: *` on a create-only write whose resource already exists. The exception handler answers 412 `g:precondition_failed`, and the message stays in the logs.
 - `HttpContractMetadata`: endpoint metadata that a middleware or filter you write attaches to describe HTTP behavior the handler's signature does not show. It has `RequestHeaders` (`HttpRequestHeaderDescription(name, required, description)`), `Responses` (`HttpResponseDescription(statusCode, description)`), and `ResponseHeaders` (`HttpResponseHeaderDescription(name, statusCode, description)`, or `(name, minStatusCode, maxStatusCode, description)` for a range such as `200` to `299`, with an optional `Required`). It describes and never enforces. An endpoint may carry several. `Headless.OpenApi` renders them as header parameters, problem responses, and response headers.
 - Documentation contracts that `Headless.OpenApi` reads:
   - `IEnvironmentRestrictionMetadata.IsAvailableIn(IHostEnvironment)`: endpoint metadata for an endpoint that answers 404 outside some environments. The endpoint is left out of documents generated there.
@@ -607,6 +609,8 @@ Exception mapping from `AddHeadlessProblemDetails()`:
 | `ForbiddenException` | 403 with `error`. Its description becomes `detail` |
 | `ConflictException` | 409 with `errors` |
 | `TooManyRequestsException` | 429 with a `Retry-After` header (whole seconds, rounded up, at least 1), `retryAfter`, and an optional `error` |
+| `IfMatchRequiredException` (thrown by `IIfMatchContext.GetRequiredEntityTag()`) | 428 with `error.code: g:if_match_required` |
+| `PreconditionFailedException` | 412 with `error.code: g:precondition_failed`. Throw it when a precondition the request sent evaluates to false, such as a create-only write whose resource already exists ([ETag concurrency](#etag-concurrency)) |
 | `FluentValidation.ValidationException` | 422 with field errors |
 | `EntityNotFoundException` | 404 |
 | EF Core `DbUpdateConcurrencyException` | 409 with a concurrency-failure error |
@@ -1201,8 +1205,18 @@ orders.MapGet(
 app.MapPut(
     "/orders/{id:guid}/lines",
     async (Guid id, UpdateOrder request, IIfMatchContext ifMatch, IOrderService service, CancellationToken ct) =>
-        await service.UpdateAsync(id, request, ifMatch.EntityTag!, ct)
+        await service.UpdateAsync(id, request, ifMatch.GetRequiredEntityTag(), ct)
 ).RequireIfMatch();
+
+// Create the notes only when none exist (If-None-Match: *), or replace them at the version the client read.
+// CreateNotesAsync inserts, never upserts, and throws PreconditionFailedException (412) when the notes already exist.
+app.MapPut(
+    "/orders/{id:guid}/notes",
+    async (Guid id, UpdateOrder request, IIfMatchContext ifMatch, IOrderService service, CancellationToken ct) =>
+        ifMatch.IsCreateOnly
+            ? await service.CreateNotesAsync(id, request, ct)
+            : await service.UpdateNotesAsync(id, request, ifMatch.GetRequiredEntityTag(), ct)
+).RequireIfMatch(allowCreateOnly: true);
 
 app.Run();
 
@@ -1257,7 +1271,7 @@ builder.Services.AddHeadlessMinimalApiEntityTagConcurrency(options =>
 - A `ForbiddenError` writes its descriptor's description, after `IErrorDescriptionLocalizer`, as the problem `detail`, and so does an `UnauthorizedError` that carries a descriptor. A thrown `UnauthorizedException`, `ForbiddenException`, `ConflictException`, FluentValidation `ValidationException`, or `EntityNotFoundException` writes the same status and body as the returned `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ValidationError`, or `NotFoundError`. MVC `ToActionResult` shares the mapping.
 - An empty body on a `Map{Post,Put,Patch}Request` route, or a JSON `null`, answers a 400 problem before the mediator runs. A body that is not valid JSON gets ASP.NET Core's bare 400, which `UseStatusCodesRewriter()` turns into a problem.
 - `ValidateArguments()` runs every validator of every validated argument in turn, each with its own validation context, and returns all failures as one 422. An optional argument the request omitted is skipped.
-- The entity-tag filters write an `ETag` for a successful `IHasEntityTag` result and reject a missing or invalid `If-Match` before the handler runs.
+- The entity-tag filters write an `ETag` for a successful `IHasEntityTag` result, or for a `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` whose value implements `IHasEntityTag`. They reject a missing or invalid `If-Match` before the handler runs, with the responses listed under [ETag concurrency](#etag-concurrency).
 
 ---
 
@@ -1330,12 +1344,19 @@ public sealed class OrdersController(IOrderService service, IProblemDetailsCreat
 
 #### ETag concurrency
 
-`AddHeadlessMvcEntityTagConcurrency()` writes an `ETag` for a successful `ObjectResult` whose value implements `IHasEntityTag`. Add `[RequireIfMatch]` to write actions, or attach it to many actions with a `MapControllers().WithMetadata(new RequireIfMatchAttribute())` convention. The filter accepts exactly one strong tag and exposes it through the scoped `IIfMatchContext`.
+`AddHeadlessMvcEntityTagConcurrency()` writes an `ETag` for a successful `ObjectResult` whose value implements `IHasEntityTag`. A `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` sends the `ETag` of the value it wraps, and sends none when that value is not tagged. Add `[RequireIfMatch]` to write actions, or attach it to many actions with a `MapControllers().WithMetadata(new RequireIfMatchAttribute())` convention. The filter accepts exactly one strong tag and exposes it through the scoped `IIfMatchContext`. Read it with `ifMatch.GetRequiredEntityTag()`.
+
+To let a write create the resource only when none exists, use `[RequireIfMatch(AllowCreateOnly = true)]` (Minimal APIs: `.RequireIfMatch(allowCreateOnly: true)`). The most specific requirement decides: an action's attribute over its controller's, and either over a `MapControllers()` convention, so one action can opt in under a stricter controller attribute or a blanket convention. On a Minimal API endpoint, the last `RequireIfMatch(...)` call decides. A request with `If-None-Match: *` and no `If-Match` then reaches the handler with `IIfMatchContext.IsCreateOnly` set to `true` and no tag.
+
+When `IsCreateOnly` is `true` and the resource already exists, throw `PreconditionFailedException` instead of replacing the resource. The exception handler answers it with 412 `g:precondition_failed`. Create the resource with an insert the store refuses on a duplicate key, never an upsert: two concurrent create-only requests can both pass an existence check, and an upsert lets the second silently replace the first. The losing insert answers 409 `g:unique_violation`. To answer it with 412 as well, catch the duplicate on the resource's own key and throw `PreconditionFailedException`. Do not throw `ConflictException` here: a 409 tells the client a business rule failed, not that its precondition did.
 
 | Condition | Response |
 | --- | --- |
-| `If-Match` missing | 428 `g:if_match_required` |
+| `If-Match` missing (and no `If-None-Match: *` where the endpoint allows create-only) | 428 `g:if_match_required` |
 | `If-Match` invalid | 400 `g:if_match_invalid` |
+| Create-only endpoint: `If-None-Match` other than `*`, or sent beside `If-Match` | 400 `g:if_none_match_invalid` |
+| `GetRequiredEntityTag()` on a request without a tag | 428 `g:if_match_required` |
+| Create-only write whose resource already exists (`PreconditionFailedException`) | 412 `g:precondition_failed` |
 | Persistence conflict | 409 `g:concurrency_failure` |
 
 To check the tag's representation after it is parsed, pass `AddHeadlessMvcEntityTagConcurrency(options => ...)`. For PostgreSQL `xmin`, set `options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)`. The same option exists for Minimal APIs.

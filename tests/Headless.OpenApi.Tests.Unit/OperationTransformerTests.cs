@@ -78,6 +78,97 @@ public sealed class OperationTransformerTests : TestBase
     }
 
     [Fact]
+    public async Task should_make_a_bound_if_match_optional_and_add_if_none_match_on_a_create_only_write()
+    {
+        var bound = new OpenApiParameter
+        {
+            Name = "If-Match",
+            In = ParameterLocation.Header,
+            Required = true,
+        };
+        var operation = new OpenApiOperation { Parameters = [bound] };
+
+        await new IfMatchTransformer().TransformAsync(
+            operation,
+            TransformerContexts.Operation(
+                TransformerContexts.Description("PUT", "orders", new RequireIfMatchAttribute { AllowCreateOnly = true })
+            ),
+            AbortToken
+        );
+
+        bound.Required.Should().BeFalse();
+        operation.Parameters.Should().HaveCount(2);
+        operation.Parameters![1].Name.Should().Be("If-None-Match");
+        operation.Parameters[1].Required.Should().BeFalse();
+        operation
+            .Responses!["400"]
+            .Description.Should()
+            .Be("The supplied If-Match or If-None-Match value was invalid.");
+        operation.Responses.Should().ContainKey("412");
+    }
+
+    [Fact]
+    public async Task should_not_document_412_on_a_write_that_does_not_allow_create_only()
+    {
+        var operation = new OpenApiOperation();
+
+        await new IfMatchTransformer().TransformAsync(
+            operation,
+            TransformerContexts.Operation(
+                TransformerContexts.Description("PUT", "orders", new RequireIfMatchAttribute())
+            ),
+            AbortToken
+        );
+
+        operation.Responses!.Keys.Should().BeEquivalentTo(["400", "409", "428"]);
+    }
+
+    [Fact]
+    public async Task should_document_the_action_attribute_over_a_controller_convention()
+    {
+        var operation = new OpenApiOperation();
+        var description = TransformerContexts.Description(
+            "PUT",
+            "orders",
+            new RequireIfMatchAttribute { AllowCreateOnly = true }
+        );
+        // The route endpoint lists a MapControllers() convention's metadata after the action's own attributes.
+        description.Properties[ApiDescriptionEndpointMetadata.PropertyKey] = new object[]
+        {
+            new RequireIfMatchAttribute { AllowCreateOnly = true },
+            new RequireIfMatchAttribute(),
+        };
+
+        await new IfMatchTransformer().TransformAsync(
+            operation,
+            TransformerContexts.Operation(description),
+            AbortToken
+        );
+
+        operation.Parameters!.Select(parameter => parameter.Name).Should().Equal("If-Match", "If-None-Match");
+        operation.Parameters![0].Required.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_document_a_controller_convention_when_the_action_carries_no_attribute()
+    {
+        var operation = new OpenApiOperation();
+        var description = TransformerContexts.Description("PUT", "orders");
+        description.Properties[ApiDescriptionEndpointMetadata.PropertyKey] = new object[]
+        {
+            new RequireIfMatchAttribute(),
+        };
+
+        await new IfMatchTransformer().TransformAsync(
+            operation,
+            TransformerContexts.Operation(description),
+            AbortToken
+        );
+
+        operation.Parameters!.Should().ContainSingle().Which.Required.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task should_add_401_and_403_beside_the_responses_the_operation_already_declares()
     {
         var operation = new OpenApiOperation

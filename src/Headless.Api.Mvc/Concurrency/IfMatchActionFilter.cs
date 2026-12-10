@@ -10,13 +10,19 @@ internal sealed class IfMatchActionFilter : IAsyncActionFilter
 {
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        if (!_RequiresIfMatch(context))
+        if (
+            IfMatchRequirement.Resolve(
+                context.ActionDescriptor.EndpointMetadata,
+                context.HttpContext.GetEndpoint()?.Metadata
+            )
+            is not { } requirement
+        )
         {
             _ = await next().ConfigureAwait(false);
             return;
         }
 
-        var problem = IfMatchRequestValidator.Validate(context.HttpContext);
+        var problem = IfMatchRequestValidator.Validate(context.HttpContext, requirement);
         if (problem is not null)
         {
             context.Result = new ObjectResult(problem) { StatusCode = problem.Status };
@@ -24,27 +30,5 @@ internal sealed class IfMatchActionFilter : IAsyncActionFilter
         }
 
         _ = await next().ConfigureAwait(false);
-    }
-
-    // The routed endpoint's metadata holds the action's attributes plus what a MapControllers() convention added, which
-    // the action descriptor never sees; the descriptor is the fallback for a request that was not endpoint-routed.
-    private static bool _RequiresIfMatch(ActionExecutingContext context)
-    {
-        if (context.HttpContext.GetEndpoint() is { } endpoint)
-        {
-            return endpoint.Metadata.GetMetadata<RequireIfMatchAttribute>() is not null;
-        }
-
-        var actionMetadata = context.ActionDescriptor.EndpointMetadata;
-
-        for (var index = 0; index < actionMetadata.Count; index++)
-        {
-            if (actionMetadata[index] is RequireIfMatchAttribute)
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

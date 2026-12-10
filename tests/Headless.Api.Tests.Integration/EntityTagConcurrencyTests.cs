@@ -1,14 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using System.Text.Json;
 using Headless;
 using Headless.Api;
+using Headless.Api.Resources;
 using Headless.Checks;
 using Headless.Context;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -40,7 +44,122 @@ public sealed class EntityTagConcurrencyTests : TestBase
         (await validResponse.Content.ReadAsStringAsync(AbortToken)).Should().Contain("version-42");
     }
 
-    private async Task<WebApplication> _CreateAppAsync()
+    // The same routes exist as Minimal API endpoints at the root and as MVC actions under /mvc, because the writer,
+    // the exception mapping, and the If-Match validator they reach are shared code each side must exercise.
+    [Theory]
+    [InlineData("")]
+    [InlineData(_MvcPrefix)]
+    public async Task should_send_the_entity_tag_of_the_value_an_envelope_wraps(string prefix)
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var taggedResponse = await client.GetAsync($"{prefix}/envelopes/tagged/42", AbortToken);
+        using var untaggedResponse = await client.GetAsync($"{prefix}/envelopes/untagged", AbortToken);
+
+        taggedResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        taggedResponse.Headers.ETag!.Tag.Should().Be("\"version-42\"");
+        untaggedResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        untaggedResponse.Headers.ETag.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(_MvcPrefix)]
+    public async Task should_answer_428_when_a_handler_requires_an_if_match_tag_the_request_did_not_send(string prefix)
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var response = await client.PutAsync($"{prefix}/versioned/42", content: null, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+        (await _ErrorCodeAsync(response)).Should().Be(GeneralErrorCodes.IfMatchRequired);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(_MvcPrefix)]
+    public async Task should_accept_if_none_match_any_as_create_only_only_where_the_endpoint_allows_it(string prefix)
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var createOnlyRequest = _IfNoneMatch($"{prefix}/create-only/42", "*");
+        using var createOnlyResponse = await client.SendAsync(createOnlyRequest, AbortToken);
+        using var notAllowedRequest = _IfNoneMatch($"{prefix}/orders/42", "*");
+        using var notAllowedResponse = await client.SendAsync(notAllowedRequest, AbortToken);
+        using var concreteTagRequest = _IfNoneMatch($"{prefix}/create-only/42", "\"version-42\"");
+        using var concreteTagResponse = await client.SendAsync(concreteTagRequest, AbortToken);
+        using var updateRequest = _IfNoneMatch($"{prefix}/create-only/42", "*");
+        updateRequest.Headers.TryAddWithoutValidation("If-Match", "\"version-42\"");
+        using var bothHeadersResponse = await client.SendAsync(updateRequest, AbortToken);
+        using var missingResponse = await client.PutAsync($"{prefix}/create-only/42", content: null, AbortToken);
+
+        createOnlyResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await createOnlyResponse.Content.ReadAsStringAsync(AbortToken)).Should().Be("created");
+        notAllowedResponse.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+        (await _ErrorCodeAsync(notAllowedResponse)).Should().Be(GeneralErrorCodes.IfMatchRequired);
+        concreteTagResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await _ErrorCodeAsync(concreteTagResponse)).Should().Be(GeneralErrorCodes.IfNoneMatchInvalid);
+        bothHeadersResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await _ErrorCodeAsync(bothHeadersResponse)).Should().Be(GeneralErrorCodes.IfNoneMatchInvalid);
+        missingResponse.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(_MvcPrefix)]
+    public async Task should_answer_412_when_a_create_only_write_finds_the_resource_already_exists(string prefix)
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var request = _IfNoneMatch($"{prefix}/create-only-existing/42", "*");
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
+        (await _ErrorCodeAsync(response)).Should().Be(GeneralErrorCodes.PreconditionFailed);
+    }
+
+    // ASP.NET Core builds the action descriptor's metadata itself, so only a real host proves the action's attribute
+    // outranks its controller's, and a controller attribute outranks a blanket MapControllers() convention.
+    [Theory]
+    [InlineData("etag-mvc-strict/create-only", false, HttpStatusCode.OK)]
+    [InlineData("etag-mvc-strict/inherited", false, HttpStatusCode.PreconditionRequired)]
+    [InlineData("etag-mvc-create-only/strict", false, HttpStatusCode.PreconditionRequired)]
+    [InlineData("etag-mvc-create-only/inherited", false, HttpStatusCode.OK)]
+    [InlineData("etag-mvc-create-only/inherited", true, HttpStatusCode.OK)]
+    [InlineData(_MvcPrefix + "/versioned/42", true, HttpStatusCode.PreconditionRequired)]
+    public async Task should_let_the_most_specific_if_match_requirement_decide_on_mvc_actions(
+        string path,
+        bool blanketConvention,
+        HttpStatusCode expected
+    )
+    {
+        await using var app = await _CreateAppAsync(blanketConvention);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var request = _IfNoneMatch($"/{path.TrimStart('/')}", "*");
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(expected);
+    }
+
+    private static HttpRequestMessage _IfNoneMatch(string path, string value)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Put, path);
+        request.Headers.TryAddWithoutValidation("If-None-Match", value);
+        return request;
+    }
+
+    private async Task<string?> _ErrorCodeAsync(HttpResponseMessage response)
+    {
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+        return body.RootElement.GetProperty("error").GetProperty("code").GetString();
+    }
+
+    private async Task<WebApplication> _CreateAppAsync(bool blanketConvention = false)
     {
         var builder = WebApplication.CreateBuilder(
             new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
@@ -51,8 +170,17 @@ public sealed class EntityTagConcurrencyTests : TestBase
         builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
         builder.Services.AddHeadlessProblemDetails();
         builder.Services.AddHeadlessMinimalApiEntityTagConcurrency();
+        builder.Services.AddHeadlessMvcEntityTagConcurrency();
+        builder.Services.AddControllers().AddApplicationPart(typeof(EntityTagConcurrencyController).Assembly);
 
         var app = builder.Build();
+        app.UseExceptionHandler();
+        var controllers = app.MapControllers();
+        if (blanketConvention)
+        {
+            _ = controllers.WithMetadata(new RequireIfMatchAttribute());
+        }
+
         app.MapGet(
                 "/orders/{id}",
                 (string id) => TypedResults.Ok(new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}")))
@@ -64,13 +192,109 @@ public sealed class EntityTagConcurrencyTests : TestBase
                     TypedResults.Ok(new { Id = id, ETag = ifMatch.EntityTag!.OpaqueValue })
             )
             .RequireIfMatch();
+        app.MapGet(
+                "/envelopes/tagged/{id}",
+                (string id) =>
+                    TypedResults.Ok(
+                        new DataEnvelope<EntityTaggedOrder>(
+                            new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}"))
+                        )
+                    )
+            )
+            .WithEntityTag();
+        app.MapGet("/envelopes/untagged", () => TypedResults.Ok(new DataEnvelope<string>("untagged"))).WithEntityTag();
+        app.MapPut(
+            "/versioned/{id}",
+            (string id, IIfMatchContext ifMatch) => ifMatch.GetRequiredEntityTag().OpaqueValue
+        );
+        app.MapPut(
+                "/create-only/{id}",
+                (string id, IIfMatchContext ifMatch) =>
+                    ifMatch.IsCreateOnly ? "created" : ifMatch.GetRequiredEntityTag().OpaqueValue
+            )
+            .RequireIfMatch(allowCreateOnly: true);
+        app.MapPut(
+                "/create-only-existing/{id}",
+                (string id, IIfMatchContext ifMatch) =>
+                    ifMatch.IsCreateOnly
+                        ? throw new PreconditionFailedException($"Order {id} already exists.")
+                        : ifMatch.GetRequiredEntityTag().OpaqueValue
+            )
+            .RequireIfMatch(allowCreateOnly: true);
 
         await app.StartAsync(AbortToken);
         return app;
     }
 
-    private sealed record EntityTaggedOrder(string Id, EntityTag Tag) : IHasEntityTag
-    {
-        public EntityTag GetEntityTag() => Tag;
-    }
+    private const string _MvcPrefix = "/" + EntityTagConcurrencyController.RoutePrefix;
+}
+
+public sealed record EntityTaggedOrder(string Id, EntityTag Tag) : IHasEntityTag
+{
+    public EntityTag GetEntityTag() => Tag;
+}
+
+/// <summary>The MVC counterparts of the Minimal API endpoints <see cref="EntityTagConcurrencyTests"/> maps.</summary>
+[ApiController]
+[Route(RoutePrefix)]
+public sealed class EntityTagConcurrencyController : ControllerBase
+{
+    public const string RoutePrefix = "etag-mvc";
+
+    // The writes take the literal id the tests send: the action never reads it, and an unread route parameter is an
+    // analyzer finding.
+
+    [HttpPut("orders/42")]
+    [RequireIfMatch]
+    public string Update([FromServices] IIfMatchContext ifMatch) => ifMatch.GetRequiredEntityTag().OpaqueValue;
+
+    [HttpGet("envelopes/tagged/{id}")]
+    public DataEnvelope<EntityTaggedOrder> GetTagged(string id) =>
+        new(new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}")));
+
+    [HttpGet("envelopes/untagged")]
+    public DataEnvelope<string> ReadUntagged() => new("untagged");
+
+    [HttpPut("versioned/42")]
+    public string UpdateVersioned([FromServices] IIfMatchContext ifMatch) => ifMatch.GetRequiredEntityTag().OpaqueValue;
+
+    [HttpPut("create-only/42")]
+    [RequireIfMatch(AllowCreateOnly = true)]
+    public string CreateOrUpdate([FromServices] IIfMatchContext ifMatch) =>
+        ifMatch.IsCreateOnly ? "created" : ifMatch.GetRequiredEntityTag().OpaqueValue;
+
+    [HttpPut("create-only-existing/42")]
+    [RequireIfMatch(AllowCreateOnly = true)]
+    public string CreateExisting([FromServices] IIfMatchContext ifMatch) =>
+        ifMatch.IsCreateOnly
+            ? throw new PreconditionFailedException("Order 42 already exists.")
+            : ifMatch.GetRequiredEntityTag().OpaqueValue;
+}
+
+/// <summary>A strict controller attribute that one action relaxes to create-only.</summary>
+[ApiController]
+[Route("etag-mvc-strict")]
+[RequireIfMatch]
+public sealed class StrictIfMatchController : ControllerBase
+{
+    [HttpPut("create-only")]
+    [RequireIfMatch(AllowCreateOnly = true)]
+    public string CreateOnly([FromServices] IIfMatchContext ifMatch) => ifMatch.IsCreateOnly ? "created" : "updated";
+
+    [HttpPut("inherited")]
+    public string Inherited([FromServices] IIfMatchContext ifMatch) => ifMatch.GetRequiredEntityTag().OpaqueValue;
+}
+
+/// <summary>A create-only controller attribute that one action tightens back to If-Match only.</summary>
+[ApiController]
+[Route("etag-mvc-create-only")]
+[RequireIfMatch(AllowCreateOnly = true)]
+public sealed class CreateOnlyIfMatchController : ControllerBase
+{
+    [HttpPut("strict")]
+    [RequireIfMatch]
+    public string Strict([FromServices] IIfMatchContext ifMatch) => ifMatch.GetRequiredEntityTag().OpaqueValue;
+
+    [HttpPut("inherited")]
+    public string Inherited([FromServices] IIfMatchContext ifMatch) => ifMatch.IsCreateOnly ? "created" : "updated";
 }

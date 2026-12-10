@@ -17,9 +17,31 @@ public static class RouteBuilderExtensions
     /// <summary>Requires exactly one strong <c>If-Match</c> entity tag before invoking the endpoint.</summary>
     /// <param name="builder">The route handler builder to configure.</param>
     /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
     public static RouteHandlerBuilder RequireIfMatch(this RouteHandlerBuilder builder)
     {
-        return builder.WithMetadata(new RequireIfMatchAttribute()).AddEndpointFilter(new IfMatchEndpointFilter());
+        return builder.RequireIfMatch(allowCreateOnly: false);
+    }
+
+    /// <summary>
+    /// Requires exactly one strong <c>If-Match</c> entity tag before invoking the endpoint, or, when
+    /// <paramref name="allowCreateOnly"/> is <see langword="true"/>, <c>If-None-Match: *</c> in its place.
+    /// </summary>
+    /// <param name="builder">The route handler builder to configure.</param>
+    /// <param name="allowCreateOnly">
+    /// <see langword="true"/> to also accept <c>If-None-Match: *</c> in place of <c>If-Match</c>, as a write that creates
+    /// the resource only when none exists. The handler reads it from <see cref="IIfMatchContext.IsCreateOnly"/>. See
+    /// <see cref="RequireIfMatchAttribute.AllowCreateOnly"/>.
+    /// </param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder RequireIfMatch(this RouteHandlerBuilder builder, bool allowCreateOnly)
+    {
+        Argument.IsNotNull(builder);
+
+        var requirement = new RequireIfMatchAttribute { AllowCreateOnly = allowCreateOnly };
+
+        return builder.WithMetadata(requirement).AddEndpointFilter(new IfMatchEndpointFilter(requirement));
     }
 
     /// <summary>

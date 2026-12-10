@@ -11,21 +11,33 @@ namespace Headless.Api;
 
 internal static class IfMatchRequestValidator
 {
-    public static ProblemDetails? Validate(HttpContext context)
+    public static ProblemDetails? Validate(HttpContext context, RequireIfMatchAttribute requirement)
     {
         var value = context.Request.Headers[HeaderNames.IfMatch];
+
+        if (
+            requirement.AllowCreateOnly
+            && context.Request.Headers.TryGetValue(HeaderNames.IfNoneMatch, out var ifNoneMatch)
+        )
+        {
+            // Only the wildcard states "create it only when none exists"; a concrete tag asks a question about a
+            // representation the framework never sees, and If-Match beside it contradicts the create-only intent.
+            if (value.Count != 0 || ifNoneMatch.Count != 1 || ifNoneMatch[0].AsSpan().Trim() is not "*")
+            {
+                var invalidNoneMatch = GeneralMessageDescriber.IfNoneMatchInvalid();
+
+                return context
+                    .RequestServices.GetRequiredService<IProblemDetailsCreator>()
+                    .BadRequest(invalidNoneMatch.Description, invalidNoneMatch);
+            }
+
+            context.RequestServices.GetRequiredService<IfMatchContext>().IsCreateOnly = true;
+            return null;
+        }
+
         if (value.Count == 0)
         {
-            var required = GeneralMessageDescriber.IfMatchRequired();
-            var problem = new ProblemDetails
-            {
-                Status = StatusCodes.Status428PreconditionRequired,
-                Title = "Precondition Required",
-                Detail = required.Description,
-                Extensions = { ["error"] = required },
-            };
-            context.RequestServices.GetRequiredService<IProblemDetailsCreator>().Normalize(problem);
-            return problem;
+            return PreconditionProblems.Required(context.RequestServices.GetRequiredService<IProblemDetailsCreator>());
         }
 
         if (value.Count != 1 || !EntityTag.TryParse(value[0], out var entityTag) || entityTag.IsWeak)
