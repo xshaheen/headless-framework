@@ -185,18 +185,14 @@ public static class SetupMiddlewares
         // mismatch, and TenantResolutionMiddleware's claim-vs-feature fast path) resolves
         // IProblemDetailsCreator from request services. That must not depend on the host also calling
         // AddHeadlessProblemDetails(), or a catalog host turns every rejection into a runtime 500 while
-        // startup validation stays green. TryAdd keeps AddHeadlessProblemDetails() and consumer
-        // replacements authoritative; ProblemDetailsCreator's own dependencies are registered the same
-        // way so the write path is resolvable in a host that registers nothing else.
-        services.TryAddSingleton<IProblemDetailsCreator, ProblemDetailsCreator>();
-        services.TryAddSingleton<IErrorDescriptionLocalizer>(NullErrorDescriptionLocalizer.Instance);
-        services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
+        // startup validation stays green.
+        services.TryAddHeadlessProblemDetailsCreator();
 
         // TenantIdentifierIntegrityHandler needs a fallback route to the request when authorization does
         // not pass the HttpContext as the resource (the AppContext switch
         // Microsoft.AspNetCore.Authorization.SuppressUseHttpContextAsAuthorizationResource passes the
-        // Endpoint instead).
+        // Endpoint instead). The creator's registration adds the accessor too; this call keeps the
+        // handler's own need visible.
         services.AddHttpContextAccessor();
 
         services.TryAddEnumerable(
