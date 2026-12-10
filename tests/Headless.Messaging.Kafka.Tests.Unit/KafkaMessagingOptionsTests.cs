@@ -49,4 +49,37 @@ public sealed class KafkaMessagingOptionsTests : TestBase
         options.RetriableErrorCodes.Should().Contain((int)ErrorCode.NetworkException);
         options.RetriableErrorCodes.Should().Contain((int)ErrorCode.GroupCoordinatorNotAvailable);
     }
+
+    [Fact]
+    public void should_default_the_delivery_budget_to_ten()
+    {
+        new KafkaMessagingOptions { Servers = "localhost:9092" }
+            .MaxDeliveryCount.Should()
+            .Be(10);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    [InlineData(10)]
+    public void should_accept_an_unlimited_or_positive_delivery_budget(int? maxDeliveryCount)
+    {
+        var options = new KafkaMessagingOptions { Servers = "localhost:9092", MaxDeliveryCount = maxDeliveryCount };
+
+        var result = new KafkaMessagingOptionsValidator().Validate(options);
+
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void should_reject_a_delivery_budget_below_one(int maxDeliveryCount)
+    {
+        var options = new KafkaMessagingOptions { Servers = "localhost:9092", MaxDeliveryCount = maxDeliveryCount };
+
+        var result = new KafkaMessagingOptionsValidator().Validate(options);
+
+        result.Errors.Should().ContainSingle(e => e.PropertyName == nameof(KafkaMessagingOptions.MaxDeliveryCount));
+    }
 }

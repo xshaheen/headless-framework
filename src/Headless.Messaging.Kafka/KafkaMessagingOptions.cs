@@ -52,6 +52,23 @@ public sealed class KafkaMessagingOptions
     >? CustomHeadersBuilder { get; set; }
 
     /// <summary>
+    /// The most times one consumer hands a record to the core when the transport itself fails it: a
+    /// <see cref="CustomHeadersBuilder"/> that throws, or a message callback that throws without settling the record.
+    /// Once a record has failed this many times its offset is committed as a handled record's is, and a consume error
+    /// naming the topic, partition, offset, and delivery count is logged; no handler runs. <see langword="null"/>
+    /// redelivers without limit. Must be greater than <c>0</c> when set. Defaults to <c>10</c>.
+    /// </summary>
+    /// <remarks>
+    /// Kafka keeps no delivery count, so the consumer counts failures per offset in memory: a rebalance that moves the
+    /// partition, a restart, or a rebuilt consumer starts the count again. A delivery the core rejects, such as one
+    /// whose inbox write failed or one refused while the consumer's circuit is open, is not counted, because a record
+    /// past the budget is skipped for good. Each counted redelivery waits about one second, doubling up to 30 seconds,
+    /// during which only the record's partition stops fetching, so a budget of <c>10</c> runs out after about two and a
+    /// half minutes. The committed record stays readable in the topic until retention deletes it.
+    /// </remarks>
+    public int? MaxDeliveryCount { get; set; } = 10;
+
+    /// <summary>
     /// The set of Kafka error codes that trigger a consume retry, expressed as the integer values of
     /// Confluent's <c>Confluent.Kafka.ErrorCode</c> enum. Exposing <see langword="int"/> instead of the native enum
     /// keeps configuring retries free of a compile-time <c>Confluent.Kafka</c> dependency. The defaults
@@ -107,5 +124,6 @@ internal sealed class KafkaMessagingOptionsValidator : AbstractValidator<KafkaMe
     public KafkaMessagingOptionsValidator()
     {
         RuleFor(x => x.Servers).NotEmpty();
+        RuleFor(x => x.MaxDeliveryCount).GreaterThan(0).When(x => x.MaxDeliveryCount.HasValue);
     }
 }
