@@ -74,6 +74,14 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         GeneralErrorCodes.IfMatchRequired,
         null
     )]
+    [InlineData(
+        "precondition-failed",
+        StatusCodes.Status412PreconditionFailed,
+        "Precondition Failed",
+        "error",
+        GeneralErrorCodes.PreconditionFailed,
+        null
+    )]
     public async Task should_map_known_exceptions_to_expected_status_and_problem_details(
         string scenario,
         int expectedStatus,
@@ -97,6 +105,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             "entity-not-found" => new EntityNotFoundException("User", "123"),
             "not-implemented" => new NotImplementedException(),
             "if-match-required" => new IfMatchRequiredException(),
+            "precondition-failed" => new PreconditionFailedException(),
             _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
         };
 
@@ -128,6 +137,36 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
                 .Logger.Entries.Should()
                 .Contain(e => e.EventId.Id == expectedWarningLogEventId.Value && e.Level == LogLevel.Warning);
         }
+    }
+
+    // The precondition exceptions promise their message stays in server logs; the body carries only the descriptor.
+    [Theory]
+    [InlineData("if-match-required")]
+    [InlineData("precondition-failed")]
+    public async Task should_keep_a_precondition_exception_message_out_of_the_problem(string scenario)
+    {
+        // given
+        const string message = "order 42 is stored at revision 7";
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        Exception exception = scenario switch
+        {
+            "if-match-required" => new IfMatchRequiredException(message),
+            "precondition-failed" => new PreconditionFailedException(message),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
+        };
+
+        // when
+        _ = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
+
+        // then
+        var problem = harness.Written.Should().ContainSingle().Subject;
+        problem.Detail.Should().NotContain(message);
+        problem.Title.Should().NotContain(message);
+        problem
+            .Extensions.Values.OfType<ErrorDescriptor>()
+            .Should()
+            .AllSatisfy(error => error.Description.Should().NotContain(message));
     }
 
     [Fact]

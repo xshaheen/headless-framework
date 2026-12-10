@@ -34,6 +34,9 @@
   <data name="g:if_none_match_invalid" xml:space="preserve">
     <value>عشان تنشئ المورد بس لو مش موجود، ابعت If-None-Match بالقيمة * لوحدها، من غير If-Match.</value>
   </data>
+  <data name="g:precondition_failed" xml:space="preserve">
+    <value>المورد مبقاش مطابق للشرط اللي الطلب بعته. اقرا المورد تاني، وبعدين جرّب تاني.</value>
+  </data>
   <data name="g:feature_currently_unavailable" xml:space="preserve">
     <value>الميزة دي مش متاحة دلوقتي.</value>
   </data>

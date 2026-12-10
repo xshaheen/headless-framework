@@ -179,6 +179,39 @@ public sealed class RequireIfMatchAttributeTests : TestBase
         strictIfMatch.IsCreateOnly.Should().BeFalse();
     }
 
+    // ASP.NET Core lists a controller's attributes before the action's in the action descriptor's metadata.
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    public async Task should_let_the_action_attribute_decide_create_only_over_its_controller_attribute(
+        bool controllerAllowsCreateOnly,
+        bool actionAllowsCreateOnly,
+        bool expectedCreateOnly
+    )
+    {
+        var (context, ifMatch) = _CreateContext(requiresIfMatch: false, ifNoneMatch: "*");
+        context.ActionDescriptor.EndpointMetadata =
+        [
+            new RequireIfMatchAttribute { AllowCreateOnly = controllerAllowsCreateOnly },
+            new RequireIfMatchAttribute { AllowCreateOnly = actionAllowsCreateOnly },
+        ];
+
+        await new IfMatchActionFilter().OnActionExecutionAsync(
+            context,
+            () => Task.FromResult(new ActionExecutedContext(context, [], new object()))
+        );
+
+        ifMatch.IsCreateOnly.Should().Be(expectedCreateOnly);
+        if (expectedCreateOnly)
+        {
+            context.Result.Should().BeNull();
+        }
+        else
+        {
+            context.Result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(428);
+        }
+    }
+
     [Theory]
     [InlineData(null, "\"revision-42\"")]
     [InlineData("\"revision-42\"", "*")]

@@ -81,6 +81,8 @@ public static class SetupApiServices
         /// <list type="bullet">
         /// <item><description><see cref="Headless.UnauthorizedException"/> → 401</description></item>
         /// <item><description><see cref="Headless.ConflictException"/> → 409</description></item>
+        /// <item><description><see cref="IfMatchRequiredException"/> → 428 with <c>g:if_match_required</c></description></item>
+        /// <item><description><see cref="PreconditionFailedException"/> → 412 with <c>g:precondition_failed</c></description></item>
         /// <item><description><see cref="Headless.EntityNotFoundException"/> → 404</description></item>
         /// <item><description><see cref="Headless.MultiTenancy.CrossTenantWriteException"/> → 409 with <c>g:cross_tenant_write</c></description></item>
         /// <item><description><see cref="Headless.MultiTenancy.MissingTenantContextException"/> → 403 with <c>g:tenant_required</c></description></item>

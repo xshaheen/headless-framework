@@ -104,6 +104,23 @@ public sealed class OperationTransformerTests : TestBase
             .Responses!["400"]
             .Description.Should()
             .Be("The supplied If-Match or If-None-Match value was invalid.");
+        operation.Responses.Should().ContainKey("412");
+    }
+
+    [Fact]
+    public async Task should_not_document_412_on_a_write_that_does_not_allow_create_only()
+    {
+        var operation = new OpenApiOperation();
+
+        await new IfMatchTransformer().TransformAsync(
+            operation,
+            TransformerContexts.Operation(
+                TransformerContexts.Description("PUT", "orders", new RequireIfMatchAttribute())
+            ),
+            AbortToken
+        );
+
+        operation.Responses!.Keys.Should().BeEquivalentTo(["400", "409", "428"]);
     }
 
     [Fact]

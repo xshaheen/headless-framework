@@ -10,6 +10,7 @@ internal static class OpenApiStatusCodes
     public const string NotFound = "404";
     public const string RequestTimeout = "408";
     public const string Conflict = "409";
+    public const string PreconditionFailed = "412";
     public const string PayloadTooLarge = "413";
     public const string UnprocessableEntity = "422";
     public const string PreconditionRequired = "428";

@@ -10,6 +10,8 @@
     <InternalsVisibleTo Include="Headless.Api.Mvc" />
     <InternalsVisibleTo Include="Headless.Idempotency.ResponseReplay" />
     <InternalsVisibleTo Include="Headless.Api.MinimalApi" />
+    <!-- The document resolves an endpoint's If-Match requirement through the same rule the runtime filters use. -->
+    <InternalsVisibleTo Include="Headless.OpenApi" />
     <InternalsVisibleTo Include="Headless.Api.Composition.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Api.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.Api.Mvc.Tests.Unit" />

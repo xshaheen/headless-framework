@@ -188,8 +188,15 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // A required version read (IIfMatchContext.GetRequiredEntityTag) on a request that sent no If-Match
                 // tag answers the same 428 the If-Match filters write before a handler runs.
                 case IfMatchRequiredException:
-                    problemDetails = IfMatchRequestValidator.CreateRequiredProblem(problemDetailsCreator);
+                    problemDetails = PreconditionProblems.Required(problemDetailsCreator);
                     statusCode = StatusCodes.Status428PreconditionRequired;
+                    break;
+
+                // A precondition the request carried evaluated to false, such as If-None-Match: * on a create-only
+                // write whose resource already exists. Only the handler knows the resource exists, so it throws.
+                case PreconditionFailedException:
+                    problemDetails = PreconditionProblems.Failed(problemDetailsCreator);
+                    statusCode = StatusCodes.Status412PreconditionFailed;
                     break;
 
                 case ValidationException validation:

@@ -289,7 +289,23 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 )
             )
         ),
-        // The runtime 428 (IfMatchRequestValidator) has no type or title constant, so this mirrors its literals.
+        // The runtime 412 and 428 (PreconditionProblems) have no type or title constant, so these mirror its literals.
+        [OpenApiStatusCodes.PreconditionFailed] = (
+            typeof(PreconditionFailedProblemDetails),
+            _Example(
+                "about:blank",
+                "Precondition Failed",
+                StatusCodes.Status412PreconditionFailed,
+                "The resource no longer matches the precondition the request sent. Read it again, then retry.",
+                (
+                    "error",
+                    Error(
+                        GeneralErrorCodes.PreconditionFailed,
+                        "The resource no longer matches the precondition the request sent. Read it again, then retry."
+                    )
+                )
+            )
+        ),
         [OpenApiStatusCodes.PreconditionRequired] = (
             typeof(PreconditionRequiredProblemDetails),
             _Example(

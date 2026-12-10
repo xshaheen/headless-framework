@@ -34,6 +34,9 @@
   <data name="g:if_none_match_invalid" xml:space="preserve">
     <value>لإنشاء المورد فقط عندما لا يكون موجودًا، أرسل If-None-Match بالقيمة * وحدها، من دون If-Match.</value>
   </data>
+  <data name="g:precondition_failed" xml:space="preserve">
+    <value>لم يعد المورد مطابقًا للشرط المسبق الذي أرسله الطلب. اقرأ المورد مرة أخرى، ثم أعد المحاولة.</value>
+  </data>
   <data name="g:feature_currently_unavailable" xml:space="preserve">
     <value>هذه الميزة غير متاحة حالياً.</value>
   </data>

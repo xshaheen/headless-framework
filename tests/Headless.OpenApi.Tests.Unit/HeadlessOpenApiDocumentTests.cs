@@ -443,7 +443,7 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
             }
         }
 
-        problems.Should().HaveCount(15);
+        problems.Should().HaveCount(16);
 
         foreach (var (name, schema) in problems)
         {
@@ -789,6 +789,10 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         ((string?)operation["responses"]!["428"]!["description"])
             .Should()
             .Be("Neither If-Match nor If-None-Match: * was supplied.");
+        _ProblemSchemaRef(operation["responses"]!["412"]!)
+            .Should()
+            .Be("#/components/schemas/PreconditionFailedProblemDetails");
+        document.Operation("/orders/{id}", "put")["responses"]!.AsObject().Should().NotContainKey("412");
         document.Operation("/orders/{id}", "put")["parameters"]!
             .AsArray()
             .Select(parameter => (string?)parameter!["name"])

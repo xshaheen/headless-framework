@@ -37,7 +37,7 @@ internal static class IfMatchRequestValidator
 
         if (value.Count == 0)
         {
-            return CreateRequiredProblem(context.RequestServices.GetRequiredService<IProblemDetailsCreator>());
+            return PreconditionProblems.Required(context.RequestServices.GetRequiredService<IProblemDetailsCreator>());
         }
 
         if (value.Count != 1 || !EntityTag.TryParse(value[0], out var entityTag) || entityTag.IsWeak)
@@ -59,23 +59,5 @@ internal static class IfMatchRequestValidator
 
         context.RequestServices.GetRequiredService<IfMatchContext>().EntityTag = entityTag;
         return null;
-    }
-
-    /// <summary>
-    /// Builds the 428 <c>g:if_match_required</c> problem that the filters write before the handler runs and the
-    /// exception handler writes for <see cref="IfMatchRequiredException"/>, so both answers look alike.
-    /// </summary>
-    public static ProblemDetails CreateRequiredProblem(IProblemDetailsCreator creator)
-    {
-        var required = GeneralMessageDescriber.IfMatchRequired();
-        var problem = new ProblemDetails
-        {
-            Status = StatusCodes.Status428PreconditionRequired,
-            Title = "Precondition Required",
-            Detail = required.Description,
-            Extensions = { ["error"] = required },
-        };
-        creator.Normalize(problem);
-        return problem;
     }
 }

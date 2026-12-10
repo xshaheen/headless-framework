@@ -50,6 +50,12 @@ public static class GeneralErrorCodes
     /// </summary>
     public const string IfNoneMatchInvalid = "g:if_none_match_invalid";
 
+    /// <summary>
+    /// A precondition the request sent evaluated to false, such as <c>If-None-Match: *</c> on a create-only write
+    /// whose resource already exists. Maps to 412.
+    /// </summary>
+    public const string PreconditionFailed = "g:precondition_failed";
+
     /// <summary>The request was already processed or is a duplicate of an in-flight request. Maps to 409.</summary>
     public const string DuplicatedRequest = "g:duplicated_request";
 

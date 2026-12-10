@@ -222,6 +222,50 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         endpoints.Should().ContainSingle().Which.Metadata.GetMetadata<RequireIfMatchAttribute>().Should().NotBeNull();
     }
 
+    // Each RequireIfMatch(...) call adds a filter built with its own requirement; every filter must enforce the last
+    // one, which is also the one the OpenAPI document shows.
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    public async Task should_enforce_the_last_requirement_when_the_endpoint_calls_require_if_match_twice(
+        bool firstAllowsCreateOnly,
+        bool lastAllowsCreateOnly,
+        bool expectedCreateOnly
+    )
+    {
+        var (context, ifMatch) = _CreateContext();
+        context.HttpContext.Request.Headers.IfNoneMatch = "*";
+        context.HttpContext.SetEndpoint(
+            new Endpoint(
+                _ => Task.CompletedTask,
+                new EndpointMetadataCollection(
+                    new RequireIfMatchAttribute { AllowCreateOnly = firstAllowsCreateOnly },
+                    new RequireIfMatchAttribute { AllowCreateOnly = lastAllowsCreateOnly }
+                ),
+                "PUT"
+            )
+        );
+        var called = false;
+
+        var result = await new IfMatchEndpointFilter(
+            new RequireIfMatchAttribute { AllowCreateOnly = firstAllowsCreateOnly }
+        ).InvokeAsync(
+            context,
+            _ =>
+            {
+                called = true;
+                return ValueTask.FromResult<object?>(null);
+            }
+        );
+
+        called.Should().Be(expectedCreateOnly);
+        ifMatch.IsCreateOnly.Should().Be(expectedCreateOnly);
+        if (!expectedCreateOnly)
+        {
+            result.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(428);
+        }
+    }
+
     private static (EndpointFilterInvocationContext Context, IIfMatchContext IfMatch) _CreateContext(
         string? ifMatchHeader = null,
         IProblemDetailsCreator? creator = null,

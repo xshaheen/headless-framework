@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
@@ -10,8 +11,9 @@ namespace Headless.OpenApi;
 /// <summary>
 /// Documents the required <c>If-Match</c> header, and its 400, 409, and 428 responses, on endpoints marked
 /// <see cref="RequireIfMatchAttribute"/>. When the endpoint allows create-only writes
-/// (<see cref="RequireIfMatchAttribute.AllowCreateOnly"/>), <c>If-Match</c> becomes optional and an optional
-/// <c>If-None-Match</c> header documents the <c>*</c> alternative.
+/// (<see cref="RequireIfMatchAttribute.AllowCreateOnly"/>), <c>If-Match</c> becomes optional, an optional
+/// <c>If-None-Match</c> header documents the <c>*</c> alternative, and a 412 documents a create-only write on a
+/// resource that already exists.
 /// </summary>
 internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
 {
@@ -92,16 +94,27 @@ internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
             }
         );
 
+        if (createOnly)
+        {
+            responses.TryAdd(
+                OpenApiStatusCodes.PreconditionFailed,
+                new OpenApiResponse
+                {
+                    Description = "If-None-Match: * was sent and the resource already exists (g:precondition_failed).",
+                }
+            );
+        }
+
         return Task.CompletedTask;
     }
 
-    // The same precedence the runtime filters apply: the action's own attribute (for a Minimal API endpoint, its own
-    // metadata after its groups') outranks a MapControllers() convention, which only the route endpoint's metadata
-    // carries.
+    // The runtime filters resolve the requirement through the same rule, so the document shows what they enforce.
     private static RequireIfMatchAttribute? _GetRequirement(ApiDescription description)
     {
-        return description.ActionDescriptor.EndpointMetadata.OfType<RequireIfMatchAttribute>().LastOrDefault()
-            ?? description.GetEndpointMetadata().OfType<RequireIfMatchAttribute>().LastOrDefault();
+        return IfMatchRequirement.Resolve(
+            description.ActionDescriptor.EndpointMetadata,
+            new EndpointMetadataCollection(description.GetEndpointMetadata())
+        );
     }
 
     private static IOpenApiParameter? _FindHeader(IList<IOpenApiParameter> parameters, string name)
