@@ -621,6 +621,67 @@ public sealed class RedisConsumerClientTests : TestBase
             .Ack("test-stream", "test-group", entry.Id.ToString(), CancellationToken.None);
     }
 
+    [Fact]
+    public async Task should_acknowledge_and_report_an_entry_past_its_delivery_budget_without_handling_it()
+    {
+        // given: a claim returned one entry past its budget beside one still within it
+        var withinBudget = _ValidEntry("2-0");
+        _StubGroupReads(stale: _ =>
+            _Messages(
+                new RedisStreamMessages(
+                    "test-stream",
+                    [withinBudget],
+                    [new RedisExhaustedEntry("1-0", DeliveryCount: 11)]
+                )
+            )
+        );
+        var reports = new ConcurrentQueue<RedisMessagingOptions.ConsumeErrorContext>();
+        var handled = new ConcurrentQueue<object?>();
+        var withinBudgetHandled = _Signal();
+        var options = Options.Create(
+            new RedisMessagingOptions
+            {
+                Configuration = ConfigurationOptions.Parse("localhost:6379"),
+                OnConsumeError = context =>
+                {
+                    reports.Enqueue(context);
+                    return Task.CompletedTask;
+                },
+            }
+        );
+        var logger = new CapturingLogger<RedisConsumerClient>();
+        await using var client = await _SubscribeClientAsync(
+            topics: ["test-stream"],
+            onMessage: (_, sender) =>
+            {
+                handled.Enqueue(sender);
+                withinBudgetHandled.TrySetResult();
+                return Task.CompletedTask;
+            },
+            subscriptionName: "test-group",
+            concurrency: 0,
+            options: options,
+            logger: logger
+        );
+
+        // when
+        await _ListenDuringAsync(client, () => withinBudgetHandled.Task.Bounded(), TimeSpan.Zero);
+
+        // then: the exhausted entry is settled, reported once by id only, and never reaches a handler
+        await _mockStreamManager.Received(1).Ack("test-stream", "test-group", "1-0", CancellationToken.None);
+        var report = reports.Should().ContainSingle().Which;
+        report.Entry!.Value.Id.Should().Be((RedisValue)"1-0");
+        report.Entry.Value.Values.Should().BeEmpty();
+        report.Exception.Message.Should().Contain("1-0").And.Contain("11 times");
+        handled.Should().ContainSingle().Which.Should().BeOfType<RedisConsumerDelivery>().Which.Id.Should().Be("2-0");
+        logger
+            .Entries.Should()
+            .ContainSingle(log => log.EventId == 3023)
+            .Which.Message.Should()
+            .Contain("1-0")
+            .And.Contain("11 times");
+    }
+
     // -------------------------------------------------------------------------
     // PauseAsync / ResumeAsync
     // -------------------------------------------------------------------------

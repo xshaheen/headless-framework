@@ -208,17 +208,20 @@ internal sealed class RedisStreamManager(
 
             // Materialize the lazy SelectMany result once: it is both yielded to the consumer and
             // re-inspected by the All() check below, so leaving it deferred would flatten it twice.
-            var result = streamsRead.ToArray();
+            var read = streamsRead.ToArray();
 
-            yield return result;
+            // A restart re-reads entries this consumer already received, so one at its budget is given up on here
+            // rather than handed out once more.
+            yield return await _SeparateExhaustedAsync(read, consumerGroup, consumerName, token).ConfigureAwait(false);
 
-            // A short batch on every stream means the startup scan has reached the end of its pending entries.
-            if (result.All(s => s.Entries.Length < _options.StreamEntriesCount))
+            // A short batch on every stream means the startup scan has reached the end of its pending entries. The
+            // read as returned decides, so exhausted entries neither end the scan early nor stall its position.
+            if (read.All(s => s.Entries.Length < _options.StreamEntriesCount))
             {
                 break;
             }
 
-            foreach (var stream in result)
+            foreach (var stream in read)
             {
                 if (stream.Entries.Length > 0)
                 {
@@ -563,7 +566,11 @@ internal sealed class RedisStreamManager(
                 }
             }
 
-            return (Failure: null, Streams: [.. streams]);
+            return (
+                Failure: null,
+                Streams: await _SeparateExhaustedAsync([.. streams], consumerGroup, consumerName, token)
+                    .ConfigureAwait(false)
+            );
         }
         catch (OperationCanceledException)
         {
@@ -574,6 +581,87 @@ internal sealed class RedisStreamManager(
             logger.LogAutoClaimConsumerGroupFailed(ex, consumerGroup);
             return (Failure: ex, Streams: []);
         }
+    }
+
+    /// <summary>
+    /// Moves each entry the group has handed out more than <c>MaxDeliveryCount</c> times into
+    /// <see cref="RedisStreamMessages.Exhausted"/>. XAUTOCLAIM and a history read raise the group's delivery counter
+    /// without returning it, so one <c>XPENDING &lt;id&gt; &lt;id&gt; 1</c> per entry reads it back, all sent as one
+    /// batch. A range over the first and last id would be one command, but this consumer's other pending entries in that
+    /// range could fill its count and leave a returned entry out. Only claims and the startup read call this, never the
+    /// read of new entries, whose count is always one.
+    /// </summary>
+    private async Task<RedisStreamMessages[]> _SeparateExhaustedAsync(
+        RedisStreamMessages[] streams,
+        string consumerGroup,
+        string consumerName,
+        CancellationToken token
+    )
+    {
+        if (_options.MaxDeliveryCount is not { } maxDeliveryCount || streams.All(s => s.Entries.Length == 0))
+        {
+            return streams;
+        }
+
+        var batch = _redis!.GetDatabase().CreateBatch();
+        var lookups = streams
+            .Select(stream =>
+                stream
+                    .Entries.Select(entry =>
+                        entry.IsNull
+                            ? Task.FromResult<StreamPendingMessageInfo[]>([])
+                            : batch.StreamPendingMessagesAsync(
+                                stream.Key,
+                                consumerGroup,
+                                count: 1,
+                                consumerName,
+                                minId: entry.Id,
+                                maxId: entry.Id
+                            )
+                    )
+                    .ToArray()
+            )
+            .ToArray();
+        batch.Execute();
+
+        try
+        {
+            await Task.WhenAll(lookups.SelectMany(static lookup => lookup)).WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The claim already raised each count and reset its idle time, so dropping the entries now would spend a
+            // delivery without an attempt. They are handed out as within budget, and the next claim checks again.
+            logger.LogDeliveryCountLookupFailed(ex, consumerGroup);
+            return streams;
+        }
+
+        var separated = new RedisStreamMessages[streams.Length];
+        for (var i = 0; i < streams.Length; i++)
+        {
+            List<StreamEntry> entries = [];
+            List<RedisExhaustedEntry> exhausted = [];
+            var stream = streams[i];
+
+            for (var j = 0; j < stream.Entries.Length; j++)
+            {
+                // An entry trimmed or acknowledged since the claim has no pending row; it is handed out as before.
+                var pending = await lookups[i][j].ConfigureAwait(false);
+                if (pending.Length > 0 && pending[0].DeliveryCount > maxDeliveryCount)
+                {
+                    exhausted.Add(new RedisExhaustedEntry(stream.Entries[j].Id, pending[0].DeliveryCount));
+                }
+                else
+                {
+                    entries.Add(stream.Entries[j]);
+                }
+            }
+
+            separated[i] =
+                exhausted.Count == 0 ? stream : new RedisStreamMessages(stream.Key, [.. entries], [.. exhausted]);
+        }
+
+        return separated;
     }
 
     private async Task _TryDeleteIdleConsumersAsync(string[] streams, string consumerGroup, CancellationToken token)
@@ -831,6 +919,18 @@ internal static partial class RedisStreamManagerLog
         Message = "Redis refused to list the consumer groups of stream {Stream}; it keeps entries for StreamMaxAge"
     )]
     internal static partial void LogStreamGroupCheckFailed(this ILogger logger, Exception exception, string stream);
+
+    [LoggerMessage(
+        EventId = 9,
+        EventName = "DeliveryCountLookupFailed",
+        Level = LogLevel.Warning,
+        Message = "Redis error when reading the delivery counts of claimed entries of consumer group {ConsumerGroup}; they are delivered as within the delivery budget"
+    )]
+    internal static partial void LogDeliveryCountLookupFailed(
+        this ILogger logger,
+        Exception exception,
+        string consumerGroup
+    );
 
     [LoggerMessage(
         EventId = 5,

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.Messaging.Internal;
@@ -467,6 +468,17 @@ internal sealed class RedisConsumerClient(
         {
             foreach (var stream in set)
             {
+                if (stream.Exhausted is { Length: > 0 } exhausted)
+                {
+                    // Left pending when shutdown interrupts, so the next claim finds the entry past its budget again.
+                    if (_stopReading.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    await _GiveUpOnExhaustedAsync(stream.Key.ToString(), exhausted).ConfigureAwait(false);
+                }
+
                 foreach (var entry in stream.Entries)
                 {
                     await _pauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
@@ -578,6 +590,35 @@ internal sealed class RedisConsumerClient(
                         : nameof(StreamPosition.NewMessages);
                 logger.RedisEntryDelivered(entry.Id, positionName);
             }
+        }
+    }
+
+    // Acknowledging is how Redis stops handing the entry out; the entry itself stays in the stream, readable with XRANGE,
+    // until StreamMaxAge trims it. Only the id is reported, as for a malformed entry.
+    private async Task _GiveUpOnExhaustedAsync(string streamKey, RedisExhaustedEntry[] exhausted)
+    {
+        foreach (var entry in exhausted)
+        {
+            var entryId = entry.Id.ToString();
+            await redis.Ack(streamKey, _groupName, entryId, CancellationToken.None).ConfigureAwait(false);
+
+            logger.RedisDeliveryBudgetExhausted(
+                streamKey,
+                _groupName,
+                entryId,
+                entry.DeliveryCount,
+                options.Value.MaxDeliveryCount
+            );
+
+            await _ReportConsumeErrorAsync(
+                    new RedisMessagingOptions.ConsumeErrorContext(
+                        new InvalidOperationException(
+                            $"Redis entry [{entryId}] on stream '{streamKey}' of group '{_groupName}' was delivered {entry.DeliveryCount.ToString(CultureInfo.InvariantCulture)} times, past MaxDeliveryCount, and was acknowledged without being handled; XRANGE still reads it until StreamMaxAge trims it."
+                        ),
+                        new StreamEntry(entry.Id, [])
+                    )
+                )
+                .ConfigureAwait(false);
         }
     }
 
@@ -811,6 +852,21 @@ internal static partial class RedisConsumerClientLog
         RedisValue entryId,
         RedisKey streamKey,
         string groupId
+    );
+
+    [LoggerMessage(
+        EventId = 3023,
+        EventName = "RedisDeliveryBudgetExhausted",
+        Level = LogLevel.Warning,
+        Message = "Redis entry {EntryId} on stream {StreamKey} of group {GroupId} was delivered {DeliveryCount} times, past MaxDeliveryCount {MaxDeliveryCount}; it was acknowledged without being handled and stays readable with XRANGE until StreamMaxAge trims it"
+    )]
+    internal static partial void RedisDeliveryBudgetExhausted(
+        this ILogger logger,
+        string streamKey,
+        string groupId,
+        string entryId,
+        int deliveryCount,
+        int? maxDeliveryCount
     );
 
     [LoggerMessage(
