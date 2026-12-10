@@ -108,7 +108,7 @@ public sealed class OperationTransformerTests : TestBase
     }
 
     [Fact]
-    public async Task should_not_document_412_on_a_write_that_does_not_allow_create_only()
+    public async Task should_document_a_stale_if_match_as_412_instead_of_409()
     {
         var operation = new OpenApiOperation();
 
@@ -120,7 +120,11 @@ public sealed class OperationTransformerTests : TestBase
             AbortToken
         );
 
-        operation.Responses!.Keys.Should().BeEquivalentTo(["400", "409", "428"]);
+        operation.Responses!.Keys.Should().BeEquivalentTo(["400", "412", "428"]);
+        operation
+            .Responses["412"]
+            .Description.Should()
+            .Be("The If-Match entity tag no longer matches the resource (g:precondition_failed).");
     }
 
     [Fact]

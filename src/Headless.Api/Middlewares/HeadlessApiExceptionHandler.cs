@@ -238,6 +238,16 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // the more common real-world risk.
                 case not null when _IsDbUpdateConcurrencyException(exception):
                     _LogDbConcurrencyException(logger, exception);
+
+                    // A request that sent an If-Match tag guarded the write with a precondition, so a stale tag is that
+                    // precondition evaluating to false: 412, as RFC 9110 says. Without one it is a plain conflict.
+                    if (_SentIfMatchTag(httpContext))
+                    {
+                        problemDetails = PreconditionProblems.Failed(problemDetailsCreator);
+                        statusCode = StatusCodes.Status412PreconditionFailed;
+                        break;
+                    }
+
                     problemDetails = problemDetailsCreator.Conflict([GeneralMessageDescriber.ConcurrencyFailure()]);
                     statusCode = StatusCodes.Status409Conflict;
                     break;
@@ -468,6 +478,14 @@ internal sealed partial class HeadlessApiExceptionHandler(
     private static bool _IsDbUpdateConcurrencyException(Exception ex)
     {
         return _DbUpdateConcurrencyTypeCache.GetValue(ex.GetType(), _DbUpdateConcurrencyFactory).Value;
+    }
+
+    // The If-Match check marks the request only after accepting the tag, and only on an endpoint that requires it. It
+    // reads the request's features, not IIfMatchContext: a handler configured with CreateScopeForErrors runs in a fresh
+    // service scope whose IIfMatchContext is empty.
+    private static bool _SentIfMatchTag(HttpContext httpContext)
+    {
+        return httpContext.Features.Get<IfMatchTagAccepted>() is not null;
     }
 
     private string _LoggablePath(HttpContext httpContext)

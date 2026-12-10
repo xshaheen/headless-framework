@@ -738,16 +738,21 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
     }
 
     [Fact]
-    public async Task should_document_the_if_match_conflict_and_the_entity_tag_header()
+    public async Task should_document_the_if_match_precondition_failure_and_the_entity_tag_header()
     {
         var document = await _GetDocumentAsync();
 
         var update = document.Operation("/orders/{id}", "put");
-        _ResponseCodes(update).Should().BeEquivalentTo(["204", "400", "401", "404", "409", "422", "428"]);
-        _ProblemSchemaRef(update["responses"]!["409"]!).Should().Be("#/components/schemas/ConflictProblemDetails");
+        _ResponseCodes(update).Should().BeEquivalentTo(["204", "400", "401", "404", "409", "412", "422", "428"]);
+        _ProblemSchemaRef(update["responses"]!["412"]!)
+            .Should()
+            .Be("#/components/schemas/PreconditionFailedProblemDetails");
+        ((string?)update["responses"]!["412"]!["description"])
+            .Should()
+            .Be("The If-Match entity tag no longer matches the resource (g:precondition_failed).");
         ((string?)update["responses"]!["409"]!["description"])
             .Should()
-            .Be("The If-Match entity tag no longer matches the resource (g:concurrency_failure).");
+            .Be("Conflict - The request conflicts with the current state of the resource.");
         update["responses"]!["204"]!["headers"].Should().BeNull();
 
         document.Operation("/orders/{id}", "get")["responses"]!["200"]!["headers"]!
@@ -797,7 +802,11 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         _ProblemSchemaRef(operation["responses"]!["412"]!)
             .Should()
             .Be("#/components/schemas/PreconditionFailedProblemDetails");
-        document.Operation("/orders/{id}", "put")["responses"]!.AsObject().Should().NotContainKey("412");
+        ((string?)operation["responses"]!["412"]!["description"])
+            .Should()
+            .Be(
+                "The If-Match entity tag no longer matches the resource, or If-None-Match: * was sent and the resource already exists (g:precondition_failed)."
+            );
         document.Operation("/orders/{id}", "put")["parameters"]!
             .AsArray()
             .Select(parameter => (string?)parameter!["name"])
