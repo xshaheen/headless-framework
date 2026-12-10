@@ -359,7 +359,7 @@ Cloudflare header names, edge IP ranges to trust its forwarded headers, zone cac
 | Package | Description |
 |---------|-------------|
 | [Headless.Cloudflare](src/Headless.Cloudflare/README.md) | Cloudflare headers, edge IP range checks with opt-in refresh, and zone cache purge |
-| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | Visitor address, scheme, Ray ID, and location from verified Cloudflare requests, Origin Lock, trace and log tags, `Cloudflare-CDN-Cache-Control` and `Cache-Tag` helpers, the Cloudflare Access authentication scheme, and the request's location as `ICurrentIpLocation` |
+| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | Visitor address, scheme, Ray ID, and location from verified Cloudflare requests, Origin Lock, trace and log tags, `Cloudflare-CDN-Cache-Control` and `Cache-Tag` helpers, the Cloudflare Access authentication scheme, and the request's location as `ICloudflareIpLocation` |
 
 ### Email
 

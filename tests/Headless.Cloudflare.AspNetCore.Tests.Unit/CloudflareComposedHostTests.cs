@@ -311,7 +311,7 @@ public sealed class CloudflareComposedHostTests : TestBase
 
     private static string _Serve(
         HttpContext context,
-        ICurrentIpLocation location,
+        ICloudflareIpLocation location,
         ILogger<CloudflareComposedHostTests> logger
     )
     {

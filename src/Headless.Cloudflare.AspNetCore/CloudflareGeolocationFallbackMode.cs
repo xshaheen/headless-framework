@@ -4,7 +4,7 @@ using Headless.IpGeolocation;
 
 namespace Headless.Cloudflare;
 
-/// <summary>When <see cref="ICurrentIpLocation"/> also asks a registered <see cref="IIpGeolocator"/>.</summary>
+/// <summary>When <see cref="ICloudflareIpLocation"/> also asks a registered <see cref="IIpGeolocator"/>.</summary>
 /// <remarks>
 /// Whatever the mode, the geolocator never supplies a geographic value for a Tor exit node (<c>CF-IPCountry: T1</c>):
 /// only <see cref="IpLocation.AutonomousSystemNumber"/> and <see cref="IpLocation.AutonomousSystemOrganization"/> come

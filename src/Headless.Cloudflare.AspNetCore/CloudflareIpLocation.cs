@@ -11,11 +11,11 @@ namespace Headless.Cloudflare;
 /// Reads the visitor location of a verified Cloudflare request from <see cref="ICloudflareRequestFeature"/>, and asks
 /// <see cref="IIpGeolocator"/> as <see cref="CloudflareGeolocationOptions.FallbackMode"/> says.
 /// </summary>
-internal sealed class CloudflareCurrentIpLocation(
+internal sealed class CloudflareIpLocation(
     IHttpContextAccessor httpContextAccessor,
     IOptions<CloudflareGeolocationOptions> options,
     IIpGeolocator? geolocator = null
-) : ICurrentIpLocation
+) : ICloudflareIpLocation
 {
     private readonly CloudflareGeolocationFallbackMode _mode = options.Value.FallbackMode;
 

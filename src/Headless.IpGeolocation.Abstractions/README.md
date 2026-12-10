@@ -4,7 +4,7 @@ Defines the provider-agnostic contract for resolving an IP address to a location
 
 ## Why use this package
 
-Services that inject `IIpGeolocator`, or `ICurrentIpLocation` for the client of the current request, depend on no geolocation database or vendor. The returned `IpLocation` carries country, subdivision, city, coordinates, time zone, and the autonomous system that owns the address.
+Services that inject `IIpGeolocator` depend on no geolocation database or vendor. The returned `IpLocation` carries country, subdivision, city, coordinates, time zone, and the autonomous system that owns the address.
 
 ## Install
 

@@ -162,7 +162,7 @@ public static class SetupCloudflareProxy
     }
 }
 
-/// <summary>Registers <see cref="ICurrentIpLocation"/> backed by the visitor location Cloudflare verified.</summary>
+/// <summary>Registers <see cref="ICloudflareIpLocation"/> backed by the visitor location Cloudflare verified.</summary>
 [PublicAPI]
 [SuppressMessage(
     "Naming",
@@ -176,7 +176,7 @@ public static class SetupCloudflareGeolocation
     extension(HeadlessCloudflareSetupBuilder setup)
     {
         /// <summary>
-        /// Registers <see cref="ICurrentIpLocation"/> with the default <see cref="CloudflareGeolocationOptions"/>: the
+        /// Registers <see cref="ICloudflareIpLocation"/> with the default <see cref="CloudflareGeolocationOptions"/>: the
         /// location of a request <c>UseCloudflareProxy()</c> verified, with empty values filled from a registered
         /// <see cref="IIpGeolocator"/> (<see cref="CloudflareGeolocationFallbackMode.EnrichWithGeolocator"/>).
         /// </summary>
@@ -201,7 +201,7 @@ public static class SetupCloudflareGeolocation
             );
 
         /// <summary>
-        /// Registers <see cref="ICurrentIpLocation"/>, binding <see cref="CloudflareGeolocationOptions"/> from
+        /// Registers <see cref="ICloudflareIpLocation"/>, binding <see cref="CloudflareGeolocationOptions"/> from
         /// configuration.
         /// </summary>
         /// <param name="configuration">The configuration section to bind, such as <c>Headless:Cloudflare:Geolocation</c>.</param>
@@ -224,7 +224,7 @@ public static class SetupCloudflareGeolocation
         }
 
         /// <summary>
-        /// Registers <see cref="ICurrentIpLocation"/>, configuring <see cref="CloudflareGeolocationOptions"/> through a
+        /// Registers <see cref="ICloudflareIpLocation"/>, configuring <see cref="CloudflareGeolocationOptions"/> through a
         /// delegate.
         /// </summary>
         /// <param name="setupAction">The delegate that configures the options.</param>
@@ -245,7 +245,7 @@ public static class SetupCloudflareGeolocation
         }
 
         /// <summary>
-        /// Registers <see cref="ICurrentIpLocation"/>, configuring <see cref="CloudflareGeolocationOptions"/> through a
+        /// Registers <see cref="ICloudflareIpLocation"/>, configuring <see cref="CloudflareGeolocationOptions"/> through a
         /// delegate that can read services.
         /// </summary>
         /// <param name="setupAction">The delegate that configures the options.</param>
@@ -293,7 +293,7 @@ public static class SetupCloudflareGeolocation
 
             configureOptions(services);
             services.AddHttpContextAccessor();
-            services.Replace(ServiceDescriptor.Scoped<ICurrentIpLocation, CloudflareCurrentIpLocation>());
+            services.Replace(ServiceDescriptor.Scoped<ICloudflareIpLocation, CloudflareIpLocation>());
         });
 
         return setup;

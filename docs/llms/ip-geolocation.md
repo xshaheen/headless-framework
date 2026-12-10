@@ -11,7 +11,7 @@ packages: IpGeolocation.Abstractions, IpGeolocation, IpGeolocation.MaxMind
 
 Install all three packages in the host:
 
-- `Headless.IpGeolocation.Abstractions`: `IIpGeolocator`, the `IpLocation` result, and `ICurrentIpLocation`, the location of the current request's client. Libraries that only look up addresses reference this package alone.
+- `Headless.IpGeolocation.Abstractions`: `IIpGeolocator` and the `IpLocation` result. Libraries that only look up addresses reference this package alone.
 - `Headless.IpGeolocation`: `AddHeadlessIpGeolocation(geo => …)`.
 - `Headless.IpGeolocation.MaxMind`: the only provider, chosen with `geo.UseMaxMind(…)`. It brings the database updater, a readiness warm-up, and the `MaxMind` provisioned resource.
 
@@ -51,7 +51,6 @@ public sealed class SessionLocationReader(IIpGeolocator geolocator)
 - Inject `IIpGeolocator`. It is a thread-safe singleton. `Locate` is synchronous and reads an in-memory database, so it does no network I/O.
 - Treat a `null` result as normal. `Locate` returns `null` for private, loopback, and reserved addresses, for addresses no database covers, and while the databases are not loaded yet. Every `IpLocation` property is nullable for the same reasons.
 - Parse the address before you call `Locate`. It takes an `IPAddress`: use `IPAddress.TryParse` on stored strings. Pass `HttpContext.Connection.RemoteIpAddress` only after forwarded headers are applied, or you look up the proxy.
-- Inject `ICurrentIpLocation` to locate the client of the current request, instead of reading `RemoteIpAddress` and calling `Locate` yourself. Register it with `UseCloudflareGeolocation` from `Headless.Cloudflare.AspNetCore` (see [Request location](cloudflare.md#request-location)); no other package registers it, so resolving it without that call fails.
 - Set `AccountId` and `LicenseKey` together, from a secret store, never in committed configuration. A GeoLite2 license key is free with a MaxMind account. Setting only one of them fails options validation at startup.
 - Without a license key, put the `.mmdb` files in `DatabaseDirectory` yourself, named `<EditionId>.mmdb` (for example `GeoLite2-City.mmdb`). Nothing refreshes them.
 - Do not commit MaxMind databases to source control or ship them in a package. The GeoLite license requires using each new release within 30 days of it. The updater meets that rule; a committed copy goes stale.
@@ -104,21 +103,6 @@ Reference this package from application and domain libraries that only call `IIp
 - `IIpGeolocator.Locate(IPAddress address)` returns `IpLocation?` and throws `ArgumentNullException` for a `null` address.
 - `IpLocation` is an immutable record. Its properties are `CountryCode` (ISO 3166-1 alpha-2), `CountryName`, `SubdivisionCode` and `SubdivisionName` (the most specific subdivision), `City`, `PostalCode`, `Latitude`, `Longitude`, `AccuracyRadiusKilometers`, `TimeZone` (IANA), `AutonomousSystemNumber`, and `AutonomousSystemOrganization`. Every property is nullable.
 - Names come in the first configured locale the database has. Codes and coordinates do not depend on the locale.
-
-### Locate the current request
-
-`ICurrentIpLocation` answers for the request being served, where `IIpGeolocator` answers for any address you pass it. Its implementation decides which client address to trust and which sources to read.
-
-```csharp
-app.MapGet("/region", (ICurrentIpLocation location) =>
-    Results.Ok(new { country = location.Current?.CountryCode, timeZone = location.Current?.TimeZone }));
-```
-
-- `Current` is `IpLocation?`: `null` outside an HTTP request, and when no source knows the client. Every property of a non-null result is still nullable.
-- The service is scoped and not thread-safe. Read `Current` on the request's own flow, not from a background task the request started.
-- `Headless.Cloudflare.AspNetCore` registers the only implementation, `UseCloudflareGeolocation`. It reads Cloudflare's verified visitor location and fills the gaps from `IIpGeolocator` when one is registered. See [Request location](cloudflare.md#request-location) for its modes.
-
-**Verify:** an endpoint that returns `location.Current` answers with the caller's country when the request came through Cloudflare, or through the registered `IIpGeolocator`.
 
 ---
 

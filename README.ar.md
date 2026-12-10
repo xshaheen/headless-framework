@@ -398,7 +398,7 @@ Cache متعدد الـ tiers خلف abstraction واحدة: in-memory، وRedis
 | Package | الوصف |
 |---------|-------|
 | [Headless.Cloudflare](src/Headless.Cloudflare/README.md) | الـ headers بتاعة Cloudflare، والتحقق من الـ edge IP ranges مع تحديث اختياري، ومسح الـ cache بتاع الـ zone |
-| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | عنوان الزائر والـ scheme والـ Ray ID والموقع من الـ requests اللي اتأكدنا إنها جاية من Cloudflare، والـ Origin Lock، والـ tags في الـ traces والـ logs، وhelpers لـ `Cloudflare-CDN-Cache-Control` و `Cache-Tag`، والـ authentication scheme بتاع Cloudflare Access، وموقع الـ request كـ `ICurrentIpLocation` |
+| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | عنوان الزائر والـ scheme والـ Ray ID والموقع من الـ requests اللي اتأكدنا إنها جاية من Cloudflare، والـ Origin Lock، والـ tags في الـ traces والـ logs، وhelpers لـ `Cloudflare-CDN-Cache-Control` و `Cache-Tag`، والـ authentication scheme بتاع Cloudflare Access، وموقع الـ request كـ `ICloudflareIpLocation` |
 
 ### Email
 

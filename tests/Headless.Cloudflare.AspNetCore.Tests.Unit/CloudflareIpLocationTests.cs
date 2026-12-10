@@ -16,10 +16,10 @@ using static Tests.CloudflareProxyTestHost;
 namespace Tests;
 
 /// <summary>
-/// Drives <see cref="ICurrentIpLocation"/> through <c>UseCloudflareProxy()</c> on a test server, so each case reads the
+/// Drives <see cref="ICloudflareIpLocation"/> through <c>UseCloudflareProxy()</c> on a test server, so each case reads the
 /// location the way an endpoint does: after the proxy verified, or refused to verify, the request.
 /// </summary>
-public sealed class CloudflareCurrentIpLocationTests : TestBase
+public sealed class CloudflareIpLocationTests : TestBase
 {
     private const string _Visitor = "203.0.113.7";
     private const string _BeforeProxy = "before-proxy";
@@ -61,7 +61,7 @@ public sealed class CloudflareCurrentIpLocationTests : TestBase
     public void should_return_null_outside_an_http_request()
     {
         var geolocator = new StubGeolocator((_Visitor, _CairoFromDatabase));
-        var location = new CloudflareCurrentIpLocation(
+        var location = new CloudflareIpLocation(
             new HttpContextAccessor { HttpContext = null },
             Options.Create(new CloudflareGeolocationOptions()),
             geolocator
@@ -499,7 +499,7 @@ public sealed class CloudflareCurrentIpLocationTests : TestBase
                     (context, next) =>
                     {
                         context.Items[_BeforeProxy] = context
-                            .RequestServices.GetRequiredService<ICurrentIpLocation>()
+                            .RequestServices.GetRequiredService<ICloudflareIpLocation>()
                             .Current;
 
                         return next(context);
@@ -524,7 +524,7 @@ public sealed class CloudflareCurrentIpLocationTests : TestBase
             CloudflareGeolocationFallbackMode.EnrichWithGeolocator,
             geolocator,
             after: context =>
-                context.Items["second"] = context.RequestServices.GetRequiredService<ICurrentIpLocation>().Current
+                context.Items["second"] = context.RequestServices.GetRequiredService<ICloudflareIpLocation>().Current
         );
 
         var context = await _SendAsync(app, EdgeIpv4, headers => headers[CloudflareHeaders.IpCountry] = "EG");
@@ -581,7 +581,7 @@ public sealed class CloudflareCurrentIpLocationTests : TestBase
         app.UseCloudflareProxy();
         app.Run(context =>
         {
-            context.Items[_AfterProxy] = context.RequestServices.GetRequiredService<ICurrentIpLocation>().Current;
+            context.Items[_AfterProxy] = context.RequestServices.GetRequiredService<ICloudflareIpLocation>().Current;
             after?.Invoke(context);
 
             return Task.CompletedTask;

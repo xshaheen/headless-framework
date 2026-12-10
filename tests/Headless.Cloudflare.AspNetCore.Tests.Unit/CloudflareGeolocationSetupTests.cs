@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Cloudflare;
-using Headless.IpGeolocation;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -20,17 +19,17 @@ public sealed class CloudflareGeolocationSetupTests : TestBase
 
         services
             .Should()
-            .ContainSingle(descriptor => descriptor.ServiceType == typeof(ICurrentIpLocation))
+            .ContainSingle(descriptor => descriptor.ServiceType == typeof(ICloudflareIpLocation))
             .Which.Should()
             .Match<ServiceDescriptor>(descriptor =>
                 descriptor.Lifetime == ServiceLifetime.Scoped
-                && descriptor.ImplementationType == typeof(CloudflareCurrentIpLocation)
+                && descriptor.ImplementationType == typeof(CloudflareIpLocation)
             );
 
         using var provider = services.BuildServiceProvider(validateScopes: true);
         using var scope = provider.CreateScope();
 
-        scope.ServiceProvider.GetRequiredService<ICurrentIpLocation>().Current.Should().BeNull();
+        scope.ServiceProvider.GetRequiredService<ICloudflareIpLocation>().Current.Should().BeNull();
         provider.GetService<IHttpContextAccessor>().Should().NotBeNull();
         provider
             .GetRequiredService<IOptions<CloudflareGeolocationOptions>>()
@@ -74,7 +73,7 @@ public sealed class CloudflareGeolocationSetupTests : TestBase
         using var provider = services.BuildServiceProvider(validateScopes: true);
         using var scope = provider.CreateScope();
 
-        scope.ServiceProvider.GetRequiredService<ICurrentIpLocation>().Should().BeOfType<CloudflareCurrentIpLocation>();
+        scope.ServiceProvider.GetRequiredService<ICloudflareIpLocation>().Should().BeOfType<CloudflareIpLocation>();
     }
 
     [Fact]
