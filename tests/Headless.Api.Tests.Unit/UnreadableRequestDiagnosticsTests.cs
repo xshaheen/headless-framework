@@ -45,11 +45,33 @@ public sealed class UnreadableRequestDiagnosticsTests : TestBase
 
         // when
         var suppressed = options.SuppressDiagnosticsCallback!(
-            _Context(malformed.Which, ExceptionHandledType.ExceptionHandlingPath)
+            _Context(malformed.Which, ExceptionHandledType.ExceptionHandlingPath, "multipart/form-data")
         );
 
         // then
         suppressed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_defer_to_the_app_callback_for_a_form_reader_error_on_a_request_that_is_not_a_form()
+    {
+        // given - the same reader error, raised while the app parses another service's reply during a JSON request
+        var upstream = new DefaultHttpContext().Request;
+        upstream.ContentType = "multipart/form-data";
+        upstream.Body = new MemoryStream("name=a"u8.ToArray());
+        var malformed = await FluentActions
+            .Awaiting(() => new FormFeature(upstream).ReadFormAsync(AbortToken))
+            .Should()
+            .ThrowExactlyAsync<InvalidDataException>();
+        var options = _PostConfigure(new ExceptionHandlerOptions { SuppressDiagnosticsCallback = static _ => false });
+
+        // when
+        var suppressed = options.SuppressDiagnosticsCallback!(
+            _Context(malformed.Which, ExceptionHandledType.ExceptionHandlingPath, "application/json")
+        );
+
+        // then - a server-side failure, so the app's decision to record it stands
+        suppressed.Should().BeFalse();
     }
 
     [Fact]
@@ -122,12 +144,18 @@ public sealed class UnreadableRequestDiagnosticsTests : TestBase
 
     private static ExceptionHandlerSuppressDiagnosticsContext _Context(
         Exception exception,
-        ExceptionHandledType handledBy
-    ) =>
-        new()
+        ExceptionHandledType handledBy,
+        string? contentType = null
+    )
+    {
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.ContentType = contentType;
+
+        return new()
         {
-            HttpContext = new DefaultHttpContext(),
+            HttpContext = httpContext,
             Exception = exception,
             ExceptionHandledBy = handledBy,
         };
+    }
 }

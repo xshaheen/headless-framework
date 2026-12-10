@@ -322,7 +322,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
 
                 // The same reader refusing a form it could not parse: the client's fault, so the 400 an MVC action or a
                 // Minimal API endpoint already gives when it binds that body, instead of the host's 500.
-                case InvalidDataException malformedForm when MalformedForm.Is(malformedForm):
+                case InvalidDataException malformedForm when MalformedForm.Is(malformedForm, httpContext.Request):
                     _LogBadHttpRequest(logger, malformedForm, StatusCodes.Status400BadRequest);
                     statusCode = StatusCodes.Status400BadRequest;
                     unreadableRequest = true;

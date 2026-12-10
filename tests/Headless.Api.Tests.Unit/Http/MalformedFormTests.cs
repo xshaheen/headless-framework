@@ -16,7 +16,7 @@ public sealed class MalformedFormTests : TestBase
     {
         var exception = await _CaptureAsync(() => _ReadFormAsync("multipart/form-data", "name=a"));
 
-        MalformedForm.Is(exception).Should().BeTrue();
+        MalformedForm.Is(exception, _FormRequest()).Should().BeTrue();
     }
 
     [Fact]
@@ -31,7 +31,7 @@ public sealed class MalformedFormTests : TestBase
         });
 
         // then - still malformed, not over a limit
-        MalformedForm.Is(exception).Should().BeTrue();
+        MalformedForm.Is(exception, _FormRequest()).Should().BeTrue();
     }
 
     [Fact]
@@ -43,7 +43,7 @@ public sealed class MalformedFormTests : TestBase
             reader.ReadForm();
         });
 
-        MalformedForm.Is(exception).Should().BeFalse();
+        MalformedForm.Is(exception, _FormRequest()).Should().BeFalse();
         FormLimitExceeded.Is(exception).Should().BeTrue();
     }
 
@@ -54,23 +54,50 @@ public sealed class MalformedFormTests : TestBase
         var exception = _Capture(() => throw new InvalidDataException("Missing content-type boundary."));
 
         // then
-        MalformedForm.Is(exception).Should().BeFalse();
+        MalformedForm.Is(exception, _FormRequest()).Should().BeFalse();
     }
 
     [Fact]
     public void should_not_recognize_an_invalid_data_exception_that_was_never_thrown()
     {
-        MalformedForm.Is(new InvalidDataException("Missing content-type boundary.")).Should().BeFalse();
+        MalformedForm.Is(new InvalidDataException("Missing content-type boundary."), _FormRequest()).Should().BeFalse();
     }
 
     [Fact]
     public void should_not_recognize_another_exception_type_or_null()
     {
         MalformedForm
-            .Is(new BadHttpRequestException("Missing content-type boundary.", StatusCodes.Status400BadRequest))
+            .Is(
+                new BadHttpRequestException("Missing content-type boundary.", StatusCodes.Status400BadRequest),
+                _FormRequest()
+            )
             .Should()
             .BeFalse();
-        MalformedForm.Is(null).Should().BeFalse();
+        MalformedForm.Is(null, _FormRequest()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_recognize_a_multipart_reader_error_while_serving_a_request_that_is_not_a_form()
+    {
+        // given - application code parsing another service's multipart reply while it serves a JSON request
+        var exception = await _CaptureAsync(async () =>
+        {
+            await using var body = _Stream("--b\r\nnot a header line\r\n\r\nvalue\r\n--b--\r\n");
+            var reader = new MultipartReader("b", body);
+            await reader.ReadNextSectionAsync(AbortToken);
+        });
+        var request = new DefaultHttpContext().Request;
+        request.ContentType = "application/json";
+
+        // then - a malformed upstream reply is the server's failure, not the client's 400
+        MalformedForm.Is(exception, request).Should().BeFalse();
+    }
+
+    private static HttpRequest _FormRequest()
+    {
+        var request = new DefaultHttpContext().Request;
+        request.ContentType = "multipart/form-data; boundary=b";
+        return request;
     }
 
     private static async Task _ReadFormAsync(string contentType, string body)

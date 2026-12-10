@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.CodeAnalysis;
+using Microsoft.AspNetCore.Http;
 
 namespace Headless.Api;
 
@@ -17,15 +18,24 @@ namespace Headless.Api;
 /// own assembly and stays its own.
 /// </para>
 /// <para>
+/// The request must itself carry a form content type. Application code can run <c>MultipartReader</c> over another
+/// service's response, and a malformed reply there is a server-side failure that must not be answered as the client's
+/// 400 or logged only at Debug.
+/// </para>
+/// <para>
 /// A form over its limits is the same type from the same assemblies; <see cref="FormLimitExceeded"/> recognizes it, and
 /// this does not, because it means 413.
 /// </para>
 /// </remarks>
 internal static class MalformedForm
 {
-    /// <summary>Whether <paramref name="exception"/> is the form reader refusing a form it could not parse.</summary>
-    public static bool Is([NotNullWhen(true)] Exception? exception) =>
-        exception?.GetType() == typeof(InvalidDataException)
+    /// <summary>
+    /// Whether <paramref name="exception"/> is the form reader refusing the form <paramref name="request"/> carries
+    /// because it could not parse it.
+    /// </summary>
+    public static bool Is([NotNullWhen(true)] Exception? exception, HttpRequest request) =>
+        request.HasFormContentType
+        && exception?.GetType() == typeof(InvalidDataException)
         // FormFeature lives in Microsoft.AspNetCore.Http; FormReader, FormPipeReader, and MultipartReader in
         // Microsoft.AspNetCore.WebUtilities.
         && exception.Source is "Microsoft.AspNetCore.Http" or "Microsoft.AspNetCore.WebUtilities"
