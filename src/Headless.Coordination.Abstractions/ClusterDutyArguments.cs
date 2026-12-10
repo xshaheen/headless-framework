@@ -15,13 +15,10 @@ internal static class ClusterDutyArguments
         Argument.IsNotNullOrWhiteSpace(name);
         Argument.HasMaxLength(name, MaxNameLength);
 
-        if (!string.Equals(name, name.Trim(), StringComparison.Ordinal))
-        {
-            throw new ArgumentException(
-                "A cluster duty name must not start or end with white space, because every host must declare the exact same name.",
-                nameof(name)
-            );
-        }
+        Argument.HasNoSurroundingWhiteSpace(
+            name,
+            "A cluster duty name must not start or end with white space, because every host must declare the exact same name."
+        );
 
         // Zero is a valid sweep cadence (a loop that sweeps back to back), so only a negative interval is refused.
         Argument.IsPositiveOrZero(interval);

@@ -67,9 +67,14 @@ internal sealed class CollectorProcessor : IProcessor
         try
         {
             context.ThrowIfStopping();
-            await _CollectAdditionalOutboxesAsync(context).ConfigureAwait(false);
-            await _CollectPrimaryAsync(context).ConfigureAwait(false);
-            await context.WaitAsync(_waitingInterval).ConfigureAwait(false);
+            var cleanedOutbox = await _CollectAdditionalOutboxesAsync(context).ConfigureAwait(false);
+            var cleanedPrimary = await _CollectPrimaryAsync(context).ConfigureAwait(false);
+
+            // A host that holds no duty does no I/O in a pass, so with a zero interval it would spin; it waits at
+            // least the batch pause instead. A host that cleaned keeps the configured cadence, zero included.
+            var wait = cleanedOutbox || cleanedPrimary || _waitingInterval >= _delay ? _waitingInterval : _delay;
+
+            await context.WaitAsync(wait).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (context.IsStopping)
         {
@@ -81,13 +86,13 @@ internal sealed class CollectorProcessor : IProcessor
         }
     }
 
-    private async Task _CollectPrimaryAsync(ProcessingContext context)
+    private async Task<bool> _CollectPrimaryAsync(ProcessingContext context)
     {
         var duty = _GetDuty(PrimaryDuty, primary: true);
 
         if (!duty.ShouldRun())
         {
-            return;
+            return false;
         }
 
         var storage = _serviceProvider.GetRequiredService<IDataStorage>();
@@ -144,6 +149,8 @@ internal sealed class CollectorProcessor : IProcessor
                 }
             }
         } while (deletedInRound);
+
+        return true;
     }
 
     private static string _OutboxDuty(string outboxName)
@@ -200,9 +207,10 @@ internal sealed class CollectorProcessor : IProcessor
     // Additional outboxes hold only published rows, so only their expired published rows are swept. Each runs
     // before the primary sweep and absorbs its own failure: one unreachable database must not stop the cleanup of
     // the primary storage or of the other outboxes.
-    private async Task _CollectAdditionalOutboxesAsync(ProcessingContext context)
+    private async Task<bool> _CollectAdditionalOutboxesAsync(ProcessingContext context)
     {
         var secondaries = _serviceProvider.GetService<MessagingOutboxes>()?.Secondaries ?? [];
+        var cleanedAny = false;
 
         foreach (var outbox in secondaries)
         {
@@ -220,6 +228,8 @@ internal sealed class CollectorProcessor : IProcessor
                 {
                     continue;
                 }
+
+                cleanedAny = true;
 
                 var table = outbox.Initializer.GetPublishedTableName();
                 var time = _timeProvider.GetUtcNow();
@@ -245,6 +255,8 @@ internal sealed class CollectorProcessor : IProcessor
                 _logger.ExpiredDataDeleteFailed(ex, category, ex.Message);
             }
         }
+
+        return cleanedAny;
     }
 
     private enum CleanupCategory

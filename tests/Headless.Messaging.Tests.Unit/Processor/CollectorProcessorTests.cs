@@ -261,6 +261,54 @@ public sealed class CollectorProcessorTests : TestBase
     }
 
     [Fact]
+    public async Task should_pause_between_passes_when_it_holds_no_duty_even_with_a_zero_interval()
+    {
+        // given
+        var storage = Substitute.For<IDataStorage>();
+        var clock = new ImmediateTimeProvider();
+        await using var provider = _CreateProvider(storage, clock, new ScriptedDutyElection());
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+        var sut = new CollectorProcessor(
+            NullLogger<CollectorProcessor>.Instance,
+            Options.Create(new MessagingOptions { CollectorCleaningInterval = 0 }),
+            provider
+        );
+
+        // when
+        await sut.ProcessAsync(context);
+
+        // then
+        await storage.DidNotReceive().DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        clock.Delays.Should().Equal(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task should_keep_cleaning_the_other_stores_when_one_outbox_duty_fails()
+    {
+        // given an election that cannot declare the "broken" outbox's duty
+        var storage = AdditionalOutboxDoubles.CreateRelationalStorage("orders");
+        var broken = AdditionalOutboxDoubles.CreateOutbox("broken");
+        var billing = AdditionalOutboxDoubles.CreateOutbox("billing");
+        var clock = new ImmediateTimeProvider();
+        await using var provider = _CreateProvider(
+            storage,
+            clock,
+            new FailingOutboxDutyElection(CollectorProcessor.OutboxDutyPrefix + "broken"),
+            AdditionalOutboxDoubles.CreateOutboxes(storage, broken, billing)
+        );
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+
+        // when
+        await _CreateCollector(provider).ProcessAsync(context);
+
+        // then
+        await billing
+            .Storage.Received(1)
+            .DeleteExpiresAsync("billing.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        await storage.Received(1).DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+    }
+
+    [Fact]
     public async Task should_record_progress_after_each_delete_call_that_returns()
     {
         // given a first round that deletes a full published batch, then a published batch that throws
@@ -354,6 +402,19 @@ public sealed class CollectorProcessorTests : TestBase
         }
 
         return services.BuildServiceProvider();
+    }
+
+    /// <summary>A local election that throws when asked to declare one named duty.</summary>
+    private sealed class FailingOutboxDutyElection(string failingDuty) : IClusterDutyElection
+    {
+        private readonly LocalClusterDutyElection _inner = new();
+
+        public IClusterDuty Declare(string name, TimeSpan interval)
+        {
+            return string.Equals(name, failingDuty, StringComparison.Ordinal)
+                ? throw new InvalidOperationException($"{name} cannot be declared.")
+                : _inner.Declare(name, interval);
+        }
     }
 
     /// <summary>An election that runs exactly the named duties on this host and counts their progress.</summary>
