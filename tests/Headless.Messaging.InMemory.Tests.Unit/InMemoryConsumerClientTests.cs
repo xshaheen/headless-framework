@@ -1200,6 +1200,43 @@ public sealed class InMemoryConsumerClientTests : TestBase
         _queue.ReadDeliveryCounts().Should().Be(new InMemoryDeliveryCounts(HandedOver: 1, Outstanding: 0));
     }
 
+    [Fact]
+    public async Task should_not_count_a_delivery_a_stopped_client_refused()
+    {
+        // given
+        var client = new InMemoryConsumerClient(_queue, "refused-count-group", 1);
+        await client.DisposeAsync();
+
+        // when
+        client.AddSubscribeMessage(_CreateTestMessage("msg-1", "refused-count-messageName"));
+
+        // then
+        _queue.ReadDeliveryCounts().Should().Be(new InMemoryDeliveryCounts(HandedOver: 0, Outstanding: 0));
+    }
+
+    [Fact]
+    public async Task should_stop_counting_a_delivery_whose_callback_was_cancelled_with_the_listening_loop()
+    {
+        // given: a serial client, whose loop stops when its callback ends in the loop's own cancellation
+        await using var client = new InMemoryConsumerClient(_queue, "cancelled-count-group", 0);
+        await client.SubscribeAsync(["cancelled-count-messageName"], AbortToken);
+        using var cts = new CancellationTokenSource();
+        client.OnMessageCallback = async (_, _) =>
+        {
+            await cts.CancelAsync();
+            cts.Token.ThrowIfCancellationRequested();
+        };
+
+        var listening = _ListenAsync(client, cts.Token);
+
+        // when
+        _queue.SendBus(_CreateTestMessage("msg-1", "cancelled-count-messageName"));
+        await listening.Bounded();
+
+        // then
+        _queue.ReadDeliveryCounts().Should().Be(new InMemoryDeliveryCounts(HandedOver: 1, Outstanding: 0));
+    }
+
     [Theory]
     [InlineData((byte)0)]
     [InlineData((byte)1)]
