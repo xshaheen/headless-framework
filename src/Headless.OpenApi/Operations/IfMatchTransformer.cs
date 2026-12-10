@@ -9,10 +9,10 @@ using Microsoft.OpenApi;
 namespace Headless.OpenApi;
 
 /// <summary>
-/// Documents the required <c>If-Match</c> header, and its 400, 409, and 428 responses, on endpoints marked
+/// Documents the required <c>If-Match</c> header, and its 400, 412, and 428 responses, on endpoints marked
 /// <see cref="RequireIfMatchAttribute"/>. When the endpoint allows create-only writes
 /// (<see cref="RequireIfMatchAttribute.AllowCreateOnly"/>), <c>If-Match</c> becomes optional, an optional
-/// <c>If-None-Match</c> header documents the <c>*</c> alternative, and a 412 documents a create-only write on a
+/// <c>If-None-Match</c> header documents the <c>*</c> alternative, and the 412 also covers a create-only write on a
 /// resource that already exists.
 /// </summary>
 internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
@@ -76,14 +76,6 @@ internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
                     : "The supplied If-Match value was invalid.",
             }
         );
-        // A tag that no longer matches the stored version fails the write as a concurrency conflict.
-        responses.TryAdd(
-            OpenApiStatusCodes.Conflict,
-            new OpenApiResponse
-            {
-                Description = "The If-Match entity tag no longer matches the resource (g:concurrency_failure).",
-            }
-        );
         responses.TryAdd(
             OpenApiStatusCodes.PreconditionRequired,
             new OpenApiResponse
@@ -94,16 +86,16 @@ internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
             }
         );
 
-        if (createOnly)
-        {
-            responses.TryAdd(
-                OpenApiStatusCodes.PreconditionFailed,
-                new OpenApiResponse
-                {
-                    Description = "If-None-Match: * was sent and the resource already exists (g:precondition_failed).",
-                }
-            );
-        }
+        // A tag that no longer matches the stored version is the request's precondition failing, not a conflict.
+        responses.TryAdd(
+            OpenApiStatusCodes.PreconditionFailed,
+            new OpenApiResponse
+            {
+                Description = createOnly
+                    ? "The If-Match entity tag no longer matches the resource, or If-None-Match: * was sent and the resource already exists (g:precondition_failed)."
+                    : "The If-Match entity tag no longer matches the resource (g:precondition_failed).",
+            }
+        );
 
         return Task.CompletedTask;
     }

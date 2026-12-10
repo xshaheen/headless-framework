@@ -15,13 +15,13 @@ using Constants = Headless.Api.HeadlessProblemDetailsConstants;
 namespace Headless.OpenApi;
 
 /// <summary>
-/// Describes the body of each known error response (400, 401, 403, 404, 408, 409, 413, 422, 428, 429, 500, 501, 503)
+/// Describes the body of each known error response (400, 401, 403, 404, 408, 409, 412, 413, 422, 428, 429, 500, 501, 503)
 /// with its typed Headless problem-details schema and a worked example under <c>application/problem+json</c>, and the
 /// <c>Retry-After</c> header of 429 and 503.
 /// </summary>
 /// <remarks>
 /// It types only responses the operation already declares, so it runs after the transformers that add responses: the
-/// 401, 403, 400, 409, 413, 428, and 429 ones and those of <see cref="Headless.Api.HttpContractMetadata"/>; a
+/// 401, 403, 400, 409, 412, 413, 428, and 429 ones and those of <see cref="Headless.Api.HttpContractMetadata"/>; a
 /// transformer that adds a response after it, such as <see cref="TenantResolutionTransformer"/>, calls
 /// <see cref="DescribeAsync"/>. The problem types are registered as shared components, so every operation
 /// references one schema per status. A 400 the endpoint declared as <see cref="HttpValidationProblemDetails"/> gets

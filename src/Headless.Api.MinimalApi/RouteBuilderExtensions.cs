@@ -41,7 +41,10 @@ public static class RouteBuilderExtensions
 
         var requirement = new RequireIfMatchAttribute { AllowCreateOnly = allowCreateOnly };
 
-        return builder.WithMetadata(requirement).AddEndpointFilter(new IfMatchEndpointFilter(requirement));
+        // The marker tells IfMatchMatcherPolicy this endpoint already has its check, so the precondition runs once.
+        return builder
+            .WithMetadata(requirement, IfMatchEnforcedMetadata.Instance)
+            .AddEndpointFilter(new IfMatchEndpointFilter(requirement));
     }
 
     /// <summary>

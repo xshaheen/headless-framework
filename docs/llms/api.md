@@ -197,7 +197,7 @@ A controller action moved to a Minimal API endpoint keeps its route but not all 
 | Antiforgery | An `[ApiController]` form action runs without a token | An endpoint that binds `[FromForm]` or `IFormFile` validates antiforgery. Without `app.UseAntiforgery()`, every request to it fails with `InvalidOperationException`. With it, a request without a token answers 400 | Bearer-token APIs chain `.DisableAntiforgery()` on the endpoint or its group, because `UseHeadless()` never adds the middleware. A cookie-authenticated app keeps the check and sends the token |
 | Enum values outside the body | Bind by name in any casing | Bind only the name exactly as declared, and answer a generic 400 otherwise | Send names as declared. See the `RejectEnumNumbers()` constraint under [Headless.Api.MinimalApi](#headlessapiminimalapi) |
 | Argument validation | `AddHeadlessMvcArgumentValidation()` | No validation until the endpoint or group opts in | `.ValidateArguments()` on the route group |
-| MVC filters and filter attributes | Run around the action | Never run: endpoints take endpoint filters and conventions | Use the Minimal API convention, such as `.RequireIfMatch()` and `.WithEntityTag()` for [ETag concurrency](#etag-concurrency) |
+| MVC filters and filter attributes | Run around the action | Never run: endpoints take endpoint filters and conventions. `RequireIfMatchAttribute` is the exception: as endpoint metadata it is enforced once `AddHeadlessMinimalApiEntityTagConcurrency()` is registered | Use the Minimal API convention, such as `.RequireIfMatch()` and `.WithEntityTag()` for [ETag concurrency](#etag-concurrency) |
 | API surfaces | `[ApiSurface("portal")]` with `AddHeadlessMvcApiSurfaces()` | Endpoints join no surface on their own | `app.MapApiSurface("portal")` |
 | `ApiResult` | `ToActionResult(this, problems)` | Not an action result | `ToHttpResult()`, `sender.DispatchAsync(...)`, or a `Map*Request` helper |
 
@@ -239,7 +239,7 @@ Interfaces and contracts for request context, client information, problem detail
   - `ServiceUnavailable` is the 503 for a control that fails closed, such as a limiter whose counter store is unreachable. It writes `Extensions["retryAfter"]` only when you pass `retryAfterSeconds`. Set the matching `Retry-After` header yourself, as with `TooManyRequests`.
 - `HeadlessRateLimitMetadata` (`System.Threading.RateLimiting`): typed `MetadataName<int>` (`Limit`) and `MetadataName<TimeSpan>` (`Window`) keys backed by `RateLimitMetadataNames`. Custom `RateLimitLease` implementations can publish them so `UseHeadlessProblemDetails()` includes `limit` and `windowSeconds` in 429 responses.
 - `IAbsoluteUrlFactory`: builds absolute URLs from the current request.
-- `RequireIfMatchAttribute`: marks a conditional write for the MVC and OpenAPI concurrency profiles. Set `AllowCreateOnly = true` to also accept `If-None-Match: *` as a create-only write. See [ETag concurrency](#etag-concurrency).
+- `RequireIfMatchAttribute`: marks a conditional write for the MVC, Minimal API, and OpenAPI concurrency profiles. Set `AllowCreateOnly = true` to also accept `If-None-Match: *` as a create-only write. See [ETag concurrency](#etag-concurrency).
 - `IIfMatchContext`: the scoped precondition of the current request. `EntityTag` is the strong `If-Match` tag, and `IsCreateOnly` is `true` for an accepted `If-None-Match: *`. Read a tag the write needs with `GetRequiredEntityTag()`, never `EntityTag!`: it throws `IfMatchRequiredException`, which the exception handler answers with 428 `g:if_match_required`. The filters fill the context only on an endpoint that carries `RequireIfMatchAttribute`; on any other endpoint `GetRequiredEntityTag()` always answers 428.
 - `PreconditionFailedException`: throw it when a precondition the request sent evaluates to false, such as `If-None-Match: *` on a create-only write whose resource already exists. The exception handler answers 412 `g:precondition_failed`, and the message stays in the logs.
 - `HttpContractMetadata`: endpoint metadata that a middleware or filter you write attaches to describe HTTP behavior the handler's signature does not show. It has `RequestHeaders` (`HttpRequestHeaderDescription(name, required, description)`), `Responses` (`HttpResponseDescription(statusCode, description)`), and `ResponseHeaders` (`HttpResponseHeaderDescription(name, statusCode, description)`, or `(name, minStatusCode, maxStatusCode, description)` for a range such as `200` to `299`, with an optional `Required`). It describes and never enforces. An endpoint may carry several. `Headless.OpenApi` renders them as header parameters, problem responses, and response headers.
@@ -616,7 +616,7 @@ Exception mapping from `AddHeadlessProblemDetails()`:
 | `PreconditionFailedException` | 412 with `error.code: g:precondition_failed`. Throw it when a precondition the request sent evaluates to false, such as a create-only write whose resource already exists ([ETag concurrency](#etag-concurrency)) |
 | `FluentValidation.ValidationException` | 422 with field errors |
 | `EntityNotFoundException` | 404 |
-| EF Core `DbUpdateConcurrencyException` | 409 with a concurrency-failure error |
+| EF Core `DbUpdateConcurrencyException` | 412 with `error.code: g:precondition_failed` when the request sent an `If-Match` tag the endpoint's check accepted (`IIfMatchContext.HasValue`). Otherwise 409 with `errors[].code: g:concurrency_failure`, including a request that sent `If-Match` to an endpoint that does not require it |
 | EF Core `DbUpdateException` whose provider exception is a unique-constraint violation: PostgreSQL SQLSTATE `23505`, SQL Server error `2627` or `2601`, SQLite extended code `2067` or `1555` (`RelationalFaults.IsUniqueViolation` in `Headless.Extensions` tests the same) | 409 with `errors[].code: g:unique_violation`. To return your own error for a named index instead, save with `SaveChangesOrConflictAsync` ([Unique conflicts](orm.md#unique-conflicts)). Event 5013 (Warning) logs only the provider exception type and SQLSTATE, never the message, which on SQL Server carries the duplicate value |
 | `LockAcquisitionTimeoutException` from `Headless.DistributedLocks` | 503 with `error.code: g:resource_busy` and no `Retry-After`, because the lock wait says nothing about when the holder finishes. The resource name stays in the logs (event 5014) |
 | `ServiceUnavailableException` and derived types, such as `AttemptLimiterUnavailableException` | 503 with `Cache-Control: no-store`, the exception's `Error` descriptor when it has one, and no `Retry-After`. The message and inner exception stay in the logs (event 5016). Throw it, or a derived type, when a dependency the request needs cannot answer. Keep its message safe to log |
@@ -1148,7 +1148,7 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Ap
 - `.RejectEnumNumbers()` on a route group or endpoint: answers 400 `g:invalid_parameter_value` naming the value when an enum arrives as a number in a route, query, header, or form value. `MapApiSurface(...)` applies it to every surface endpoint.
 - `.WithoutStandardProblemResponses()` and `.WithStandardProblemResponses()` on a route group, endpoint, or `MapApiSurface(...)`: leave the 404, 409, and 422 problem responses out of the OpenAPI document, or put them back. The innermost setting wins.
 - `app.MapApiSurface(name)`: maps a surface's route group with its prefix, authorization, tenancy, and OpenAPI tag defaults.
-- `.WithEntityTag()` and `.RequireIfMatch()`: entity-tag concurrency filters.
+- `.WithEntityTag()` and `.RequireIfMatch()`: entity-tag concurrency filters. An endpoint that carries `RequireIfMatchAttribute` as metadata instead, through `.WithMetadata(new RequireIfMatchAttribute())`, its route group, or the attribute on the handler method, gets the same `If-Match` check once `AddHeadlessMinimalApiEntityTagConcurrency()` is registered. Combining both on one endpoint checks the request once.
 - The extensions and result types are in the `Headless.Api` namespace. Import `Headless.Api` and `Headless.Primitives` (for `ApiResult`). Do not write a local bridge.
 
 ### Design constraints
@@ -1276,6 +1276,7 @@ builder.Services.AddHeadlessMinimalApiEntityTagConcurrency(options =>
 - An empty body on a `Map{Post,Put,Patch}Request` route, or a JSON `null`, answers a 400 problem before the mediator runs. A body that is not valid JSON gets ASP.NET Core's bare 400, which `UseStatusCodesRewriter()` turns into a problem.
 - `ValidateArguments()` runs every validator of every validated argument in turn, each with its own validation context, and returns all failures as one 422. An optional argument the request omitted is skipped.
 - The entity-tag filters write an `ETag` for a successful `IHasEntityTag` result, or for a `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` whose value implements `IHasEntityTag`. They reject a missing or invalid `If-Match` before the handler runs, with the responses listed under [ETag concurrency](#etag-concurrency).
+- On an endpoint that carries `RequireIfMatchAttribute` only as metadata, the `If-Match` check runs after the authorization middleware and before the handler's arguments bind, so a request that also has a malformed body answers 428 rather than 400. `.RequireIfMatch()` checks after binding, as endpoint filters do.
 
 ---
 
@@ -1350,6 +1351,8 @@ public sealed class OrdersController(IOrderService service, IProblemDetailsCreat
 
 `AddHeadlessMvcEntityTagConcurrency()` writes an `ETag` for a successful `ObjectResult` whose value implements `IHasEntityTag`. A `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` sends the `ETag` of the value it wraps, and sends none when that value is not tagged. Add `[RequireIfMatch]` to write actions, or attach it to many actions with a `MapControllers().WithMetadata(new RequireIfMatchAttribute())` convention. The filter accepts exactly one strong tag and exposes it through the scoped `IIfMatchContext`. Read it with `ifMatch.GetRequiredEntityTag()`.
 
+On Minimal APIs, `.RequireIfMatch()` and `RequireIfMatchAttribute` carried as metadata (`.WithMetadata(new RequireIfMatchAttribute())`, a route group's metadata, or `[RequireIfMatch]` on the handler) enforce the same check, once `AddHeadlessMinimalApiEntityTagConcurrency()` is registered.
+
 To let a write create the resource only when none exists, use `[RequireIfMatch(AllowCreateOnly = true)]` (Minimal APIs: `.RequireIfMatch(allowCreateOnly: true)`). The most specific requirement decides: an action's attribute over its controller's, and either over a `MapControllers()` convention, so one action can opt in under a stricter controller attribute or a blanket convention. On a Minimal API endpoint, the last `RequireIfMatch(...)` call decides. A request with `If-None-Match: *` and no `If-Match` then reaches the handler with `IIfMatchContext.IsCreateOnly` set to `true` and no tag.
 
 When `IsCreateOnly` is `true` and the resource already exists, throw `PreconditionFailedException` instead of replacing the resource. The exception handler answers it with 412 `g:precondition_failed`. Create the resource with an insert the store refuses on a duplicate key, never an upsert: two concurrent create-only requests can both pass an existence check, and an upsert lets the second silently replace the first. The losing insert answers 409 `g:unique_violation`. To answer it with 412 as well, catch the duplicate on the resource's own key and throw `PreconditionFailedException`. Do not throw `ConflictException` here: a 409 tells the client a business rule failed, not that its precondition did.
@@ -1361,7 +1364,10 @@ When `IsCreateOnly` is `true` and the resource already exists, throw `Preconditi
 | Create-only endpoint: `If-None-Match` other than `*`, or sent beside `If-Match` | 400 `g:if_none_match_invalid` |
 | `GetRequiredEntityTag()` on a request without a tag | 428 `g:if_match_required` |
 | Create-only write whose resource already exists (`PreconditionFailedException`) | 412 `g:precondition_failed` |
-| Persistence conflict | 409 `g:concurrency_failure` |
+| `DbUpdateConcurrencyException` on a request that sent an accepted `If-Match` tag (the tag is stale) | 412 `g:precondition_failed` |
+| `DbUpdateConcurrencyException` on a request without an accepted `If-Match` tag | 409 `g:concurrency_failure` |
+
+A 412 for `DbUpdateConcurrencyException` means only that the request carried an accepted `If-Match` tag and the save hit a concurrency conflict. When one save writes several rows, a conflict on a row the tag does not guard also answers 412.
 
 To check the tag's representation after it is parsed, pass `AddHeadlessMvcEntityTagConcurrency(options => ...)`. For PostgreSQL `xmin`, set `options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)`. The same option exists for Minimal APIs.
 

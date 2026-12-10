@@ -169,6 +169,56 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .AllSatisfy(error => error.Description.Should().NotContain(message));
     }
 
+    // A stale If-Match tag is the precondition the request sent evaluating to false, so it is a 412, not a conflict.
+    [Theory]
+    [InlineData(true, StatusCodes.Status412PreconditionFailed)]
+    [InlineData(false, StatusCodes.Status409Conflict)]
+    public async Task should_answer_a_concurrency_failure_by_whether_the_request_sent_an_if_match_tag(
+        bool sentIfMatch,
+        int expectedStatus
+    )
+    {
+        // given
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        if (sentIfMatch)
+        {
+            httpContext.Features.Set(IfMatchTagAccepted.Instance);
+        }
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(
+            httpContext,
+            new DbUpdateConcurrencyException("Concurrency conflict"),
+            AbortToken
+        );
+
+        // then
+        result.Should().BeTrue();
+        var problem = _AssertWrittenProblem(harness, httpContext, expectedStatus);
+
+        if (sentIfMatch)
+        {
+            problem
+                .Extensions["error"]
+                .Should()
+                .BeOfType<ErrorDescriptor>()
+                .Which.Code.Should()
+                .Be(GeneralErrorCodes.PreconditionFailed);
+        }
+        else
+        {
+            problem
+                .Extensions["errors"]
+                .Should()
+                .BeAssignableTo<IEnumerable<ErrorDescriptor>>()
+                .Which.Should()
+                .ContainSingle(error => error.Code == GeneralErrorCodes.ConcurrencyFailure);
+        }
+
+        harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5003 && e.Level == LogLevel.Warning);
+    }
+
     [Fact]
     public async Task should_describe_missing_tenant_context_in_the_culture_of_each_request()
     {
