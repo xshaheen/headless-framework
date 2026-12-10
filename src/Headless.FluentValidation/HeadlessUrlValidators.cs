@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using FluentValidation.Results;
 using Headless.FluentValidation.Resources;
 using Headless.Primitives;
 
@@ -237,18 +236,23 @@ public static class HeadlessUrlValidators
         // rather than leaving literal "{PropertyValue}"/"{Scheme}" tokens in the rendered message.
         var message = description.Replace("{PropertyValue}", origin, StringComparison.Ordinal);
 
+        // The same values the formatter would have put on a rule's failure, so the 422 carries them as params.
+        var parameters = new Dictionary<string, object?>(
+            descriptor.Params ?? new Dictionary<string, object?>(),
+            StringComparer.OrdinalIgnoreCase
+        )
+        {
+            ["PropertyValue"] = origin,
+        };
+
         if (scheme is not null)
         {
             message = message.Replace("{Scheme}", scheme, StringComparison.Ordinal);
+            parameters["Scheme"] = scheme;
         }
 
         context.AddFailure(
-            new ValidationFailure(context.PropertyPath, message)
-            {
-                AttemptedValue = origin,
-                ErrorCode = code,
-                Severity = severity.ToSeverity(),
-            }
+            new ErrorDescriptor(code, message, parameters, severity).ToValidationFailure(context.PropertyPath, origin)
         );
     }
 }
