@@ -12,6 +12,7 @@ using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -634,24 +635,18 @@ public sealed class KafkaConsumerClientTests : TestBase
     [InlineData((byte)2)]
     public async Task should_seek_back_and_keep_listening_when_the_message_callback_throws(byte concurrency)
     {
-        var consumer = Substitute.For<IConsumer<string, byte[]>>();
-        var handedOut = 0;
-        var seeks = 0;
-        consumer
-            .Consume(default(TimeSpan))
-            .ReturnsForAnyArgs(_ =>
-            {
-                // A broker hands the record out once, and again only after the seek back: never two copies at once.
-                var allowed = Volatile.Read(ref seeks) == 0 ? 1 : 2;
-                var current = Volatile.Read(ref handedOut);
+        var record = _CreateConsumeResult(5);
+        var log = new FakePartitionLog(record);
+        var clock = new FakeTimeProvider();
+        var services = new ServiceCollection()
+            .AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, clock)
+            .BuildServiceProvider();
 
-                return current < allowed && Interlocked.CompareExchange(ref handedOut, current + 1, current) == current
-                    ? _CreateConsumeResult(5)
-                    : null;
-            });
-        consumer.WhenForAnyArgs(c => c.Seek(default!)).Do(_ => Interlocked.Increment(ref seeks));
-
-        await using var client = _CreateClient(concurrency: concurrency, consumer: consumer);
+        await using var client = _CreateClient(
+            concurrency: concurrency,
+            serviceProvider: services,
+            consumer: log.Consumer
+        );
         var attempts = 0;
         var secondAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         client.OnMessageCallback = (_, _) =>
@@ -661,16 +656,20 @@ public sealed class KafkaConsumerClientTests : TestBase
                 throw new InvalidOperationException("callback failure");
             }
 
-            // The record is handed out again only after the seek back, so a second attempt proves the seek ran.
             secondAttempt.TrySetResult();
             return Task.CompletedTask;
         };
+        var hold = log.NextPauseAsync(record.TopicPartition);
 
         await using var scope = _StartListening(client);
+        await hold.Bounded();
+
+        // The record's partition waits out the redelivery delay, which never exceeds 30 seconds.
+        clock.Advance(TimeSpan.FromSeconds(31));
         await secondAttempt.Task.Bounded();
 
-        consumer.Received(1).Seek(Arg.Is<TopicPartitionOffset>(offset => offset.Offset == 5));
-        consumer.DidNotReceiveWithAnyArgs().StoreOffset(default(TopicPartitionOffset)!);
+        log.Consumer.Received(1).Seek(Arg.Is<TopicPartitionOffset>(offset => offset.Offset == 5));
+        log.StoredOffsets.Should().BeEmpty();
         scope.Task.IsCompleted.Should().BeFalse("a callback failure must not end the listener");
     }
 
