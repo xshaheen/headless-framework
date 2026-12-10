@@ -18,6 +18,7 @@ using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -167,6 +168,55 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .Extensions.Values.OfType<ErrorDescriptor>()
             .Should()
             .AllSatisfy(error => error.Description.Should().NotContain(message));
+    }
+
+    // A stale If-Match tag is the precondition the request sent evaluating to false, so it is a 412, not a conflict.
+    [Theory]
+    [InlineData(true, StatusCodes.Status412PreconditionFailed)]
+    [InlineData(false, StatusCodes.Status409Conflict)]
+    public async Task should_answer_a_concurrency_failure_by_whether_the_request_sent_an_if_match_tag(
+        bool sentIfMatch,
+        int expectedStatus
+    )
+    {
+        // given
+        var harness = _CreateHarness();
+        var ifMatch = Substitute.For<IIfMatchContext>();
+        ifMatch.HasValue.Returns(sentIfMatch);
+        var services = new ServiceCollection().AddSingleton(ifMatch).BuildServiceProvider();
+        var httpContext = new DefaultHttpContext { RequestServices = services };
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(
+            httpContext,
+            new DbUpdateConcurrencyException("Concurrency conflict"),
+            AbortToken
+        );
+
+        // then
+        result.Should().BeTrue();
+        var problem = _AssertWrittenProblem(harness, httpContext, expectedStatus);
+
+        if (sentIfMatch)
+        {
+            problem
+                .Extensions["error"]
+                .Should()
+                .BeOfType<ErrorDescriptor>()
+                .Which.Code.Should()
+                .Be(GeneralErrorCodes.PreconditionFailed);
+        }
+        else
+        {
+            problem
+                .Extensions["errors"]
+                .Should()
+                .BeAssignableTo<IEnumerable<ErrorDescriptor>>()
+                .Which.Should()
+                .ContainSingle(error => error.Code == GeneralErrorCodes.ConcurrencyFailure);
+        }
+
+        harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5003 && e.Level == LogLevel.Warning);
     }
 
     [Fact]

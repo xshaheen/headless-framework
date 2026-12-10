@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -122,6 +123,93 @@ public sealed class EntityTagConcurrencyTests : TestBase
         (await _ErrorCodeAsync(response)).Should().Be(GeneralErrorCodes.PreconditionFailed);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData(_MvcPrefix)]
+    public async Task should_answer_412_when_a_write_fails_on_a_stale_if_match_tag(string prefix)
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"{prefix}/stale/42");
+        request.Headers.TryAddWithoutValidation("If-Match", "\"version-41\"");
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
+        (await _ErrorCodeAsync(response)).Should().Be(GeneralErrorCodes.PreconditionFailed);
+    }
+
+    // Only a tag the If-Match check accepted makes the failure a precondition; a header the endpoint never required
+    // guarded nothing, so the write is still a plain conflict.
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("", true)]
+    [InlineData(_MvcPrefix, false)]
+    [InlineData(_MvcPrefix, true)]
+    public async Task should_answer_409_when_a_write_that_requires_no_if_match_fails_on_concurrency(
+        string prefix,
+        bool sendIfMatch
+    )
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"{prefix}/unguarded-stale/42");
+        if (sendIfMatch)
+        {
+            request.Headers.TryAddWithoutValidation("If-Match", "\"version-41\"");
+        }
+
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await _FirstErrorCodeAsync(response)).Should().Be(GeneralErrorCodes.ConcurrencyFailure);
+    }
+
+    // RequireIfMatchAttribute means the same thing however it reaches a Minimal API endpoint.
+    [Theory]
+    [InlineData("/orders/42")]
+    [InlineData("/metadata-only/42")]
+    [InlineData("/handler-attribute/42")]
+    [InlineData("/guarded/42")]
+    [InlineData("/guarded/filtered/42")]
+    public async Task should_enforce_if_match_however_a_minimal_api_endpoint_carries_the_requirement(string path)
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var missingResponse = await client.PutAsync(path, content: null, AbortToken);
+        using var validRequest = new HttpRequestMessage(HttpMethod.Put, path);
+        validRequest.Headers.TryAddWithoutValidation("If-Match", "\"version-42\"");
+        using var validResponse = await client.SendAsync(validRequest, AbortToken);
+
+        missingResponse.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+        (await _ErrorCodeAsync(missingResponse)).Should().Be(GeneralErrorCodes.IfMatchRequired);
+        validResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await validResponse.Content.ReadAsStringAsync(AbortToken)).Should().Contain("version-42");
+    }
+
+    [Fact]
+    public async Task should_check_if_match_once_when_require_if_match_meets_group_metadata()
+    {
+        var checks = 0;
+        await using var app = await _CreateAppAsync(configure: options =>
+            options.IfMatchValidator = _ =>
+            {
+                Interlocked.Increment(ref checks);
+                return true;
+            }
+        );
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var request = new HttpRequestMessage(HttpMethod.Put, "/guarded/filtered/42");
+        request.Headers.TryAddWithoutValidation("If-Match", "\"version-42\"");
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        checks.Should().Be(1);
+    }
+
     // ASP.NET Core builds the action descriptor's metadata itself, so only a real host proves the action's attribute
     // outranks its controller's, and a controller attribute outranks a blanket MapControllers() convention.
     [Theory]
@@ -159,7 +247,16 @@ public sealed class EntityTagConcurrencyTests : TestBase
         return body.RootElement.GetProperty("error").GetProperty("code").GetString();
     }
 
-    private async Task<WebApplication> _CreateAppAsync(bool blanketConvention = false)
+    private async Task<string?> _FirstErrorCodeAsync(HttpResponseMessage response)
+    {
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+        return body.RootElement.GetProperty("errors")[0].GetProperty("code").GetString();
+    }
+
+    private async Task<WebApplication> _CreateAppAsync(
+        bool blanketConvention = false,
+        Action<EntityTagConcurrencyOptions>? configure = null
+    )
     {
         var builder = WebApplication.CreateBuilder(
             new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
@@ -169,7 +266,9 @@ public sealed class EntityTagConcurrencyTests : TestBase
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
         builder.Services.AddHeadlessProblemDetails();
-        builder.Services.AddHeadlessMinimalApiEntityTagConcurrency();
+        _ = configure is null
+            ? builder.Services.AddHeadlessMinimalApiEntityTagConcurrency()
+            : builder.Services.AddHeadlessMinimalApiEntityTagConcurrency(configure);
         builder.Services.AddHeadlessMvcEntityTagConcurrency();
         builder.Services.AddControllers().AddApplicationPart(typeof(EntityTagConcurrencyController).Assembly);
 
@@ -222,9 +321,24 @@ public sealed class EntityTagConcurrencyTests : TestBase
             )
             .RequireIfMatch(allowCreateOnly: true);
 
+        app.MapPut("/stale/42", () => _ThrowStaleWrite()).RequireIfMatch();
+        app.MapPut("/unguarded-stale/42", () => _ThrowStaleWrite());
+
+        // Each handler answers even when nothing checked the precondition, so only the check can produce the 428.
+        app.MapPut("/metadata-only/42", (IIfMatchContext ifMatch) => _Version(ifMatch))
+            .WithMetadata(new RequireIfMatchAttribute());
+        app.MapPut("/handler-attribute/42", [RequireIfMatch] (IIfMatchContext ifMatch) => _Version(ifMatch));
+        var guarded = app.MapGroup("/guarded").WithMetadata(new RequireIfMatchAttribute());
+        guarded.MapPut("/42", (IIfMatchContext ifMatch) => _Version(ifMatch));
+        guarded.MapPut("/filtered/42", (IIfMatchContext ifMatch) => _Version(ifMatch)).RequireIfMatch();
+
         await app.StartAsync(AbortToken);
         return app;
     }
+
+    private static string _Version(IIfMatchContext ifMatch) => ifMatch.EntityTag?.OpaqueValue ?? "unchecked";
+
+    private static string _ThrowStaleWrite() => throw new DbUpdateConcurrencyException("The order changed.");
 
     private const string _MvcPrefix = "/" + EntityTagConcurrencyController.RoutePrefix;
 }
@@ -257,6 +371,13 @@ public sealed class EntityTagConcurrencyController : ControllerBase
 
     [HttpPut("versioned/42")]
     public string UpdateVersioned([FromServices] IIfMatchContext ifMatch) => ifMatch.GetRequiredEntityTag().OpaqueValue;
+
+    [HttpPut("stale/42")]
+    [RequireIfMatch]
+    public string UpdateStale() => throw new DbUpdateConcurrencyException("The order changed.");
+
+    [HttpPut("unguarded-stale/42")]
+    public string UpdateUnguardedStale() => throw new DbUpdateConcurrencyException("The order changed.");
 
     [HttpPut("create-only/42")]
     [RequireIfMatch(AllowCreateOnly = true)]

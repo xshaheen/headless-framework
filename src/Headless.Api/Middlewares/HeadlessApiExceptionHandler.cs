@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
@@ -238,6 +239,16 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // the more common real-world risk.
                 case not null when _IsDbUpdateConcurrencyException(exception):
                     _LogDbConcurrencyException(logger, exception);
+
+                    // A request that sent an If-Match tag guarded the write with a precondition, so a stale tag is that
+                    // precondition evaluating to false: 412, as RFC 9110 says. Without one it is a plain conflict.
+                    if (_SentIfMatchTag(httpContext))
+                    {
+                        problemDetails = PreconditionProblems.Failed(problemDetailsCreator);
+                        statusCode = StatusCodes.Status412PreconditionFailed;
+                        break;
+                    }
+
                     problemDetails = problemDetailsCreator.Conflict([GeneralMessageDescriber.ConcurrencyFailure()]);
                     statusCode = StatusCodes.Status409Conflict;
                     break;
@@ -468,6 +479,13 @@ internal sealed partial class HeadlessApiExceptionHandler(
     private static bool _IsDbUpdateConcurrencyException(Exception ex)
     {
         return _DbUpdateConcurrencyTypeCache.GetValue(ex.GetType(), _DbUpdateConcurrencyFactory).Value;
+    }
+
+    // The If-Match filters fill IIfMatchContext only after validating the tag, and only on an endpoint that requires it.
+    // RequestServices is null on a context no host built, which has no precondition to read.
+    private static bool _SentIfMatchTag(HttpContext httpContext)
+    {
+        return httpContext.RequestServices?.GetService<IIfMatchContext>() is { HasValue: true };
     }
 
     private string _LoggablePath(HttpContext httpContext)
