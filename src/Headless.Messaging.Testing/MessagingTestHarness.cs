@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Globalization;
 using Headless.Checks;
 using Headless.Messaging.InMemory;
 using Headless.Messaging.Internal;
@@ -646,8 +647,10 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// </para>
     /// <para>
     /// It also flushes messages that reach a batch consumer while it waits, and returns once no received row is still
-    /// in flight, so a message published just before the call is not left behind. On a storage with no monitoring API
-    /// it returns once the batches it closed have run.
+    /// in flight and the in-memory transport holds no message a consumer has not taken in yet, so a message published
+    /// just before the call is not left behind. A message waiting on a paused consumer, such as one whose circuit is
+    /// open, holds the flush until its timeout. A message a consumer rejected for a later redelivery is not awaited. On
+    /// a storage with no monitoring API it returns once the batches it closed have run.
     /// </para>
     /// </remarks>
     /// <param name="timeout">How long to wait for the batches to settle; defaults to <see cref="DefaultTimeout"/>.</param>
@@ -669,7 +672,15 @@ public sealed class MessagingTestHarness : IAsyncDisposable
             );
         }
 
-        return _FlushBatchesAsync(TimeProvider.System.GetTimestamp(), timeout ?? DefaultTimeout, cancellationToken);
+        // The transport hands a message to its consumer before the consumer stores the received row, so between the
+        // two only the transport knows the message is still in flight.
+        return _FlushBatchesAsync(
+            ServiceProvider.GetService<MemoryQueue>(),
+            nameof(FlushBatchesAsync),
+            TimeProvider.System.GetTimestamp(),
+            timeout ?? DefaultTimeout,
+            cancellationToken
+        );
     }
 
     /// <summary>
@@ -723,7 +734,10 @@ public sealed class MessagingTestHarness : IAsyncDisposable
 
         // Batches first: their buffered rows stay in flight until the batch runs, which a frozen clock never allows.
         // With a monitoring API this is also the wait for in-flight work to settle.
-        await _FlushBatchesAsync(startedAt, waitBudget, cancellationToken).ConfigureAwait(false);
+        // The transport is not awaited: the reset drops what no consumer has picked up instead of waiting on it, which a
+        // paused consumer would hold until the timeout.
+        await _FlushBatchesAsync(transport: null, nameof(ResetAsync), startedAt, waitBudget, cancellationToken)
+            .ConfigureAwait(false);
 
         ServiceProvider.GetService<MemoryQueue>()?.DrainAllPendingMessages();
 
@@ -735,6 +749,8 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                     monitoring,
                     hostClock,
                     _Dispatcher(),
+                    transport: null,
+                    nameof(ResetAsync),
                     startedAt,
                     waitBudget,
                     cancellationToken
@@ -960,10 +976,17 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     private Dispatcher? _Dispatcher() => ServiceProvider.GetService<IDispatcher>() as Dispatcher;
 
     /// <summary>
-    /// Flushes the open batches, then waits for the storage to go idle while flushing every batch that opens meanwhile,
-    /// or, on a storage with no monitoring API, for the flushed batches to finish.
+    /// Flushes the open batches, then waits for the storage, and <paramref name="transport"/> when given, to go idle
+    /// while flushing every batch that opens meanwhile, or, on a storage with no monitoring API, for the flushed batches
+    /// to finish.
     /// </summary>
-    private async Task _FlushBatchesAsync(long startedAt, TimeSpan timeout, CancellationToken cancellationToken)
+    private async Task _FlushBatchesAsync(
+        MemoryQueue? transport,
+        string operation,
+        long startedAt,
+        TimeSpan timeout,
+        CancellationToken cancellationToken
+    )
     {
         var dispatcher = _Dispatcher();
         var monitoring = ServiceProvider.GetService<IDataStorage>()?.GetMonitoringApi();
@@ -972,7 +995,16 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         {
             // The dispatcher decides when a parked publish is due on the host clock, which a test host may fake.
             var hostClock = ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
-            await _WaitForStorageIdleAsync(monitoring, hostClock, dispatcher, startedAt, timeout, cancellationToken)
+            await _WaitForStorageIdleAsync(
+                    monitoring,
+                    hostClock,
+                    dispatcher,
+                    transport,
+                    operation,
+                    startedAt,
+                    timeout,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             return;
         }
@@ -989,10 +1021,17 @@ public sealed class MessagingTestHarness : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Waits until the storage holds no row in flight and, when <paramref name="transport"/> is given, the transport
+    /// holds no message a consumer has not taken in, or throws <see cref="TimeoutException"/> naming
+    /// <paramref name="operation"/> once <paramref name="timeout"/> passes.
+    /// </summary>
     private static async Task _WaitForStorageIdleAsync(
         IMonitoringApi monitoring,
         TimeProvider hostClock,
         Dispatcher? dispatcher,
+        MemoryQueue? transport,
+        string operation,
         long startedAt,
         TimeSpan timeout,
         CancellationToken cancellationToken
@@ -1007,6 +1046,10 @@ public sealed class MessagingTestHarness : IAsyncDisposable
             // for the batches it started.
             _ = dispatcher?.FlushBatchesAsync();
 
+            // The transport is read on both sides of the storage probe: a message no consumer has taken in yet has no
+            // received row the probe could see, and its published row may already read Succeeded. Outstanding nothing
+            // before, and handed over nothing new after, means every message sent before the probe has its row there.
+            var transportBefore = transport?.ReadDeliveryCounts() ?? default;
             var remaining = timeout - TimeProvider.System.GetElapsedTime(startedAt);
             var probe = await _ReadAsync(
                     remaining,
@@ -1014,8 +1057,10 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                     cancellationToken
                 )
                 .ConfigureAwait(false);
+            var transportAfter = transport?.ReadDeliveryCounts() ?? default;
+            var transportInFlight = _DescribeTransportInFlight(transportBefore, transportAfter);
 
-            if (probe is { Completed: true, Value: false })
+            if (probe is { Completed: true, Value: false } && transportInFlight is null)
             {
                 return;
             }
@@ -1033,13 +1078,17 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                     : default;
 
                 var failure = probe.Failure ?? described.Failure;
-                var inFlight =
+                var storageInFlight =
                     described.Completed ? string.Join(", ", described.Value.Take(_DescribedRowLimit))
                     : failure is not null ? $"unknown, because the storage read failed: {failure.Message}"
                     : _HeldRowDescription;
+                var inFlight =
+                    transportInFlight is null ? storageInFlight
+                    : storageInFlight.Length == 0 ? transportInFlight
+                    : $"{storageInFlight}, {transportInFlight}";
 
                 throw new TimeoutException(
-                    $"MessagingTestHarness.ResetAsync waited {timeout} for in-flight messages that never settled: "
+                    $"MessagingTestHarness.{operation} waited {timeout} for in-flight messages that never settled: "
                         + $"{inFlight}. Await the matching WaitFor* first, or raise the timeout.",
                     failure
                 );
@@ -1049,6 +1098,24 @@ public sealed class MessagingTestHarness : IAsyncDisposable
             // fakes the app clock or the messaging back-off clock would otherwise never advance the poll.
             await Task.Delay(_ResetPollInterval, TimeProvider.System, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Describes the transport messages still in flight across one storage probe, or returns <see langword="null"/> when
+    /// every message handed over before the probe was taken in and none arrived during it.
+    /// </summary>
+    private static string? _DescribeTransportInFlight(InMemoryDeliveryCounts before, InMemoryDeliveryCounts after)
+    {
+        var outstanding = Math.Max(before.Outstanding, after.Outstanding);
+        if (outstanding > 0)
+        {
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"{outstanding} transport message(s) no consumer has taken in yet"
+            );
+        }
+
+        return after.HandedOver == before.HandedOver ? null : "transport messages still reaching their consumers";
     }
 
     /// <summary>
