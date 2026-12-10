@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using Headless.Api;
 using Headless.OpenApi;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Mvc;
@@ -54,6 +55,44 @@ public sealed class OperationIdTransformerTests : TestBase
         );
 
         operation.OperationId.Should().Be("ListOrders");
+    }
+
+    [Fact]
+    public async Task should_take_an_explicit_operation_id_over_the_id_the_endpoint_name_set()
+    {
+        // The native generator has already set the endpoint name as the id.
+        var operation = new OpenApiOperation { OperationId = "ListOrders" };
+
+        await _TransformAsync(
+            operation,
+            TransformerContexts.Description(
+                "GET",
+                "orders",
+                new RouteNameMetadata("ListOrders"),
+                new OperationIdAttribute("Orders_List")
+            )
+        );
+
+        operation.OperationId.Should().Be("Orders_List");
+    }
+
+    [Fact]
+    public async Task should_take_the_innermost_explicit_operation_id()
+    {
+        var operation = new OpenApiOperation();
+
+        // A route group's convention comes before the endpoint's own in the metadata.
+        await _TransformAsync(
+            operation,
+            TransformerContexts.Description(
+                "GET",
+                "orders",
+                new OperationIdAttribute("Group_Id"),
+                new OperationIdAttribute("Orders_List")
+            )
+        );
+
+        operation.OperationId.Should().Be("Orders_List");
     }
 
     [Theory]

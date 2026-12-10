@@ -75,6 +75,10 @@ internal static class SampleApi
 
         app.MapGet("/unnamed/items/{id}", (string id) => TypedResults.Ok(id));
         app.MapGet("/v{version}/things", (string version) => TypedResults.Ok(version));
+        app.MapGet("/explicit/named", () => TypedResults.Ok("named"))
+            .WithName("ExplicitNamed")
+            .WithOperationId("Explicit_Named");
+        app.MapGet("/explicit/attributed", _GetAttributed);
 
         app.MapGet("/legacy", () => TypedResults.Ok("legacy")).WithMetadata(new ObsoleteAttribute());
 
@@ -179,6 +183,9 @@ internal static class SampleApi
         );
         app.MapGet("/envelopes/plain", () => TypedResults.Ok(new DataEnvelope<string>("x")));
     }
+
+    [OperationId("Explicit_Attributed")]
+    private static Ok<string> _GetAttributed() => TypedResults.Ok("attributed");
 }
 
 public enum OrderStatus
@@ -327,6 +334,10 @@ public sealed class ProductsController : ControllerBase
     [HttpGet("find/by-code")]
     [ActionName("Find")]
     public Ok<string> FindByCode(string code) => TypedResults.Ok(code);
+
+    [HttpGet("search", Name = "SearchProducts")]
+    [OperationId("Products_Search")]
+    public Ok<string> Search(string term) => TypedResults.Ok(term);
 }
 
 /// <summary>Returns <see cref="ApiResult"/> outcomes, so its whole response contract comes from the return types.</summary>

@@ -54,6 +54,7 @@ app.MapScalarOpenApi();
   - A package's `.xml` file reaches `bin` only through `CopyDocumentationFilesFromPackages`. The `Headless.OpenApi` package turns it on in every project that references it, directly or through another package, so the comments on Headless types come through too. Set it to `false` to keep package documentation out of the build and publish output.
   - A description already set by an attribute or by the native XML-comment generator wins.
 - Reference `Microsoft.AspNetCore.OpenApi` directly in a project that calls `AddOpenApi(...)`. With only a transitive reference the build fails with CS9137 (interceptors not enabled), because the package's build targets do not flow transitively.
+- Set a stable operation id with `WithOperationId(...)` or `[OperationId(...)]`, never with `WithName`. An endpoint name must be unique across the app, so a repeated `WithName` fails every request, and it cannot repeat across surface documents. See [Operation ids](#operation-ids).
 - Headless ships no Swagger UI. Use `MapScalarOpenApi()` or any UI that reads `/openapi/{documentName}.json`.
 
 ## Core Concepts
@@ -67,7 +68,7 @@ app.MapScalarOpenApi();
 | Schema | FluentValidation rules become constraints (see below) |
 | Schema | Every non-nullable property joins the object's `required` set |
 | Operation | A member typed by a generic type parameter, in every response and JSON body schema, follows the annotation of the type argument where the type is used: `DataEnvelope<User>` publishes `data` as non-nullable and required, `DataEnvelope<User?>` as nullable, each in its own component (see below) |
-| Operation | Operation ids for operations the native generator leaves unnamed |
+| Operation | Operation ids: an explicit `[OperationId]` or `WithOperationId(...)` first, then one for each operation the native generator leaves unnamed |
 | Operation | `deprecated` from `[Obsolete]` or an Asp.Versioning deprecated version. Parameter descriptions from model metadata |
 | Operation | Query parameter names in camelCase, except names that start with `$` |
 | Operation | 401 when the endpoint requires authentication, including through the fallback policy. 403 when its named policy, roles, required tenant, or applied policy requirements can refuse an authenticated user |
@@ -113,7 +114,8 @@ Headless document, operation, and schema transformers for the native ASP.NET Cor
 - `HeadlessOpenApiOptions.StandardProblemResponses` (default `true`) documents 404, 409, and 422 on every operation. `false` turns them off API-wide.
 - `HeadlessOpenApiOptions.ProblemResponseRanges` (default `true`) documents the `4XX` and `5XX` range responses on every operation. `false` turns them off API-wide, for a client generator that mishandles range keys.
 - `StandardProblemResponsesAttribute` (`[StandardProblemResponses]`, `[StandardProblemResponses(false)]`) on a controller or action, and `WithStandardProblemResponses()` or `WithoutStandardProblemResponses()` on a Minimal API endpoint, route group, `MapControllers()`, or `MapApiSurface(...)`, from `Headless.Api`, turn the standard problem responses on or off for that endpoint. `ApiSurfaceOpenApiOptions.StandardProblemResponses` (`bool?`, `null` inherits) sets a surface default.
-- To document your own endpoint or feature without a reference to this package, attach the metadata it reads. From `Headless.Api.Abstractions`: `HttpContractMetadata` (endpoint headers and responses), `IEnvironmentRestrictionMetadata` (environment-restricted endpoints), `IHttpCredentialSchemeOptions` (on authentication scheme options, the credentials the scheme reads), `StandardProblemResponsesAttribute`, and `TenantCatalogResolutionDescription`. From `Headless.FluentValidation`: `IFileSizeValidator` and `IFileContentTypeValidator` (file rules).
+- `OperationIdAttribute` (`[OperationId("Orders_Get")]`) on an MVC action or a Minimal API handler method, and `WithOperationId("Orders_Get")` on a Minimal API endpoint, from `Headless.Api`, set the operation id the document publishes. See [Operation ids](#operation-ids).
+- To document your own endpoint or feature without a reference to this package, attach the metadata it reads. From `Headless.Api.Abstractions`: `HttpContractMetadata` (endpoint headers and responses), `IEnvironmentRestrictionMetadata` (environment-restricted endpoints), `IHttpCredentialSchemeOptions` (on authentication scheme options, the credentials the scheme reads), `OperationIdAttribute`, `StandardProblemResponsesAttribute`, and `TenantCatalogResolutionDescription`. From `Headless.FluentValidation`: `IFileSizeValidator` and `IFileContentTypeValidator` (file rules).
 - Problem-details schema types: `HeadlessProblemDetails`, `BadRequestProblemDetails`, `BadRequestValidationProblemDetails`, `UnauthorizedProblemDetails`, `ForbiddenProblemDetails`, `EntityNotFoundProblemDetails`, `RequestTimeoutProblemDetails`, `ConflictProblemDetails`, `PayloadTooLargeProblemDetails`, `UnprocessableEntityProblemDetails`, `PreconditionRequiredProblemDetails`, `TooManyRequestsProblemDetails`, `InternalServerErrorProblemDetails`, `NotImplementedProblemDetails`, and `ServiceUnavailableProblemDetails`.
 
 ### Install
@@ -340,12 +342,30 @@ Their error responses come from the transformers like any other operation's, so 
 - Other media types the endpoint declared for an error response keep their schema. Only `application/problem+json` is typed, and only when the endpoint declared no problem type of its own there. `Produces<SeatTakenProblem>(409, "application/problem+json")` keeps the `SeatTakenProblem` schema and gets no example. The native `ProblemDetails` and `HttpValidationProblemDetails` that `ProducesProblem()`, `ProducesValidationProblem()`, and `[ProducesResponseType<ProblemDetails>]` declare are replaced.
 - Example text is English, because a cached document is served to readers of every culture.
 
-**Operation ids.** A route or endpoint name wins (`WithName`, `[HttpGet(Name = ...)]`). An unnamed MVC action becomes `{Controller}_{Action}` without an `Async` suffix. An unnamed Minimal API endpoint becomes its method plus its path segments:
+#### Operation ids
+
+An explicit id wins: `WithOperationId("Orders_Get")` on a Minimal API endpoint, or `[OperationId("Orders_Get")]` on an MVC action or a Minimal API handler method. The innermost one wins, so an endpoint's own id beats its route group's. Next comes a route or endpoint name (`WithName`, `[HttpGet(Name = ...)]`). An unnamed MVC action becomes `{Controller}_{Action}` without an `Async` suffix. An unnamed Minimal API endpoint becomes its method plus its path segments:
 
 - A literal segment adds its words.
 - A segment that is only a parameter adds `By` and the parameter name, with its constraint, default, optional, and catch-all markers dropped. The list and the item of one resource therefore get distinct ids whatever order they are mapped in: `GET /things` is `GetThings`, `GET /things/{id:guid}` is `GetThingsById`, `GET /orders/{orderId}/items/{itemId?}` is `GetOrdersByOrderIdItemsByItemId`, and `GET /files/{**path}` is `GetFilesByPath`.
 - A parameter that shares its segment with literal text adds nothing. It is a prefix every operation of a group shares, such as an API version, so `GET /v{version}/things` is `GetVThings` and `GET /v{version}/things/{id}` is `GetVThingsById`.
-- Ids that still repeat are numbered in path order, as a last resort. Name the endpoint (`WithName`) when an id must not depend on the path.
+- Derived ids that still repeat inside one document are numbered in path order, as a last resort. A derived id that collides with an explicit id is numbered, and the explicit id keeps its name.
+
+An explicit id must be unique within its document. Two operations with the same explicit id fail the document: generating it throws an `InvalidOperationException` that names the document, the id, and each operation, so the request for `/openapi/{documentName}.json` fails. `WithOperationId(...)` on a route group gives its id to every endpoint below it that sets none of its own, so a group with two such endpoints fails the same way. Set the id on each endpoint instead.
+
+Set an id with `WithOperationId(...)` when it must not depend on the path, such as when you move a controller to Minimal API and generated clients must keep their method names. Do not use `WithName` for that. `WithName` registers an endpoint name for link generation, and ASP.NET Core requires endpoint names to be unique across the app: a repeated name fails every request with `InvalidOperationException` (`Duplicate endpoint name ... Endpoint names must be globally unique`). An explicit id registers nothing, so endpoints in different documents, such as two API surfaces, may publish the same id.
+
+```csharp
+// Minimal API: on the endpoint.
+app.MapGet("/orders/{id:guid}", (Guid id) => TypedResults.Ok(id)).WithOperationId("Orders_Get");
+
+// MVC: on the action.
+[HttpGet("{id:guid}")]
+[OperationId("Orders_Get")]
+public IActionResult Get(Guid id) => Ok(id);
+```
+
+**Verify:** `GET /openapi/{documentName}.json` lists the operation with `"operationId": "Orders_Get"`.
 
 ### Runtime behavior
 

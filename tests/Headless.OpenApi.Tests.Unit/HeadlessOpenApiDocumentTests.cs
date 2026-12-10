@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text.Json.Nodes;
+using Headless.Api;
 using Headless.Idempotency;
 using Headless.OpenApi;
 using Headless.Testing.Tests;
@@ -159,6 +160,80 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
             .Should()
             .Be("GetVThings");
     }
+
+    [Fact]
+    public async Task should_take_an_explicit_operation_id_over_the_endpoint_and_route_name()
+    {
+        var document = await _GetDocumentAsync();
+
+        ((string?)document.Operation("/explicit/named", "get")["operationId"]).Should().Be("Explicit_Named");
+        ((string?)document.Operation("/explicit/attributed", "get")["operationId"]).Should().Be("Explicit_Attributed");
+        ((string?)document.Operation("/api/products/search", "get")["operationId"]).Should().Be("Products_Search");
+    }
+
+    [Fact]
+    public async Task should_take_the_innermost_explicit_operation_id()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                var orders = app.MapGroup("/orders").WithOperationId("Orders_Group");
+                orders.MapGet("/own", () => TypedResults.Ok("own")).WithOperationId("Orders_Own");
+                orders.MapGet("/attributed", _GetAttributedOrder);
+                orders.MapGet("/inherited", () => TypedResults.Ok("inherited"));
+            },
+            "v1",
+            AbortToken
+        );
+
+        ((string?)document.Operation("/orders/own", "get")["operationId"]).Should().Be("Orders_Own");
+        ((string?)document.Operation("/orders/attributed", "get")["operationId"]).Should().Be("Orders_Attributed");
+        ((string?)document.Operation("/orders/inherited", "get")["operationId"]).Should().Be("Orders_Group");
+    }
+
+    [Fact]
+    public async Task should_keep_an_explicit_operation_id_and_number_the_derived_id_it_collides_with()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                // Mapped first, so path order alone would let the derived id keep the name.
+                app.MapGet("/orders", () => TypedResults.Ok("derived"));
+                app.MapGet("/legacy/orders", () => TypedResults.Ok("explicit")).WithOperationId("GetOrders");
+            },
+            "v1",
+            AbortToken
+        );
+
+        ((string?)document.Operation("/legacy/orders", "get")["operationId"]).Should().Be("GetOrders");
+        ((string?)document.Operation("/orders", "get")["operationId"]).Should().Be("GetOrders2");
+    }
+
+    [Fact]
+    public async Task should_fail_the_document_when_two_operations_in_it_share_an_explicit_operation_id()
+    {
+        var act = () =>
+            OpenApiTestHost.GetDocumentAsync(
+                builder => builder.Services.AddHeadlessOpenApi(),
+                app =>
+                {
+                    var orders = app.MapGroup("/orders").WithOperationId("Orders_Group");
+                    orders.MapGet("/first", () => TypedResults.Ok("first"));
+                    orders.MapGet("/second", () => TypedResults.Ok("second"));
+                },
+                "v1",
+                AbortToken
+            );
+
+        var thrown = await act.Should().ThrowAsync<InvalidOperationException>();
+        thrown.Which.Message.Should().Contain("'v1'").And.Contain("'Orders_Group'");
+        thrown.Which.Message.Should().Contain("GET /orders/first").And.Contain("GET /orders/second");
+    }
+
+    [OperationId("Orders_Attributed")]
+    private static Ok<string> _GetAttributedOrder() => TypedResults.Ok("attributed");
 
     [Theory]
     [InlineData(false)]
