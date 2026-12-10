@@ -1253,12 +1253,21 @@ public sealed class InMemoryConsumerClientTests : TestBase
         var listening = _client.ListeningAsync(TimeSpan.FromSeconds(5), cts.Token);
         await firstStarted.Task.Bounded();
 
-        // when
-        _client.DrainPendingMessages();
+        try
+        {
+            // when
+            _client.DrainPendingMessages();
 
-        // then: only the running msg-1 is still in flight, and msg-2 never runs once the slot frees
-        _queue.ReadDeliveryCounts().Should().Be(new InMemoryDeliveryCounts(HandedOver: 2, Outstanding: 1));
-        releaseFirst.SetResult();
+            // then: only the running msg-1 is still in flight
+            _queue.ReadDeliveryCounts().Should().Be(new InMemoryDeliveryCounts(HandedOver: 2, Outstanding: 1));
+        }
+        finally
+        {
+            // A failed assertion must not leave msg-1 holding the slot, or disposal waits out its shutdown drain.
+            releaseFirst.TrySetResult();
+        }
+
+        // and: msg-2 never runs once the slot frees
         _queue.SendBus(_CreateTestMessage("sentinel", "slot-drain-messageName"));
         await sentinelReceived.Task.Bounded();
         receivedIds.Should().Equal("msg-1", "sentinel");
