@@ -39,8 +39,9 @@ internal sealed class UnreadableRequestDiagnostics : IPostConfigureOptions<Excep
 
     /// <summary>
     /// Whether <paramref name="exception"/> means the client sent a request the server could not read: a
-    /// <see cref="BadHttpRequestException"/>, or the form reader refusing a form over its limits.
+    /// <see cref="BadHttpRequestException"/>, or the form reader refusing a form over its limits or one it could not
+    /// parse.
     /// </summary>
     public static bool IsUnreadableRequest(Exception exception) =>
-        exception is BadHttpRequestException || FormLimitExceeded.Is(exception);
+        exception is BadHttpRequestException || FormLimitExceeded.Is(exception) || MalformedForm.Is(exception);
 }
