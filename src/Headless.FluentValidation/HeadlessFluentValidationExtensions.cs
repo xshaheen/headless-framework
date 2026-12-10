@@ -50,7 +50,7 @@ public static class HeadlessFluentValidationExtensions
     /// Use it where a rule adds a failure by hand, such as <c>context.AddFailure(...)</c> inside <c>Custom</c>. A failure
     /// built with <c>new ValidationFailure(...)</c> has no params, so the error loses them on its way to the response.
     /// The params go in <see cref="ValidationFailure.FormattedMessagePlaceholderValues"/>, which
-    /// <see cref="ToErrorDescriptors"/> reads back. A descriptor without params produces a failure whose
+    /// <see cref="ToErrorDescriptors"/> reads back, keeping only the scalar values. A descriptor without params produces a failure whose
     /// <see cref="ValidationFailure.FormattedMessagePlaceholderValues"/> is <see langword="null"/>.
     /// <para>
     /// The description becomes the failure's message as it is: no FluentValidation message formatting runs on a failure
@@ -113,6 +113,12 @@ public static class HeadlessFluentValidationExtensions
     /// <see cref="ErrorDescriptor"/>, mapping FluentValidation built-in codes via
     /// <see cref="HeadlessFluentValidationErrorCodeMapper.MapToHeadlessErrorCode"/>.
     /// </summary>
+    /// <remarks>
+    /// Each descriptor's params keep only scalar placeholder values: strings, characters, booleans, numbers, dates and
+    /// times, GUIDs, enums, and <see langword="null"/>. <c>PropertyValue</c>, the value the caller submitted, is always
+    /// left out, so a 422 response never echoes the request's data. A non-scalar value, such as a nested object or a
+    /// collection, is left out too. The description was already formatted from every placeholder value.
+    /// </remarks>
     /// <param name="failures">The validation failures to convert.</param>
     /// <returns>
     /// A dictionary keyed by camelCase property path, with each value being the list of
@@ -127,7 +133,7 @@ public static class HeadlessFluentValidationExtensions
                 failure => failure.PropertyName,
                 failure =>
                 {
-                    var paramsDictionary = failure.FormattedMessagePlaceholderValues;
+                    var paramsDictionary = _ToResponseParams(failure.FormattedMessagePlaceholderValues);
                     string errorCode;
 
                     if (string.IsNullOrWhiteSpace(failure.ErrorCode))
@@ -153,8 +159,8 @@ public static class HeadlessFluentValidationExtensions
 
                     var severity = _ToValidationSeverity(failure.Severity);
 
-                    // FormattedMessagePlaceholderValues is null when the failure was constructed manually
-                    // (no message formatting ran), so fall back to the parameterless-descriptor constructor.
+                    // No params survive when the failure was constructed manually (no message formatting ran) or every
+                    // placeholder value was dropped, so fall back to the parameterless-descriptor constructor.
                     return paramsDictionary is null
                         ? new ErrorDescriptor(code: errorCode, description: failure.ErrorMessage, severity: severity)
                         : new ErrorDescriptor(
@@ -171,6 +177,58 @@ public static class HeadlessFluentValidationExtensions
                 IReadOnlyList<ErrorDescriptor> (failureGroup) => failureGroup.ToList(),
                 StringComparer.Ordinal
             );
+    }
+
+    // The params go out in the 422 body. PropertyValue is the value the caller submitted, so echoing it leaks personal
+    // data into every log and tracker that stores problem details, and for a nested object it is the object itself,
+    // whose serialization can throw and drop the whole errors body. A non-scalar value from any other placeholder has
+    // the same serialization risk. The message was already formatted from these values, so dropping them loses
+    // nothing a client reads.
+    private static Dictionary<string, object?>? _ToResponseParams(Dictionary<string, object>? placeholderValues)
+    {
+        if (placeholderValues is null)
+        {
+            return null;
+        }
+
+        var responseParams = new Dictionary<string, object?>(placeholderValues.Count, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (key, value) in placeholderValues)
+        {
+            if (!string.Equals(key, "PropertyValue", StringComparison.OrdinalIgnoreCase) && _IsScalar(value))
+            {
+                responseParams[key] = value;
+            }
+        }
+
+        return responseParams.Count > 0 ? responseParams : null;
+    }
+
+    private static bool _IsScalar(object? value)
+    {
+        return value
+            is null
+                or string
+                or char
+                or bool
+                or sbyte
+                or byte
+                or short
+                or ushort
+                or int
+                or uint
+                or long
+                or ulong
+                or float
+                or double
+                or decimal
+                or DateTime
+                or DateTimeOffset
+                or DateOnly
+                or TimeOnly
+                or TimeSpan
+                or Guid
+                or Enum;
     }
 
     private static ValidationSeverity _ToValidationSeverity(Severity severity)

@@ -51,17 +51,12 @@ public sealed class PhoneNumberValidatorsPhoneNumberTests
     }
 
     [Fact]
-    public void should_carry_the_phone_number_as_a_param_in_the_converted_error()
+    public void should_not_carry_the_phone_number_as_a_param_in_the_converted_error()
     {
         var result = _sut.TestValidate(new TestModel(CountryCode: 20, PhoneNumber: "invalid-phone-number"));
 
         var error = result.Errors.ToErrorDescriptors()["phoneNumber"].Single();
 
-        error
-            .Params.Should()
-            .NotBeNull()
-            .And.ContainKey("propertyValue")
-            .WhoseValue.Should()
-            .Be("invalid-phone-number");
+        error.Params.Should().BeNull();
     }
 }

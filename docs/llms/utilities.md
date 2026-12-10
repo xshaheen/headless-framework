@@ -113,6 +113,8 @@ To turn a result into structured API errors, call `ToErrorDescriptors()`:
 var errors = result.Errors.ToErrorDescriptors(); // IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>
 ```
 
+- Each error's params hold only scalar values: strings, characters, booleans, numbers, dates and times, GUIDs, enums, and `null`. `ToErrorDescriptors()` always drops `PropertyValue`, so a 422 response never echoes the value the caller submitted. It also drops a non-scalar value, such as a nested object or a collection, from a placeholder or a descriptor param. The description is formatted before the drop, so `{PropertyValue}` in a message still renders. To send a list in params, join it into a string first.
+
 #### Add a descriptor failure from a custom rule
 
 When a rule adds its failure by hand, build the failure from the descriptor with `ToValidationFailure`, so the descriptor's params reach the 422 response:

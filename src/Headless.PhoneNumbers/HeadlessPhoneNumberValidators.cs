@@ -47,18 +47,12 @@ public static class HeadlessPhoneNumberValidators
         // rather than leaving a literal "{PropertyValue}" token in the rendered message.
         var message = description.Replace("{PropertyValue}", number, StringComparison.Ordinal);
 
-        // The same value the formatter would have put on a rule's failure, so the 422 carries it as a param.
-        var parameters = new Dictionary<string, object?>(
-            descriptor.Params ?? new Dictionary<string, object?>(),
-            StringComparer.OrdinalIgnoreCase
-        )
-        {
-            ["PropertyValue"] = number,
-        };
+        // The number stays out of the params: a 422 never echoes the caller's submitted value.
+        var failureDescriptor = descriptor.Params is { } parameters
+            ? new ErrorDescriptor(code, message, parameters, severity)
+            : new ErrorDescriptor(code, message, severity);
 
-        context.AddFailure(
-            new ErrorDescriptor(code, message, parameters, severity).ToValidationFailure(context.PropertyPath, number)
-        );
+        context.AddFailure(failureDescriptor.ToValidationFailure(context.PropertyPath, number));
     }
 
     private static void _ValidateParsedNumber<TObj>(
