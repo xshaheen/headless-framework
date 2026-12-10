@@ -3,10 +3,12 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using Confluent.Kafka;
+using Confluent.Kafka.Admin;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Kafka;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -178,6 +180,50 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
             .Received.Task.WaitAsync(TimeSpan.FromSeconds(60), AbortToken);
     }
 
+    [Fact]
+    public async Task should_serve_the_topic_when_provision_returns_even_right_after_a_delete()
+    {
+        // given
+        var (provider, topic) = _Build();
+        await using var _ = provider;
+
+        // Round 0 provisions a fresh name. Every later round deletes the topic and provisions it again at once, inside
+        // the window in which the broker still refuses a create because it marks the name for deletion.
+        for (var round = 0; round <= 10; round++)
+        {
+            // when
+            if (round > 0)
+            {
+                await provider.DeleteResourcesAsync(AbortToken);
+            }
+
+            await provider.ProvisionResourcesAsync(AbortToken);
+
+            // then — the broker serves every partition the moment provision returns
+            var description = await _DescribeAsync(topic);
+            description.Error.Code.Should().Be(ErrorCode.NoError, "provision returned in round {0}", round);
+            description
+                .Partitions.Should()
+                .HaveCount(2)
+                .And.OnlyContain(partition => partition.Leader != null, "provision returned in round {0}", round);
+
+            // and the topic provision created outlives any delete it raced
+            (await _ExistsOnceNotDeletingAsync(topic))
+                .Should()
+                .BeTrue("provision reported the topic created in round {0}", round);
+        }
+
+        // and when — a consumer subscribes right after the last provision
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+        await _ProduceAsync(topic);
+
+        // then
+        await provider
+            .GetRequiredService<OrderConsumer>()
+            .Received.Task.WaitAsync(TimeSpan.FromSeconds(60), AbortToken);
+        await provider.DeleteResourcesAsync(AbortToken);
+    }
+
     private (ServiceProvider Provider, string Topic) _Build(
         string? topic = null,
         bool consume = true,
@@ -231,6 +277,61 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
     }
 
     private async Task<bool> _TopicExistsAsync(string topic) => await _PartitionsAsync(topic) is not null;
+
+    private async Task<TopicDescription> _DescribeAsync(string topic)
+    {
+        using var admin = KafkaTopics.BuildAdminClient(
+            new AdminClientConfig { BootstrapServers = fixture.ConnectionString }
+        );
+
+        return (await KafkaTopics.DescribeAsync(admin, [topic], AbortToken)).Single();
+    }
+
+    // Waits until the broker no longer marks the name for deletion, then reports whether the topic exists. A
+    // validate-only create answers both and creates nothing: the broker accepts it once the name is free, refuses it
+    // as marked for deletion while a delete runs, and refuses it as existing otherwise.
+    private async Task<bool> _ExistsOnceNotDeletingAsync(string topic)
+    {
+        using var admin = KafkaTopics.BuildAdminClient(
+            new AdminClientConfig { BootstrapServers = fixture.ConnectionString }
+        );
+
+        var answer = await Eventually.UntilAsync(
+            async token =>
+            {
+                try
+                {
+                    await admin
+                        .CreateTopicsAsync(
+                            [
+                                new TopicSpecification
+                                {
+                                    Name = topic,
+                                    NumPartitions = 1,
+                                    ReplicationFactor = 1,
+                                },
+                            ],
+                            new CreateTopicsOptions { ValidateOnly = true }
+                        )
+                        .WaitAsync(token);
+
+                    return "free";
+                }
+                catch (CreateTopicsException e) when (KafkaTopics.OnlyAlreadyExists(e))
+                {
+                    return e.Results[0].Error.Reason.Contains("marked for deletion", StringComparison.OrdinalIgnoreCase)
+                        ? "deleting"
+                        : "exists";
+                }
+            },
+            static answer => answer is not "deleting",
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(20),
+            cancellationToken: AbortToken
+        );
+
+        return answer is "exists";
+    }
 
     private async Task<int?> _PartitionsAsync(string topic)
     {

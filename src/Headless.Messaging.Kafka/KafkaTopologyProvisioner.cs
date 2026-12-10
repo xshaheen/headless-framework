@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
 using Headless.Hosting;
@@ -19,13 +20,16 @@ namespace Headless.Messaging.Kafka;
 /// </remarks>
 internal sealed class KafkaTopologyProvisioner(
     IOptions<KafkaMessagingOptions> options,
-    Func<AdminClientConfig, IAdminClient>? adminClientFactory = null
+    Func<AdminClientConfig, IAdminClient>? adminClientFactory = null,
+    KafkaTopics.Describer? describeTopics = null
 ) : ITransportTopologyProvisioner
 {
     private readonly KafkaMessagingOptions _options = options.Value;
 
     private readonly Func<AdminClientConfig, IAdminClient> _adminClientFactory =
         adminClientFactory ?? KafkaTopics.BuildAdminClient;
+
+    private readonly KafkaTopics.Describer _describeTopics = describeTopics ?? KafkaTopics.DescribeSettlingAsync;
 
     public string Kind => SetupMessagingKafka.TopologyResourceKind;
 
@@ -38,8 +42,12 @@ internal sealed class KafkaTopologyProvisioner(
             return;
         }
 
+        // The broker reports a create once its controller commits it and serves the topic a moment later; returning
+        // before that would let a consumer that subscribes right after the deploy step read the topic as missing.
         using var admin = _CreateAdminClient();
-        await KafkaTopics.CreateAsync(admin, names, _options.TopicOptions, cancellationToken).ConfigureAwait(false);
+        await KafkaTopics
+            .CreateAsync(admin, names, _options.TopicOptions, _describeTopics, TimeProvider.System, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     // One metadata read for every topic: DescribeTopics sends a single Metadata request that never asks the broker to
@@ -218,14 +226,156 @@ internal static class KafkaTopics
 
     public static IAdminClient BuildAdminClient(AdminClientConfig config) => new AdminClientBuilder(config).Build();
 
-    /// <summary>Creates the topics that do not exist yet; one that already exists counts as created.</summary>
+    /// <summary>
+    /// The longest a create waits for the broker to finish deleting a name, or to serve a topic it created.
+    /// <c>resources provision</c> sets no budget by default, and a broker that never finishes a delete (one with
+    /// <c>delete.topic.enable=false</c> keeps the mark) would otherwise hold the deploy step forever.
+    /// </summary>
+    internal static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(30);
+
+    private static readonly TimeSpan _FirstRetryDelay = TimeSpan.FromMilliseconds(50);
+    private static readonly TimeSpan _MaxRetryDelay = TimeSpan.FromSeconds(1);
+
+    private const string _Unanswered = "no answer from the broker";
+    private const string _Deleting = "still being deleted";
+    private const string _Missing = "missing after the create";
+    private const string _NoLeader = "a partition has no leader yet";
+
+    /// <summary>Describes topics in one metadata read; <see cref="DescribeSettlingAsync"/> outside tests.</summary>
+    public delegate Task<List<TopicDescription>> Describer(
+        IAdminClient admin,
+        IReadOnlyCollection<string> names,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Creates the topics that do not exist yet; one that already exists counts as created. A name the broker refuses
+    /// because it is still deleting a topic of that name is created again once the delete finishes.
+    /// </summary>
+    /// <exception cref="ResourceProvisioningException">The broker is still deleting a name after <see cref="ReadyTimeout"/>.</exception>
+    public static Task CreateAsync(
+        IAdminClient admin,
+        IReadOnlyCollection<string> names,
+        KafkaTopicOptions topicOptions,
+        CancellationToken cancellationToken
+    ) => CreateAsync(admin, names, topicOptions, describe: null, TimeProvider.System, cancellationToken);
+
+    /// <summary>
+    /// Creates the topics that do not exist yet, retrying a name the broker is still deleting. With
+    /// <paramref name="describe"/>, it then returns only once the broker serves every topic: a describe reports each
+    /// partition with a leader, and a topic the describe reports missing is created again. A consumer that subscribes
+    /// before the broker serves a topic reads it as missing.
+    /// </summary>
+    /// <param name="admin">The client that creates the topics.</param>
+    /// <param name="names">The topics to create.</param>
+    /// <param name="topicOptions">The partitions and replication of a created topic.</param>
+    /// <param name="describe">Reads whether the broker serves the topics; <see langword="null"/> to return once created.</param>
+    /// <param name="clock">
+    /// The clock the retry waits and <see cref="ReadyTimeout"/> run on. The callers pass <see cref="TimeProvider.System"/>:
+    /// the waits ride out the broker's own work in real time, so a host whose app clock a test fakes still provisions.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the create and every wait.</param>
+    /// <exception cref="ResourceProvisioningException">A topic is not ready after <see cref="ReadyTimeout"/>.</exception>
     public static async Task CreateAsync(
+        IAdminClient admin,
+        IReadOnlyCollection<string> names,
+        KafkaTopicOptions topicOptions,
+        Describer? describe,
+        TimeProvider clock,
+        CancellationToken cancellationToken
+    )
+    {
+        using var budget = new CancellationTokenSource(ReadyTimeout, clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budget.Token);
+        var toCreate = names;
+        var delay = _FirstRetryDelay;
+
+        // What each topic still waits for, as last observed, so a timeout names it.
+        var waiting = new SortedDictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var name in names)
+        {
+            waiting[name] = _Unanswered;
+        }
+
+        try
+        {
+            while (true)
+            {
+                var pending = new SortedDictionary<string, string>(StringComparer.Ordinal);
+
+                foreach (
+                    var name in await _CreateOnceAsync(admin, toCreate, topicOptions, linked.Token)
+                        .ConfigureAwait(false)
+                )
+                {
+                    pending[name] = _Deleting;
+                }
+
+                if (describe is not null)
+                {
+                    foreach (var topic in await describe(admin, names, linked.Token).ConfigureAwait(false))
+                    {
+                        if (IsMissing(topic))
+                        {
+                            pending.TryAdd(topic.Name, _Missing);
+                        }
+                        else if (!_IsServed(topic))
+                        {
+                            pending.TryAdd(topic.Name, _NoLeader);
+                        }
+                    }
+                }
+
+                if (pending.Count == 0)
+                {
+                    return;
+                }
+
+                waiting = pending;
+
+                // A topic that only waits for its leaders exists already; only a refused or vanished name is created
+                // again.
+                toCreate = [.. waiting.Where(static w => w.Value is not _NoLeader).Select(static w => w.Key)];
+                await Task.Delay(delay, clock, linked.Token).ConfigureAwait(false);
+                delay = delay * 2 < _MaxRetryDelay ? delay * 2 : _MaxRetryDelay;
+            }
+        }
+        catch (OperationCanceledException e)
+            when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            var topics = string.Join(", ", waiting.Select(static w => $"'{w.Key}' ({w.Value})"));
+
+            throw new ResourceProvisioningException(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Kafka topic {topics} is not ready after {ReadyTimeout.TotalSeconds} seconds."
+                )
+                    + " Run 'resources provision' again once the broker has finished deleting the topic or electing "
+                    + "its partition leaders.",
+                e
+            );
+        }
+    }
+
+    public static bool OnlyAlreadyExists(CreateTopicsException exception) =>
+        exception.Results.TrueForAll(static result =>
+            result.Error.Code is ErrorCode.NoError or ErrorCode.TopicAlreadyExists
+        );
+
+    // Returns the names the broker refused because it is still deleting a topic of that name.
+    private static async Task<List<string>> _CreateOnceAsync(
         IAdminClient admin,
         IReadOnlyCollection<string> names,
         KafkaTopicOptions topicOptions,
         CancellationToken cancellationToken
     )
     {
+        if (names.Count == 0)
+        {
+            return [];
+        }
+
         try
         {
             await admin
@@ -239,17 +389,53 @@ internal static class KafkaTopics
                 )
                 .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
+
+            return [];
         }
         catch (CreateTopicsException e) when (OnlyAlreadyExists(e))
         {
-            // Every topic exists, whether this call or an earlier one created it.
+            // A topic that exists counts as created, whether this call or an earlier one created it. A name the broker
+            // is still deleting does not: its topic disappears once the delete finishes.
+            return [.. e.Results.Where(static r => _IsMarkedForDeletion(r.Error)).Select(static r => r.Topic)];
         }
     }
 
-    public static bool OnlyAlreadyExists(CreateTopicsException exception) =>
-        exception.Results.TrueForAll(static result =>
-            result.Error.Code is ErrorCode.NoError or ErrorCode.TopicAlreadyExists
-        );
+    // A ZooKeeper-mode broker answers a create for a name it is still deleting with TopicAlreadyExists, and says so
+    // only in the reason: "Topic '<name>' is marked for deletion."
+    private static bool _IsMarkedForDeletion(Error error) =>
+        error.Code is ErrorCode.TopicAlreadyExists
+        && error.Reason.Contains("marked for deletion", StringComparison.OrdinalIgnoreCase);
+
+    // Served: the broker knows the topic and names a leader for each partition, so a consumer that subscribes now finds
+    // it.
+    private static bool _IsServed(TopicDescription topic) =>
+        topic.Error.Code is ErrorCode.NoError
+        && topic.Partitions.Count > 0
+        && topic.Partitions.TrueForAll(static partition => partition.Leader is not null);
+
+    /// <summary>
+    /// <see cref="DescribeAsync"/>, which also returns a topic whose leader election is still running instead of failing
+    /// the call.
+    /// </summary>
+    public static async Task<List<TopicDescription>> DescribeSettlingAsync(
+        IAdminClient admin,
+        IReadOnlyCollection<string> names,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await DescribeAsync(admin, names, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DescribeTopicsException e)
+            when (e.Results.TopicDescriptions.TrueForAll(static t =>
+                    t.Error.Code is ErrorCode.NoError or ErrorCode.UnknownTopicOrPart or ErrorCode.LeaderNotAvailable
+                )
+            )
+        {
+            return e.Results.TopicDescriptions;
+        }
+    }
 
     /// <summary>
     /// Describes <paramref name="names"/> in one metadata read. A topic the broker does not know comes back with
