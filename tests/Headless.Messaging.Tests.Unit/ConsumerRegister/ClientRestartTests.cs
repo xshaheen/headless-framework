@@ -224,7 +224,17 @@ public sealed class ClientRestartTests : TestBase
         var order = host.OrderSubscription();
         var refund = host.RefundSubscription();
         await host.EnqueueAsync("order-1", AbortToken);
-        await host.WaitUntilAsync(() => host.LedgerCircuit().State == CircuitBreakerState.Open, AbortToken);
+
+        // The trip turns the circuit Open before it arms the open timer, and pauses both subscriptions only after, so
+        // waiting for the pauses keeps the clock still until the timer exists; a clock moved in between would leave the
+        // timer due after this test stops moving it, and the circuit would never half-open.
+        await host.WaitUntilAsync(
+            () =>
+                host.Broker.ClientsOf(order).All(static c => c.IsPaused)
+                && host.Broker.ClientsOf(refund).All(static c => c.IsPaused),
+            AbortToken
+        );
+        host.LedgerCircuit().State.Should().Be(CircuitBreakerState.Open);
         await host.RunForAsync(_OpenDuration + PipelineHosts.PollInterval, AbortToken);
         var survivor = _OnlyClient(host, refund);
         await host.WaitUntilAsync(
