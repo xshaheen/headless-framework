@@ -25,11 +25,22 @@ namespace Headless.OpenApi;
 /// <c>GET /v{version}/things/{id}</c> becomes <c>GetVThingsById</c>: such a parameter is a prefix every operation of a
 /// group shares (an API version, a culture), and naming it would lengthen every id without telling two apart, while a
 /// whole-segment parameter is what separates <c>GetThingsById</c> from the <c>GetThings</c> list. Duplicates are
-/// numbered once the document is complete, as a last resort.
+/// numbered once the document is complete, as a last resort, but an explicit id is never renumbered (see
+/// <see cref="OperationIdDeduplicationTransformer"/>).
 /// </remarks>
 internal sealed class OperationIdTransformer : IOpenApiOperationTransformer
 {
+    // Marks the operations whose id the author pinned, so the document-level pass can tell them from derived ids.
+    // Operation metadata is never serialized.
+    private const string _ExplicitIdKey = "Headless:ExplicitOperationId";
+
     private static readonly char[] _WordSeparators = ['-', '_', '.', '~'];
+
+    /// <summary>Whether <paramref name="operation"/> carries an id set by <see cref="OperationIdAttribute"/>.</summary>
+    public static bool HasExplicitId(OpenApiOperation operation)
+    {
+        return operation.Metadata?.TryGetValue(_ExplicitIdKey, out var value) == true && value is true;
+    }
 
     public Task TransformAsync(
         OpenApiOperation operation,
@@ -45,6 +56,8 @@ internal sealed class OperationIdTransformer : IOpenApiOperationTransformer
         if (explicitId is not null)
         {
             operation.OperationId = explicitId.OperationId;
+            operation.Metadata ??= new Dictionary<string, object>(StringComparer.Ordinal);
+            operation.Metadata[_ExplicitIdKey] = true;
 
             return Task.CompletedTask;
         }

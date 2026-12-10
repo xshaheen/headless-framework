@@ -9,8 +9,9 @@ namespace Headless.Api;
 /// <para>
 /// The id wins over an endpoint or route name (<c>WithName</c>, <c>[HttpGet(Name = ...)]</c>) and over the id derived
 /// from the controller, action, or path. Unlike an endpoint name, it registers nothing for link generation, so two
-/// endpoints published in different documents, such as two API surfaces, may carry the same id. Inside one document a
-/// repeated id is still numbered (<c>Orders_Get</c>, <c>Orders_Get2</c>).
+/// endpoints published in different documents, such as two API surfaces, may carry the same id. Inside one document
+/// the id must be unique: two operations with the same explicit id fail the document when it is generated, and an id
+/// the framework derived that collides with it is numbered instead (<c>Orders_Get2</c>).
 /// </para>
 /// <para>
 /// Minimal API endpoints apply it with <c>WithOperationId(...)</c>; the innermost one wins, so an endpoint's own id

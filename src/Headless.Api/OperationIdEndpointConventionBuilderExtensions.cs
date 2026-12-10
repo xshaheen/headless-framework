@@ -17,7 +17,9 @@ public static class OperationIdEndpointConventionBuilderExtensions
         /// <summary>
         /// Publishes <paramref name="operationId"/> as the endpoint's operation id, over its endpoint name and the id
         /// derived from its path. Unlike <c>WithName</c>, it registers no endpoint name, so endpoints in different
-        /// documents may share an id. The innermost call wins, so an endpoint's own id beats its route group's.
+        /// documents may share an id. Inside one document the id must be unique, or the document fails when it is
+        /// generated. The innermost call wins, so an endpoint's own id beats its route group's; on a route group, the
+        /// id reaches every endpoint below it that sets none, so call it on a group only when one endpoint inherits it.
         /// </summary>
         /// <param name="operationId">The operation id, such as <c>Orders_Get</c>. Must not be empty or white space.</param>
         /// <returns>The same endpoint convention builder.</returns>
