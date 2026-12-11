@@ -37,7 +37,8 @@ internal sealed class ConsumeOutcomes(
 
     private readonly IMessagingCapabilityModel? _capabilityModel = provider.GetService<IMessagingCapabilityModel>();
 
-    public MessageStateObservers StateObservers { get; } = new(provider);
+    public MessageStateObservers StateObservers { get; } =
+        provider.GetService<MessageStateObservers>() ?? new MessageStateObservers(provider);
 
     /// <summary>
     /// How long an attempt the store kept from running waits before its row is due again. Such a fault is usually a

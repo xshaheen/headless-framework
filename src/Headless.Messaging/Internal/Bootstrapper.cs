@@ -98,6 +98,7 @@ internal sealed class Bootstrapper(
 
             // Registration ends at host start so the per-message middleware lookups can be cached.
             serviceProvider.GetService<IMiddlewareDescriptorRegistry>()?.Freeze();
+            serviceProvider.GetService<MessageStateObservers>()?.WarmUp();
 
             _WarnIfNoOpProvider();
             _WarnIfNullNodeMembership();

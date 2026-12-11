@@ -230,6 +230,7 @@ public static class SetupMessaging
         services.TryAddSingleton<BacklogSamplingProcessor>();
 
         //Sender
+        services.TryAddSingleton<MessageStateObservers>();
         services.TryAddSingleton<IMessageSender, MessageSender>();
 
         // Resolved only by a responder host, which bootstrap admits only on a transport that registers IReplyTransport.
