@@ -80,9 +80,16 @@ public sealed class ClientSemanticsDocumentTests : TestBase
 
         // A create-only write still names the read, for the update that follows. The read's parameter is {noteId}, the
         // write's {id}: one template, one resource.
-        document
-            .Operation("/notes/{id}/title", "patch")["x-headless-entity-tag-source"]
-            .ShouldBeJson("\"getNoteTitle\"");
+        var titleUpdate = document.Operation("/notes/{id}/title", "patch");
+        titleUpdate["x-headless-entity-tag-source"].ShouldBeJson("\"getNoteTitle\"");
+        _Codes(titleUpdate).Should().Contain((400, GeneralErrorCodes.IfNoneMatchInvalid));
+
+        // An MVC write names its controller's read the same way.
+        var mvcRead = document.Operation("/mvc/notes/{id}", "get");
+        ((string?)document.Operation("/mvc/notes/{id}", "put")["x-headless-entity-tag-source"])
+            .Should()
+            .Be((string?)mvcRead["operationId"])
+            .And.NotBeNullOrEmpty();
     }
 
     [Fact]
@@ -172,6 +179,8 @@ public sealed class ClientSemanticsDocumentTests : TestBase
 
         operation.Parameter("X-Page-Size")["schema"].ShouldBeJson("""{ "type": "string" }""");
         operation.Parameter("X-Region")["schema"].ShouldBeJson("""{ "type": "string" }""");
+        // A string header keeps its format.
+        operation.Parameter("X-Trace")["schema"].ShouldBeJson("""{ "type": "string", "format": "uuid" }""");
         // A query parameter keeps its own type.
         operation.Parameter("limit")["schema"]!
             .Types()
@@ -189,6 +198,94 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .Select(parameter => (string?)parameter!["name"])
             .Should()
             .NotContain("Api-Version");
+    }
+
+    [Fact]
+    public async Task should_declare_every_header_the_version_reader_reads()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder.Services.Configure<ApiVersioningOptions>(options =>
+                    options.ApiVersionReader = ApiVersionReader.Combine(
+                        new QueryStringApiVersionReader(),
+                        new HeaderApiVersionReader("Api-Version", "X-Api-Version")
+                    )
+                );
+                builder.Services.AddHeadlessOpenApi();
+            },
+            app =>
+                app.MapGet(
+                        "/ping",
+                        (
+                            [FromHeader(Name = "Api-Version")] string? version,
+                            [FromHeader(Name = "X-Api-Version")] string? legacyVersion
+                        ) => TypedResults.Ok(version ?? legacyVersion)
+                    )
+                    .AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        document["x-headless-managed-headers"]
+            .ShouldBeJson(
+                """
+                [
+                  { "name": "Api-Version", "purpose": "api-version" },
+                  { "name": "X-Api-Version", "purpose": "api-version" }
+                ]
+                """
+            );
+        (document.Operation("/ping", "get")["parameters"]?.AsArray() ?? []).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_mark_the_idempotency_key_of_an_mvc_action()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder
+                    .Services.AddControllers()
+                    .ConfigureApplicationPartManager(manager =>
+                        manager.FeatureProviders.Add(new SingleControllerFeatureProvider(typeof(MvcNotesController)))
+                    );
+                builder.Services.AddHeadlessOpenApi();
+            },
+            app => app.MapControllers().RequireIdempotencyKey(),
+            "v1",
+            AbortToken
+        );
+
+        var update = document.Operation("/mvc/notes/{id}", "put");
+        update["x-headless-idempotency"].ShouldBeJson("""{ "header": "Idempotency-Key", "required": true }""");
+        _Codes(update).Should().Contain((400, HttpIdempotencyErrorCodes.KeyRequired));
+        // GET is never an idempotency method.
+        document.Operation("/mvc/notes/{id}", "get")["x-headless-idempotency"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_publish_only_the_pinned_extensions_across_the_whole_document()
+    {
+        // Every x-headless-* member anywhere in the sample document, by operation: a new extension, or one that appears
+        // on another operation, fails here even where no other test looks.
+        var document = await _GetDocumentAsync();
+
+        _ExtensionMap(document)
+            .ShouldBeJson(
+                """
+                {
+                  "(document)": ["x-headless-managed-headers"],
+                  "PUT /mvc/notes/{id}": ["x-headless-entity-tag-source", "x-headless-problem-codes"],
+                  "PUT /notes/{id}": ["x-headless-entity-tag-source", "x-headless-problem-codes"],
+                  "PATCH /notes/{id}/title": ["x-headless-entity-tag-source", "x-headless-problem-codes"],
+                  "POST /notes/{id}/archive": ["x-headless-problem-codes"],
+                  "POST /notes": ["x-headless-idempotency", "x-headless-problem-codes"],
+                  "POST /notes/import": ["x-headless-idempotency", "x-headless-problem-codes"],
+                  "PUT /drafts/{id}": ["x-headless-entity-tag-source", "x-headless-problem-codes"]
+                }
+                """
+            );
     }
 
     [Fact]
@@ -287,6 +384,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                     (
                         [FromHeader(Name = "X-Page-Size")] int pageSize,
                         [FromHeader(Name = "X-Region")] NoteRegion region,
+                        [FromHeader(Name = "X-Trace")] Guid trace,
                         [FromHeader(Name = "Api-Version")] string? version,
                         int? limit
                     ) => TypedResults.Ok(pageSize)
@@ -325,6 +423,40 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 }
             }
         }
+    }
+
+    private static JsonObject _ExtensionMap(JsonNode document)
+    {
+        static JsonArray names(JsonObject node) =>
+            [
+                .. node.Select(member => member.Key)
+                    .Where(key => key.StartsWith("x-headless-", StringComparison.Ordinal))
+                    .Order(StringComparer.Ordinal)
+                    .Select(key => (JsonNode)key),
+            ];
+
+        var map = new JsonObject();
+        var root = names(document.AsObject());
+
+        if (root.Count > 0)
+        {
+            map["(document)"] = root;
+        }
+
+        foreach (var (path, item) in document["paths"]!.AsObject())
+        {
+            foreach (var (method, operation) in item!.AsObject())
+            {
+                var found = names(operation!.AsObject());
+
+                if (found.Count > 0)
+                {
+                    map[$"{method.ToUpperInvariant()} {path}"] = found;
+                }
+            }
+        }
+
+        return map;
     }
 
     private static List<(int Status, string Code)> _Codes(JsonNode operation)

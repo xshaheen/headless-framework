@@ -491,7 +491,7 @@ Stripe-style HTTP idempotency middleware for ASP.NET Core. Admits each request t
 - Custom hooks: `KeyDeriver`, `RequestFingerprint`, `ShouldApply`, `ShouldCacheResponse`.
 - Default cache predicate: 2xx + selected 4xx; never 5xx, 1xx, 3xx, or transient 4xx (408/425/429).
 - A handler reached through the middleware reads its admission with `HttpContext.GetHttpIdempotencyContext()` (`IHttpIdempotencyContext`: `HeaderKey`, `Scope`, `Key`, `Admission`, `Generation`, `IsTakeover`, `RecoveryPoint`), or from an application layer without an ASP.NET Core dependency by injecting `IIdempotencyAdmissionAccessor` (`Headless.Idempotency.Abstractions`, backed by `AsyncLocalIdempotencyAdmissionAccessor.Instance` and registered by both `AddHeadlessIdempotency` and `AddHeadlessHttpIdempotency`; non-HTTP hosts and tests scope an admission with `using var _ = accessor.Change(admission)`), then fences its own writes with `unit.Idempotency.FenceAsync(admission)` and records progress with `unit.Idempotency.SetRecoveryPointAsync(admission, ...)`.
-- `HttpIdempotencyErrorCodes` static class: `KeyReused`, `InFlight`, `InFlightTimeout`, `BodyTooLarge`, `KeyMalformed`, `KeyRequired` as `public const string`.
+- `HttpIdempotencyErrorCodes` static class: `KeyReused`, `InFlight`, `InFlightTimeout`, `BodyTooLarge`, `ResponseTooLarge`, `KeyMalformed`, `KeyRequired` as `public const string`.
 
 ### Design constraints
 

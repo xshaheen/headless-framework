@@ -76,6 +76,7 @@ app.MapScalarOpenApi();
 | Operation | `If-Match` header plus 400, 412, and 428 on `[RequireIfMatch]` endpoints, the 412 for a stale tag. A header the endpoint binds itself is marked required instead of repeated. With `AllowCreateOnly`, `If-Match` is optional, an optional `If-None-Match` header documents `*`, and the 412 also covers a create-only write whose resource already exists |
 | Operation | The rate limiter's rejection status (429 under `UseHeadlessProblemDetails()`, else 503) on endpoints a limiter applies to |
 | Operation | `ETag` header on 2xx responses whose body type implements `IHasEntityTag`, or is a `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` whose `T` implements it |
+| Operation | `x-headless-idempotency` and `x-headless-problem-codes` from the `If-Match` requirement, the idempotency contract, and `ProducesErrorCode` declarations, plus the problem response of a declared status the operation does not list yet (see [Client semantics extensions](#client-semantics-extensions)) |
 | Operation | 400 on operations that bind a body or a route, query, header, or form value. 413 on operations with a request body. The antiforgery token header and its 400 on endpoints that validate one |
 | Operation | The FluentValidation constraints and `required` of each part of an MVC `[FromForm]` model, dotted nested parts included (see below) |
 | Operation | Root-validator rules on dotted JSON member paths as use-site `allOf` overlays, without changing the nested type's shared component |
@@ -86,10 +87,13 @@ app.MapScalarOpenApi();
 | Operation | `tenantRequired` 403 example on endpoints that require a tenant |
 | Operation | Under tenant catalog resolution: the tenant header, and the 400, 404, and (with detailed errors) 403 rejections with their examples and `Cache-Control` header |
 | Operation | `4XX` and `5XX` range responses typed with `HeadlessProblemDetails` on every operation, last, so they cover only the statuses the operation does not list |
+| Operation | Every header parameter's schema typed `{ "type": "string" }`, after every transformer that declares a header |
 | Document | Title `{Entry assembly product} API` and the framework response-conventions description |
 | Document | Every configured security scheme, and one per credential of each authentication scheme that describes its credentials, under `components.securitySchemes` |
 | Document | A `servers` entry with a `tenant` variable per tenant host template |
 | Document | Duplicate operation ids numbered (`Orders_Find`, `Orders_Find2`) |
+| Document | `x-headless-entity-tag-source` on each `If-Match` write that has a `GET` on its path template, naming the id the document publishes |
+| Document | `x-headless-managed-headers` at the root under header API versioning, with that header removed from every operation |
 | Document | A generic component removed when every use moved to its nullable variant |
 | Document | The `null` alternative of every `oneOf` or `anyOf` listed last, so a nullable object reads as the object first in generated clients |
 | Document | Native `ProblemDetails`, `HttpValidationProblemDetails`, and `ValidationProblemDetails` components removed once no response references them |
@@ -371,7 +375,7 @@ public IActionResult Get(Guid id) => Ok(id);
 
 #### Client semantics extensions
 
-Every Headless document carries `x-headless-*` vendor extensions that tell a client generator, in any language, what an operation needs and what it can answer. Each one is derived from the metadata and options the runtime enforces, so the document cannot drift from the server. A tool that ignores `x-` extensions still sees the same parameters and responses as before. The shapes below are a contract: a generator plugin may rely on them.
+Every Headless document carries `x-headless-*` vendor extensions that tell a client generator, in any language, what an operation needs and what it can answer. Each one is derived from the metadata and options the runtime enforces, so the document cannot drift from the server. The shapes below are a contract: a generator plugin may rely on them. A tool that ignores `x-` extensions still sees the same document, except for three changes it can observe: every header parameter is a string, a header the application reads the API version from is removed from each operation (such a tool must set it itself), and a declared error code whose status the operation did not list adds that problem response.
 
 | Extension | Where | Shape | Present when |
 | --- | --- | --- | --- |

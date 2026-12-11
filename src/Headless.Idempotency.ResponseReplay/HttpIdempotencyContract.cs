@@ -94,14 +94,15 @@ internal static class HttpIdempotencyContract
             $"The {headerName} was reused with a different request body ({HttpIdempotencyErrorCodes.KeyReused}).";
         var mismatchIsConflict = options.MismatchStatusCode == StatusCodes.Status409Conflict;
 
-        // The 409 also answers a key whose first request succeeded with a response too large to replay.
-        List<string> conflictCodes =
-        [
-            options.InFlightStrategy == InFlightStrategy.WaitAndReplay
-                ? HttpIdempotencyErrorCodes.InFlightTimeout
-                : HttpIdempotencyErrorCodes.InFlight,
-            HttpIdempotencyErrorCodes.ResponseTooLarge,
-        ];
+        // The 409 answers an in-flight key under either strategy: a handler whose fence finds another attempt owns the
+        // key answers it even while waiting is on. It also answers a key whose first request succeeded with a response
+        // too large to replay.
+        List<string> conflictCodes = [HttpIdempotencyErrorCodes.InFlight, HttpIdempotencyErrorCodes.ResponseTooLarge];
+
+        if (options.InFlightStrategy == InFlightStrategy.WaitAndReplay)
+        {
+            conflictCodes.Add(HttpIdempotencyErrorCodes.InFlightTimeout);
+        }
 
         if (mismatchIsConflict)
         {
