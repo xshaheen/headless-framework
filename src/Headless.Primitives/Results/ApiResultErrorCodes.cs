@@ -12,15 +12,6 @@ namespace Headless.Primitives;
 public static class ApiResultErrorCodes
 {
     /// <summary>
-    /// An unclassified expected error in the framework's general descriptor namespace. No framework path emits it: an
-    /// unauthorized, forbidden, or conflict error created from a message alone uses <see cref="Unauthorized"/>,
-    /// <see cref="Forbidden"/>, or <see cref="Conflict"/>. It reaches a response only when application code passes it
-    /// explicitly to one of those errors.
-    /// </summary>
-    [ErrorCodeStatus(401, 403, 409)]
-    public const string Default = "g:error";
-
-    /// <summary>
     /// The request lacks valid authentication credentials: the default code of an unauthorized (401) error created
     /// from a message alone.
     /// </summary>
