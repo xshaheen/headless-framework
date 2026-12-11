@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Headless;
 using Headless.Api;
+using Headless.Api.Resources;
 using Headless.Testing.Tests;
 using ErrorCodeStatusAttribute = Headless.Primitives.ErrorCodeStatusAttribute;
 
@@ -60,6 +61,21 @@ public sealed partial class WireContractManifestTests : TestBase
         var reading = WireContractManifest.ReadErrorCodes([typeof(ConflictingErrorCodes)]);
 
         reading.Problems.Should().ContainSingle().Which.Should().Contain("g:shared");
+        // The entry still lists every status either constant declares, so a client handles both.
+        reading.Codes.Should().ContainSingle().Which.Statuses.Should().Equal(400, 409);
+    }
+
+    [Fact]
+    public void should_read_a_repeated_assembly_once()
+    {
+        var once = HeadlessWireContract.FindErrorCodeClasses([typeof(GeneralErrorCodes).Assembly]);
+        var twice = HeadlessWireContract.FindErrorCodeClasses([
+            typeof(GeneralErrorCodes).Assembly,
+            typeof(GeneralErrorCodes).Assembly,
+        ]);
+
+        once.Should().Contain(typeof(GeneralErrorCodes));
+        twice.Should().Equal(once);
     }
 
     [Fact]

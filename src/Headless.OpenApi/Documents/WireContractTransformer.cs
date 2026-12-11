@@ -18,7 +18,9 @@ namespace Headless.OpenApi;
 /// <see cref="HeadlessOpenApiOptions.ErrorCodeAssemblies"/>, with <see cref="HeadlessWireContract"/>, the reader the
 /// framework's <c>eng/wire-contract.json</c> is generated with, so each entry has that file's shape. Only a constant
 /// marked <c>[ErrorCodeStatus]</c> joins, so an application adds its own codes by marking them, with no per-endpoint
-/// declaration. The per-operation <c>x-headless-problem-codes</c> list only codes this table holds.
+/// declaration. Every class an endpoint names in <see cref="ProducesErrorCodeAttribute"/> joins too, so a code an
+/// operation lists from a declaration or a framework feature is always in the table; a free string a custom
+/// <see cref="HttpContractMetadata"/> lists joins only when a marked constant holds it.
 /// </remarks>
 internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
 {
@@ -29,10 +31,16 @@ internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
     )
     {
         var options = context.ApplicationServices.GetRequiredService<IOptions<HeadlessOpenApiOptions>>().Value;
-        var classes = HeadlessWireContract.FindErrorCodeClasses([
-            .. AppDomain.CurrentDomain.GetAssemblies(),
-            .. options.ErrorCodeAssemblies,
-        ]);
+        // A class an endpoint declares a code from joins whatever its visibility, nesting, or name, so every code an
+        // operation's x-headless-problem-codes lists from a declaration is in the table.
+        var declared = context
+            .DescriptionGroups.SelectMany(group => group.Items)
+            .SelectMany(description => description.GetEndpointMetadata().OfType<ProducesErrorCodeAttribute>())
+            .Select(attribute => attribute.ErrorCodes);
+        var classes = HeadlessWireContract
+            .FindErrorCodeClasses([.. AppDomain.CurrentDomain.GetAssemblies(), .. options.ErrorCodeAssemblies])
+            .Concat(declared)
+            .Distinct();
         var extensions = document.Extensions ??= new Dictionary<string, IOpenApiExtension>(StringComparer.Ordinal);
 
         extensions[ClientSemanticExtensions.ErrorCodes] = new JsonNodeExtension(

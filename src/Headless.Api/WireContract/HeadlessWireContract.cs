@@ -168,9 +168,10 @@ public static class HeadlessWireContract
             // A type whose dependency is missing cannot load; the rest of the assembly still can.
             return [.. exception.Types.OfType<Type>().Where(type => type.IsPublic)];
         }
-        catch (FileNotFoundException)
+        catch (Exception exception)
+            when (exception is FileNotFoundException or FileLoadException or BadImageFormatException)
         {
-            // An assembly whose own references are missing holds no class this reader could load anyway.
+            // An assembly whose own references cannot load holds no class this reader could load anyway.
             return [];
         }
     }

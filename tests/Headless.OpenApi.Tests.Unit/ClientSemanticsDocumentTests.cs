@@ -327,6 +327,26 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .Should()
             .BeTrue();
 
+        // A code no endpoint declares is still in the table, and in no operation's list.
+        table
+            .Single(entry => string.Equals((string?)entry!["code"], NoteErrorCodes.Retired, StringComparison.Ordinal))![
+                "statuses"
+            ]
+            .ShouldBeJson("[410]");
+        document["paths"]!
+            .AsObject()
+            .SelectMany(path => path.Value!.AsObject().Select(method => method.Value!))
+            .SelectMany(_Codes)
+            .Should()
+            .NotContain(listed => string.Equals(listed.Code, NoteErrorCodes.Retired, StringComparison.Ordinal));
+
+        // A class discovery skips joins through the endpoint that declares from it.
+        table
+            .Single(entry => string.Equals((string?)entry!["code"], DraftFaults.Stale, StringComparison.Ordinal))![
+                "statuses"
+            ]
+            .ShouldBeJson("[409]");
+
         document["x-headless-headers"]!
             .AsArray()
             .Single(entry => string.Equals((string?)entry!["name"], "If-Match", StringComparison.Ordinal))
@@ -467,7 +487,10 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                     .MapGet("/{id:guid}", (Guid id) => Results.Ok(new NoteView(id, "draft")))
                     .WithEntityTag()
                     .WithName("getDraft");
-                drafts.MapPut("/{id:guid}", (Guid id) => TypedResults.NoContent()).RequireIfMatch();
+                drafts
+                    .MapPut("/{id:guid}", (Guid id) => TypedResults.NoContent())
+                    .RequireIfMatch()
+                    .ProducesErrorCode(typeof(DraftFaults), DraftFaults.Stale);
             },
             "v1",
             AbortToken
@@ -561,6 +584,17 @@ public static class NoteErrorCodes
 
     [ErrorCodeStatus(409, 423)]
     public const string Archived = "notes:archived";
+
+    /// <summary>Declared on no endpoint, so only the document's table carries it.</summary>
+    [ErrorCodeStatus(410)]
+    public const string Retired = "notes:retired";
+}
+
+/// <summary>A class discovery would skip (internal, not named <c>*ErrorCodes</c>) that an endpoint declares from.</summary>
+internal static class DraftFaults
+{
+    [ErrorCodeStatus(409)]
+    public const string Stale = "drafts:stale";
 }
 
 public sealed record NoteBody(string Text);
