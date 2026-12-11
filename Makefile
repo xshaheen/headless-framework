@@ -148,8 +148,11 @@ MSBUILD_ARGS ?=
 _BUILD_CPUS_BUDGET = $(or $(BUILD_CPUS),$(X_SLOT_BUILD_JOBS))
 MSBUILD_PARALLEL_ARGS ?= $(if $(_BUILD_CPUS_BUDGET),-m:$(_BUILD_CPUS_BUDGET),)
 # Static-graph restore evaluates each project once through MSBuild's project graph instead of recursively walking
-# references per project; a forced solution restore measured ~5s versus ~8s locally.
+# references per project; a forced full-solution restore measured ~5s versus ~8s locally. However, NuGet's
+# static-graph restore ignores .slnf filters and restores the entire parent .slnx, so .slnf restores omit it.
 RESTORE_ARGS ?= -p:RestoreUseStaticGraphEvaluation=true
+SOLUTION_RESTORE_ARGS = $(if $(filter %.slnf,$(SOLUTION)),$(filter-out -p:RestoreUseStaticGraphEvaluation=true,$(RESTORE_ARGS)),$(RESTORE_ARGS))
+SLNF_RESTORE_ARGS = $(filter-out -p:RestoreUseStaticGraphEvaluation=true,$(RESTORE_ARGS))
 DEPENDENCY_AUDIT_IDLE_TIMEOUT ?= 120
 DEPENDENCY_SECURITY_AUDIT_TIMEOUT ?= 120
 NUGET_ADVISORY_AUDIT_TIMEOUT ?= 90
@@ -310,7 +313,7 @@ AFFECTED_COVERAGE_UNCOLLECTED_NOTE = if [ "$$uncollected" = 1 ]; then \
 AFFECTED_BUILD_STAGES = if [ -s "$$run/build.txt" ]; then \
 		stale=0; while IFS= read -r project; do assert_restored "$$project" 2>/dev/null || stale=1; done < "$$run/build.txt"; \
 		if [ $$stale -eq 1 ]; then \
-			if $(PROOF) run --dir "$$run" --name restore -- $(DOTNET) restore "$$run/build.slnf" $(RESTORE_ARGS) -v:q -nologo; then \
+			if $(PROOF) run --dir "$$run" --name restore -- $(DOTNET) restore "$$run/build.slnf" $(SLNF_RESTORE_ARGS) -v:q -nologo; then \
 				while IFS= read -r project; do mark_restored "$$project"; done < "$$run/build.txt"; \
 			else status=1; fi; \
 		fi; \
@@ -632,7 +635,7 @@ RESTORE_LOCK_ARGS ?= --locked-mode
 endif
 
 restore: ## Restore NuGet packages (locked mode when CI is set).
-	$(DOTNET) restore "$(SOLUTION)" -p:Configuration="$(CONFIGURATION)" $(RESTORE_ARGS) $(RESTORE_LOCK_ARGS)
+	$(DOTNET) restore "$(SOLUTION)" -p:Configuration="$(CONFIGURATION)" $(SOLUTION_RESTORE_ARGS) $(RESTORE_LOCK_ARGS)
 	@$(MARK_RESTORED); $(SOLUTION_PROJECTS) | while IFS= read -r project; do mark_restored "$$project"; done
 
 .PHONY: restore-project
@@ -1302,10 +1305,29 @@ ci-test: ## Run prebuilt unit tests with TRX and Cobertura coverage (CI_COVERAGE
 # tests; pushes, releases, dispatches, and any change the project graph cannot attribute to a project (a
 # workflow, a script, this Makefile, a build-wide props file, package versions) build everything. The
 # key=value lines are written for $$GITHUB_OUTPUT: scope (full, affected or empty), solution (what to
-# rebuild), unit_solution (the CI_TEST_SOLUTION for ci-test), and spa (whether a dashboard SPA is built).
+# rebuild), unit_solution (the CI_TEST_SOLUTION for ci-test), spa (whether a dashboard SPA is built),
+# plus balanced shard matrices (unit_shards, analyzer_shards, non_unit_compile) and per-shard metadata.
 .PHONY: ci-scope
 ci-scope: ## CI: choose the build and test scope for GITHUB_EVENT_NAME, BASE_SHA and HEAD_SHA; prints key=value lines.
 	@$(GRAPH) ci-scope --event "$${GITHUB_EVENT_NAME:-}" --base "$${BASE_SHA:-}" --head "$${HEAD_SHA:-HEAD}" --out-dir "$(CI_SCOPE_DIR)" --solution "$(SOLUTION)"
+
+# CI: verify info-level analyzer findings for the projects listed in CI_ANALYZER_CHANGED_FILE by reading
+# the analyzers.sarif compiler logs already written by the shard's build (no second restore or compile).
+CI_ANALYZER_CHANGED_FILE ?=
+.PHONY: ci-check-analyzer-logs
+ci-check-analyzer-logs: ## CI: fail on info/warning/error analyzer findings from prebuilt analyzers.sarif logs for CI_ANALYZER_CHANGED_FILE.
+	@test -n "$(CI_ANALYZER_CHANGED_FILE)" || (echo "CI_ANALYZER_CHANGED_FILE is required." >&2; exit 2)
+	@if [ ! -s "$(CI_ANALYZER_CHANGED_FILE)" ]; then echo "[ci-analyzers] no changed projects in this shard"; exit 0; fi; \
+	dir="$(ARTIFACTS_DIR)/ci-analyzer-proof"; rm -rf "$$dir"; mkdir -p "$$dir"; \
+	cp "$(CI_ANALYZER_CHANGED_FILE)" "$$dir/changed.txt"; \
+	rc=0; \
+	Configuration="$(CONFIGURATION)" $(PROOF) analyzers --dir "$$dir" --configuration "$(CONFIGURATION)" \
+		--severity "$(QUALITY_SEVERITY)" $(if $(QUALITY_DIAGNOSTICS),--diagnostics $(QUALITY_DIAGNOSTICS),) \
+		-- $(DOTNET) format analyzers --no-restore --verify-no-changes --severity "$(QUALITY_SEVERITY)" -v minimal $(if $(QUALITY_DIAGNOSTICS),--diagnostics $(QUALITY_DIAGNOSTICS),) || rc=$$?; \
+	if [ $$rc -ne 0 ]; then \
+		$(PYTHON) -c 'import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []; [print("%s:%s:%s %s" % (doc["FilePath"], c["LineNumber"], c["CharNumber"], c["FormatDescription"]), file=sys.stderr) for doc in data for c in doc.get("FileChanges", [])]' "$$dir/analyzers/build/format-report.json"; \
+		exit $$rc; \
+	fi
 
 .PHONY: ci-messaging-conformance-evidence
 ci-messaging-conformance-evidence: ## Execute every supported local-broker messaging conformance scenario (Azure uses its protected workflow).

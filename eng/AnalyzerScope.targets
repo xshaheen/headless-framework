@@ -1,0 +1,49 @@
+<Project>
+  <!--
+    Scopes Roslyn analyzer execution to the projects listed in HeadlessAnalyzeProjectsFile (one
+    project name per line, e.g. Headless.Checks). Projects outside that list still compile normally
+    (so compiler errors, nullability CS8xxx, obsolete CS0618, and source generators all run), while
+    skipping the 9 Roslyn analyzer packs.
+
+    Imported via -p:CustomAfterMicrosoftCommonTargets=$(CURDIR)/eng/AnalyzerScope.targets, which
+    evaluates after Headless.NET.Sdk's SupportMandatoryAnalyzers.targets and SupportAnalyzerErrorLog.targets
+    and before Microsoft.Managed.Core.targets's _ComputeSkipAnalyzers target.
+
+    Do NOT pass -p:RunAnalyzers=... or -p:HeadlessWriteAnalyzerErrorLog=true alongside this file:
+    MSBuild global properties cannot be overridden per project in XML. Pass
+    -p:HeadlessWriteScopedAnalyzerErrorLog=true to emit obj/<Configuration>/<TFM>/analyzers.sarif
+    for the listed projects only.
+  -->
+  <PropertyGroup Condition="'$(HeadlessAnalyzeProjectsFile)' != '' and Exists('$(HeadlessAnalyzeProjectsFile)') and '$(DesignTimeBuild)' != 'true' and '$(IsBuildTaskProject)' != 'true'">
+    <_HeadlessAnalyzeProjectsNormalized>;$([System.IO.File]::ReadAllText('$(HeadlessAnalyzeProjectsFile)').Replace('&#13;&#10;', ';').Replace('&#10;', ';').Replace('&#13;', ';'));</_HeadlessAnalyzeProjectsNormalized>
+    <_HeadlessProjectInAnalyzerScope
+      Condition="$(_HeadlessAnalyzeProjectsNormalized.Contains(';$(MSBuildProjectName);'))"
+      >true</_HeadlessProjectInAnalyzerScope>
+    <_HeadlessProjectInAnalyzerScope Condition="'$(_HeadlessProjectInAnalyzerScope)' == ''"
+      >false</_HeadlessProjectInAnalyzerScope>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_HeadlessProjectInAnalyzerScope)' == 'false'">
+    <RunAnalyzers>false</RunAnalyzers>
+    <RunAnalyzersDuringBuild>false</RunAnalyzersDuringBuild>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_HeadlessProjectInAnalyzerScope)' == 'true'">
+    <RunAnalyzers>true</RunAnalyzers>
+    <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
+  </PropertyGroup>
+
+  <Target
+    Name="HeadlessWriteScopedAnalyzerErrorLog"
+    BeforeTargets="CoreCompile"
+    Condition="'$(_HeadlessProjectInAnalyzerScope)' == 'true'
+      and '$(HeadlessWriteScopedAnalyzerErrorLog)' == 'true'
+      and '$(ErrorLog)' == ''
+      and '$(DesignTimeBuild)' != 'true'
+      and '$(IsBuildTaskProject)' != 'true'"
+  >
+    <PropertyGroup>
+      <ErrorLog>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'analyzers.sarif')),version=2.1</ErrorLog>
+    </PropertyGroup>
+  </Target>
+</Project>
