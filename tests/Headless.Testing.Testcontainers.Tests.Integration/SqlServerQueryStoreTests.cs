@@ -42,7 +42,7 @@ public sealed class SqlServerQueryStoreTests(SqlServerOwnershipFixture fixture) 
         }
         finally
         {
-            await SqlServerQueryStore.DisableAsync(connection, AbortToken);
+            await SqlServerQueryStore.DisableAsync(connection, CancellationToken.None);
         }
     }
 
@@ -65,7 +65,7 @@ public sealed class SqlServerQueryStoreTests(SqlServerOwnershipFixture fixture) 
         }
         finally
         {
-            await SqlServerQueryStore.DisableAsync(connection, AbortToken);
+            await SqlServerQueryStore.DisableAsync(connection, CancellationToken.None);
         }
 
         (await _DesiredStateAsync(connection)).Should().Be(0, "0 is OFF");
@@ -103,10 +103,37 @@ public sealed class SqlServerQueryStoreTests(SqlServerOwnershipFixture fixture) 
         }
         finally
         {
-            await SqlServerQueryStore.DisableAsync(connection, AbortToken);
+            await SqlServerQueryStore.DisableAsync(connection, CancellationToken.None);
         }
 
         missed.Should().BeEmpty("EnableAsync returns only once the store records statements");
+    }
+
+    [Fact]
+    public async Task should_turn_the_store_back_off_when_the_readiness_wait_runs_out()
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        // A zero budget expires once the store is on and before any probe is recorded, the failure a slow server hits.
+        var enable = async () => await SqlServerQueryStore.EnableAsync(connection, TimeSpan.Zero, AbortToken);
+
+        await enable.Should().ThrowAsync<TimeoutException>();
+        (await _DesiredStateAsync(connection)).Should().Be(0, "a failed enable must not leave the store capturing");
+    }
+
+    [Fact]
+    public async Task should_surface_the_callers_cancellation_and_leave_the_store_off()
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        var enable = async () => await SqlServerQueryStore.EnableAsync(connection, cancelled.Token);
+
+        await enable.Should().ThrowAsync<OperationCanceledException>();
+        (await _DesiredStateAsync(connection)).Should().Be(0);
     }
 
     private static async Task _CreateTableAsync(SqlConnection connection)

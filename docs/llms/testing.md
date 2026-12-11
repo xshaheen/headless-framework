@@ -727,10 +727,10 @@ Use `SqlServerQueryStore` when a test asserts what SQL Server ran: the parameter
 ```csharp
 await using var connection = new SqlConnection(fixture.ConnectionString);
 await connection.OpenAsync(AbortToken);
-await SqlServerQueryStore.EnableAsync(connection, AbortToken);
 
 try
 {
+    await SqlServerQueryStore.EnableAsync(connection, AbortToken);
     await repository.FindAsync("Name", "Tenant", key, AbortToken);
 
     var captured = await SqlServerQueryStore.ReadAsync(connection, "[MySchema].[Values]", AbortToken);
@@ -738,18 +738,20 @@ try
 }
 finally
 {
-    await SqlServerQueryStore.DisableAsync(connection, AbortToken);
+    await SqlServerQueryStore.DisableAsync(connection, CancellationToken.None);
 }
 ```
 
 - `EnableAsync` turns the database's Query Store on, capturing every statement, empties it, and clears that database's plan cache, so each statement compiles again and is captured. Call it before the code under test runs.
-- A Query Store just turned on reports itself on before it records statements. `EnableAsync` returns only once the store records a probe statement, usually within 100 ms, and throws `TimeoutException` after about ten seconds. Turning the store on with your own `ALTER DATABASE` loses the first statements after it now and then.
+- A Query Store just turned on reports itself on before it records statements. `EnableAsync` returns only once the store records a probe statement, usually within 100 ms. It throws `TimeoutException` when that takes more than ten seconds, probes and reads included, and `OperationCanceledException` when your token is cancelled. Turning the store on with your own `ALTER DATABASE` loses the first statements after it now and then.
+- When `EnableAsync` fails or is cancelled, it turns the store back off before it throws. If that also fails, it throws `AggregateException` holding both errors. Call it inside the `try` anyway, so the `finally` covers every later step.
 - `ReadAsync(connection, textContains, ct)` returns one `SqlServerQueryStorePlan` (`QueryText`, `Plan`) per captured plan, the most recently run first. Pass `null` to read every statement. `textContains` is compared under the database's collation.
 - The Query Store records a statement it has not seen before in the background. `ReadAsync` flushes the store first, so it sees a statement that ran just before it. A query of the `sys.query_store_*` views without `EXEC sys.sp_query_store_flush_db` first can miss it.
 - Each statement of a batch is its own entry. A parameterized statement's text starts with its parameter declarations: `(@Name nvarchar(128))SELECT …`.
 - A comment before a statement's first keyword is dropped from `QueryText`. Put a marker that tags your own probe queries after the keyword: `SELECT /* probe */ …`.
 - `Plan` is the compiled showplan XML, without actual row counts. To assert rows read, run the captured statement again under `SET STATISTICS XML ON`.
-- `DisableAsync` empties the store and turns it off, and does nothing when it is already off, so call it from a `finally` or the test's teardown. Tests that share one database must not capture at the same time.
+- `DisableAsync` empties the store and turns it off, and does nothing when it is already off, so call it from a `finally` or the test's teardown. Its command stops after 30 seconds on its own. Pass it `CancellationToken.None` rather than the test's token, which may already be cancelled when the cleanup runs.
+- Tests that share one database must not capture at the same time.
 
 **Verify:** `ReadAsync` returns the statement the code under test ran, with its parameter declarations, and after `DisableAsync` `SELECT desired_state FROM sys.database_query_store_options` returns `0`.
 

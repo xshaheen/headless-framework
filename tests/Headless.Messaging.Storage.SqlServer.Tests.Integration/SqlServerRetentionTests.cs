@@ -50,9 +50,10 @@ public sealed class SqlServerRetentionTests(SqlServerTestFixture fixture) : Test
     protected override async ValueTask DisposeAsyncCore()
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);
-        await connection.OpenAsync(AbortToken);
         // The cleanup-plan test turns this database's Query Store on, so the next suite on the database runs without it.
-        await SqlServerQueryStore.DisableAsync(connection, AbortToken);
+        // The test's token may already be cancelled; the open and the disable are bounded by their own timeouts.
+        await connection.OpenAsync(CancellationToken.None);
+        await SqlServerQueryStore.DisableAsync(connection, CancellationToken.None);
         await _ExecuteAsync(connection, TestMessagingSchema.DropSql(_schema));
         await base.DisposeAsyncCore();
     }

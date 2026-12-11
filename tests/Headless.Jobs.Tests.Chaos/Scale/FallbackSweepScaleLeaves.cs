@@ -182,10 +182,12 @@ public sealed class SqlServerFallbackSweepScaleTests(StoreChaosSqlServerFixture 
         await SqlServerQueryStore.EnableAsync(connection, ct);
     }
 
+    // The scenario's token may already be cancelled when the capture ends; the open and the disable are bounded by
+    // their own timeouts, so the store is turned off whatever stopped the scenario.
     protected override async Task EndCaptureAsync(CancellationToken ct)
     {
-        await using var connection = await _OpenAsync(ct);
-        await SqlServerQueryStore.DisableAsync(connection, ct);
+        await using var connection = await _OpenAsync(CancellationToken.None);
+        await SqlServerQueryStore.DisableAsync(connection, CancellationToken.None);
     }
 
     protected override async Task<IReadOnlyList<CapturedPlan>> ReadPlansAsync(CancellationToken ct)

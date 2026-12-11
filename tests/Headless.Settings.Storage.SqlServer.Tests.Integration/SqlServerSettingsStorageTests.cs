@@ -110,10 +110,10 @@ public sealed class SqlServerSettingsStorageTests(SqlServerSettingsFixture fixtu
         // The statement is read from this database's Query Store, not the server's plan cache: a read of the plan
         // cache walks every database's plans on the shared server and fails while another test's database is in
         // transition.
-        await SqlServerQueryStore.EnableAsync(connection, AbortToken);
-
         try
         {
+            await SqlServerQueryStore.EnableAsync(connection, AbortToken);
+
             // when
             await repository.FindAsync("Name", "Tenant", providerKey, AbortToken);
 
@@ -132,7 +132,8 @@ public sealed class SqlServerSettingsStorageTests(SqlServerSettingsFixture fixtu
         }
         finally
         {
-            await SqlServerQueryStore.DisableAsync(connection, AbortToken);
+            // The test's token may already be cancelled; the disable is bounded by its own command timeout.
+            await SqlServerQueryStore.DisableAsync(connection, CancellationToken.None);
         }
     }
 

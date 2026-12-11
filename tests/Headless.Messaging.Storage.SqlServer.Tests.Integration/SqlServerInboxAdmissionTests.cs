@@ -157,7 +157,8 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
         {
             try
             {
-                await SqlServerQueryStore.DisableAsync(connection, AbortToken);
+                // The test's token may already be cancelled; the disable is bounded by its own command timeout.
+                await SqlServerQueryStore.DisableAsync(connection, CancellationToken.None);
             }
             finally
             {
