@@ -57,7 +57,7 @@ public sealed class IdentityRequestLimitStatusTests : TestBase
             ),
             _ => throw new InvalidOperationException($"unknown kind {kind}"),
         };
-        var declared = _DeclaredStatuses(constant);
+        var field = _ErrorCodeField(constant);
 
         // when
         await using var app = await _CreateAppAsync(() =>
@@ -70,18 +70,19 @@ public sealed class IdentityRequestLimitStatusTests : TestBase
         // then
         response.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         response.Headers.RetryAfter!.Delta.Should().Be(TimeSpan.FromSeconds(30));
-        ((string?)body["error"]!["code"]).Should().Be(error.Code);
-        declared.Should().Equal((int)response.StatusCode);
+        // The factory must build its descriptor from this constant, so the status the response has is the one it declares.
+        ((string?)body["error"]!["code"])
+            .Should()
+            .Be((string)field.GetRawConstantValue()!);
+        field.GetCustomAttribute<ErrorCodeStatusAttribute>()!.Statuses.Should().Equal((int)response.StatusCode);
     }
 
-    private static IReadOnlyList<int> _DeclaredStatuses(string constant)
+    private static FieldInfo _ErrorCodeField(string constant)
     {
-        var field = typeof(IdentityErrorCodes)
+        return typeof(IdentityErrorCodes)
             .GetNestedTypes()
             .Select(type => type.GetField(constant, BindingFlags.Public | BindingFlags.Static))
             .Single(field => field is not null)!;
-
-        return field.GetCustomAttribute<ErrorCodeStatusAttribute>()!.Statuses;
     }
 
     private static async Task<WebApplication> _CreateAppAsync(Action endpoint)
