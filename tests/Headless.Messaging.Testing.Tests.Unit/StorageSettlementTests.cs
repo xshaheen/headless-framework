@@ -10,6 +10,7 @@ using Headless.Messaging.Testing.Internal;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -234,6 +235,133 @@ public sealed class StorageSettlementTests : TestBase
         byPredicate.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-IN-QUEUE");
         byLane.Lane.Should().Be(MessageLane.Queue);
         byLane.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-IN-QUEUE");
+    }
+
+    [Fact]
+    public async Task wait_for_inbox_commit_distinguishes_consumers_of_the_same_publish()
+    {
+        const string orderId = "ORD-TWO-CONSUMERS";
+        await using var harness = await _CreateHarnessAsync(
+            (services, _) =>
+            {
+                services.AddSingleton<GatedOrderConsumer>();
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.AddModule<OrderCreatedModule>();
+                    messaging.AddModule<GatedOrderModule>();
+                });
+            }
+        );
+        var slowConsumer = harness.GetRequiredService<GatedOrderConsumer>();
+        var timeout = TimeSpan.FromSeconds(15);
+        var slow = harness.WaitForInboxStatusAsync<OrderCreatedEvent>(
+            StatusName.Succeeded,
+            consumerIdentity: GatedOrderModule.Identity,
+            predicate: order => string.Equals(order.OrderId, orderId, StringComparison.Ordinal),
+            timeout: timeout,
+            cancellationToken: AbortToken
+        );
+
+        await harness.Publisher.PublishAsync(new OrderCreatedEvent(orderId, 42m), cancellationToken: AbortToken);
+
+        RecordedStorageTransition fast;
+        try
+        {
+            await slowConsumer.Started.WaitAsync(timeout, AbortToken);
+            fast = await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(
+                consumerIdentity: OrderCreatedModule.Identity,
+                timeout: timeout,
+                cancellationToken: AbortToken
+            );
+            var unfiltered = await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(
+                order => string.Equals(order.OrderId, orderId, StringComparison.Ordinal),
+                cancellationToken: AbortToken
+            );
+            unfiltered.Should().BeSameAs(fast);
+            slow.IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            slowConsumer.Release();
+        }
+
+        var committed = await slow;
+        committed.MessageId.Should().Be(fast.MessageId);
+        committed.StorageId.Should().NotBe(fast.StorageId);
+        fast.Headers[Headers.ConsumerIdentity].Should().Be(OrderCreatedModule.Identity);
+        committed.Headers[Headers.ConsumerIdentity].Should().Be(GatedOrderModule.Identity);
+
+        // The same filter also finds an already-recorded transition, even with the faster row first in history.
+        var recorded = await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(
+            consumerIdentity: GatedOrderModule.Identity,
+            cancellationToken: AbortToken
+        );
+        recorded.Should().BeSameAs(committed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_log_a_throwing_work_observer_and_still_publish_and_consume(bool enlisted)
+    {
+        var failure = new InvalidOperationException("Observer failed.");
+        var observer = Substitute.For<IMessageWorkObserver>();
+        observer
+            .When(x => x.OnWorkTaken(Arg.Any<MessageType>(), Arg.Any<Guid>(), Arg.Any<IUnitOfWork?>()))
+            .Do(_ => throw failure);
+        var writerLogger = Substitute.For<ILogger<OutboxMessageWriter>>();
+        var consumerLogger = Substitute.For<ILogger<ConsumerRegister>>();
+        writerLogger.IsEnabled(LogLevel.Warning).Returns(true);
+        consumerLogger.IsEnabled(LogLevel.Warning).Returns(true);
+        await using var harness = await MessagingTestHarness.CreateAsync(
+            services =>
+            {
+                services.AddHeadlessMessaging(setup =>
+                {
+                    setup.UseInMemory();
+                    setup.UseInMemoryStorage();
+                    setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+                });
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.AddModule<OrderCreatedModule>();
+                });
+                services.AddMessagingTestHarness();
+                services.AddSingleton(observer);
+                services.AddSingleton(writerLogger);
+                services.AddSingleton(consumerLogger);
+            },
+            AbortToken
+        );
+
+        var message = new OrderCreatedEvent("ORD-OBSERVER-FAULT", 10m);
+        if (enlisted)
+        {
+            await harness.RunInUnitOfWorkAsync(
+                (_, unit) => unit.Outbox.PublishAsync(message, cancellationToken: AbortToken)
+            );
+        }
+        else
+        {
+            await harness.Publisher.PublishAsync(message, cancellationToken: AbortToken);
+        }
+
+        var inbox = await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(cancellationToken: AbortToken);
+        inbox.Message.Should().Be(message);
+        writerLogger
+            .ReceivedCalls()
+            .Should()
+            .Contain(call =>
+                call.GetMethodInfo().Name == nameof(ILogger.Log) && ReferenceEquals(call.GetArguments()[3], failure)
+            );
+        consumerLogger
+            .ReceivedCalls()
+            .Should()
+            .Contain(call =>
+                call.GetMethodInfo().Name == nameof(ILogger.Log) && ReferenceEquals(call.GetArguments()[3], failure)
+            );
     }
 
     [Fact]
@@ -539,6 +667,37 @@ public sealed class StorageSettlementTests : TestBase
             Lane = MessageLane.Bus,
             Added = DateTimeOffset.UnixEpoch,
         };
+    }
+
+    private sealed class GatedOrderConsumer : IConsume<OrderCreatedEvent>
+    {
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Started => _started.Task;
+
+        public void Release() => _gate.TrySetResult();
+
+        public async ValueTask ConsumeAsync(
+            ConsumeContext<OrderCreatedEvent> context,
+            CancellationToken cancellationToken
+        )
+        {
+            _started.TrySetResult();
+            await _gate.Task.WaitAsync(cancellationToken);
+        }
+    }
+
+    private sealed class GatedOrderModule : IMessagingModule
+    {
+        public const string Identity = "tests.messaging-testing.gated-order";
+
+        public static void Register(MessagingCatalogBuilder catalog) =>
+            catalog.AddBusConsumer<GatedOrderConsumer, OrderCreatedEvent>(
+                Identity,
+                everyInstance: false,
+                TestDispatch.FromServices<GatedOrderConsumer, OrderCreatedEvent>()
+            );
     }
 
     private sealed class GatedInboxTransactionRunner(

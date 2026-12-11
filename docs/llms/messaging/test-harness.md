@@ -72,8 +72,8 @@ await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancell
 - **`RecordedStorageTransition`.** Carries `StorageId`, `Direction` (`MessageType.Publish` or `MessageType.Subscribe`), `Status` (`StatusName`), `IsTerminal`, `Retries`, `InlineAttempts`, `ExceptionInfo`, and the deserialized payload and headers.
 - **`RunInUnitOfWorkAsync(...)`** creates a service scope, begins a resource-less unit of work on it, and passes the delegate both that scope's `IServiceProvider` and the `IUnitOfWork` (`Func<IServiceProvider, IUnitOfWork, Task>`, plus a `Task<TResult>` overload). Publish through the unit's `Outbox` inside the delegate to test an enlisted publish against a real commit or rollback.
 - **`ResetAsync()`** drains in-flight publish and consume work, then clears a shared harness. It flushes open batches first, as `FlushBatchesAsync()` does. `ResetAsync(MessagingHarnessResetOptions, cancellationToken)` takes the same reset with options: `Timeout` (`null` means `DefaultTimeout`) and `StorageWait`, which selects the stored rows it waits on. `StorageWaitScope.All`, the default and the behavior of `ResetAsync()`, waits on every row in the storage. `StorageWaitScope.ThisHost` waits only on rows this host stored or picked up. See [Share a database across hosts](#share-a-database-across-hosts).
-- **`FlushBatchesAsync(timeout, cancellationToken)`** closes every batch a [batch consumer](consumers.md#batch-consumers) is still gathering, hands it to its consumer, and waits for the batches and every message published before the call to settle. See [Test batch consumers](#test-batch-consumers).
-- **`IServiceProvider.ResetMessagingHarnessAsync()`** resolves the registered harness and calls `ResetAsync()`, so it waits on every stored row, and does nothing when no harness is registered. A shared test host resets through it, for example `await server.Services.ResetMessagingHarnessAsync(cancellationToken)`.
+- **`FlushBatchesAsync(timeout, cancellationToken)`** closes every batch a [batch consumer](consumers.md#batch-consumers) is still gathering, hands it to its consumer, and waits for the batches and in-flight work to settle. Pass `StorageWaitScope.ThisHost` as the first argument to limit the storage wait to this host. See [Test batch consumers](#test-batch-consumers).
+- **`IServiceProvider.ResetMessagingHarnessAsync()`** resets the registered harness and completes immediately when there is none. It defaults to `StorageWaitScope.All`. Pass `StorageWaitScope.ThisHost` when the host shares its database with other hosts.
 - **`TestConsumer<T>`** captures consume contexts with no handler logic. It is generic and carries no consumer attribute, so the source generator cannot register it. Attach it as a runtime subscription: `subscriber.SubscribeAsync<OrderPlaced>((context, _, ct) => testConsumer.ConsumeAsync(context, ct), new RuntimeSubscriptionOptions { HandlerId = "tests.order-placed" })`.
 
 ### Rules and behavior
@@ -91,30 +91,44 @@ await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancell
 - **Unit of work registration.** `AddHeadlessMessaging(...)` registers the unit of work, so any host with messaging resolves a real `IUnitOfWorkFactory`. The harness entry points register nothing extra for it.
 - **Deterministic dispatch.** Transport parallelism is off inside the harness.
 
+### Wait for one consumer's inbox commit
+
+When several consumers handle a published message, each has its own inbox row. Use the registered consumer identity to wait for the row your assertion depends on. The wait compares the identity ordinally against `Headers.ConsumerIdentity`. You can also filter by payload to distinguish several messages handled by that consumer.
+
+```csharp
+var harness = provider.GetRequiredService<MessagingTestHarness>();
+var orderId = Guid.NewGuid();
+await harness.Publisher.PublishAsync(new OrderPlaced(orderId), cancellationToken: cancellationToken);
+
+await harness.WaitForInboxCommittedAsync<OrderPlaced>(
+    consumerIdentity: "orders.ship-on-placed",
+    predicate: order => order.OrderId == orderId,
+    cancellationToken: cancellationToken
+);
+```
+
+Use the same `consumerIdentity` argument with `WaitForInboxStatusAsync<T>` to wait for another persisted status. Both overloads are also available on `MessageStateObserver` for tests that keep their broker.
+
 ### Share a database across hosts
 
 A suite often runs several hosts against one relational database: a host variant one test builds and disposes, a host that provisions the schema and runs seeders, a tool host. Such a host can store a row and stop before its own dispatcher settles it. The shared host picks that row up only through its retry pickup, after the dispatch grace, which a frozen `FakeTimeProvider` never reaches. With the default scope, every later reset waits on that row and throws `TimeoutException` naming it, before the database reset that would delete it runs.
 
-Reset the shared host with `StorageWaitScope.ThisHost`. `ResetMessagingHarnessAsync()` always waits on every row, so resolve the harness and call it directly, still before the database reset:
+Reset the shared host with `StorageWaitScope.ThisHost` before resetting the database. Pass the same scope when a test needs to flush batches in that host:
 
 ```csharp
-var harness = provider.GetRequiredService<MessagingTestHarness>();
+await provider.ResetMessagingHarnessAsync(StorageWaitScope.ThisHost, cancellationToken);
 
-// Waits only on rows this host stored or picked up; a row another host abandoned does not hold the reset.
-await harness.ResetAsync(
-    new MessagingHarnessResetOptions
-    {
-        Timeout = TimeSpan.FromSeconds(5),
-        StorageWait = StorageWaitScope.ThisHost,
-    },
-    cancellationToken
+var harness = provider.GetRequiredService<MessagingTestHarness>();
+await harness.FlushBatchesAsync(
+    StorageWaitScope.ThisHost,
+    cancellationToken: cancellationToken
 );
 ```
 
 - **What still holds the reset.** A publish this host stored, a message its consumer took in or is still running, a row its retry or delayed pickup took over, a batch still gathering, and a message in the in-memory transport. A reset that outlives its timeout throws `TimeoutException` naming only those rows.
 - **What no longer holds it.** A row another host stored that this host never took on. The reset does not delete it from a relational store, and this host's retry pickup can still run it later, as in production.
 - **Locks still count.** On SQL Server without `READ_COMMITTED_SNAPSHOT`, a row any host's open transaction has written still holds the reset, because the wait cannot read past it.
-- **`FlushBatchesAsync()` waits on every row.** It takes no scope. On a shared database, call it only when no other host has left a row in flight.
+- **Tracking across tests.** A publish rolled back by its unit of work is forgotten immediately. A successful scoped reset forgets tracked rows that settled elsewhere or were deleted. Pending delayed publishes on relational storage keep their association with the host.
 
 **Verify:** with a row another host stored as `Scheduled` and abandoned, `ResetAsync()` throws `TimeoutException` naming it, and the `ThisHost` reset returns before its timeout.
 

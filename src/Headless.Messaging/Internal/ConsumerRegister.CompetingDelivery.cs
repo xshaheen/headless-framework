@@ -575,7 +575,12 @@ internal sealed partial class ConsumerRegister
 
                     runtimeMessage.Origin = message;
                     // Reported before the delivery counts as taken in, so no reader sees the stored row as nobody's.
-                    _workObserver?.OnWorkTaken(MessageType.Subscribe, runtimeMessage.StorageId);
+                    IMessageWorkObserver.Notify(
+                        _workObserver,
+                        _logger,
+                        MessageType.Subscribe,
+                        runtimeMessage.StorageId
+                    );
                     clientHandle.RecordDeliveryTakenIn();
                     _TracingAfter(traceHandle, transportMessage, client.BrokerAddress);
                     consumeOutcomeRecorded = true;
@@ -621,7 +626,12 @@ internal sealed partial class ConsumerRegister
                 // the delivery counts as taken in, so no reader sees the stored row as nobody's.
                 if (admission.ShouldDispatch)
                 {
-                    _workObserver?.OnWorkTaken(MessageType.Subscribe, admission.Message.StorageId);
+                    IMessageWorkObserver.Notify(
+                        _workObserver,
+                        _logger,
+                        MessageType.Subscribe,
+                        admission.Message.StorageId
+                    );
                 }
 
                 clientHandle.RecordDeliveryTakenIn();

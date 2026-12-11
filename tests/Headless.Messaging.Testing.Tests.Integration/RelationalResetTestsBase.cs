@@ -301,6 +301,57 @@ public abstract class RelationalResetTestsBase : TestBase
         harness.Consumed.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_flush_local_work_without_waiting_for_a_row_another_host_abandoned()
+    {
+        await using var host = await _StartHostAsync("flush_foreign");
+        var harness = host.Provider.GetRequiredService<MessagingTestHarness>();
+        var consumer = host.Provider.GetRequiredService<GatedConsumer>();
+        var monitoring = host.Provider.GetRequiredService<IDataStorage>().GetMonitoringApi();
+        await _StoreAndAbandonOnAnotherHostAsync(host.ConnectionString);
+        await harness.Publisher.PublishAsync(new GatedEvent("flush-local"), cancellationToken: AbortToken);
+
+        try
+        {
+            await consumer.Started.WaitAsync(_LoadedDatabaseBound, AbortToken);
+            var waitOnLocalWork = () =>
+                harness.FlushBatchesAsync(StorageWaitScope.ThisHost, TimeSpan.FromMilliseconds(500), AbortToken);
+            var timeout = await waitOnLocalWork.Should().ThrowAsync<TimeoutException>();
+            timeout.Which.Message.Should().Contain(_MessageName).And.NotContain(_AbandonedName);
+        }
+        finally
+        {
+            consumer.Release();
+        }
+
+        await harness.FlushBatchesAsync(StorageWaitScope.ThisHost, _LoadedDatabaseBound, AbortToken);
+
+        consumer.Finished.Should().BeTrue();
+        harness.InboxTransitions.Should().ContainSingle(row => row.Status == StatusName.Succeeded);
+        (await monitoring.CountMessagesAsync(_ScheduledReceives, cancellationToken: AbortToken)).Count.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_reset_through_the_provider_without_waiting_for_a_row_another_host_abandoned()
+    {
+        await using var host = await _StartHostAsync("provider_reset_foreign");
+        var harness = host.Provider.GetRequiredService<MessagingTestHarness>();
+        var consumer = host.Provider.GetRequiredService<GatedConsumer>();
+        var monitoring = host.Provider.GetRequiredService<IDataStorage>().GetMonitoringApi();
+        await _StoreAndAbandonOnAnotherHostAsync(host.ConnectionString);
+        consumer.Release();
+        await harness.Publisher.PublishAsync(new GatedEvent("reset-local"), cancellationToken: AbortToken);
+        await harness.WaitForInboxCommittedAsync<GatedEvent>(
+            timeout: _LoadedDatabaseBound,
+            cancellationToken: AbortToken
+        );
+
+        await host.Provider.ResetMessagingHarnessAsync(StorageWaitScope.ThisHost, AbortToken);
+
+        harness.InboxTransitions.Should().BeEmpty();
+        (await monitoring.CountMessagesAsync(_ScheduledReceives, cancellationToken: AbortToken)).Count.Should().Be(1);
+    }
+
     /// <summary>
     /// Starts a second host on <paramref name="connectionString"/>, stores a received row through its storage as its
     /// consumer does before handing the row to its dispatcher, and stops the host before it hands the row over.

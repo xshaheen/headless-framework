@@ -457,7 +457,7 @@ public sealed class OutboxStoreBatchTests : TestBase
     {
         public List<Guid> PublishedRows { get; } = [];
 
-        public void OnWorkTaken(MessageType messageType, Guid storageId)
+        public void OnWorkTaken(MessageType messageType, Guid storageId, IUnitOfWork? unitOfWork)
         {
             messageType.Should().Be(MessageType.Publish);
             PublishedRows.Add(storageId);

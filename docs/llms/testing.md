@@ -395,7 +395,7 @@ Clear this state in `ResetStateAsync()`, or observations from one test leak into
 
 - **Distributed caches.** Register `Headless.Caching.InMemory` for integration tests so the cache dies with the host. When a test needs Redis, clear it explicitly (`HeadlessRedisFixture.FlushAllAsync()`).
 - **Singleton state.** Caches, registries, and schedulers held by singletons survive. Reset them, or seed them through the public API.
-- **`MessagingTestHarness` observations.** Call `await App.Services.ResetMessagingHarnessAsync()`. Otherwise `WaitForPublishedAsync<T>()` can match a message from an earlier test. When several hosts share the test database, reset the harness with `StorageWaitScope.ThisHost` instead, as [Share a database across hosts](messaging/test-harness.md#share-a-database-across-hosts) shows.
+- **`MessagingTestHarness` observations.** Call `await App.Services.ResetMessagingHarnessAsync()` so `WaitForPublishedAsync<T>()` starts with a clean history. When several hosts share the test database, use `await App.Services.ResetMessagingHarnessAsync(StorageWaitScope.ThisHost)`. See [Share a database across hosts](messaging/test-harness.md#share-a-database-across-hosts).
 - **Ambient `ICurrentTenant` and `ICurrentUser` scopes.** Close each scope inside the test that opened it.
 - **External fakes** such as WireMock. Reset their recorded requests and stubs.
 

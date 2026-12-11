@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using Headless.Checks;
 
 namespace Headless.Messaging.Testing;
 
@@ -138,7 +139,7 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
                 && waiter.Status == transition.Status
                 && (waiter.Lane is null || waiter.Lane == transition.Lane)
                 && waiter.MessageType.IsAssignableFrom(transition.MessageType)
-                && (waiter.Predicate == null || waiter.Predicate(transition.Message))
+                && (waiter.Predicate == null || waiter.Predicate(transition))
             )
             {
                 if (waiter.Tcs.TrySetResult(transition))
@@ -242,7 +243,7 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
         MessageType direction,
         StatusName status,
         MessageLane? lane,
-        Func<object, bool>? predicate,
+        Func<RecordedStorageTransition, bool>? predicate,
         TimeSpan timeout,
         CancellationToken cancellationToken = default
     )
@@ -307,6 +308,30 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
                 _storageWaiters.Remove(entry);
             }
         }
+    }
+
+    internal Task<RecordedStorageTransition> WaitForConsumerInboxStatusAsync<T>(
+        StatusName status,
+        string consumerIdentity,
+        Func<T, bool>? predicate,
+        TimeSpan timeout,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNullOrWhiteSpace(consumerIdentity);
+
+        return WaitForStorageTransitionAsync(
+            typeof(T),
+            MessageType.Subscribe,
+            status,
+            lane: null,
+            transition =>
+                transition.Headers.TryGetValue(Headers.ConsumerIdentity, out var identity)
+                && string.Equals(identity, consumerIdentity, StringComparison.Ordinal)
+                && (predicate is null || predicate((T)transition.Message)),
+            timeout,
+            cancellationToken
+        );
     }
 
     /// <summary>
@@ -444,7 +469,7 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
         MessageType direction,
         StatusName status,
         MessageLane? lane,
-        Func<object, bool>? predicate
+        Func<RecordedStorageTransition, bool>? predicate
     )
     {
         return _GetStorageQueue(direction)
@@ -452,7 +477,7 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
                 t.Status == status
                 && (lane is null || lane == t.Lane)
                 && messageType.IsAssignableFrom(t.MessageType)
-                && (predicate == null || predicate(t.Message))
+                && (predicate == null || predicate(t))
             );
     }
 
@@ -496,7 +521,7 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
         MessageType Direction,
         StatusName Status,
         MessageLane? Lane,
-        Func<object, bool>? Predicate,
+        Func<RecordedStorageTransition, bool>? Predicate,
         TaskCompletionSource<RecordedStorageTransition> Tcs
     );
 }

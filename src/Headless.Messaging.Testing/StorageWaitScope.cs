@@ -2,7 +2,7 @@
 
 namespace Headless.Messaging.Testing;
 
-/// <summary>Selects which stored rows <see cref="MessagingTestHarness"/> waits on before it resets.</summary>
+/// <summary>Selects which stored rows <see cref="MessagingTestHarness"/> waits on during a reset or batch flush.</summary>
 /// <remarks>
 /// Additional members may be added in future versions, so consumers that switch on this enum should include a default
 /// branch to handle values they do not recognize.

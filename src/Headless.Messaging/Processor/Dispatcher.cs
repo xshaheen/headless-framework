@@ -283,7 +283,7 @@ internal sealed class Dispatcher
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        _workObserver?.OnWorkTaken(MessageType.Publish, message.StorageId);
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
 
         message.ExpiresAt = publishTime;
 
@@ -326,7 +326,7 @@ internal sealed class Dispatcher
 
     bool ICommittedDelayedMessageDispatcher.EnqueueCommittedDelayedMessage(MediumMessage message)
     {
-        _workObserver?.OnWorkTaken(MessageType.Publish, message.StorageId);
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
 
         if (_IsCancellationRequested())
         {
@@ -362,7 +362,7 @@ internal sealed class Dispatcher
 
     async ValueTask ICommittedMessageDispatcher.EnqueueCommittedMessageAsync(MediumMessage message, long waitStartedAt)
     {
-        _workObserver?.OnWorkTaken(MessageType.Publish, message.StorageId);
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
 
         if (_IsCancellationRequested())
         {
@@ -402,7 +402,7 @@ internal sealed class Dispatcher
 
     public async ValueTask EnqueueToPublish(MediumMessage message, CancellationToken cancellationToken = default)
     {
-        _workObserver?.OnWorkTaken(MessageType.Publish, message.StorageId);
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
 
         try
         {
@@ -440,7 +440,7 @@ internal sealed class Dispatcher
         CancellationToken cancellationToken = default
     )
     {
-        _workObserver?.OnWorkTaken(MessageType.Subscribe, message.StorageId);
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Subscribe, message.StorageId);
 
         try
         {
@@ -512,7 +512,7 @@ internal sealed class Dispatcher
 
     async ValueTask IRetryDispatcher.DispatchPublishedAsync(MediumMessage message, CancellationToken cancellationToken)
     {
-        _workObserver?.OnWorkTaken(MessageType.Publish, message.StorageId);
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
 
         var attempt = RetryDispatchAttempt.TryCreate(message.OutboxStorage ?? _storage, MessageType.Publish, message);
         if (attempt is null)
@@ -572,7 +572,7 @@ internal sealed class Dispatcher
         CancellationToken cancellationToken
     )
     {
-        _workObserver?.OnWorkTaken(MessageType.Subscribe, message.StorageId);
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Subscribe, message.StorageId);
 
         // A retry of a sequential consumer takes its turn behind whatever its key has queued, so it never runs beside
         // another message of that key on this host. A batch consumer's row that never ran joins a batch; any other
