@@ -1,0 +1,243 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Mvc.Testing;
+
+namespace Tests;
+
+/// <summary>
+/// Starts the conformance host on a real Kestrel port, as the web client's lane does, and drives the wire behavior the
+/// lane depends on. Tokens expire on the real clock: the host must never mint a token or use a fake clock.
+/// </summary>
+public sealed class ConformanceHostSmokeTests : TestBase
+{
+    private const string _Origin = "http://localhost:5173";
+
+    [Fact]
+    public async Task should_update_with_the_entity_tag_and_refuse_a_stale_one()
+    {
+        await using var host = _StartHost();
+        using var client = host.CreateClient();
+        await _SignInAsync(client);
+
+        using var created = await client.PostAsJsonAsync("/notes", new { text = "first" }, AbortToken);
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        var id = (await created.Content.ReadFromJsonAsync<JsonObject>(AbortToken))!["id"]!.GetValue<Guid>();
+
+        using var read = await client.GetAsync($"/notes/{id}", AbortToken);
+        read.StatusCode.Should().Be(HttpStatusCode.OK);
+        var tag = read.Headers.ETag!.Tag;
+
+        using var updated = await _PutNoteAsync(client, id, "second", tag);
+        updated.StatusCode.Should().Be(HttpStatusCode.OK);
+        updated.Headers.ETag!.Tag.Should().NotBe(tag);
+
+        using var stale = await _PutNoteAsync(client, id, "third", tag);
+        stale.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
+        stale.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
+        (await _ErrorCodeAsync(stale)).Should().Be("g:precondition_failed");
+
+        using var untagged = await _PutNoteAsync(client, id, "fourth", ifMatch: null);
+        untagged.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+        (await _ErrorCodeAsync(untagged)).Should().Be("g:if_match_required");
+    }
+
+    [Fact]
+    public async Task should_challenge_an_expired_token_and_rotate_the_pair_on_refresh()
+    {
+        await using var host = _StartHost(accessTokenLifetime: "00:00:01");
+        using var client = host.CreateClient();
+        var (firstToken, oldRefreshCookie) = await _SignInWithCookieAsync(client);
+
+        // JWT expiry has whole-second precision, so two seconds always passes a one-second lifetime.
+        // real-wait: the host validates token lifetimes on the real clock with no skew, which the client must meet.
+        await Task.Delay(TimeSpan.FromSeconds(2), AbortToken);
+
+        using var expired = await client.GetAsync("/me", AbortToken);
+        expired.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        var challenge = expired.Headers.WwwAuthenticate.Should().ContainSingle().Subject;
+        challenge.Scheme.Should().Be("Bearer");
+        challenge.Parameter.Should().Contain("error=\"invalid_token\"");
+
+        using var refreshed = await client.PostAsync("/auth/refresh", content: null, AbortToken);
+        refreshed.StatusCode.Should().Be(HttpStatusCode.OK);
+        var secondToken = (await refreshed.Content.ReadFromJsonAsync<JsonObject>(AbortToken))![
+            "accessToken"
+        ]!.GetValue<string>();
+        secondToken.Should().NotBe(firstToken);
+        refreshed
+            .Headers.GetValues("Set-Cookie")
+            .Should()
+            .ContainSingle(cookie => cookie.Contains("httponly", StringComparison.OrdinalIgnoreCase));
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secondToken);
+        using var me = await client.GetAsync("/me", AbortToken);
+        me.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // The refresh token rotates: the one just exchanged is refused.
+        using var replay = new HttpRequestMessage(HttpMethod.Post, "/auth/refresh");
+        replay.Headers.Add("Cookie", oldRefreshCookie);
+        using var replayClient = host.CreateClient(
+            new WebApplicationFactoryClientOptions { HandleCookies = false, BaseAddress = client.BaseAddress! }
+        );
+        using var replayed = await replayClient.SendAsync(replay, AbortToken);
+        replayed.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task should_admit_the_lane_origin_with_credentials_and_expose_the_challenge()
+    {
+        await using var host = _StartHost();
+        using var client = host.CreateClient();
+
+        using var preflight = new HttpRequestMessage(HttpMethod.Options, "/notes");
+        preflight.Headers.Add("Origin", _Origin);
+        preflight.Headers.Add("Access-Control-Request-Method", "PUT");
+        preflight.Headers.Add("Access-Control-Request-Headers", "authorization,if-match,content-type");
+        using var answer = await client.SendAsync(preflight, AbortToken);
+
+        answer.Headers.GetValues("Access-Control-Allow-Origin").Should().Equal(_Origin);
+        answer.Headers.GetValues("Access-Control-Allow-Credentials").Should().Equal("true");
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/me");
+        request.Headers.Add("Origin", _Origin);
+        using var unauthorized = await client.SendAsync(request, AbortToken);
+
+        unauthorized.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        string.Join(',', unauthorized.Headers.GetValues("Access-Control-Expose-Headers"))
+            .Should()
+            .Contain("WWW-Authenticate")
+            .And.Contain("ETag")
+            .And.Contain("Idempotent-Replayed");
+    }
+
+    [Fact]
+    public async Task should_replay_an_idempotent_write_and_echo_a_multipart_boundary()
+    {
+        await using var host = _StartHost();
+        using var client = host.CreateClient();
+        await _SignInAsync(client);
+
+        var key = Guid.NewGuid().ToString("N");
+        using var first = await _PostOrderAsync(client, key);
+        using var second = await _PostOrderAsync(client, key);
+
+        first.StatusCode.Should().Be(HttpStatusCode.Created, await first.Content.ReadAsStringAsync(AbortToken));
+        second.StatusCode.Should().Be(HttpStatusCode.Created);
+        first.Headers.Contains("Idempotent-Replayed").Should().BeFalse();
+        second.Headers.GetValues("Idempotent-Replayed").Should().Equal("true");
+        (await second.Content.ReadAsStringAsync(AbortToken))
+            .Should()
+            .Be(await first.Content.ReadAsStringAsync(AbortToken));
+
+        using var form = new MultipartFormDataContent("conformance-boundary");
+        using var title = new StringContent("note");
+        using var file = new ByteArrayContent([1, 2, 3]);
+        file.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+        form.Add(title, "title");
+        form.Add(file, "file", "a.png");
+        using var upload = await client.PostAsync("/uploads", form, AbortToken);
+
+        upload.StatusCode.Should().Be(HttpStatusCode.OK);
+        var echo = (await upload.Content.ReadFromJsonAsync<JsonObject>(AbortToken))!;
+        echo["boundary"]!.GetValue<string>().Should().Be("conformance-boundary");
+        echo["fields"]!["title"]!.GetValue<string>().Should().Be("note");
+        echo["files"]![0]!["length"]!.GetValue<long>().Should().Be(3);
+    }
+
+    [Fact]
+    public async Task should_answer_the_framework_problem_documents()
+    {
+        await using var host = _StartHost();
+        using var client = host.CreateClient();
+
+        using var invalid = await client.PostAsJsonAsync("/problems/validation", new { name = "" }, AbortToken);
+        invalid.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+        var errors = (await invalid.Content.ReadFromJsonAsync<JsonObject>(AbortToken))!["errors"]!.AsObject();
+        errors.Select(field => field.Key).Should().ContainSingle();
+
+        using var conflict = await client.PostAsync("/problems/conflict", content: null, AbortToken);
+        conflict.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await _ErrorCodeAsync(conflict)).Should().Be("g:concurrency_failure");
+
+        using var allowed = await client.GetAsync("/problems/rate-limited", AbortToken);
+        using var limited = await client.GetAsync("/problems/rate-limited", AbortToken);
+        allowed.StatusCode.Should().Be(HttpStatusCode.OK);
+        limited.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        limited.Headers.Contains("Retry-After").Should().BeTrue();
+        (await _ErrorCodeAsync(limited)).Should().Be("g:rate_limit_exceeded");
+    }
+
+    private static ConformanceHostFactory _StartHost(string? accessTokenLifetime = null)
+    {
+        var host = new ConformanceHostFactory(accessTokenLifetime);
+        host.UseKestrel(0);
+        host.StartServer();
+
+        return host;
+    }
+
+    private static async Task<string> _SignInAsync(HttpClient client) =>
+        (await _SignInWithCookieAsync(client)).AccessToken;
+
+    private static async Task<(string AccessToken, string RefreshCookie)> _SignInWithCookieAsync(HttpClient client)
+    {
+        using var response = await client.PostAsJsonAsync(
+            "/auth/sign-in",
+            new { userName = "conformance", password = "conformance-password" },
+            AbortToken
+        );
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var token = (await response.Content.ReadFromJsonAsync<JsonObject>(AbortToken))![
+            "accessToken"
+        ]!.GetValue<string>();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var refreshCookie = response.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+
+        return (token, refreshCookie);
+    }
+
+    private static async Task<HttpResponseMessage> _PutNoteAsync(
+        HttpClient client,
+        Guid id,
+        string text,
+        string? ifMatch
+    )
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"/notes/{id}")
+        {
+            Content = JsonContent.Create(new { text }),
+        };
+
+        if (ifMatch is not null)
+        {
+            request.Headers.TryAddWithoutValidation("If-Match", ifMatch);
+        }
+
+        return await client.SendAsync(request, AbortToken);
+    }
+
+    private static async Task<HttpResponseMessage> _PostOrderAsync(HttpClient client, string key)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/orders")
+        {
+            Content = JsonContent.Create(new { item = "book" }),
+        };
+        request.Headers.Add("Idempotency-Key", key);
+
+        return await client.SendAsync(request, AbortToken);
+    }
+
+    private static async Task<string?> _ErrorCodeAsync(HttpResponseMessage response)
+    {
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>(AbortToken);
+
+        // A problem names one failure in error.code, or several in errors[].code.
+        return (string?)body?["error"]?["code"] ?? (string?)body?["errors"]?.AsArray().FirstOrDefault()?["code"];
+    }
+}
