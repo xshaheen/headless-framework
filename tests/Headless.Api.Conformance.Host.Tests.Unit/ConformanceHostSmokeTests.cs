@@ -89,6 +89,22 @@ public sealed class ConformanceHostSmokeTests : TestBase
     }
 
     [Fact]
+    public async Task should_issue_a_new_access_token_on_a_refresh_in_the_same_second_as_sign_in()
+    {
+        await using var host = _StartHost();
+        using var client = host.CreateClient();
+        var (firstToken, _) = await _SignInWithCookieAsync(client);
+
+        using var refreshed = await client.PostAsync("/auth/refresh", content: null, AbortToken);
+
+        refreshed.StatusCode.Should().Be(HttpStatusCode.OK);
+        var secondToken = (await refreshed.Content.ReadFromJsonAsync<JsonObject>(AbortToken))![
+            "accessToken"
+        ]!.GetValue<string>();
+        secondToken.Should().NotBe(firstToken);
+    }
+
+    [Fact]
     public async Task should_admit_the_lane_origin_with_credentials_and_expose_the_challenge()
     {
         await using var host = _StartHost();

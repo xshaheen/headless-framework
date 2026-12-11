@@ -83,6 +83,9 @@ public sealed class TokenService(ConformanceSettings settings, TimeProvider time
                 Subject = new ClaimsIdentity([
                     new Claim(UserClaimTypes.UserId, userName),
                     new Claim(UserClaimTypes.Name, userName),
+                    // Lifetimes have whole-second precision, so without a unique id a refresh in the same
+                    // second as sign-in would hand back the identical token and look like no rotation.
+                    new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
                 ]),
                 SigningCredentials = new SigningCredentials(_SigningKey, SecurityAlgorithms.HmacSha256),
             }
