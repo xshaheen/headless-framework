@@ -268,14 +268,12 @@ COVERAGE_ARGS_FN = coverage_args=(); \
 		settings="$$($(DOTNET) msbuild "$(COVERAGE_SETTINGS_PROJECT)" -getProperty:HeadlessCoverageSettingsPath -nologo -v:quiet)"; \
 		coverage_args=(--coverage --coverage-output-format cobertura --coverage-settings "$$settings"); \
 	fi;
-# The proof builds pass eng/ProofErrorLog.targets, so every compile writes its diagnostics, info level included, to
-# obj/<configuration>/<tfm>/analyzers.sarif. The analyzer stage reads the changed projects' logs instead of compiling
-# them again under `dotnet format analyzers` (which spent ~10 s loading a solution filter before analyzing anything,
-# and a 74 s median per verify-affected run); a project whose log is older than its assembly, because something built
-# it since without the log, falls back to `dotnet format analyzers` on that project.
-# RunAnalyzers=true because the stage trusts these logs: a build under the SDK's local RunAnalyzersDuringBuild=false
-# opt-out would still write a log, empty of analyzer results, and the stage would pass on it.
-PROOF_ERROR_LOG_ARGS = -p:CustomAfterMicrosoftCommonTargets="$(CURDIR)/eng/ProofErrorLog.targets" -p:RunAnalyzers=true
+# The proof builds pass HeadlessWriteAnalyzerErrorLog=true (from Headless.NET.Sdk 0.10.0+), so every compile writes
+# its diagnostics, info level included, to obj/<configuration>/<tfm>/analyzers.sarif and keeps analyzers enabled during
+# that compile. The analyzer stage reads the changed projects' logs instead of compiling them again under
+# `dotnet format analyzers` (which spent ~10 s loading a solution filter before analyzing anything, and a 74 s median
+# per verify-affected run); a project whose log is older than its assembly falls back to `dotnet format analyzers`.
+PROOF_ERROR_LOG_ARGS = -p:HeadlessWriteAnalyzerErrorLog=true
 AFFECTED_ANALYZER_STAGE = if [ -s "$$run/changed.txt" ]; then \
 		Configuration="$(CONFIGURATION)" $(PROOF) run --dir "$$run" --name analyzers -- $(PYTHON) scripts/proof.py analyzers --dir "$$run" --configuration "$(CONFIGURATION)" \
 			--severity "$(QUALITY_SEVERITY)" $(if $(QUALITY_DIAGNOSTICS),--diagnostics $(QUALITY_DIAGNOSTICS),) \
