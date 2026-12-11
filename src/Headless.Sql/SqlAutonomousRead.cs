@@ -40,7 +40,8 @@ public static class SqlAutonomousRead
     /// <returns>The successful attempt's result.</returns>
     /// <exception cref="OperationCanceledException">
     /// <paramref name="cancellationToken" /> was cancelled, including when the driver reported the cancelled command as
-    /// a database exception, which is then the <see cref="Exception.InnerException" />.
+    /// a database exception, which is then the <see cref="Exception.InnerException" /> (the <see cref="DbException" />
+    /// itself, not a wrapper around it).
     /// </exception>
     public static ValueTask<T> RunAsync<T>(
         string operation,

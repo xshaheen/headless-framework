@@ -479,22 +479,23 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             async () => await unitB.Unit.Sequences.NextAsync(name, cancellationToken: cancellation.Token),
             AbortToken
         );
-        var first = await Task.WhenAny(
-            pending,
-            // The driver must cancel a command in flight, so the call has to be blocked on unit A's row lock first.
-            // real-wait: only a real lock wait on the server shows the call is blocked in flight.
-            Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
-        );
+        // The driver must cancel a command in flight, so cancel only once the server holds the call in a wait on unit
+        // A's row lock. A cancel that lands before the call reaches the server ends at its upfront token check, and
+        // would pass this test without a lock wait.
+        var blocked = Fixture.WaitUntilBlockedByAsync(unitA, AbortToken);
+        var first = await Task.WhenAny(pending, blocked);
 
-        first.Should().NotBeSameAs(pending, "the call waits on the row unit A holds");
+        first.Should().BeSameAs(blocked, "the call waits on the row unit A holds");
+        await blocked;
 
         await cancellation.CancelAsync();
 
-        // SqlClient reports the command it cancelled as a SqlException; the caller must see the cancellation.
+        // SqlClient reports the command it cancelled as a SqlException and Npgsql wraps the server's 57014 in its own
+        // cancellation; either way the caller sees the cancellation, with the driver's fault as its inner exception.
         var act = async () => await pending.WaitAsync(SequencesFixtureExtensions.ReleaseTimeout, AbortToken);
-        (await act.Should().ThrowAsync<OperationCanceledException>())
-            .Which.CancellationToken.Should()
-            .Be(cancellation.Token);
+        var canceled = (await act.Should().ThrowAsync<OperationCanceledException>()).Which;
+        canceled.CancellationToken.Should().Be(cancellation.Token);
+        canceled.InnerException.Should().BeOfType(Fixture.CommandCancelledExceptionType);
     }
 
     [Fact]

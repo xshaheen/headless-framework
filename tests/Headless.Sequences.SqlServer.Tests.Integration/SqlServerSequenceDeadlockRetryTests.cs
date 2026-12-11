@@ -57,7 +57,7 @@ public sealed class SqlServerSequenceDeadlockRetryTests(SqlServerSequencesFixtur
 
         // when: the store's update takes the counter row and its trigger waits on the gate
         var increment = store.IncrementAsync(key, 1, 1, AbortToken).AsTask();
-        await _WaitUntilBlockedByAsync(holderSession);
+        await fixture.WaitUntilBlockedByAsync(holderSession, AbortToken);
 
         // and: the test's session closes the cycle by waiting on the counter row, and survives as the higher priority
         await _ScalarAsync<long>(
@@ -132,27 +132,6 @@ public sealed class SqlServerSequenceDeadlockRetryTests(SqlServerSequencesFixtur
             """,
             AbortToken
         );
-    }
-
-    private async Task _WaitUntilBlockedByAsync(short session)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(30));
-
-        await using var monitor = new SqlConnection(fixture.CountersConnectionString);
-        await monitor.OpenAsync(timeout.Token);
-
-        while (
-            await _ScalarAsync<int>(
-                monitor,
-                null,
-                $"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = {session};",
-                timeout.Token
-            ) == 0
-        )
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(10), timeout.Token);
-        }
     }
 
     private async Task<T> _ScalarAsync<T>(

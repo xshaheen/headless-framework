@@ -130,6 +130,33 @@ public sealed class SqlServerSequencesFixture
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public Type CommandCancelledExceptionType => typeof(SqlException);
+
+    public Task WaitUntilBlockedByAsync(SequencesUnit holder, CancellationToken cancellationToken)
+    {
+        return WaitUntilBlockedByAsync(((SqlConnection)holder.Connection).ServerProcessId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns once the server shows a request blocked by session <paramref name="blockingSession" />. The loop runs on
+    /// the server, so the wait is one command; its timeout fails the test when nothing ever blocks.
+    /// </summary>
+    public async Task WaitUntilBlockedByAsync(int blockingSession, CancellationToken cancellationToken)
+    {
+        await using var monitor = new SqlConnection(CountersConnectionString);
+        await monitor.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(
+            """
+            WHILE NOT EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE blocking_session_id = @session)
+                WAITFOR DELAY '00:00:00.010';
+            """,
+            monitor
+        );
+        command.CommandTimeout = 30;
+        command.Parameters.AddWithValue("session", blockingSession);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     /// <summary>
     /// Drops <paramref name="table" />, the schema runner's history, and then the schema, when they exist. The history
     /// goes too: the runner trusts it, so a history that outlived its table would stop the table being recreated.

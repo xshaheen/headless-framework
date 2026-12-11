@@ -113,4 +113,13 @@ public sealed class SqliteSequencesFixture
 
         return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
+
+    public Type CommandCancelledExceptionType => typeof(SqliteException);
+
+    // SQLite has no server to ask, and its lock-wait cancellation test is skipped: Microsoft.Data.Sqlite cannot cancel
+    // a call waiting on another connection's write lock.
+    public Task WaitUntilBlockedByAsync(SequencesUnit holder, CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("SQLite has no server-side view of a session waiting on a lock.");
+    }
 }

@@ -183,6 +183,33 @@ public sealed class SqlAutonomousTransactionTests : TestBase
     }
 
     [Fact]
+    public async Task should_carry_the_wrapped_database_fault_as_the_inner_exception_when_the_caller_cancelled()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var databaseFault = new FakeDbException(isTransient: false);
+        // EF reports a failed SaveChanges as a DbUpdateException wrapping the driver's exception.
+        var wrapper = new InvalidOperationException("an update failed", databaseFault);
+
+        var act = async () =>
+            await SqlAutonomousTransaction.RunAsync<int>(
+                "test.call",
+                () => SqlAutonomousFakes.Track([]),
+                async (_, _, _) =>
+                {
+                    await cancellation.CancelAsync();
+
+                    throw wrapper;
+                },
+                TimeProvider.System,
+                cancellation.Token
+            );
+
+        var canceled = (await act.Should().ThrowAsync<OperationCanceledException>()).Which;
+        canceled.CancellationToken.Should().Be(cancellation.Token);
+        canceled.InnerException.Should().BeSameAs(databaseFault, "a caller reads the driver's error, not its wrapper");
+    }
+
+    [Fact]
     public async Task should_keep_a_commit_fault_type_when_the_caller_cancelled_before_the_commit_failed()
     {
         using var cancellation = new CancellationTokenSource();
