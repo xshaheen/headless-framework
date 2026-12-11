@@ -128,31 +128,23 @@ public sealed class PostgreSqlSequencesFixture
 
     public Type CommandCancelledExceptionType => typeof(PostgresException);
 
-    public Task WaitUntilBlockedByAsync(SequencesUnit holder, CancellationToken cancellationToken)
+    // The loop runs on the server, so the wait is one command; its timeout fails the test when nothing ever blocks.
+    public async Task WaitUntilBlockedAsync(
+        SequencesUnit waiter,
+        SequencesUnit holder,
+        CancellationToken cancellationToken
+    )
     {
-        return WaitUntilBlockedByAsync(((NpgsqlConnection)holder.Connection).ProcessID, cancellationToken);
-    }
-
-    /// <summary>
-    /// Returns once the server shows a backend waiting on a lock that backend <paramref name="blockingProcessId" />
-    /// holds. The loop runs on the server, so the wait is one command; its timeout fails the test when nothing ever
-    /// blocks.
-    /// </summary>
-    public async Task WaitUntilBlockedByAsync(int blockingProcessId, CancellationToken cancellationToken)
-    {
+        // A DO block takes no parameters, so the process ids, integers, are written into the text.
+        var waiterId = ((NpgsqlConnection)waiter.Connection).ProcessID.ToString(CultureInfo.InvariantCulture);
+        var holderId = ((NpgsqlConnection)holder.Connection).ProcessID.ToString(CultureInfo.InvariantCulture);
         await using var monitor = new NpgsqlConnection(ConnectionString);
         await monitor.OpenAsync(cancellationToken);
-        // A DO block takes no parameters, so the process id, an integer, is written into the text.
-        var holder = blockingProcessId.ToString(CultureInfo.InvariantCulture);
         await using var command = new NpgsqlCommand(
             $"""
             DO $$
             BEGIN
-                WHILE NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_locks
-                    WHERE NOT granted
-                        AND {holder} = ANY (pg_catalog.pg_blocking_pids(pid))
-                ) LOOP
+                WHILE NOT ({holderId} = ANY (pg_catalog.pg_blocking_pids({waiterId}))) LOOP
                     PERFORM pg_catalog.pg_sleep(0.01);
                 END LOOP;
             END $$;

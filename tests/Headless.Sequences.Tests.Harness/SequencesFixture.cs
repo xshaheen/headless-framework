@@ -47,10 +47,11 @@ public interface ISequencesFixture
     Task<long?> ReadValueAsync(SequenceKey key, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Returns once the server shows another session waiting on a lock that <paramref name="holder" />'s session
-    /// holds, so a test cancels a call only after the driver sent it and the server holds it in a lock wait.
+    /// Returns once the server shows <paramref name="waiter" />'s session waiting on a lock that
+    /// <paramref name="holder" />'s session holds, so a test cancels a call only after the driver sent it and the server
+    /// holds that very call in a lock wait.
     /// </summary>
-    Task WaitUntilBlockedByAsync(SequencesUnit holder, CancellationToken cancellationToken);
+    Task WaitUntilBlockedAsync(SequencesUnit waiter, SequencesUnit holder, CancellationToken cancellationToken);
 
     /// <summary>
     /// The driver's <see cref="DbException" /> type that carries a command the server cancelled in flight, which the

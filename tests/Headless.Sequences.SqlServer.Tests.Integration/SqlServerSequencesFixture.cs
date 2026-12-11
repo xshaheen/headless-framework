@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using Headless.Hosting;
 using Headless.Sequences;
@@ -132,28 +133,41 @@ public sealed class SqlServerSequencesFixture
 
     public Type CommandCancelledExceptionType => typeof(SqlException);
 
-    public Task WaitUntilBlockedByAsync(SequencesUnit holder, CancellationToken cancellationToken)
+    public Task WaitUntilBlockedAsync(SequencesUnit waiter, SequencesUnit holder, CancellationToken cancellationToken)
     {
-        return WaitUntilBlockedByAsync(((SqlConnection)holder.Connection).ServerProcessId, cancellationToken);
+        return WaitUntilBlockedAsync(
+            ((SqlConnection)waiter.Connection).ServerProcessId,
+            ((SqlConnection)holder.Connection).ServerProcessId,
+            cancellationToken
+        );
     }
 
     /// <summary>
-    /// Returns once the server shows a request blocked by session <paramref name="blockingSession" />. The loop runs on
-    /// the server, so the wait is one command; its timeout fails the test when nothing ever blocks.
+    /// Returns once the server shows a request of session <paramref name="waitingSession" />, or of any session when it
+    /// is <see langword="null" />, blocked by session <paramref name="blockingSession" />. The loop runs on the server,
+    /// so the wait is one command; its timeout fails the test when nothing ever blocks.
     /// </summary>
-    public async Task WaitUntilBlockedByAsync(int blockingSession, CancellationToken cancellationToken)
+    public async Task WaitUntilBlockedAsync(
+        int? waitingSession,
+        int blockingSession,
+        CancellationToken cancellationToken
+    )
     {
         await using var monitor = new SqlConnection(CountersConnectionString);
         await monitor.OpenAsync(cancellationToken);
         await using var command = new SqlCommand(
             """
-            WHILE NOT EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE blocking_session_id = @session)
+            WHILE NOT EXISTS (
+                SELECT 1 FROM sys.dm_exec_requests
+                WHERE blocking_session_id = @blocking AND (@waiting IS NULL OR session_id = @waiting)
+            )
                 WAITFOR DELAY '00:00:00.010';
             """,
             monitor
         );
         command.CommandTimeout = 30;
-        command.Parameters.AddWithValue("session", blockingSession);
+        command.Parameters.Add("blocking", SqlDbType.Int).Value = blockingSession;
+        command.Parameters.Add("waiting", SqlDbType.Int).Value = (object?)waitingSession ?? DBNull.Value;
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 

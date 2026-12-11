@@ -57,7 +57,8 @@ public sealed class SqlServerSequenceDeadlockRetryTests(SqlServerSequencesFixtur
 
         // when: the store's update takes the counter row and its trigger waits on the gate
         var increment = store.IncrementAsync(key, 1, 1, AbortToken).AsTask();
-        await fixture.WaitUntilBlockedByAsync(holderSession, AbortToken);
+        // The store's session comes from its own pool, so the probe accepts any request the test's session blocks.
+        await fixture.WaitUntilBlockedAsync(waitingSession: null, holderSession, AbortToken);
 
         // and: the test's session closes the cycle by waiting on the counter row, and survives as the higher priority
         await _ScalarAsync<long>(
