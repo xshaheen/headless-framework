@@ -2,6 +2,7 @@
 
 using System.Diagnostics.Metrics;
 using Headless.AuditLog;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -12,6 +13,8 @@ namespace Tests;
 
 public sealed class AuditLogRowsWrittenMetricsTests : TestBase
 {
+    private const string _RowsWritten = "headless.audit_log.rows.written";
+    private const string _StorageTag = "headless.audit_log.storage";
     private const string _Storage = "entity_framework";
 
     [Theory]
@@ -23,7 +26,10 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         var (sp, conn) = await AuditIntegrationFixture.CreateAsync(registration: registration);
         await using var _ = conn;
         await using var __ = sp;
-        using var capture = new AuditLogMeterCapture(sp.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            sp.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = sp.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AuditTestDbContext>();
         var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<AuditTestDbContext>>();
@@ -42,8 +48,8 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         );
 
         // then
-        capture.Total.Should().Be(2);
-        capture.Storages.Should().OnlyContain(storage => storage == _Storage);
+        _RowsCounted(capture).Should().Be(2);
+        capture.Of(_RowsWritten).Should().OnlyContain(m => Equals(m.Tags.GetValueOrDefault(_StorageTag), _Storage));
     }
 
     [Fact]
@@ -53,7 +59,10 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         var (sp, conn) = await AuditIntegrationFixture.CreateAsync(registration: AuditContextRegistration.Headless);
         await using var _ = conn;
         await using var __ = sp;
-        using var capture = new AuditLogMeterCapture(sp.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            sp.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = sp.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AuditTestDbContext>();
         var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<AuditTestDbContext>>();
@@ -70,7 +79,7 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         }
 
         // then
-        capture.Total.Should().Be(0);
+        _RowsCounted(capture).Should().Be(0);
         (await db.Set<AuditLogEntry>().CountAsync(AbortToken)).Should().Be(0);
     }
 
@@ -81,7 +90,10 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         var (sp, conn) = await AuditIntegrationFixture.CreateAsync(registration: AuditContextRegistration.Headless);
         await using var _ = conn;
         await using var __ = sp;
-        using var capture = new AuditLogMeterCapture(sp.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            sp.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = sp.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AuditTestDbContext>();
         var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<AuditTestDbContext>>();
@@ -95,8 +107,8 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         (await db.Set<AuditLogEntry>().CountAsync(AbortToken))
             .Should()
             .Be(2);
-        capture.Total.Should().Be(2);
-        capture.Storages.Should().OnlyContain(storage => storage == _Storage);
+        _RowsCounted(capture).Should().Be(2);
+        capture.Of(_RowsWritten).Should().OnlyContain(m => Equals(m.Tags.GetValueOrDefault(_StorageTag), _Storage));
     }
 
     [Fact]
@@ -106,7 +118,10 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         var (sp, conn) = await AuditIntegrationFixture.CreateAsync(registration: AuditContextRegistration.Headless);
         await using var _ = conn;
         await using var __ = sp;
-        using var capture = new AuditLogMeterCapture(sp.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            sp.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = sp.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AuditTestDbContext>();
         var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<AuditTestDbContext>>();
@@ -118,7 +133,7 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         await db.SaveChangesAsync(AbortToken);
 
         // then
-        capture.Total.Should().Be(2);
+        _RowsCounted(capture).Should().Be(2);
     }
 
     [Fact]
@@ -128,7 +143,10 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         var (sp, conn) = await AuditIntegrationFixture.CreateAsync();
         await using var _ = conn;
         await using var __ = sp;
-        using var capture = new AuditLogMeterCapture(sp.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            sp.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = sp.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AuditTestDbContext>();
         var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<AuditTestDbContext>>();
@@ -147,7 +165,7 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         (await db.Set<AuditLogEntry>().CountAsync(AbortToken))
             .Should()
             .Be(1);
-        capture.Total.Should().Be(1);
+        _RowsCounted(capture).Should().Be(1);
     }
 
     [Fact]
@@ -157,7 +175,10 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         var (sp, conn) = await AuditIntegrationFixture.CreateAsync(registration: AuditContextRegistration.Headless);
         await using var _ = conn;
         await using var __ = sp;
-        using var capture = new AuditLogMeterCapture(sp.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            sp.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = sp.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AuditTestDbContext>();
         var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<AuditTestDbContext>>();
@@ -168,7 +189,7 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         db.SaveChanges();
 
         // then
-        capture.Total.Should().Be(2);
+        _RowsCounted(capture).Should().Be(2);
     }
 
     [Fact]
@@ -178,7 +199,10 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         var (sp, conn) = await AuditIntegrationFixture.CreateAsync();
         await using var _ = conn;
         await using var __ = sp;
-        using var capture = new AuditLogMeterCapture(sp.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            sp.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = sp.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<IAuditLogWriter<AuditTestDbContext>>();
 
@@ -186,8 +210,8 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         await writer.WriteAsync(new() { Action = "authorization.forbidden", Success = false }, AbortToken);
 
         // then
-        capture.Total.Should().Be(1);
-        capture.Storages.Should().OnlyContain(storage => storage == _Storage);
+        _RowsCounted(capture).Should().Be(1);
+        capture.Of(_RowsWritten).Should().OnlyContain(m => Equals(m.Tags.GetValueOrDefault(_StorageTag), _Storage));
     }
 
     [Fact]
@@ -197,7 +221,10 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         var (sp, conn) = await AuditIntegrationFixture.CreateAsync(registration: AuditContextRegistration.Headless);
         await using var _ = conn;
         await using var __ = sp;
-        using var capture = new AuditLogMeterCapture(sp.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            sp.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = sp.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AuditTestDbContext>();
         var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<AuditTestDbContext>>();
@@ -214,8 +241,10 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         (await db.Set<AuditLogEntry>().CountAsync(AbortToken))
             .Should()
             .Be(1);
-        capture.Total.Should().Be(0);
+        _RowsCounted(capture).Should().Be(0);
     }
+
+    private static double _RowsCounted(TelemetryRecorder capture) => capture.Of(_RowsWritten).Sum(static m => m.Value);
 
     private static Order _NewOrder()
     {

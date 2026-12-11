@@ -11,9 +11,10 @@ namespace Headless.Testing;
 /// Records the stopped spans and meter measurements one named source emits, through BCL
 /// <see cref="ActivityListener"/> and <see cref="MeterListener"/>, so a test can assert on telemetry without an
 /// OpenTelemetry pipeline. Both queues are thread-safe: the listeners are process-global and their callbacks run
-/// concurrently when tests running in parallel emit through the same source. The named source and meter are still
-/// process-wide, so this recorder also receives other tests' telemetry for that name — filter assertions by a tag
-/// unique to the test, or run the test class in a collection with parallelization disabled.
+/// concurrently when tests running in parallel emit through the same source. A recorder made by the constructor
+/// matches the source and meter by name only, so it also receives other tests' telemetry for that name — filter
+/// assertions by a tag unique to the test, or run the test class in a collection with parallelization disabled. To
+/// count only the measurements of one host, create the recorder with <see cref="ForMeterFactory" /> instead.
 /// </summary>
 [PublicAPI]
 public sealed class TelemetryRecorder : IDisposable
@@ -34,6 +35,9 @@ public sealed class TelemetryRecorder : IDisposable
     /// <exception cref="ArgumentNullException"><paramref name="sourceName" /> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="sourceName" /> is empty or white space.</exception>
     public TelemetryRecorder(string sourceName, bool spans = true, bool metrics = true)
+        : this(sourceName, spans, metrics, meterScope: null) { }
+
+    private TelemetryRecorder(string sourceName, bool spans, bool metrics, IMeterFactory? meterScope)
     {
         _sourceName = Argument.IsNotNullOrWhiteSpace(sourceName);
 
@@ -54,7 +58,12 @@ public sealed class TelemetryRecorder : IDisposable
             {
                 InstrumentPublished = (instrument, listener) =>
                 {
-                    if (string.Equals(instrument.Meter.Name, _sourceName, StringComparison.Ordinal))
+                    // A meter an IMeterFactory creates carries that factory as its Scope, which is what tells one
+                    // host's meter apart from another host's, or a test's own, meter of the same name.
+                    if (
+                        string.Equals(instrument.Meter.Name, _sourceName, StringComparison.Ordinal)
+                        && (meterScope is null || ReferenceEquals(instrument.Meter.Scope, meterScope))
+                    )
                     {
                         listener.EnableMeasurementEvents(instrument);
                     }
@@ -65,6 +74,28 @@ public sealed class TelemetryRecorder : IDisposable
             _meterListener.SetMeasurementEventCallback<double>((i, v, t, _) => _Record(i, v, t));
             _meterListener.Start();
         }
+    }
+
+    /// <summary>
+    /// Starts recording the measurements of the meter named <paramref name="meterName" /> that
+    /// <paramref name="meterFactory" /> created, such as one host's <see cref="IMeterFactory" />. A same-named meter
+    /// another factory created, or one constructed directly with <c>new Meter(...)</c>, is not recorded, so tests
+    /// running in parallel and other hosts in the process do not add to this recorder's measurements. Spans are not
+    /// recorded, because an <see cref="ActivitySource" /> carries no owning host: <see cref="Activities" /> stays empty.
+    /// </summary>
+    /// <param name="meterFactory">The factory whose meters to record, usually the host's registered one.</param>
+    /// <param name="meterName">The name of the meter to record.</param>
+    /// <returns>A recorder that is already listening. Dispose it to stop.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="meterFactory" /> or <paramref name="meterName" /> is null.
+    /// </exception>
+    /// <exception cref="ArgumentException"><paramref name="meterName" /> is empty or white space.</exception>
+    public static TelemetryRecorder ForMeterFactory(IMeterFactory meterFactory, string meterName)
+    {
+        Argument.IsNotNull(meterFactory);
+        Argument.IsNotNullOrWhiteSpace(meterName);
+
+        return new TelemetryRecorder(meterName, spans: false, metrics: true, meterFactory);
     }
 
     /// <summary>The activities this recorder has watched stop, oldest first. Safe to read while other threads record.</summary>

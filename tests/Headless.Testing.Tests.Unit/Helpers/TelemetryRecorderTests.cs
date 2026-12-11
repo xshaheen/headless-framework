@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Headless.Testing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Helpers;
 
@@ -80,5 +81,98 @@ public sealed class TelemetryRecorderTests
         counter.Add(1);
 
         recorder.Measurements.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_reject_a_null_meter_factory()
+    {
+        var act = () => TelemetryRecorder.ForMeterFactory(null!, "Headless.Testing.RecorderTests");
+
+        act.Should().Throw<ArgumentNullException>().WithParameterName("meterFactory");
+    }
+
+    [Fact]
+    public void should_reject_a_blank_meter_name_for_a_meter_factory()
+    {
+        using var services = _CreateMetricsServices();
+
+        var act = () => TelemetryRecorder.ForMeterFactory(services.GetRequiredService<IMeterFactory>(), " ");
+
+        act.Should().Throw<ArgumentException>().WithParameterName("meterName");
+    }
+
+    [Fact]
+    public void should_record_only_the_measurements_of_the_meter_its_factory_created()
+    {
+        // given: two hosts and a factory-less meter, all emitting the same instrument on the same meter name
+        using var host = _CreateMetricsServices();
+        using var otherHost = _CreateMetricsServices();
+        using var recorder = TelemetryRecorder.ForMeterFactory(
+            host.GetRequiredService<IMeterFactory>(),
+            "Headless.Testing.ScopedRecorderTests"
+        );
+        var mine = _CreateRowsCounter(host, "Headless.Testing.ScopedRecorderTests");
+        var otherHosts = _CreateRowsCounter(otherHost, "Headless.Testing.ScopedRecorderTests");
+        using var unscopedMeter = new Meter("Headless.Testing.ScopedRecorderTests");
+        var unscoped = unscopedMeter.CreateCounter<long>("test.rows", unit: "{row}");
+
+        // when
+        mine.Add(2, new KeyValuePair<string, object?>("test.storage", "mine"));
+        otherHosts.Add(5, new KeyValuePair<string, object?>("test.storage", "other"));
+        unscoped.Add(7, new KeyValuePair<string, object?>("test.storage", "unscoped"));
+
+        // then
+        var rows = recorder.Of("test.rows").Should().ContainSingle().Which;
+        rows.Value.Should().Be(2);
+        rows.Unit.Should().Be("{row}");
+        rows.Tags.Should().Equal(new Dictionary<string, object?>(StringComparer.Ordinal) { ["test.storage"] = "mine" });
+    }
+
+    [Fact]
+    public void should_not_record_another_meter_of_the_same_factory()
+    {
+        using var host = _CreateMetricsServices();
+        using var recorder = TelemetryRecorder.ForMeterFactory(
+            host.GetRequiredService<IMeterFactory>(),
+            "Headless.Testing.ScopedRecorderTests"
+        );
+
+        _CreateRowsCounter(host, "Headless.Testing.ScopedRecorderTests.Foreign").Add(1);
+
+        recorder.Measurements.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_not_record_spans_when_scoped_to_a_meter_factory()
+    {
+        using var host = _CreateMetricsServices();
+        using var recorder = TelemetryRecorder.ForMeterFactory(
+            host.GetRequiredService<IMeterFactory>(),
+            "Headless.Testing.ScopedRecorderTests"
+        );
+        using var spans = new TelemetryRecorder("Headless.Testing.ScopedRecorderTests", metrics: false);
+        using var source = new ActivitySource("Headless.Testing.ScopedRecorderTests");
+
+        using (source.StartActivity("mine")) { }
+
+        spans.Activities.Should().ContainSingle();
+        recorder.Activities.Should().BeEmpty();
+    }
+
+    private static ServiceProvider _CreateMetricsServices()
+    {
+        var services = new ServiceCollection();
+        services.AddMetrics();
+
+        return services.BuildServiceProvider();
+    }
+
+    private static Counter<long> _CreateRowsCounter(ServiceProvider host, string meterName)
+    {
+#pragma warning disable CA2000 // False positive: the IMeterFactory owns the meters it creates and disposes them with the provider.
+        var meter = host.GetRequiredService<IMeterFactory>().Create(meterName);
+#pragma warning restore CA2000
+
+        return meter.CreateCounter<long>("test.rows", unit: "{row}");
     }
 }

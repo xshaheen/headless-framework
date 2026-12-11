@@ -95,6 +95,7 @@ public sealed class OrderServiceTests : TestBase
 | `TestHelpers` | `Headless.Testing` | `CreateXUnitLoggerFactory(...)`, a shared `JsonSerializerOptions`, and `PrettyPrintJson()`. |
 | `RecordedTestActivity.Start()` | `Headless.Testing` | Starts a fully recorded `Activity` on a private source and makes it `Activity.Current`, so a test asserts span tags without an OpenTelemetry pipeline. Dispose it to stop it. |
 | `TelemetryRecorder(sourceName, spans, metrics)` | `Headless.Testing` | Records the stopped activities and meter measurements of one named source through `Activities`, `Measurements`, and `Of(instrument)`. See [Telemetry assertions](#telemetry-assertions). |
+| `TelemetryRecorder.ForMeterFactory(meterFactory, meterName)` | `Headless.Testing` | Records only the measurements of the meter named `meterName` that `meterFactory` created, such as one host's `IMeterFactory`. It records no spans. See [Counting one host's measurements](#counting-one-hosts-measurements). |
 | `RecordingLoggerProvider` | `Headless.Testing` | Thread-safe in-memory `ILoggerProvider` capturing `RecordedLogEntry` items (structured `Properties`, `OriginalFormat`, `Rendered` text, and async-local `Scopes` tracked across categories and shared hosts), with `CreateLogger<T>()` for direct unit tests. `Dispose()` is a no-op so shared hosts keep recording; `Clear()` resets entries. `WaitForEntryAsync(predicate, timeout, cancellationToken)` returns the first entry that matches. See [Waiting for a log entry](#waiting-for-a-log-entry). |
 | `StubHttpMessageHandler` / `RecordedHttpRequest` | `Headless.Testing` | Thread-safe `HttpMessageHandler` that eagerly captures every request (method, URI, case-insensitive request/content headers, and buffered text body before disposal without consuming the stream for the handler) and answers via a sync/async delegate, canned status/body, `FromException(...)`, or `FromSequence(...)`. Exposes `CallCount`, `Requests`, and `Clear()`. |
 | `ThrowConflictExceptionAsync()`, `ThrowEntityNotFoundExceptionAsync()` | `AwesomeAssertions.Specialized` | Assert an async call throws `ConflictException` or `EntityNotFoundException`. |
@@ -186,7 +187,34 @@ await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
 
 ### Telemetry assertions
 
-Use `TelemetryRecorder` instead of a hand-written `ActivityListener` that appends to a `List`. Listeners are process-wide, so tests running in parallel fire the callback on their own threads, and the recorder's queues are safe for that. The recorder still receives those tests' telemetry for the same source name. Filter assertions by a tag unique to the test, or run the class in a non-parallel collection.
+Use `TelemetryRecorder` instead of a hand-written `ActivityListener` that appends to a `List`. Listeners are process-wide, so tests running in parallel fire the callback on their own threads, and the recorder's queues are safe for that. The recorder still receives those tests' telemetry for the same source name. Filter assertions by a tag unique to the test, or run the class in a non-parallel collection. To count one host's measurements, use `TelemetryRecorder.ForMeterFactory` instead.
+
+#### Counting one host's measurements
+
+Use `TelemetryRecorder.ForMeterFactory` when a test asserts a total, such as rows written or requests denied, and other tests or hosts in the process emit the same meter. Framework packages create their meters through the host's `IMeterFactory`, so the host's factory tells its measurements apart from every other host's. Do not write a `MeterListener` that filters on `Meter.Scope` yourself.
+
+```csharp
+using System.Diagnostics.Metrics;
+using Headless.AuditLog;
+using Headless.Testing;
+
+using var host = await StartHostAsync(); // the host under test
+using var capture = TelemetryRecorder.ForMeterFactory(
+    host.Services.GetRequiredService<IMeterFactory>(),
+    AuditLogDiagnostics.MeterName
+);
+
+await writer.WriteAsync(new AuditLogWriteRequest { Action = "orders.shipped" }, AbortToken);
+
+capture.Of("headless.audit_log.rows.written").Sum(m => m.Value).Should().Be(1);
+```
+
+- Create the recorder before the code under test runs. A measurement recorded before it starts is not captured.
+- A meter with the same name that another `IMeterFactory` created, or that code constructed with `new Meter(...)`, is not recorded.
+- The recorder records no spans, because an `ActivitySource` has no owning host. Use the constructor to record spans.
+- Dispose the recorder to stop listening.
+
+**Verify:** the total matches the work the test did while another test emits the same instrument on its own host.
 
 ### Configuration
 
