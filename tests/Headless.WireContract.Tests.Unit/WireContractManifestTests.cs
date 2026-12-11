@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Headless;
 using Headless.Api;
+using Headless.Api.Identity.Resources;
 using Headless.Api.Resources;
 using Headless.Testing.Tests;
 using ErrorCodeStatusAttribute = Headless.Primitives.ErrorCodeStatusAttribute;
@@ -149,6 +150,21 @@ public sealed partial class WireContractManifestTests : TestBase
             .Codes.Single(entry => string.Equals(entry.Code, code, StringComparison.Ordinal));
 
         entry.Statuses.Should().Equal(status);
+    }
+
+    [Theory]
+    [InlineData(IdentityErrorCodes.Passwords.RequestForgetPasswordAttemptsExceeded)]
+    [InlineData(IdentityErrorCodes.Passwords.RequestForgetPasswordCooldown)]
+    [InlineData(IdentityErrorCodes.Emails.RequestVerifyEmailAttemptsExceeded)]
+    [InlineData(IdentityErrorCodes.Emails.RequestVerifyEmailCooldown)]
+    public void should_list_identity_request_limit_codes_as_429_only(string code)
+    {
+        // These codes travel in a TooManyRequestsException, which the exception handler answers with 429; listing 409
+        // too would make a generated client expect a conflict the framework never writes for them.
+        var entry = _ReadRepositoryCodes()
+            .Codes.Single(entry => string.Equals(entry.Code, code, StringComparison.Ordinal));
+
+        entry.Statuses.Should().Equal(429);
     }
 
     [Fact]

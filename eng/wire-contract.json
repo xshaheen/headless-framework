@@ -2058,7 +2058,7 @@
     {
       "code": "user:request_forget_password_attempts_exceeded",
       "statuses": [
-        409
+        429
       ],
       "fieldError": false,
       "constants": [
@@ -2072,7 +2072,7 @@
     {
       "code": "user:request_forget_password_cooldown",
       "statuses": [
-        409
+        429
       ],
       "fieldError": false,
       "constants": [
@@ -2086,7 +2086,7 @@
     {
       "code": "user:request_verify_email_attempts_exceeded",
       "statuses": [
-        409
+        429
       ],
       "fieldError": false,
       "constants": [
@@ -2100,7 +2100,7 @@
     {
       "code": "user:request_verify_email_cooldown",
       "statuses": [
-        409
+        429
       ],
       "fieldError": false,
       "constants": [
