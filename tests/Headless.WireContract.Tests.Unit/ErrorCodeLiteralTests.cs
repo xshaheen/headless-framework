@@ -11,14 +11,22 @@ namespace Tests;
 /// </summary>
 public sealed partial class ErrorCodeLiteralTests : TestBase
 {
-    /// <summary>Files that may spell a code out, with the reason. Each code they spell must still be in the manifest.</summary>
+    /// <summary>
+    /// Files that may spell a code out, with the reason. A code they spell must still be in the manifest, unless it is
+    /// listed in <see cref="_NotOnTheWire"/>.
+    /// </summary>
     private static readonly Dictionary<string, string> _Allowed = new(StringComparer.Ordinal)
     {
         ["src/Headless.Testing/Assertions/TenantIsolationHttpAssertions.cs"] =
             "the test kit asserts the wire value and references none of the packages that own the tenancy codes",
         ["src/Headless.Api/ApiExplorer/SwaggerInformation.cs"] =
             "a sample problem document inside an OpenAPI description string",
+        ["src/Headless.Api.MinimalApi/Internal/MalformedRequestError.cs"] =
+            "an internal result whose 400 response is written without an error code",
     };
+
+    /// <summary>Codes an allowed file spells that no response carries, so the manifest leaves them out.</summary>
+    private static readonly HashSet<string> _NotOnTheWire = new(StringComparer.Ordinal) { "g:bad_request" };
 
     [Fact]
     public void should_keep_g_codes_inside_error_codes_classes()
@@ -48,7 +56,9 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
             .ToHashSet(StringComparer.Ordinal);
 
         var unknown = _Literals()
-            .Where(hit => _Allowed.ContainsKey(hit.File) && !known.Contains(hit.Code))
+            .Where(hit =>
+                _Allowed.ContainsKey(hit.File) && !known.Contains(hit.Code) && !_NotOnTheWire.Contains(hit.Code)
+            )
             .Select(hit => $"{hit.File}:{hit.Line}: {hit.Code}")
             .ToList();
 

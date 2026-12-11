@@ -25,10 +25,8 @@ public sealed class TokenService(ConformanceSettings settings, TimeProvider time
     private readonly ConcurrentDictionary<string, RefreshGrant> _refreshTokens = new(StringComparer.Ordinal);
 
     /// <summary>Validation that rejects a token the moment it expires: no clock skew.</summary>
-    public static TokenValidationParameters CreateValidationParameters(ConformanceSettings settings)
+    public static TokenValidationParameters CreateValidationParameters()
     {
-        _ = settings;
-
         return new TokenValidationParameters
         {
             ValidIssuer = _Issuer,

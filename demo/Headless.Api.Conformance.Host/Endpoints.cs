@@ -244,7 +244,7 @@ public static class ProblemEndpoints
         // 422 with errors[field][].code from the validator's rules.
         problems.MapPost("/validation", (ValidatedRequest request) => Results.Ok(request)).ValidateArguments();
 
-        // 409 with error.code g:concurrency_failure.
+        // 409 with errors[].code g:concurrency_failure: a conflict lists its errors.
         problems.MapPost(
             "/conflict",
             () =>

@@ -102,6 +102,10 @@ public sealed class ConformanceHostSmokeTests : TestBase
 
         answer.Headers.GetValues("Access-Control-Allow-Origin").Should().Equal(_Origin);
         answer.Headers.GetValues("Access-Control-Allow-Credentials").Should().Equal("true");
+        string.Join(',', answer.Headers.GetValues("Access-Control-Allow-Methods")).Should().Contain("PUT");
+        string.Join(',', answer.Headers.GetValues("Access-Control-Allow-Headers"))
+            .Should()
+            .ContainAll("authorization", "if-match", "content-type");
 
         using var request = new HttpRequestMessage(HttpMethod.Get, "/me");
         request.Headers.Add("Origin", _Origin);
@@ -147,6 +151,45 @@ public sealed class ConformanceHostSmokeTests : TestBase
         echo["boundary"]!.GetValue<string>().Should().Be("conformance-boundary");
         echo["fields"]!["title"]!.GetValue<string>().Should().Be("note");
         echo["files"]![0]!["length"]!.GetValue<long>().Should().Be(3);
+    }
+
+    [Fact]
+    public async Task should_answer_a_concurrent_duplicate_with_the_in_flight_409()
+    {
+        await using var host = _StartHost();
+        using var client = host.CreateClient();
+        await _SignInAsync(client);
+
+        var key = Guid.NewGuid().ToString("N");
+#pragma warning disable CA2025 // False positive: the first request is awaited below, before the client is disposed.
+        var first = _PostOrderAsync(client, key, delayMs: 3000);
+#pragma warning restore CA2025
+
+        // real-wait: the first request holds its admission on the server and exposes no signal a client could await.
+        await Task.Delay(TimeSpan.FromSeconds(1), AbortToken);
+        using var duplicate = await _PostOrderAsync(client, key, delayMs: 3000);
+        using var completed = await first;
+
+        duplicate.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        duplicate.Headers.Contains("Retry-After").Should().BeTrue();
+        (await _ErrorCodeAsync(duplicate)).Should().Be("g:idempotency_in_flight");
+        completed.StatusCode.Should().Be(HttpStatusCode.Created);
+    }
+
+    [Fact]
+    public async Task should_refuse_a_sign_in_with_a_wrong_password()
+    {
+        await using var host = _StartHost();
+        using var client = host.CreateClient();
+
+        using var response = await client.PostAsJsonAsync(
+            "/auth/sign-in",
+            new { userName = "conformance", password = "wrong" },
+            AbortToken
+        );
+
+        response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        response.Headers.Contains("Set-Cookie").Should().BeFalse();
     }
 
     [Fact]
@@ -222,11 +265,11 @@ public sealed class ConformanceHostSmokeTests : TestBase
         return await client.SendAsync(request, AbortToken);
     }
 
-    private static async Task<HttpResponseMessage> _PostOrderAsync(HttpClient client, string key)
+    private static async Task<HttpResponseMessage> _PostOrderAsync(HttpClient client, string key, int? delayMs = null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/orders")
         {
-            Content = JsonContent.Create(new { item = "book" }),
+            Content = JsonContent.Create(new { item = "book", delayMs }),
         };
         request.Headers.Add("Idempotency-Key", key);
 

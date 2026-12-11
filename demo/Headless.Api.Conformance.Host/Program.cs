@@ -43,7 +43,7 @@ builder
     .AddJwtBearer(options =>
     {
         options.MapInboundClaims = false;
-        options.TokenValidationParameters = TokenService.CreateValidationParameters(settings);
+        options.TokenValidationParameters = TokenService.CreateValidationParameters();
     });
 
 builder.Services.AddAuthorization();

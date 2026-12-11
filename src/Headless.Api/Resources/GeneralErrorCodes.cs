@@ -19,13 +19,6 @@ public static class GeneralErrorCodes
     public const string Forbidden = ApiResultErrorCodes.Forbidden;
 
     /// <summary>
-    /// The request body was missing or could not be bound to the endpoint's request type, so the handler never ran.
-    /// Maps to 400.
-    /// </summary>
-    [ErrorCodeStatus(400)]
-    public const string BadRequest = "g:bad_request";
-
-    /// <summary>
     /// The endpoint was configured with a request type that does not match the argument supplied to
     /// the validation filter. Maps to 400.
     /// </summary>
@@ -83,8 +76,11 @@ public static class GeneralErrorCodes
     [ErrorCodeStatus(503)]
     public const string ResourceBusy = "g:resource_busy";
 
-    /// <summary>An unclassified server-side error occurred. Maps to 500.</summary>
-    [ErrorCodeStatus(500)]
+    /// <summary>
+    /// An unclassified failure, which the Identity error describer reports for an error it does not recognize. Maps to
+    /// 409, the status an Identity failure gets when the application returns it as a conflict.
+    /// </summary>
+    [ErrorCodeStatus(409)]
     public const string UnknownError = "g:unknown_error";
 
     /// <summary>A deprecated endpoint was called. Maps to 400.</summary>

@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Api.Resources;
 using Headless.Primitives;
 
 namespace Headless.Api;
@@ -13,7 +12,7 @@ internal sealed record MalformedRequestError : ApiResultError
 {
     public static readonly MalformedRequestError Instance = new();
 
-    public override string Code => GeneralErrorCodes.BadRequest;
+    public override string Code => "g:bad_request";
 
     public override string Message => "The request is malformed.";
 }
