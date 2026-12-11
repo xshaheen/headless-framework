@@ -190,8 +190,8 @@ jobs:
   # with info-level diagnostics checked directly from the build's analyzers.sarif logs — no second build),
   # while unit shards + compile-non-unit still compile every transitive dependent with compiler warnings as
   # errors. On pushes to main, releases, dispatches, and build-wide/analyzer PRs, all 550 projects are
-  # sharded across 4 runners using eng/AnalyzerScope.targets so each project is analyzed once and shared
-  # dependencies compile without redundant analyzer passes.
+  # sharded across up to 6 runners using Headless.NET.Sdk's HeadlessAnalyzeProjectsFile so each
+  # project is analyzed once and shared dependencies compile without redundant analyzer passes.
   analyzers:
     name: "Lint · .NET analyzers (${{ matrix.shard }})"
     needs: changes
@@ -279,7 +279,7 @@ jobs:
           WRITE_SARIF: ${{ github.event_name == 'pull_request' && steps.scope.outputs.SHARD_HAS_CHANGED == 'true' }}
         run: |
           make rebuild SOLUTION="$SCOPE_SOLUTION" \
-            MSBUILD_ARGS="-p:CustomAfterMicrosoftCommonTargets=$GITHUB_WORKSPACE/eng/AnalyzerScope.targets -p:HeadlessAnalyzeProjectsFile=$GITHUB_WORKSPACE/$NAMES_FILE -p:HeadlessWriteScopedAnalyzerErrorLog=$WRITE_SARIF -p:ReportAnalyzer=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false -p:HeadlessSymbolFormat=none -p:DebugType=none -p:DebugSymbols=false"
+            MSBUILD_ARGS="-p:HeadlessAnalyzeProjectsFile=$GITHUB_WORKSPACE/$NAMES_FILE -p:HeadlessWriteAnalyzerErrorLog=$WRITE_SARIF -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false -p:HeadlessSymbolFormat=none -p:DebugType=none -p:DebugSymbols=false"
 
       - name: "Analyze changed projects (info level)"
         if: github.event_name == 'pull_request' && steps.scope.outputs.SHARD_HAS_CHANGED == 'true'

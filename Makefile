@@ -191,7 +191,7 @@ export EnableTestDumps ?= true
 # Inner-loop build flags. Analyzers are over half of the compiler's CPU on this solution (9 analyzer
 # packs, AnalysisMode=All, AnalysisLevel=latest-all, EnforceCodeStyleInBuild), and MinVer shells out
 # to git once per src project. Neither changes the emitted IL, so a compile-only loop can skip both.
-# Headless.NET.Sdk 0.4.0+ already limits ReportAnalyzer to CI, and RunAnalyzers=false makes it moot.
+# Headless.NET.Sdk 0.11.0+ leaves ReportAnalyzer opt-in everywhere, and RunAnalyzers=false makes it moot.
 # Property names verified against Headless.NET.Sdk 0.4.1 (SupportMandatoryAnalyzers.targets) and
 # MinVer 8.0.0 (MinVer.targets).
 # MinVerSkip pins Version to the SDK default, so alternating a fast build with an analyzed one
@@ -275,11 +275,11 @@ COVERAGE_ARGS_FN = coverage_args=(); \
 		if $(PROOF) coverage-settings --dir "$$run" --base-settings "$$settings" --out "$$scoped"; then settings="$$scoped"; fi; \
 		coverage_args=(--coverage --coverage-output-format cobertura --coverage-settings "$$settings"); \
 	fi;
-# The proof builds pass HeadlessWriteAnalyzerErrorLog=true (from Headless.NET.Sdk 0.10.0+), so every compile writes
-# its diagnostics, info level included, to obj/<configuration>/<tfm>/analyzers.sarif and keeps analyzers enabled during
-# that compile. The analyzer stage reads the changed projects' logs instead of compiling them again under
-# `dotnet format analyzers` (which spent ~10 s loading a solution filter before analyzing anything, and a 74 s median
-# per verify-affected run); a project whose log is older than its assembly falls back to `dotnet format analyzers`.
+# The proof builds pass HeadlessWriteAnalyzerErrorLog=true (and HeadlessAnalyzeProjectsFile when the change is not
+# build-wide, from Headless.NET.Sdk 0.11.0+), so changed projects run analyzers and write diagnostics (info level
+# included) to obj/<configuration>/<tfm>/analyzers.sarif while unchanged transitive ProjectReferences compile without
+# redundant analyzer passes. The analyzer stage reads those logs instead of compiling again under
+# `dotnet format analyzers`; a project whose log is older than its assembly falls back to `dotnet format analyzers`.
 PROOF_ERROR_LOG_ARGS = -p:HeadlessWriteAnalyzerErrorLog=true
 AFFECTED_ANALYZER_STAGE = if [ -s "$$run/changed.txt" ]; then \
 		Configuration="$(CONFIGURATION)" $(PROOF) run --dir "$$run" --name analyzers -- $(PYTHON) scripts/proof.py analyzers --dir "$$run" --configuration "$(CONFIGURATION)" \
@@ -317,7 +317,8 @@ AFFECTED_BUILD_STAGES = if [ -s "$$run/build.txt" ]; then \
 				while IFS= read -r project; do mark_restored "$$project"; done < "$$run/build.txt"; \
 			else status=1; fi; \
 		fi; \
-		$(PROOF) run --dir "$$run" --name build -- $(DOTNET) build "$$run/build.slnf" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo $(PROOF_ERROR_LOG_ARGS) $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS) || status=1; \
+		scope_args=(); if [ -s "$$run/changed-names.txt" ]; then scope_args=("-p:HeadlessAnalyzeProjectsFile=$(CURDIR)/$$run/changed-names.txt"); fi; \
+		$(PROOF) run --dir "$$run" --name build -- $(DOTNET) build "$$run/build.slnf" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo $(PROOF_ERROR_LOG_ARGS) $${scope_args[@]+"$${scope_args[@]}"} $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS) || status=1; \
 	fi;
 # An analyzer finding sends the change back for an edit, and that edit re-runs every suite, so verify-affected and
 # the integration gate analyze right after the build (the stage reads the build's compiler logs) and skip their suites
