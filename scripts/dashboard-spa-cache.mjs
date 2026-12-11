@@ -4,7 +4,7 @@
  *
  * Hashes every input file in the MSBuild manifest plus eng/DashboardSpa.targets, Node version,
  * platform/arch, build configuration, build script, and VITE_* environment variables so worktrees
- * building identical SPA sources reuse an existing dist bundle instead of running npm ci + Vite
+ * building identical SPA sources reuse an existing dist bundle instead of running pnpm install + Vite
  * again. Uses only Node 22+ built-in modules so plain `dotnet build` needs no extra toolchain.
  */
 

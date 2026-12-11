@@ -176,12 +176,15 @@ jobs:
         with:
           global-json-file: "./global.json"
 
+      - name: "Set up pnpm"
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
       - name: "Set up Node.js"
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
 
       - name: "Restore NuGet cache"
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -213,7 +216,7 @@ jobs:
         env:
           BuildDashboardSpa: "false"
           SCOPE_SOLUTION: ${{ steps.scope.outputs.solution }}
-        run: make rebuild SOLUTION="$SCOPE_SOLUTION" MSBUILD_ARGS="-p:CustomAfterMicrosoftCommonTargets=$GITHUB_WORKSPACE/eng/ProofErrorLog.targets"
+        run: make rebuild SOLUTION="$SCOPE_SOLUTION" MSBUILD_ARGS="-p:HeadlessWriteAnalyzerErrorLog=true"
 
       # The build above fails on warnings and errors only. Info-level suggestions are gated here, on
       # the projects the pull request changed, so the local `make verify-affected` gate and CI agree
@@ -237,31 +240,31 @@ jobs:
         include:
           - name: Shell
             target: dashboard-shell-test
-            lockfile: package-lock.json
+            lockfile: pnpm-lock.yaml
           - name: Jobs
             target: dashboard-jobs-test
-            lockfile: package-lock.json
+            lockfile: pnpm-lock.yaml
           - name: Messaging
             target: dashboard-messaging-test
-            lockfile: package-lock.json
+            lockfile: pnpm-lock.yaml
           - name: Rate limits
             target: dashboard-rate-limiting-test
-            lockfile: package-lock.json
+            lockfile: pnpm-lock.yaml
           - name: Cluster
             target: dashboard-cluster-test
-            lockfile: package-lock.json
+            lockfile: pnpm-lock.yaml
           - name: Dev inbox
             target: dashboard-dev-inbox-test
-            lockfile: package-lock.json
+            lockfile: pnpm-lock.yaml
           - name: Idempotency
             target: dashboard-idempotency-test
-            lockfile: package-lock.json
+            lockfile: pnpm-lock.yaml
           - name: Leases
             target: dashboard-leases-test
-            lockfile: package-lock.json
+            lockfile: pnpm-lock.yaml
           - name: Sequences
             target: dashboard-sequences-test
-            lockfile: package-lock.json
+            lockfile: pnpm-lock.yaml
     steps:
       - name: "Check out repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -269,14 +272,17 @@ jobs:
           lfs: false
           persist-credentials: false
 
+      - name: "Set up pnpm"
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
       - name: "Set up Node.js"
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: npm
+          cache: pnpm
           cache-dependency-path: ${{ matrix.lockfile }}
 
-      # The same target a local run uses: npm ci from the lockfile, then lint, type-check, unit tests, and the
+      # The same target a local run uses: pnpm install from the lockfile, then lint, type-check, unit tests, and the
       # Vite build, each run even when an earlier one fails.
       - name: "Lint, type-check, test, and build"
         run: make ${{ matrix.target }}
@@ -297,18 +303,21 @@ jobs:
           lfs: false
           persist-credentials: false
 
+      - name: "Set up pnpm"
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
       - name: "Set up Node.js"
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: demo/Headless.Tus.Demo/frontend/package-lock.json
+          cache: pnpm
+          cache-dependency-path: demo/Headless.Tus.Demo/frontend/pnpm-lock.yaml
 
       - name: "Install dependencies"
-        run: npm ci --no-audit --no-fund
+        run: pnpm install --frozen-lockfile
 
       - name: "Build frontend"
-        run: npm run build
+        run: pnpm run build
 
   build:
     name: ".NET · Build & unit tests (${{ matrix.tz }})"
@@ -352,12 +361,15 @@ jobs:
         with:
           global-json-file: "./global.json"
 
+      - name: "Set up pnpm"
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
       - name: "Set up Node.js"
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
 
       # Restore and save are split so there is no post-job cache step (the combined action spent ~15s there
       # even on a primary-key hit) and only the primary leg writes. The cache lives outside the workspace and
@@ -446,12 +458,15 @@ jobs:
         with:
           global-json-file: "./global.json"
 
+      - name: "Set up pnpm"
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
       - name: "Set up Node.js"
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
 
       - name: "Restore NuGet cache"
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

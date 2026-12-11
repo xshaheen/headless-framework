@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using Docker.DotNet.Models;
 using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
@@ -30,6 +31,9 @@ public sealed class SharedContainerLeaseTests(RabbitMqCustomImageFixture fixture
         lease
             .Labels.Should()
             .Contain(ResourceReaper.ResourceReaperSessionLabel, ResourceReaper.DefaultSessionId.ToString("D"));
+        lease
+            .Labels.Should()
+            .Contain(SharedTestContainers.LeasePidLabel, Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
     }
 
     [Fact]

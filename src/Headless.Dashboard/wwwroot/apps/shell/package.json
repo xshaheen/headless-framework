@@ -4,11 +4,12 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@headless/dashboard-sdk": "1.0.0",
+    "@headless/dashboard-sdk": "workspace:*",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@headless/dashboard-vite": "1.0.0"
+    "@headless/dashboard-vite": "workspace:*",
+    "vite": "8.4.1"
   }
 }
