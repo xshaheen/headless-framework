@@ -186,7 +186,7 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
     public async Task should_serve_the_topic_when_provision_returns_even_right_after_a_delete()
     {
         // given — a broker that still deletes the topic when provision runs, and refuses its first two creates
-        var broker = new DeletingBroker(fixture.ConnectionString, refusals: 2);
+        await using var broker = new DeletingBroker(fixture.ConnectionString, refusals: 2);
         var (provider, topic) = _Build(broker: broker);
         await using var _ = provider;
 
@@ -234,6 +234,7 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
             .Received.Task.WaitAsync(TimeSpan.FromSeconds(60), AbortToken);
         await provider.DeleteResourcesAsync(AbortToken);
         await broker.FinishDeletesAsync(AbortToken);
+        await broker.ObserveWorkAsync();
     }
 
     private (ServiceProvider Provider, string Topic) _Build(
@@ -391,13 +392,22 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
     /// <see cref="FinishDeletesAsync"/>, as a broker finishes it on its own whether or not anyone retries. A real
     /// broker decides how long that window lasts, so a test that waits for it proves nothing on a fast one.
     /// </summary>
-    private sealed class DeletingBroker(string servers, int refusals)
+    /// <remarks>
+    /// The provisioner stops waiting for a create at its own deadline and then disposes the stand-in. Each create
+    /// therefore runs on a client of its own, under a token the stand-in's dispose cancels, and the stand-in keeps every
+    /// create it started, so a fault in one the provisioner abandoned still reaches the test.
+    /// </remarks>
+    private sealed class DeletingBroker(string servers, int refusals) : IAsyncDisposable
     {
         // Each name the broker is deleting, with the creates it still refuses.
         private readonly ConcurrentDictionary<string, int> _deleting = new(StringComparer.Ordinal);
 
         // The real client behind each stand-in the provisioner opened.
         private readonly ConditionalWeakTable<IAdminClient, IAdminClient> _brokers = [];
+
+        // Every create the stand-ins started, and the lifetime each stand-in's dispose cancels.
+        private readonly ConcurrentQueue<Task> _work = new();
+        private readonly ConcurrentQueue<CancellationTokenSource> _lifetimes = new();
         private int _refusedCreates;
 
         public int RefusedCreates => Volatile.Read(ref _refusedCreates);
@@ -406,6 +416,10 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         public IAdminClient Connect(AdminClientConfig config)
         {
             var broker = KafkaTopics.BuildAdminClient(config);
+#pragma warning disable CA2000 // False positive: ownership moves to _lifetimes, which DisposeAsync disposes once the creates it cancels have finished.
+            var lifetime = new CancellationTokenSource();
+#pragma warning restore CA2000
+            _lifetimes.Enqueue(lifetime);
             var admin = Substitute.For<IAdminClient>();
 
             admin
@@ -419,18 +433,27 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
 
                     return Task.CompletedTask;
                 });
-#pragma warning disable CA2025 // False positive: the provisioner awaits each create before it disposes the stand-in, the only path that disposes broker.
             admin
                 .CreateTopicsAsync(Arg.Any<IEnumerable<TopicSpecification>>(), Arg.Any<CreateTopicsOptions>())
                 .Returns(call =>
-                    _CreateAsync(
-                        broker,
+                {
+                    var work = _CreateAsync(
+                        config,
                         [.. call.Arg<IEnumerable<TopicSpecification>>()],
-                        call.Arg<CreateTopicsOptions>()
-                    )
-                );
-#pragma warning restore CA2025
-            admin.When(static a => a.Dispose()).Do(_ => broker.Dispose());
+                        call.Arg<CreateTopicsOptions>(),
+                        lifetime.Token
+                    );
+                    _work.Enqueue(work);
+
+                    return work;
+                });
+            admin
+                .When(static a => a.Dispose())
+                .Do(_ =>
+                {
+                    lifetime.Cancel();
+                    broker.Dispose();
+                });
             _brokers.Add(admin, broker);
 
             return admin;
@@ -465,12 +488,51 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
             }
         }
 
+        /// <summary>
+        /// Fails with every fault a create hit other than the answer it returned or the cancellation its stand-in's
+        /// dispose caused, such as a call on a disposed client.
+        /// </summary>
+        public async Task ObserveWorkAsync()
+        {
+            await Task.WhenAll(_work).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+            // A refused create is the answer the provisioner read, and a cancelled one is a create it abandoned.
+            var faults = _work
+                .SelectMany(static work => work.Exception?.InnerExceptions ?? [])
+                .Where(static e => e is not CreateTopicsException)
+                .ToList();
+
+            if (faults.Count > 0)
+            {
+                throw new AggregateException("A create the stand-in started faulted.", faults);
+            }
+        }
+
+        // Stops every create still running, so none outlives the test, and throws nothing that would hide the test's
+        // own failure.
+        public async ValueTask DisposeAsync()
+        {
+            foreach (var lifetime in _lifetimes)
+            {
+                await lifetime.CancelAsync();
+            }
+
+            await Task.WhenAll(_work).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+            foreach (var lifetime in _lifetimes)
+            {
+                lifetime.Dispose();
+            }
+        }
+
         private async Task _CreateAsync(
-            IAdminClient broker,
+            AdminClientConfig config,
             List<TopicSpecification> topics,
-            CreateTopicsOptions? options
+            CreateTopicsOptions? options,
+            CancellationToken cancellationToken
         )
         {
+            using var broker = KafkaTopics.BuildAdminClient(config);
             var refused = new List<CreateTopicReport>();
 
             foreach (var topic in topics)
@@ -497,13 +559,13 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
                 }
                 else if (_deleting.TryRemove(topic.Name, out _))
                 {
-                    await _FinishDeleteAsync(broker, topic.Name, AbortToken);
+                    await _FinishDeleteAsync(broker, topic.Name, cancellationToken);
                 }
             }
 
             if (refused.Count == 0)
             {
-                await broker.CreateTopicsAsync(topics, options);
+                await broker.CreateTopicsAsync(topics, options).WaitAsync(cancellationToken);
 
                 return;
             }
@@ -517,7 +579,7 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
             {
                 try
                 {
-                    await broker.CreateTopicsAsync(accepted, options);
+                    await broker.CreateTopicsAsync(accepted, options).WaitAsync(cancellationToken);
                     refused.AddRange(
                         accepted.Select(static topic => new CreateTopicReport
                         {
