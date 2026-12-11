@@ -699,8 +699,10 @@ def partition_unit_shards(unit_projects: list[str], listed: set[str]) -> list[li
     return [shard for shard in shards if shard]
 
 
-def partition_analyzer_shards(target_projects: list[str], listed: set[str]) -> list[list[str]]:
-    """Partition projects into domain-clustered analyzer shards balanced by C# source size (KB)."""
+def partition_analyzer_shards(
+    target_projects: list[str], listed: set[str], projects: dict[str, Project]
+) -> list[list[str]]:
+    """Partition projects into domain-clustered analyzer shards balanced by owned C# KB + closure size."""
     candidates = sorted(p for p in target_projects if p in listed)
     shard_count = analyzer_shard_count(len(candidates))
     if shard_count == 0:
@@ -709,40 +711,50 @@ def partition_analyzer_shards(target_projects: list[str], listed: set[str]) -> l
         return [candidates]
 
     kb_by_project = {project: project_source_kb(project) for project in candidates}
+    closure_by_project = {project: build_closure([project], projects) for project in candidates}
     total_kb = sum(kb_by_project.values())
-    max_chunk_kb = max(100.0, (total_kb / shard_count) * 0.75)
+    max_chunk_kb = max(100.0, (total_kb / shard_count) * 0.70)
 
     by_domain: dict[str, list[str]] = {}
     for project in candidates:
         by_domain.setdefault(project_domain(project), []).append(project)
 
-    chunks: list[tuple[float, list[str]]] = []
+    chunks: list[tuple[float, set[str], list[str]]] = []
     for _, items in sorted(by_domain.items()):
         dom_kb = sum(kb_by_project[p] for p in items)
         if dom_kb <= max_chunk_kb:
-            chunks.append((dom_kb, items))
+            chunks.append((dom_kb, build_closure(items, projects), items))
         else:
-            # Split large domains (e.g. Messaging, Jobs, Api) into KB-bounded sub-chunks while preserving locality.
-            ordered = sorted(items, key=lambda p: (-kb_by_project[p], p))
+            # Keep giant high-fanout projects grouped together so their shared closure compiles once.
+            ordered = sorted(items, key=lambda p: (-len(closure_by_project[p]), -kb_by_project[p], p))
             current: list[str] = []
             current_kb = 0.0
             for project in ordered:
                 p_kb = kb_by_project[project]
                 if current and current_kb + p_kb > max_chunk_kb:
-                    chunks.append((current_kb, current))
+                    chunks.append((current_kb, build_closure(current, projects), current))
                     current = []
                     current_kb = 0.0
                 current.append(project)
                 current_kb += p_kb
             if current:
-                chunks.append((current_kb, current))
+                chunks.append((current_kb, build_closure(current, projects), current))
 
+    # Each transitive dependency adds non-analyzer compile overhead; weight closure size beside owned KB.
+    closure_weight = 45.0
     shards: list[list[str]] = [[] for _ in range(shard_count)]
     shard_kb = [0.0] * shard_count
-    for chunk_kb, chunk in sorted(chunks, key=lambda c: (-c[0], c[1][0])):
-        target = min(range(shard_count), key=lambda i: (shard_kb[i], len(shards[i]), i))
+    shard_closures: list[set[str]] = [set() for _ in range(shard_count)]
+    for chunk_kb, chunk_closure, chunk in sorted(
+        chunks, key=lambda c: (-(c[0] + closure_weight * len(c[1])), c[2][0])
+    ):
+        target = min(
+            range(shard_count),
+            key=lambda i: ((shard_kb[i] + chunk_kb) + closure_weight * len(shard_closures[i] | chunk_closure), i),
+        )
         shards[target].extend(chunk)
         shard_kb[target] += chunk_kb
+        shard_closures[target] |= chunk_closure
 
     return [sorted(shard) for shard in shards if shard]
 
@@ -780,7 +792,7 @@ def _write_ci_shards(
             },
         )
 
-    analyzer_shards = partition_analyzer_shards(analyzer_targets, listed)
+    analyzer_shards = partition_analyzer_shards(analyzer_targets, listed, projects)
     for idx, shard in enumerate(analyzer_shards, start=1):
         slnf = shards_dir / f"analyzer-shard-{idx}.slnf"
         names_file = shards_dir / f"analyzer-shard-{idx}.names.txt"

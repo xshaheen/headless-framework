@@ -148,8 +148,11 @@ MSBUILD_ARGS ?=
 _BUILD_CPUS_BUDGET = $(or $(BUILD_CPUS),$(X_SLOT_BUILD_JOBS))
 MSBUILD_PARALLEL_ARGS ?= $(if $(_BUILD_CPUS_BUDGET),-m:$(_BUILD_CPUS_BUDGET),)
 # Static-graph restore evaluates each project once through MSBuild's project graph instead of recursively walking
-# references per project; a forced solution restore measured ~5s versus ~8s locally.
+# references per project; a forced full-solution restore measured ~5s versus ~8s locally. However, NuGet's
+# static-graph restore ignores .slnf filters and restores the entire parent .slnx, so .slnf restores omit it.
 RESTORE_ARGS ?= -p:RestoreUseStaticGraphEvaluation=true
+SOLUTION_RESTORE_ARGS = $(if $(filter %.slnf,$(SOLUTION)),$(filter-out -p:RestoreUseStaticGraphEvaluation=true,$(RESTORE_ARGS)),$(RESTORE_ARGS))
+SLNF_RESTORE_ARGS = $(filter-out -p:RestoreUseStaticGraphEvaluation=true,$(RESTORE_ARGS))
 DEPENDENCY_AUDIT_IDLE_TIMEOUT ?= 120
 DEPENDENCY_SECURITY_AUDIT_TIMEOUT ?= 120
 NUGET_ADVISORY_AUDIT_TIMEOUT ?= 90
@@ -310,7 +313,7 @@ AFFECTED_COVERAGE_UNCOLLECTED_NOTE = if [ "$$uncollected" = 1 ]; then \
 AFFECTED_BUILD_STAGES = if [ -s "$$run/build.txt" ]; then \
 		stale=0; while IFS= read -r project; do assert_restored "$$project" 2>/dev/null || stale=1; done < "$$run/build.txt"; \
 		if [ $$stale -eq 1 ]; then \
-			if $(PROOF) run --dir "$$run" --name restore -- $(DOTNET) restore "$$run/build.slnf" $(RESTORE_ARGS) -v:q -nologo; then \
+			if $(PROOF) run --dir "$$run" --name restore -- $(DOTNET) restore "$$run/build.slnf" $(SLNF_RESTORE_ARGS) -v:q -nologo; then \
 				while IFS= read -r project; do mark_restored "$$project"; done < "$$run/build.txt"; \
 			else status=1; fi; \
 		fi; \
@@ -632,7 +635,7 @@ RESTORE_LOCK_ARGS ?= --locked-mode
 endif
 
 restore: ## Restore NuGet packages (locked mode when CI is set).
-	$(DOTNET) restore "$(SOLUTION)" -p:Configuration="$(CONFIGURATION)" $(RESTORE_ARGS) $(RESTORE_LOCK_ARGS)
+	$(DOTNET) restore "$(SOLUTION)" -p:Configuration="$(CONFIGURATION)" $(SOLUTION_RESTORE_ARGS) $(RESTORE_LOCK_ARGS)
 	@$(MARK_RESTORED); $(SOLUTION_PROJECTS) | while IFS= read -r project; do mark_restored "$$project"; done
 
 .PHONY: restore-project
