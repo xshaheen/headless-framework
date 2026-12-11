@@ -16,8 +16,11 @@
   -->
   <PropertyGroup Condition="'$(HeadlessAnalyzeProjectsFile)' != '' and Exists('$(HeadlessAnalyzeProjectsFile)') and '$(DesignTimeBuild)' != 'true' and '$(IsBuildTaskProject)' != 'true'">
     <_HeadlessAnalyzeProjectsNormalized>;$([System.IO.File]::ReadAllText('$(HeadlessAnalyzeProjectsFile)').Replace('&#13;&#10;', ';').Replace('&#10;', ';').Replace('&#13;', ';'));</_HeadlessAnalyzeProjectsNormalized>
-    <_HeadlessProjectInAnalyzerScope Condition="$(_HeadlessAnalyzeProjectsNormalized.Contains(';$(MSBuildProjectName);'))">true</_HeadlessProjectInAnalyzerScope>
-    <_HeadlessProjectInAnalyzerScope Condition="'$(_HeadlessProjectInAnalyzerScope)' == ''">false</_HeadlessProjectInAnalyzerScope>
+    <_HeadlessProjectInAnalyzerScope
+      Condition="$(_HeadlessAnalyzeProjectsNormalized.Contains(';$(MSBuildProjectName);'))"
+      >true</_HeadlessProjectInAnalyzerScope>
+    <_HeadlessProjectInAnalyzerScope Condition="'$(_HeadlessProjectInAnalyzerScope)' == ''"
+      >false</_HeadlessProjectInAnalyzerScope>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(_HeadlessProjectInAnalyzerScope)' == 'false'">

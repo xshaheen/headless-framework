@@ -151,8 +151,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
-          filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -181,12 +180,7 @@ jobs:
             ~/.nuget/packages/.tools
           key: ${{ steps.tool-cache.outputs.cache-primary-key }}
 
-      - name: "Check C# formatting (changed files)"
-        if: github.event_name == 'pull_request'
-        run: make format-check-changed AFFECTED_BASE=${{ github.event.pull_request.base.sha }}
-
-      - name: "Check C# formatting (full repository)"
-        if: github.event_name != 'pull_request'
+      - name: "Check C# and XML formatting (CSharpier)"
         run: make format-check
 
   # The analyzer quality gate. Roslyn analyzers are over half of the compiler's CPU, so unit-test jobs
@@ -216,8 +210,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
-          filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -421,8 +415,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
-          filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: "Set up .NET SDK"

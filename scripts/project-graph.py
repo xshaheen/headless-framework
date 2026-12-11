@@ -584,9 +584,9 @@ def write_category_files(out_dir: Path, report: dict[str, object], solution: Pat
 # Measured CI unit-test module wall times (seconds on 4-vCPU runners) used to balance unit shards
 # and order heaviest modules first inside each shard's .slnf so stragglers start at t=0.
 CI_UNIT_WEIGHTS: dict[str, float] = {
+    "Headless.Jobs.Composition.Tests.Unit": 65.0,
     "Headless.Messaging.Dashboard.Tests.Unit": 57.0,
     "Headless.OpenApi.Tests.Unit": 34.0,
-    "Headless.Jobs.Composition.Tests.Unit": 34.0,
     "Headless.Api.Composition.Tests.Unit": 33.0,
     "Headless.Messaging.Kafka.Tests.Unit": 32.0,
     "Headless.Messaging.PackageReference.Tests.Unit": 28.0,
@@ -618,6 +618,23 @@ def project_domain(project: str) -> str:
     return parts[1] if len(parts) > 1 else parts[0]
 
 
+def project_source_kb(project: str) -> float:
+    """Total kilobytes of C# source under a project directory, used to balance compile/analyzer shards."""
+    directory = (REPO_ROOT / project).parent
+    if not directory.is_dir():
+        return 1.0
+    total = 0
+    for root, dirs, files in os.walk(directory):
+        dirs[:] = [d for d in dirs if d not in ("bin", "obj", "node_modules")]
+        for name in files:
+            if name.endswith(".cs"):
+                try:
+                    total += (Path(root) / name).stat().st_size
+                except OSError:
+                    pass
+    return max(1.0, total / 1024.0)
+
+
 def is_analyzer_or_generator(project: str) -> bool:
     stem = PurePosixPath(project).stem
     return stem.endswith((".Analyzers", ".SourceGenerator")) or stem.startswith("Headless.Generator.")
@@ -626,25 +643,33 @@ def is_analyzer_or_generator(project: str) -> bool:
 def unit_shard_count(count: int) -> int:
     if count <= 0:
         return 0
-    if count <= 20:
+    if count <= 15:
         return 1
-    if count <= 55:
+    if count <= 35:
         return 2
-    if count <= 105:
+    if count <= 60:
         return 3
-    return 4
+    if count <= 90:
+        return 4
+    if count <= 125:
+        return 5
+    return 6
 
 
 def analyzer_shard_count(count: int) -> int:
     if count <= 0:
         return 0
-    if count <= 60:
+    if count <= 45:
         return 1
-    if count <= 140:
+    if count <= 100:
         return 2
-    if count <= 260:
+    if count <= 180:
         return 3
-    return 4
+    if count <= 280:
+        return 4
+    if count <= 400:
+        return 5
+    return 6
 
 
 def partition_unit_shards(unit_projects: list[str], listed: set[str]) -> list[list[str]]:
@@ -662,7 +687,7 @@ def partition_unit_shards(unit_projects: list[str], listed: set[str]) -> list[li
         weight = CI_UNIT_WEIGHTS.get(PurePosixPath(project).stem, DEFAULT_UNIT_WEIGHT)
         domain = project_domain(project)
         min_weight = min(weights)
-        affinity = [i for i in range(shard_count) if domain in domains[i] and weights[i] <= min_weight + 15.0]
+        affinity = [i for i in range(shard_count) if domain in domains[i] and weights[i] <= min_weight + 12.0]
         if affinity:
             target = min(affinity, key=lambda i: (weights[i], len(shards[i]), i))
         else:
@@ -675,7 +700,7 @@ def partition_unit_shards(unit_projects: list[str], listed: set[str]) -> list[li
 
 
 def partition_analyzer_shards(target_projects: list[str], listed: set[str]) -> list[list[str]]:
-    """Partition projects into domain-clustered analyzer shards of balanced project count."""
+    """Partition projects into domain-clustered analyzer shards balanced by C# source size (KB)."""
     candidates = sorted(p for p in target_projects if p in listed)
     shard_count = analyzer_shard_count(len(candidates))
     if shard_count == 0:
@@ -683,23 +708,41 @@ def partition_analyzer_shards(target_projects: list[str], listed: set[str]) -> l
     if shard_count == 1:
         return [candidates]
 
+    kb_by_project = {project: project_source_kb(project) for project in candidates}
+    total_kb = sum(kb_by_project.values())
+    max_chunk_kb = max(100.0, (total_kb / shard_count) * 0.75)
+
     by_domain: dict[str, list[str]] = {}
     for project in candidates:
         by_domain.setdefault(project_domain(project), []).append(project)
 
-    max_group = max(1, (len(candidates) + shard_count - 1) // shard_count)
-    chunks: list[list[str]] = []
-    for _, items in sorted(by_domain.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        if len(items) <= max_group:
-            chunks.append(items)
+    chunks: list[tuple[float, list[str]]] = []
+    for _, items in sorted(by_domain.items()):
+        dom_kb = sum(kb_by_project[p] for p in items)
+        if dom_kb <= max_chunk_kb:
+            chunks.append((dom_kb, items))
         else:
-            for start in range(0, len(items), max_group):
-                chunks.append(items[start : start + max_group])
+            # Split large domains (e.g. Messaging, Jobs, Api) into KB-bounded sub-chunks while preserving locality.
+            ordered = sorted(items, key=lambda p: (-kb_by_project[p], p))
+            current: list[str] = []
+            current_kb = 0.0
+            for project in ordered:
+                p_kb = kb_by_project[project]
+                if current and current_kb + p_kb > max_chunk_kb:
+                    chunks.append((current_kb, current))
+                    current = []
+                    current_kb = 0.0
+                current.append(project)
+                current_kb += p_kb
+            if current:
+                chunks.append((current_kb, current))
 
     shards: list[list[str]] = [[] for _ in range(shard_count)]
-    for chunk in sorted(chunks, key=lambda c: (-len(c), c[0])):
-        target = min(range(shard_count), key=lambda i: (len(shards[i]), i))
+    shard_kb = [0.0] * shard_count
+    for chunk_kb, chunk in sorted(chunks, key=lambda c: (-c[0], c[1][0])):
+        target = min(range(shard_count), key=lambda i: (shard_kb[i], len(shards[i]), i))
         shards[target].extend(chunk)
+        shard_kb[target] += chunk_kb
 
     return [sorted(shard) for shard in shards if shard]
 

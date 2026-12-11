@@ -16,8 +16,8 @@ full_out="$scratch/full"
 full_kv=$(python3 "$repo_root/scripts/project-graph.py" ci-scope --event push --base '' --head HEAD --out-dir "$full_out" --solution headless-framework.slnx 2>/dev/null)
 
 grep -qx 'scope=full' <<<"$full_kv" || fail "full push should report scope=full"
-grep -qx 'unit_shards=\[1,2,3,4\]' <<<"$full_kv" || fail "full push should emit 4 unit shards"
-grep -qx 'analyzer_shards=\[1,2,3,4\]' <<<"$full_kv" || fail "full push should emit 4 analyzer shards"
+grep -qx 'unit_shards=\[1,2,3,4,5,6\]' <<<"$full_kv" || fail "full push should emit 6 unit shards"
+grep -qx 'analyzer_shards=\[1,2,3,4,5,6\]' <<<"$full_kv" || fail "full push should emit 6 analyzer shards"
 grep -qx 'non_unit_compile=false' <<<"$full_kv" || fail "full push should not emit separate non-unit compile"
 
 python3 - "$repo_root" "$full_out" <<'PY'
@@ -33,7 +33,7 @@ slnx_projects = sorted(el.attrib["Path"].replace("\\", "/") for el in root.iter(
 slnx_units = sorted(p for p in slnx_projects if Path(p).stem.endswith(".Tests.Unit"))
 
 unit_seen = []
-for i in range(1, 5):
+for i in range(1, 7):
     doc = json.loads((out / "shards" / f"unit-shard-{i}.slnf").read_text(encoding="utf-8"))
     projs = doc["solution"]["projects"]
     assert projs, f"unit shard {i} is empty"
@@ -42,7 +42,7 @@ assert sorted(unit_seen) == slnx_units, f"unit shards mismatch: {len(unit_seen)}
 assert len(unit_seen) == len(set(unit_seen)), "duplicate unit project across shards"
 
 analyzer_seen = []
-for i in range(1, 5):
+for i in range(1, 7):
     doc = json.loads((out / "shards" / f"analyzer-shard-{i}.slnf").read_text(encoding="utf-8"))
     names = [line.strip() for line in (out / "shards" / f"analyzer-shard-{i}.names.txt").read_text(encoding="utf-8").splitlines() if line.strip()]
     projs = doc["solution"]["projects"]
@@ -81,7 +81,7 @@ try:
     assert res["analyzer_shards"] == "[1]", res
     names = [l.strip() for l in (out_pr / "shards" / "analyzer-shard-1.names.txt").read_text().splitlines() if l.strip()]
     assert names == ["Headless.Checks"], f"expected only Headless.Checks analyzed, got {names}"
-    assert res["unit_shards"] == "[1,2,3,4]", f"expected 4 unit shards for Headless.Checks, got {res['unit_shards']}"
+    assert res["unit_shards"] == "[1,2,3,4,5,6]", f"expected 6 unit shards for Headless.Checks, got {res['unit_shards']}"
     assert res["non_unit_compile"] == "true", "expected non-unit compile for unaffected integration/demo dependents"
     non_unit = json.loads((out_pr / "shards" / "non-unit.slnf").read_text())["solution"]["projects"]
     assert all(not p.startswith("benchmarks/") for p in non_unit), "benchmarks should be deferred off ordinary PRs"
