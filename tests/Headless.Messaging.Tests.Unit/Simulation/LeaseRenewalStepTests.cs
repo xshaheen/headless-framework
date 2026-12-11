@@ -78,6 +78,39 @@ public sealed class LeaseRenewalStepTests : TestBase
     }
 
     [Fact]
+    public async Task should_hold_the_clock_for_a_lease_whose_first_renewal_is_unscheduled_while_another_lease_has_one()
+    {
+        // given: two 30-second auto-extended leases on one clock. The first one's monitor arms its first cadence late;
+        // the second one's arms on time, after the first lease's loss deadline was set and due before it, so a driver
+        // that takes any lease's cadence for any other's sees both leases scheduled.
+        await using var host = await PipelineHosts.StartAsync(new PipelineProbe(), AbortToken);
+        var lateClock = new LateClock(host.Clock);
+        await using var lateLocks = _Locks(lateClock);
+        await using var onTimeLocks = _Locks(host.Clock);
+        var start = host.Clock.GetUtcNow();
+        lateClock.HoldArms();
+        await using var lateLease = await _AcquireAsync(lateLocks, "tests.step-driver.late-lease");
+        var mark = host.Clock.WaitMark;
+        await using var onTimeLease = await _AcquireAsync(onTimeLocks, "tests.step-driver.on-time-lease");
+        await host.WhenWaitArmedAsync(mark, due => due == _FirstRenewal, AbortToken);
+
+        // when: a step starts with the first lease's renewal still unscheduled
+        var step = host.RunRetryPickupAsync(PipelineHosts.PollInterval, AbortToken);
+
+        // then: the other lease's cadence does not stand in for it, and both leases outlive the run
+        host.Clock.GetUtcNow()
+            .Should()
+            .Be(start, "the clock must not move before every lease's own next renewal is scheduled");
+        lateClock.ReleaseArms();
+        await host.WithinBoundAsync(step, AbortToken);
+        await host.RunForAsync(_Lease, AbortToken);
+        lateLease!.IsLost.Should().BeFalse();
+        onTimeLease!.IsLost.Should().BeFalse();
+        lateLease.RenewalCount.Should().BePositive();
+        onTimeLease.RenewalCount.Should().BePositive();
+    }
+
+    [Fact]
     public async Task should_keep_a_lease_through_one_advance_longer_than_its_renewal_window()
     {
         // given: a 30-second auto-extended lease on the host's clock, its first renewal scheduled
@@ -104,12 +137,15 @@ public sealed class LeaseRenewalStepTests : TestBase
             .AddHeadlessDistributedLocks(static setup => setup.UseInMemory())
             .BuildServiceProvider();
 
-    private static async Task<IDistributedLease?> _AcquireAsync(ServiceProvider locks)
+    private static async Task<IDistributedLease?> _AcquireAsync(
+        ServiceProvider locks,
+        string resource = "tests.step-driver.lease"
+    )
     {
         var lease = await locks
             .GetRequiredService<IDistributedLock>()
             .TryAcquireAsync(
-                "tests.step-driver.lease",
+                resource,
                 new DistributedLockAcquireOptions
                 {
                     TimeUntilExpires = _Lease,
@@ -123,8 +159,7 @@ public sealed class LeaseRenewalStepTests : TestBase
     }
 
     /// <summary>
-    /// Forwards to the simulation clock, but can hold the cancellation-token timers a lease monitor waits for its cadence
-    /// on: <see cref="HoldWakes"/> keeps each one's callback until <see cref="ReleaseWakes"/>, so the monitor wakes late
+    /// Forwards to the simulation clock, but can hold the timers a lease monitor waits for its cadence on: <see cref="HoldWakes"/> keeps each one's callback until <see cref="ReleaseWakes"/>, so the monitor wakes late
     /// while its loss deadline, a plain timer, still fires on time; <see cref="HoldArms"/> keeps each new one unarmed
     /// until <see cref="ReleaseArms"/>, so the monitor schedules its renewal late.
     /// </summary>
@@ -146,7 +181,7 @@ public sealed class LeaseRenewalStepTests : TestBase
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            if (state is not CancellationTokenSource)
+            if (!string.Equals(state?.GetType().FullName, PipelineHosts.LeaseCadenceState, StringComparison.Ordinal))
             {
                 return clock.CreateTimer(callback, state, dueTime, period);
             }

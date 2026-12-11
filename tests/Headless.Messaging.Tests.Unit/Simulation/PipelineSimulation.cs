@@ -290,6 +290,12 @@ internal static class PipelineHosts
     /// <summary>The longest wait <see cref="StepShortWaitsUntilAsync"/> steps to: back-offs and redelivery delays fit.</summary>
     public static readonly TimeSpan ShortWait = TimeSpan.FromSeconds(10);
 
+    /// <summary>The type name of the state a distributed-lock lease monitor's loss-deadline timer carries.</summary>
+    public const string LeaseDeadlineState = "Headless.DistributedLocks.LeaseMonitor+DeadlineTimerState";
+
+    /// <summary>The type name of the state a distributed-lock lease monitor's renewal-cadence timer carries.</summary>
+    public const string LeaseCadenceState = "Headless.DistributedLocks.LeaseMonitor+CadenceTimerState";
+
     // Far more steps than any scenario's back-offs need, so only a run that is going nowhere reaches it.
     private const int _MaxSteps = 500;
 
@@ -738,8 +744,8 @@ internal static class PipelineHosts
     /// clock, which cannot jump past a renewal that is ready to run, so the loss would be the simulation's alone.
     /// </para>
     /// <para>
-    /// So each step first waits, without moving time, until every lease has its next renewal scheduled: a cancellation
-    /// timer armed after the lease's loss deadline was last set, and due before it. An advance that would reach a loss
+    /// So each step first waits, without moving time, until every lease has its next renewal scheduled: a cadence timer
+    /// of that lease's own monitor, due before its loss deadline. An advance that would reach a loss
     /// deadline stops just short of it, which fires the cadence the renewal comes from, and waits there for the renewal
     /// to move the deadline. An advance of any length therefore keeps a lease whose store accepts its renewals, even one
     /// longer than the 17 seconds between a 30-second lease's first renewal and its loss deadline.
@@ -747,10 +753,8 @@ internal static class PipelineHosts
     /// <para>
     /// Only the deadline is held: the renewal may land on any step before it, so a test must not assert when a lease
     /// renews. A lease whose monitor stops renewing while its deadline stands, because its store reported it lost or
-    /// never answers, or one renewed by an explicit <c>RenewAsync</c> while its next cadence was pending, holds the clock
-    /// until <see cref="WithinBoundAsync"/> fails the test with the timers it waits on; move such a host's clock with
-    /// <see cref="SimulationHost.Advance"/>. Any other cancellation timer armed after a deadline can pass for that lease's
-    /// cadence, which lets one step run before the cadence is armed.
+    /// never answers, holds the clock until <see cref="WithinBoundAsync"/> fails the test with the timers it waits on;
+    /// move such a host's clock with <see cref="SimulationHost.Advance"/>.
     /// </para>
     /// </remarks>
     public static async Task AdvanceAsync(this SimulationHost host, TimeSpan delta, CancellationToken cancellationToken)
@@ -787,8 +791,8 @@ internal static class PipelineHosts
 
     /// <summary>
     /// Whether every lease's next renewal is scheduled: its loss deadline is not within the stop just short of it, and a
-    /// cancellation timer, which the monitor's cadence is, was armed after the deadline was last set and falls due
-    /// before it.
+    /// cadence timer of the same monitor falls due before it. Another lease's cadence never counts, so one lease cannot
+    /// stand in for another whose renewal is unscheduled.
     /// </summary>
     private static bool _LeaseRenewalsScheduled(DateTimeOffset now, IReadOnlyList<PendingTimer> timers)
     {
@@ -805,9 +809,10 @@ internal static class PipelineHosts
                 return false;
             }
 
+            var lease = _LeaseMonitorOf(deadline.State);
             var cadenceArmed = timers.Any(cadence =>
-                cadence.State is CancellationTokenSource
-                && cadence.ArmedAt > deadline.ArmedAt
+                _IsLeaseCadence(cadence.State)
+                && ReferenceEquals(_LeaseMonitorOf(cadence.State), lease)
                 && cadence.DueAt < deadline.DueAt
             );
 
@@ -820,14 +825,16 @@ internal static class PipelineHosts
         return true;
     }
 
-    // The lease monitor's loss deadline is the only timer created with this state; the monitor is internal to the
-    // distributed-lock package, so it is matched by name. LeaseRenewalStepTests fails if the name stops matching.
+    // A lease monitor's loss deadline and its cadence are the only timers created with these states, and both states
+    // carry the same Monitor reference. The monitor is internal to the distributed-lock package, so the states are
+    // matched by name and the reference is read by reflection. LeaseRenewalStepTests fails if either name stops matching.
     private static bool _IsLeaseLossDeadline(object? state) =>
-        string.Equals(
-            state?.GetType().FullName,
-            "Headless.DistributedLocks.LeaseMonitor+DeadlineTimerState",
-            StringComparison.Ordinal
-        );
+        string.Equals(state?.GetType().FullName, LeaseDeadlineState, StringComparison.Ordinal);
+
+    private static bool _IsLeaseCadence(object? state) =>
+        string.Equals(state?.GetType().FullName, LeaseCadenceState, StringComparison.Ordinal);
+
+    private static object? _LeaseMonitorOf(object? state) => state?.GetType().GetProperty("Monitor")?.GetValue(state);
 
     /// <summary>
     /// Completes once retry pickup is at rest: no quadrant is picking up, and its next poll is armed. A poll is never
