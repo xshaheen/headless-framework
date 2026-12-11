@@ -1,0 +1,355 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Reflection;
+using System.Text.Json.Nodes;
+using Asp.Versioning;
+using Headless.Api;
+using Headless.Api.Resources;
+using Headless.Idempotency;
+using Headless.OpenApi;
+using Headless.Primitives;
+using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Tests;
+
+/// <summary>
+/// Pins the <c>x-headless-*</c> extensions a client generator reads: the idempotency key, the problem codes, the read
+/// that returns an <c>If-Match</c> tag, and the managed headers, plus header parameters typed as strings.
+/// </summary>
+public sealed class ClientSemanticsDocumentTests : TestBase
+{
+    private const string _CustomCode = "notes:locked";
+
+    [Fact]
+    public async Task should_keep_the_shape_of_every_client_semantics_extension()
+    {
+        // The shapes are the contract client generators read; a change here is a breaking change for them.
+        var document = await _GetDocumentAsync();
+
+        document["x-headless-managed-headers"]
+            .ShouldBeJson("""[{ "name": "Api-Version", "purpose": "api-version" }]""");
+
+        var update = document.Operation("/notes/{id}", "put");
+        update["x-headless-entity-tag-source"].ShouldBeJson("\"getNote\"");
+        update["x-headless-idempotency"].Should().BeNull();
+        update["x-headless-problem-codes"]
+            .ShouldBeJson(
+                """
+                [
+                  { "status": 400, "code": "g:if_match_invalid" },
+                  { "status": 409, "code": "notes:locked" },
+                  { "status": 412, "code": "g:precondition_failed" },
+                  { "status": 428, "code": "g:if_match_required" }
+                ]
+                """
+            );
+
+        var create = document.Operation("/notes", "post");
+        create["x-headless-idempotency"].ShouldBeJson("""{ "header": "Idempotency-Key", "required": true }""");
+        create["x-headless-entity-tag-source"].Should().BeNull();
+        create["x-headless-problem-codes"]
+            .ShouldBeJson(
+                """
+                [
+                  { "status": 400, "code": "g:idempotency_key_malformed" },
+                  { "status": 400, "code": "g:idempotency_key_required" },
+                  { "status": 409, "code": "g:idempotency_in_flight" },
+                  { "status": 409, "code": "g:idempotency_response_too_large" },
+                  { "status": 413, "code": "g:idempotency_body_too_large" },
+                  { "status": 422, "code": "g:idempotency_key_reused" }
+                ]
+                """
+            );
+
+        // An endpoint with no metadata gets no codes: a code it did not declare is never guessed.
+        var read = document.Operation("/notes/{id}", "get");
+        read["x-headless-problem-codes"].Should().BeNull();
+        read["x-headless-idempotency"].Should().BeNull();
+        read["x-headless-entity-tag-source"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_name_the_read_that_returns_the_entity_tag_of_an_if_match_write()
+    {
+        var document = await _GetDocumentAsync();
+
+        document.Operation("/notes/{id}", "put")["x-headless-entity-tag-source"].ShouldBeJson("\"getNote\"");
+
+        // A create-only write still names the read, for the update that follows. The read's parameter is {noteId}, the
+        // write's {id}: one template, one resource.
+        document
+            .Operation("/notes/{id}/title", "patch")["x-headless-entity-tag-source"]
+            .ShouldBeJson("\"getNoteTitle\"");
+    }
+
+    [Fact]
+    public async Task should_omit_the_tag_source_when_the_path_has_no_read()
+    {
+        var document = await _GetDocumentAsync();
+
+        // Each gap a client has to close by itself. A parent or sibling read is never guessed.
+        string[] gaps = [.. _IfMatchOperationsWithoutTagSource(document)];
+
+        gaps.Should().Equal("POST /notes/{id}/archive");
+    }
+
+    [Fact]
+    public async Task should_name_a_read_whose_untyped_result_documents_no_entity_tag()
+    {
+        var document = await _GetDocumentAsync();
+
+        // Results.Ok(...) hides the body type the ETag header is documented from; the filter still writes the tag.
+        document.Operation("/drafts/{id}", "put")["x-headless-entity-tag-source"].ShouldBeJson("\"getDraft\"");
+    }
+
+    [Fact]
+    public async Task should_mark_an_optional_idempotency_key_and_keep_declaring_the_header()
+    {
+        var document = await _GetDocumentAsync();
+        var operation = document.Operation("/notes/import", "post");
+
+        operation["x-headless-idempotency"].ShouldBeJson("""{ "header": "Idempotency-Key", "required": false }""");
+        // A generator that ignores x- extensions still sees the header.
+        ((bool?)operation.Parameter("Idempotency-Key")["required"])
+            .Should()
+            .NotBe(true);
+    }
+
+    [Fact]
+    public async Task should_list_declared_codes_beside_the_framework_codes_on_mvc_and_minimal_api()
+    {
+        var document = await _GetDocumentAsync();
+
+        foreach (var path in new[] { "/notes/{id}", "/mvc/notes/{id}" })
+        {
+            var operation = document.Operation(path, "put");
+            var codes = _Codes(operation);
+
+            codes.Should().Contain((409, _CustomCode), path);
+            codes.Should().Contain((412, GeneralErrorCodes.PreconditionFailed), path);
+            ((string?)operation["responses"]!["409"]!["content"]!["application/problem+json"]!["schema"]!["$ref"])
+                .Should()
+                .Be("#/components/schemas/ConflictProblemDetails", path);
+        }
+
+        // A declared status the operation did not document yet is added, so the code has a response to travel in.
+        var archive = document.Operation("/notes/{id}/archive", "post");
+        _Codes(archive).Should().Contain((423, "notes:archived"));
+        ((string?)archive["responses"]!["423"]!["description"]).Should().Contain("notes:archived");
+    }
+
+    [Fact]
+    public async Task should_take_every_framework_status_from_the_error_code_attributes()
+    {
+        var document = await _GetDocumentAsync();
+        var statuses = _AttributeStatuses(typeof(GeneralErrorCodes), typeof(HttpIdempotencyErrorCodes));
+
+        var framework = document["paths"]!
+            .AsObject()
+            .SelectMany(path => path.Value!.AsObject().Select(method => method.Value!))
+            .SelectMany(_Codes)
+            .Where(code => code.Code.StartsWith("g:", StringComparison.Ordinal))
+            .ToList();
+
+        framework.Should().NotBeEmpty();
+
+        foreach (var (status, code) in framework)
+        {
+            statuses.Should().ContainKey(code);
+            statuses[code].Should().Contain(status, code);
+        }
+    }
+
+    [Fact]
+    public async Task should_type_every_header_parameter_as_a_string()
+    {
+        var document = await _GetDocumentAsync();
+        var operation = document.Operation("/notes/count", "get");
+
+        operation.Parameter("X-Page-Size")["schema"].ShouldBeJson("""{ "type": "string" }""");
+        operation.Parameter("X-Region")["schema"].ShouldBeJson("""{ "type": "string" }""");
+        // A query parameter keeps its own type.
+        operation.Parameter("limit")["schema"]!
+            .Types()
+            .Should()
+            .Contain("integer");
+    }
+
+    [Fact]
+    public async Task should_declare_the_version_header_once_and_drop_it_from_operations()
+    {
+        var document = await _GetDocumentAsync();
+
+        document.Operation("/notes/count", "get")["parameters"]!
+            .AsArray()
+            .Select(parameter => (string?)parameter!["name"])
+            .Should()
+            .NotContain("Api-Version");
+    }
+
+    [Fact]
+    public async Task should_declare_no_managed_header_when_the_version_is_not_read_from_a_header()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder.Services.Configure<ApiVersioningOptions>(options =>
+                    options.ApiVersionReader = new QueryStringApiVersionReader()
+                );
+                builder.Services.AddHeadlessOpenApi();
+            },
+            app =>
+                app.MapGet("/ping", ([FromHeader(Name = "Api-Version")] string? version) => TypedResults.Ok(version))
+                    .AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        document["x-headless-managed-headers"].Should().BeNull();
+        document.Operation("/ping", "get").Parameter("Api-Version");
+    }
+
+    private Task<JsonNode> _GetDocumentAsync()
+    {
+        return OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder
+                    .Services.AddControllers()
+                    .ConfigureApplicationPartManager(manager =>
+                        manager.FeatureProviders.Add(new SingleControllerFeatureProvider(typeof(MvcNotesController)))
+                    );
+                builder.Services.Configure<ApiVersioningOptions>(options =>
+                    options.ApiVersionReader = new HeaderApiVersionReader("Api-Version")
+                );
+                builder.Services.Configure<HttpIdempotencyOptions>(options =>
+                    options.MismatchStatusCode = StatusCodes.Status422UnprocessableEntity
+                );
+                builder.Services.AddHeadlessOpenApi();
+            },
+            app =>
+            {
+                app.MapControllers();
+
+                var notes = app.MapGroup("/notes").AllowAnonymous();
+
+                notes.MapGet("/{id:guid}", (Guid id) => TypedResults.Ok(new NoteView(id, "text"))).WithName("getNote");
+                notes
+                    .MapPut("/{id:guid}", (Guid id, NoteBody body) => TypedResults.Ok(new NoteView(id, body.Text)))
+                    .RequireIfMatch(allowCreateOnly: false)
+                    .ProducesErrorCode(_CustomCode, StatusCodes.Status409Conflict);
+                notes
+                    .MapGet("/{noteId:guid}/title", (Guid noteId) => TypedResults.Ok(new NoteView(noteId, "title")))
+                    .WithName("getNoteTitle");
+                notes
+                    .MapPatch(
+                        "/{id:guid}/title",
+                        (Guid id, NoteBody body) => TypedResults.Ok(new NoteView(id, body.Text))
+                    )
+                    .RequireIfMatch(allowCreateOnly: true);
+                notes
+                    .MapPost("/{id:guid}/archive", (Guid id) => TypedResults.NoContent())
+                    .RequireIfMatch()
+                    .ProducesErrorCode("notes:archived", StatusCodes.Status423Locked);
+                notes
+                    .MapPost("", (NoteBody body) => TypedResults.Ok(new NoteView(Guid.Empty, body.Text)))
+                    .RequireIdempotencyKey();
+                notes
+                    .MapPost("/import", (NoteBody body) => TypedResults.NoContent())
+                    .WithIdempotency(options => options.KeyRequired = false);
+                notes.MapGet(
+                    "/count",
+                    (
+                        [FromHeader(Name = "X-Page-Size")] int pageSize,
+                        [FromHeader(Name = "X-Region")] NoteRegion region,
+                        [FromHeader(Name = "Api-Version")] string? version,
+                        int? limit
+                    ) => TypedResults.Ok(pageSize)
+                );
+
+                var drafts = app.MapGroup("/drafts").AllowAnonymous();
+                drafts
+                    .MapGet("/{id:guid}", (Guid id) => Results.Ok(new NoteView(id, "draft")))
+                    .WithEntityTag()
+                    .WithName("getDraft");
+                drafts.MapPut("/{id:guid}", (Guid id) => TypedResults.NoContent()).RequireIfMatch();
+            },
+            "v1",
+            AbortToken
+        );
+    }
+
+    private static IEnumerable<string> _IfMatchOperationsWithoutTagSource(JsonNode document)
+    {
+        foreach (var (path, item) in document["paths"]!.AsObject())
+        {
+            foreach (var (method, operation) in item!.AsObject())
+            {
+                var takesIfMatch =
+                    operation!
+                        ["parameters"]
+                        ?.AsArray()
+                        .Any(parameter =>
+                            string.Equals((string?)parameter!["name"], "If-Match", StringComparison.Ordinal)
+                        )
+                    is true;
+
+                if (takesIfMatch && operation["x-headless-entity-tag-source"] is null)
+                {
+                    yield return $"{method.ToUpperInvariant()} {path}";
+                }
+            }
+        }
+    }
+
+    private static List<(int Status, string Code)> _Codes(JsonNode operation)
+    {
+        return operation["x-headless-problem-codes"]
+                ?.AsArray()
+                .Select(entry => ((int)entry!["status"]!, (string)entry["code"]!))
+                .ToList()
+            ?? [];
+    }
+
+    private static Dictionary<string, IReadOnlyList<int>> _AttributeStatuses(params Type[] errorCodeTypes)
+    {
+        return errorCodeTypes
+            .SelectMany(type => type.GetFields(BindingFlags.Public | BindingFlags.Static))
+            .Where(field => field.IsLiteral)
+            .ToDictionary(
+                field => (string)field.GetRawConstantValue()!,
+                field => field.GetCustomAttribute<ErrorCodeStatusAttribute>()!.Statuses,
+                StringComparer.Ordinal
+            );
+    }
+}
+
+public sealed record NoteBody(string Text);
+
+public sealed record NoteView(Guid Id, string Text) : IHasEntityTag
+{
+    public EntityTag GetEntityTag() => EntityTag.CreateStrong(Text);
+}
+
+public enum NoteRegion
+{
+    North = 0,
+    South = 1,
+}
+
+[ApiController]
+[Route("mvc/notes")]
+public sealed class MvcNotesController : ControllerBase
+{
+    [HttpGet("{id:guid}")]
+    public ActionResult<NoteView> Get(Guid id) => new NoteView(id, "text");
+
+    [HttpPut("{id:guid}")]
+    [RequireIfMatch]
+    [ProducesErrorCode("notes:locked", StatusCodes.Status409Conflict)]
+    public ActionResult<NoteView> Update(Guid id, NoteBody body) => new NoteView(id, body.Text);
+}

@@ -94,15 +94,39 @@ internal static class HttpIdempotencyContract
             $"The {headerName} was reused with a different request body ({HttpIdempotencyErrorCodes.KeyReused}).";
         var mismatchIsConflict = options.MismatchStatusCode == StatusCodes.Status409Conflict;
 
+        // The 409 also answers a key whose first request succeeded with a response too large to replay.
+        List<string> conflictCodes =
+        [
+            options.InFlightStrategy == InFlightStrategy.WaitAndReplay
+                ? HttpIdempotencyErrorCodes.InFlightTimeout
+                : HttpIdempotencyErrorCodes.InFlight,
+            HttpIdempotencyErrorCodes.ResponseTooLarge,
+        ];
+
+        if (mismatchIsConflict)
+        {
+            conflictCodes.Add(HttpIdempotencyErrorCodes.KeyReused);
+        }
+
         List<HttpResponseDescription> responses =
         [
-            new(StatusCodes.Status400BadRequest, keyRequired),
-            new(StatusCodes.Status409Conflict, mismatchIsConflict ? $"{inFlight} {reused}" : inFlight),
+            new(StatusCodes.Status400BadRequest, keyRequired)
+            {
+                ErrorCodes = options.KeyRequired
+                    ? [HttpIdempotencyErrorCodes.KeyRequired, HttpIdempotencyErrorCodes.KeyMalformed]
+                    : [HttpIdempotencyErrorCodes.KeyMalformed],
+            },
+            new(StatusCodes.Status409Conflict, mismatchIsConflict ? $"{inFlight} {reused}" : inFlight)
+            {
+                ErrorCodes = conflictCodes,
+            },
         ];
 
         if (!mismatchIsConflict)
         {
-            responses.Add(new(options.MismatchStatusCode, reused));
+            responses.Add(
+                new(options.MismatchStatusCode, reused) { ErrorCodes = [HttpIdempotencyErrorCodes.KeyReused] }
+            );
         }
 
         if (options.OversizeBehavior == OversizeBehavior.Reject)
@@ -112,21 +136,21 @@ internal static class HttpIdempotencyContract
                     StatusCodes.Status413PayloadTooLarge,
                     $"The request body is larger than the {options.MaxBodySizeForHashing.ToString(CultureInfo.InvariantCulture)} bytes an idempotent request may carry ({HttpIdempotencyErrorCodes.BodyTooLarge})."
                 )
+                {
+                    ErrorCodes = [HttpIdempotencyErrorCodes.BodyTooLarge],
+                }
             );
         }
 
         return new HttpContractMetadata
         {
-            RequestHeaders =
-            [
-                new(
-                    headerName,
-                    options.KeyRequired,
-                    "A client-generated key, unique per operation and at most 255 characters, that makes retrying the "
-                        + "request safe: a retry with the same key and body replays the first response instead of "
-                        + "running the operation again."
-                ),
-            ],
+            IdempotencyKey = new(
+                headerName,
+                options.KeyRequired,
+                "A client-generated key, unique per operation and at most 255 characters, that makes retrying the "
+                    + "request safe: a retry with the same key and body replays the first response instead of "
+                    + "running the operation again."
+            ),
             Responses = responses,
             ResponseHeaders =
             [

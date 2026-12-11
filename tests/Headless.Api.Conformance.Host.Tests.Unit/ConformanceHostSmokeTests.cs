@@ -231,6 +231,74 @@ public sealed class ConformanceHostSmokeTests : TestBase
         (await _ErrorCodeAsync(limited)).Should().Be("g:rate_limit_exceeded");
     }
 
+    [Fact]
+    public async Task should_publish_every_client_semantics_extension_in_the_document()
+    {
+        await using var host = _StartHost();
+        using var client = host.CreateClient();
+
+        using var response = await client.GetAsync("/openapi/v1.json", AbortToken);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var document = (await response.Content.ReadFromJsonAsync<JsonObject>(AbortToken))!;
+        var paths = document["paths"]!;
+
+        JsonNode
+            .DeepEquals(
+                document["x-headless-managed-headers"],
+                JsonNode.Parse("""[{ "name": "Api-Version", "purpose": "api-version" }]""")
+            )
+            .Should()
+            .BeTrue();
+
+        var read = paths["/notes/{id}"]!["get"]!;
+        var update = paths["/notes/{id}"]!["put"]!;
+        ((string?)update["x-headless-entity-tag-source"]).Should().Be((string?)read["operationId"]);
+        _Codes(update).Should().Contain(["412 g:precondition_failed", "428 g:if_match_required"]);
+
+        var order = paths["/orders"]!["post"]!;
+        JsonNode
+            .DeepEquals(
+                order["x-headless-idempotency"],
+                JsonNode.Parse("""{ "header": "Idempotency-Key", "required": true }""")
+            )
+            .Should()
+            .BeTrue();
+        _Codes(order).Should().Contain(["400 g:idempotency_key_required", "409 g:idempotency_in_flight"]);
+
+        _Codes(paths["/problems/conflict"]!["post"]!).Should().Equal("409 g:concurrency_failure");
+
+        // Every header parameter is text, and Api-Version is declared once instead of on each operation.
+        var headers = paths
+            .AsObject()
+            .SelectMany(path => path.Value!.AsObject().Select(operation => operation.Value!))
+            .SelectMany(operation => operation["parameters"]?.AsArray() ?? [])
+            .Where(parameter => (string?)parameter!["in"] == "header")
+            .ToList();
+        headers.Should().NotBeEmpty();
+        headers.Should().OnlyContain(parameter => (string?)parameter!["schema"]!["type"] == "string");
+        headers.Should().NotContain(parameter => (string?)parameter!["name"] == "Api-Version");
+    }
+
+    [Fact]
+    public async Task should_accept_a_request_that_sends_the_managed_version_header()
+    {
+        await using var host = _StartHost();
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.Add("Api-Version", "1.0");
+
+        using var conflict = await client.PostAsync("/problems/conflict", content: null, AbortToken);
+
+        conflict.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await _ErrorCodeAsync(conflict)).Should().Be("g:concurrency_failure");
+    }
+
+    private static string[] _Codes(JsonNode operation) =>
+        [
+            .. operation["x-headless-problem-codes"]!
+                .AsArray()
+                .Select(entry => $"{(int)entry!["status"]!} {(string)entry["code"]!}"),
+        ];
+
     private static ConformanceHostFactory _StartHost(string? accessTokenLifetime = null)
     {
         var host = new ConformanceHostFactory(accessTokenLifetime);

@@ -48,6 +48,26 @@ public static class RouteBuilderExtensions
     }
 
     /// <summary>
+    /// Declares an error code the endpoint can answer, with the status of that response, for the API document and the
+    /// clients generated from it. See <see cref="ProducesErrorCodeAttribute"/>.
+    /// </summary>
+    /// <typeparam name="TBuilder">The endpoint or route group builder type.</typeparam>
+    /// <param name="builder">The endpoint or route group builder to configure.</param>
+    /// <param name="code">The error code, such as <c>orders:out_of_stock</c>.</param>
+    /// <param name="statusCode">The status of the response that carries the code, from 400 to 599.</param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="code"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="code"/> is empty or white space.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="statusCode"/> is outside 400 to 599.</exception>
+    public static TBuilder ProducesErrorCode<TBuilder>(this TBuilder builder, string code, int statusCode)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        Argument.IsNotNull(builder);
+
+        return builder.WithMetadata(new ProducesErrorCodeAttribute(code, statusCode));
+    }
+
+    /// <summary>
     /// Emits an <c>ETag</c> response field when a successful endpoint result exposes
     /// <see cref="IHasEntityTag"/>.
     /// </summary>

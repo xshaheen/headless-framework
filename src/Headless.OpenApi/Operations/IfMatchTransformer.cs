@@ -24,7 +24,7 @@ internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
         CancellationToken cancellationToken
     )
     {
-        if (_GetRequirement(context.Description) is not { } requirement)
+        if (GetRequirement(context.Description) is not { } requirement)
         {
             return Task.CompletedTask;
         }
@@ -99,7 +99,7 @@ internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
     }
 
     // The runtime filters resolve the requirement through the same rule, so the document shows what they enforce.
-    private static RequireIfMatchAttribute? _GetRequirement(ApiDescription description)
+    internal static RequireIfMatchAttribute? GetRequirement(ApiDescription description)
     {
         return IfMatchRequirement.Resolve(
             description.ActionDescriptor.EndpointMetadata,
