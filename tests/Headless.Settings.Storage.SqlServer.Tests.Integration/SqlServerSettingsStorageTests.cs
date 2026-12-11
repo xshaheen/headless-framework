@@ -2,6 +2,7 @@
 
 using System.Data;
 using Headless.Settings;
+using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
@@ -87,7 +88,7 @@ public sealed class SqlServerSettingsStorageTests(SqlServerSettingsFixture fixtu
     [Fact]
     public async Task should_size_lookup_parameters_to_the_configured_columns()
     {
-        // given — widths no other test configures, in a schema of its own, so the cached statement is this test's
+        // given — widths no other test configures, in a schema of its own, so the captured statement is this test's
         const string schema = "settings_sql_parameters";
         var providerKey = "ws_" + new string('a', 32) + ":usr_" + new string('b', 32);
         await fixture.DropSchemaAsync(schema, AbortToken);
@@ -103,39 +104,36 @@ public sealed class SqlServerSettingsStorageTests(SqlServerSettingsFixture fixtu
         );
         await host.StartAsync(AbortToken);
         var repository = host.Services.GetRequiredService<ISettingValueRecordRepository>();
-
-        // when
-        await repository.FindAsync("Name", "Tenant", providerKey, AbortToken);
-
-        // then — the statement SQL Server cached declares each lookup parameter at its column's width; a parameter
-        // sized by the default constant would bind the longer key unsized, as nvarchar(max), and miss the plan
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
-        await using var command = new SqlCommand(
-            """
-            SELECT st.text
-            FROM sys.dm_exec_query_stats qs
-            CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
-            WHERE st.text LIKE @pattern
-            """,
-            connection
-        );
-        command.Parameters.AddWithValue("@pattern", $"%[[]{schema}]%");
-        await using var reader = await command.ExecuteReaderAsync(AbortToken);
-        var statements = new List<string>();
 
-        while (await reader.ReadAsync(AbortToken))
+        // The statement is read from this database's Query Store, not the server's plan cache: a read of the plan
+        // cache walks every database's plans on the shared server and fails while another test's database is in
+        // transition.
+        await SqlServerQueryStore.EnableAsync(connection, AbortToken);
+
+        try
         {
-            statements.Add(reader.GetString(0));
-        }
+            // when
+            await repository.FindAsync("Name", "Tenant", providerKey, AbortToken);
 
-        statements
-            .Should()
-            .Contain(x =>
-                x.Contains("@Name nvarchar(133)", StringComparison.Ordinal)
-                && x.Contains("@ProviderName nvarchar(67)", StringComparison.Ordinal)
-                && x.Contains("@ProviderKey nvarchar(131)", StringComparison.Ordinal)
-            );
+            // then — the statement SQL Server ran declares each lookup parameter at its column's width; a parameter
+            // sized by the default constant would bind the longer key unsized, as nvarchar(max), and miss the plan
+            var statements = await SqlServerQueryStore.ReadAsync(connection, $"[{schema}]", AbortToken);
+
+            statements
+                .Select(x => x.QueryText)
+                .Should()
+                .Contain(x =>
+                    x.Contains("@Name nvarchar(133)", StringComparison.Ordinal)
+                    && x.Contains("@ProviderName nvarchar(67)", StringComparison.Ordinal)
+                    && x.Contains("@ProviderKey nvarchar(131)", StringComparison.Ordinal)
+                );
+        }
+        finally
+        {
+            await SqlServerQueryStore.DisableAsync(connection, AbortToken);
+        }
     }
 
     private async Task<bool> _IndexExistsAsync(string tableName, string indexName)

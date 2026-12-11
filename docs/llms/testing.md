@@ -15,7 +15,7 @@ Pick the package by the kind of test you write:
 | --- | --- | --- |
 | `Headless.Testing` | Unit tests | `TestBase`, `Bounded()`, `Eventually`, `AddTestTimeProvider()`, `TimerSignalingFakeTimeProvider`, `TestCurrentUser`, `TestCurrentTenant`, `TelemetryRecorder`, `RecordingLoggerProvider`, `StubHttpMessageHandler`, `ProblemDetailsHttpAssertions`, `TenantWorld`, `TenantIsolationHttpAssertions` |
 | `Headless.Testing.AspNetCore` | Integration tests of an ASP.NET Core host | `HeadlessTestServer<TProgram>`, `DatabaseReset` |
-| `Headless.Testing.Testcontainers` | Integration tests that need a real database, cache, broker, or blob store | `HeadlessPostgreSqlFixture`, `HeadlessSqlServerFixture`, `HeadlessRedisFixture`, `HeadlessRabbitMqFixture`, and the other fixtures |
+| `Headless.Testing.Testcontainers` | Integration tests that need a real database, cache, broker, or blob store | `HeadlessPostgreSqlFixture`, `HeadlessSqlServerFixture`, `HeadlessRedisFixture`, `HeadlessRabbitMqFixture`, the other fixtures, and `SqlServerQueryStore` |
 | `Headless.EntityFramework.Testing` | EF Core tenant-isolation assertions and deterministic command/race/fault test interceptors | `TenantIsolationDbAssertions`, `DbCommandRecorderInterceptor`, `RecordedDbCommand`, `SaveChangesRaceInterceptor`, `DbCommandRaceInterceptor`, `SaveChangesFailureInterceptor`, `DbCommandFailureInterceptor`, `DbTransactionFailureInterceptor` |
 | `Headless.Messaging.Testing` | Asserting published, consumed, and faulted messages | `MessagingTestHarness`, documented in [messaging.md](messaging/test-harness.md#headlessmessagingtesting) |
 
@@ -44,6 +44,7 @@ The default integration setup is one xUnit collection fixture that owns a `Headl
 - Use `MessagingTestHarness` to assert messages. Do not query the outbox table: a direct-published message never enters it.
 - For tenant isolation, use `TenantWorld`, `TenantIsolationDbAssertions`, and `TenantIsolationHttpAssertions`. Do not hand-roll a forged-claim test: tenant resolution already rejects a principal whose tenant claim disagrees with the resolved tenant.
 - Use `Headless.Testing.Testcontainers` only in integration tests. It needs a running Docker engine.
+- To assert the SQL or plan SQL Server ran, read the test database's Query Store with `SqlServerQueryStore`. Do not query `sys.dm_exec_query_stats`, `sys.dm_exec_sql_text`, or `sys.dm_exec_query_plan`: they scan every database on the server, and on a shared container they fail while another test process's database goes offline or is dropped.
 
 ---
 
@@ -558,6 +559,7 @@ Other types:
 - `HeadlessRustFsFixture` runs a plain `ContainerBuilder` container. Build a client from its `ConnectionString` and its `AccessKey` and `SecretKey` constants, not from `Container`.
 - `HeadlessResourceReaperFixture` starts Testcontainers' resource reaper (Ryuk) before any test runs and retries the start once. See [Resource reaper start](#resource-reaper-start).
 - `TestContextMessageSink` forwards Testcontainers diagnostics to xUnit v3.
+- `SqlServerQueryStore` captures the statements one SQL Server database runs, with their plans. See [SQL Server Query Store](#sql-server-query-store).
 
 ### Redis Cluster
 
@@ -716,6 +718,39 @@ HEADLESS_SQLSERVER_IMAGE=mcr.microsoft.com/mssql/server:2022-latest dotnet test
 ```
 
 Emulated startup is slower. The fixture still waits for the "SQL Server is now ready" log line and a successful login.
+
+### SQL Server Query Store
+
+Use `SqlServerQueryStore` when a test asserts what SQL Server ran: the parameter declarations a command sent, or the plan it compiled. It reads only the connection's own database, so another test process's database cannot fail the read.
+
+```csharp
+await using var connection = new SqlConnection(fixture.ConnectionString);
+await connection.OpenAsync(AbortToken);
+await SqlServerQueryStore.EnableAsync(connection, AbortToken);
+
+try
+{
+    await repository.FindAsync("Name", "Tenant", key, AbortToken);
+
+    var captured = await SqlServerQueryStore.ReadAsync(connection, "[MySchema].[Values]", AbortToken);
+    captured.Should().Contain(plan => plan.QueryText.Contains("@Name nvarchar(128)", StringComparison.Ordinal));
+}
+finally
+{
+    await SqlServerQueryStore.DisableAsync(connection, AbortToken);
+}
+```
+
+- `EnableAsync` turns the database's Query Store on, capturing every statement, empties it, and clears that database's plan cache, so each statement compiles again and is captured. Call it before the code under test runs.
+- A Query Store just turned on reports itself on before it records statements. `EnableAsync` returns only once the store records a probe statement, usually within 100 ms, and throws `TimeoutException` after about ten seconds. Turning the store on with your own `ALTER DATABASE` loses the first statements after it now and then.
+- `ReadAsync(connection, textContains, ct)` returns one `SqlServerQueryStorePlan` (`QueryText`, `Plan`) per captured plan, the most recently run first. Pass `null` to read every statement. `textContains` is compared under the database's collation.
+- The Query Store records a statement it has not seen before in the background. `ReadAsync` flushes the store first, so it sees a statement that ran just before it. A query of the `sys.query_store_*` views without `EXEC sys.sp_query_store_flush_db` first can miss it.
+- Each statement of a batch is its own entry. A parameterized statement's text starts with its parameter declarations: `(@Name nvarchar(128))SELECT …`.
+- A comment before a statement's first keyword is dropped from `QueryText`. Put a marker that tags your own probe queries after the keyword: `SELECT /* probe */ …`.
+- `Plan` is the compiled showplan XML, without actual row counts. To assert rows read, run the captured statement again under `SET STATISTICS XML ON`.
+- `DisableAsync` empties the store and turns it off, and does nothing when it is already off, so call it from a `finally` or the test's teardown. Tests that share one database must not capture at the same time.
+
+**Verify:** `ReadAsync` returns the statement the code under test ran, with its parameter declarations, and after `DisableAsync` `SELECT desired_state FROM sys.database_query_store_options` returns `0`.
 
 ### Configuration
 

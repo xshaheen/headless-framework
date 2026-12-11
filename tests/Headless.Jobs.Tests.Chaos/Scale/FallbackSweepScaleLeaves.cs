@@ -2,6 +2,7 @@
 
 using System.Data.Common;
 using System.Globalization;
+using Headless.Testing.Testcontainers;
 using Microsoft.Data.SqlClient;
 using Npgsql;
 using Tests.Scheduling;
@@ -124,8 +125,9 @@ public sealed class PostgreSqlFallbackSweepScaleTests(StoreChaosPostgreSqlFixtur
 }
 
 /// <summary>
-/// S8 on SQL Server. The plan cache is cleared when the capture starts, and every statement compiled after it is read
-/// back from <c>sys.dm_exec_query_stats</c> with its cached showplan.
+/// S8 on SQL Server. When the capture starts, the scenario's database turns its Query Store on, capturing every
+/// statement, and clears its own plan cache, so every statement the store runs compiles into the Query Store, which the
+/// scenario reads back with each statement's showplan. Neither step reads or clears another database's plans.
 /// </summary>
 [Collection(StoreChaosSqlServerCollection.Name)]
 public sealed class SqlServerFallbackSweepScaleTests(StoreChaosSqlServerFixture fixture)
@@ -174,45 +176,49 @@ public sealed class SqlServerFallbackSweepScaleTests(StoreChaosSqlServerFixture 
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    protected override Task BeginCaptureAsync(CancellationToken ct) => _ExecuteAsync("DBCC FREEPROCCACHE;", ct);
+    protected override async Task BeginCaptureAsync(CancellationToken ct)
+    {
+        await using var connection = await _OpenAsync(ct);
+        await SqlServerQueryStore.EnableAsync(connection, ct);
+    }
 
-    // The plan cache needs no switch to turn off.
-    protected override Task EndCaptureAsync(CancellationToken ct) => Task.CompletedTask;
+    protected override async Task EndCaptureAsync(CancellationToken ct)
+    {
+        await using var connection = await _OpenAsync(ct);
+        await SqlServerQueryStore.DisableAsync(connection, ct);
+    }
 
     protected override async Task<IReadOnlyList<CapturedPlan>> ReadPlansAsync(CancellationToken ct)
     {
-        await using var connection = new SqlConnection(Fixture.ConnectionString);
-        await connection.OpenAsync(ct);
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"""
-            /* {PlanScanOracle.ProbeMarker} */
-            SELECT st.text, CAST(qp.query_plan AS nvarchar(max))
-            FROM (SELECT DISTINCT plan_handle, sql_handle FROM sys.dm_exec_query_stats) AS qs
-            CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
-            CROSS APPLY sys.dm_exec_query_plan(qs.plan_handle) AS qp
-            WHERE qp.query_plan IS NOT NULL
-              AND (st.text LIKE '%TimeJobs%' OR st.text LIKE '%CronJobOccurrences%');
-            """;
-        List<CapturedPlan> plans = [];
-        await using var reader = await command.ExecuteReaderAsync(ct);
+        await using var connection = await _OpenAsync(ct);
+        var plans = await SqlServerQueryStore.ReadAsync(connection, cancellationToken: ct);
 
-        while (await reader.ReadAsync(ct))
-        {
-            plans.Add(new CapturedPlan(reader.GetString(0), reader.GetString(1)));
-        }
-
-        return plans;
+        return
+        [
+            .. plans
+                .Where(plan => JobsTables.Any(table => plan.QueryText.Contains(table, StringComparison.Ordinal)))
+                .Select(plan => new CapturedPlan(plan.QueryText, plan.Plan)),
+        ];
     }
 
     protected override IReadOnlyList<string> FindScans(CapturedPlan plan) =>
         PlanScanOracle.SqlServerScans(plan, JobsTables);
 
-    private async Task _ExecuteAsync(string sql, CancellationToken ct)
+    private async Task<SqlConnection> _OpenAsync(CancellationToken ct)
     {
-        await using var connection = new SqlConnection(Fixture.ConnectionString);
-        await connection.OpenAsync(ct);
-        await using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        await command.ExecuteNonQueryAsync(ct);
+        var connection = new SqlConnection(Fixture.ConnectionString);
+
+        try
+        {
+            await connection.OpenAsync(ct);
+
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+
+            throw;
+        }
     }
 }

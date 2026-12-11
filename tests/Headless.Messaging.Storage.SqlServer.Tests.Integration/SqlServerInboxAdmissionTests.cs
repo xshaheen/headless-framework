@@ -7,6 +7,7 @@ using Headless.Coordination;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.SqlServer;
+using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -33,12 +34,7 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
             // The plans are read from this database's Query Store, not the server's plan cache: a read of the plan
             // cache walks every database's plans on the shared server and fails while another test's database is in
             // transition.
-            await connection.ExecuteAsync(
-                new CommandDefinition(
-                    "ALTER DATABASE CURRENT SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL);",
-                    cancellationToken: AbortToken
-                )
-            );
+            await SqlServerQueryStore.EnableAsync(connection, AbortToken);
 
             var storage = new RelationalDataStorage(
                 sqlOptions.Value.ToStorage(),
@@ -101,28 +97,19 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
                 .Be(retainedCount + concurrentCount);
 
             // Inspect the plan compiled for the provider's actual read, so a copied test query cannot hide a regression.
+            // Only a duplicate reads its generation back, with the payload as the last column; a winner's insert
+            // returns the row itself.
+            var tableName = tableNames.GetReceivedTableName();
             var plans = (
-                await connection.QueryAsync<(string Sql, string Plan)>(
-                    new CommandDefinition(
-                        """
-                        SELECT queryText.query_sql_text AS [Sql], storedPlan.query_plan AS [Plan]
-                        FROM sys.query_store_query_text AS queryText
-                        JOIN sys.query_store_query AS query ON query.query_text_id = queryText.query_text_id
-                        JOIN sys.query_store_plan AS storedPlan ON storedPlan.query_id = query.query_id
-                        WHERE CHARINDEX(@ReadPrefix, queryText.query_sql_text) > 0
-                          AND CHARINDEX(@TableName, queryText.query_sql_text) > 0;
-                        """,
-                        new
-                        {
-                            // Only a duplicate reads its generation back, with the payload as the last column; a
-                            // winner's insert returns the row itself.
-                            ReadPrefix = "SELECT [Id],[IntentType],[Retries],[InlineAttempts]",
-                            TableName = tableNames.GetReceivedTableName(),
-                        },
-                        cancellationToken: AbortToken
-                    )
+                await SqlServerQueryStore.ReadAsync(
+                    connection,
+                    "SELECT [Id],[IntentType],[Retries],[InlineAttempts]",
+                    AbortToken
                 )
-            ).ToList();
+            )
+                .Where(entry => entry.QueryText.Contains(tableName, StringComparison.Ordinal))
+                .Select(entry => (Sql: entry.QueryText, entry.Plan))
+                .ToList();
             plans.Should().NotBeEmpty();
             plans
                 .Should()
@@ -170,12 +157,7 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
         {
             try
             {
-                await connection.ExecuteAsync(
-                    new CommandDefinition(
-                        "ALTER DATABASE CURRENT SET QUERY_STORE CLEAR; ALTER DATABASE CURRENT SET QUERY_STORE = OFF;",
-                        cancellationToken: AbortToken
-                    )
-                );
+                await SqlServerQueryStore.DisableAsync(connection, AbortToken);
             }
             finally
             {

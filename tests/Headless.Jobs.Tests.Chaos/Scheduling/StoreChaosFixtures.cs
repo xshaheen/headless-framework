@@ -86,7 +86,7 @@ public sealed class StoreChaosPostgreSqlFixture : HeadlessPostgreSqlFixture, ISt
 [UsedImplicitly]
 public sealed class StoreChaosSqlServerFixture : HeadlessSqlServerFixture, IStoreChaosFixture
 {
-    // A chaos run loads its server for minutes and reads its plan cache, so it keeps a server no other run shares.
+    // A chaos run loads its server for minutes, so it keeps a server no other run shares.
     protected override bool ShareContainer => false;
 
     public string Store => "SQL Server";
