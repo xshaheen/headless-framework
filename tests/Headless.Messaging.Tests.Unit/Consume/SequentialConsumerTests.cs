@@ -130,7 +130,7 @@ public sealed class SequentialConsumerTests : TestBase
         while (host.Clock.GetUtcNow() - admittedAt < grace * 5)
         {
             var mark = host.Clock.WaitMark;
-            host.Advance(keeperTick);
+            await host.AdvanceAsync(keeperTick, AbortToken);
 
             // A pass arms the next one only once its hold is written, so the pickup this advance fired never meets a
             // hold in flight.
@@ -403,6 +403,7 @@ public sealed class SequentialConsumerTests : TestBase
         await stopped.WaitForCallsAsync(StorageOperation.AdmitReceivedMessage, 2, AbortToken);
         await stopped.ShutDownAsync(AbortToken);
         probe.Attempts("a-2").Should().Be(0);
+        probe.Completions("a-1").Should().Be(0, "the stop cut the running attempt off");
 
         // when: a host starts on the same store, and time passes the lease of the attempt the stop cut off
         _Release("a-1");

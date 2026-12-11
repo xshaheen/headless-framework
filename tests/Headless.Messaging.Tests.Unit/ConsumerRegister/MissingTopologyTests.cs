@@ -4,6 +4,7 @@ using Headless.DistributedLocks;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -61,6 +62,11 @@ public sealed class MissingTopologyTests : TestBase
         host.Register().IsHealthy().Should().BeFalse("the startup check's rebuild found the topology missing too");
 
         topology.Provision();
+
+        // The rebuild logs the missing topology before it returns, and the check arms its next pass only once it has; a
+        // busy thread pool runs that late, and a clock moved first would put the pass past the time the test runs.
+        var checkInterval = host.GetRequiredService<TransportCheckProcessor>().CheckInterval;
+        await host.WhenWaitArmedAsync(0, due => due == checkInterval, AbortToken);
     }
 
     [Theory]
