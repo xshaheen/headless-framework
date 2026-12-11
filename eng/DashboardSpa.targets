@@ -27,6 +27,12 @@
     <DashboardSpaBuildStamp Condition="'$(DashboardSpaBuildStamp)' == ''"
       >$(DashboardSpaDist)/index.html</DashboardSpaBuildStamp>
     <DashboardSpaInputManifest>$(BaseIntermediateOutputPath)dashboard-spa-inputs.txt</DashboardSpaInputManifest>
+    <DashboardSpaCache Condition="'$(DashboardSpaCache)' == ''">true</DashboardSpaCache>
+    <DashboardSpaCacheScript>$(MSBuildThisFileDirectory)../scripts/dashboard-spa-cache.mjs</DashboardSpaCacheScript>
+    <DashboardSpaCacheKeyFile>$(BaseIntermediateOutputPath)dashboard-spa-cache.key</DashboardSpaCacheKeyFile>
+    <DashboardSpaCacheHitFile>$(BaseIntermediateOutputPath)dashboard-spa-cache.hit</DashboardSpaCacheHitFile>
+    <DashboardSpaBuildScript Condition="'$(DashboardSpaBuildScript)' == ''">build</DashboardSpaBuildScript>
+    <NodeTool Condition="'$(NodeTool)' == ''">node</NodeTool>
     <!--
       The folder holding the lockfile pnpm installs from: the SPA's own folder when it has a pnpm-lock.yaml, else
       the nearest folder above it that has one, which for a member of the repository-root pnpm workspace is the root.
@@ -55,6 +61,11 @@
     />
     <DashboardSpaInput Include="$(DashboardSpaPnpmRoot)/pnpm-lock.yaml" />
     <DashboardSpaInput Include="$(DashboardSpaPnpmRoot)/.npmrc" Condition="Exists('$(DashboardSpaPnpmRoot)/.npmrc')" />
+    <DashboardSpaInput
+      Include="$(DashboardSpaPnpmRoot)/src/Headless.Dashboard/wwwroot/packages/**/*"
+      Exclude="$(DashboardSpaPnpmRoot)/src/Headless.Dashboard/wwwroot/packages/**/node_modules/**;$(DashboardSpaPnpmRoot)/src/Headless.Dashboard/wwwroot/packages/**/dist/**"
+      Condition="'$(DashboardSpaPnpmRoot)' != '$(DashboardSpaRoot)' and Exists('$(DashboardSpaPnpmRoot)/src/Headless.Dashboard/wwwroot/packages')"
+    />
     <DashboardSpaInput Include="$(DashboardSpaRoot)/vite.config.*" />
     <DashboardSpaInput Include="$(DashboardSpaRoot)/postcss.config.*" />
     <DashboardSpaInput Include="$(DashboardSpaRoot)/tailwind.config.*" />
@@ -81,30 +92,63 @@
     />
   </Target>
 
-  <!-- Install node_modules from the lockfile; re-runs only when pnpm-lock.yaml changes. -->
+  <!--
+    Restore a content-addressed SPA dist bundle before pnpm install / vite build when inputs match an earlier build
+    (for example in another worktree). Skipped automatically by MSBuild when DashboardSpaBuildStamp is already newer
+    than every input, or when DashboardSpaCache=false.
+  -->
+  <Target
+    Name="_TryRestoreDashboardSpaCache"
+    DependsOnTargets="_ComputeDashboardSpaInputs"
+    Condition="'$(BuildDashboardSpa)' == 'true' and '$(DashboardSpaCache)' == 'true' and Exists('$(DashboardSpaCacheScript)')"
+    Inputs="$(MSBuildThisFileFullPath);$(DashboardSpaInputManifest);@(DashboardSpaInput)"
+    Outputs="$(DashboardSpaBuildStamp)"
+  >
+    <Exec Command="$(NodeTool) &quot;$(DashboardSpaCacheScript)&quot; restore --manifest &quot;$(DashboardSpaInputManifest)&quot; --targets &quot;$(MSBuildThisFileFullPath)&quot; --repo-root &quot;$(DashboardSpaPnpmRoot)&quot; --project &quot;$(MSBuildProjectName)&quot; --dist &quot;$(DashboardSpaDist)&quot; --stamp &quot;$(DashboardSpaBuildStamp)&quot; --configuration &quot;$(Configuration)&quot; --build-script &quot;$(DashboardSpaBuildScript)&quot; --key-file &quot;$(DashboardSpaCacheKeyFile)&quot; --hit-file &quot;$(DashboardSpaCacheHitFile)&quot;" />
+  </Target>
+
+  <!-- Install node_modules from the lockfile; re-runs only when pnpm-lock.yaml changes and cache missed. -->
   <Target
     Name="_RestoreDashboardSpa"
+    DependsOnTargets="_ComputeDashboardSpaInputs;_TryRestoreDashboardSpaCache"
     Condition="'$(BuildDashboardSpa)' == 'true'"
     Inputs="$(DashboardSpaPnpmRoot)/pnpm-lock.yaml"
     Outputs="$(DashboardSpaPnpmRoot)/node_modules/.modules.yaml"
   >
     <Message
+      Condition="'$(DashboardSpaCache)' != 'true' or !Exists('$(DashboardSpaCacheHitFile)')"
       Importance="high"
       Text="[$(MSBuildProjectName)] Installing SPA dependencies ($(PnpmTool) install --frozen-lockfile in $(DashboardSpaPnpmRoot))..."
     />
-    <Exec Command="$(PnpmTool) install --frozen-lockfile" WorkingDirectory="$(DashboardSpaPnpmRoot)" />
+    <Exec
+      Condition="'$(DashboardSpaCache)' != 'true' or !Exists('$(DashboardSpaCacheHitFile)')"
+      Command="$(PnpmTool) install --frozen-lockfile"
+      WorkingDirectory="$(DashboardSpaPnpmRoot)"
+    />
   </Target>
 
   <!-- Build the SPA; re-runs only when inputs change or the build stamp is missing. -->
   <Target
     Name="_BuildDashboardSpa"
-    DependsOnTargets="_ComputeDashboardSpaInputs;_RestoreDashboardSpa"
+    DependsOnTargets="_ComputeDashboardSpaInputs;_TryRestoreDashboardSpaCache;_RestoreDashboardSpa"
     Condition="'$(BuildDashboardSpa)' == 'true'"
     Inputs="$(MSBuildThisFileFullPath);$(DashboardSpaInputManifest);@(DashboardSpaInput)"
     Outputs="$(DashboardSpaBuildStamp)"
   >
-    <Message Importance="high" Text="[$(MSBuildProjectName)] Building SPA ($(PnpmTool) run build)..." />
-    <Exec Command="$(PnpmTool) run build" WorkingDirectory="$(DashboardSpaRoot)" />
+    <Message
+      Condition="'$(DashboardSpaCache)' != 'true' or !Exists('$(DashboardSpaCacheHitFile)')"
+      Importance="high"
+      Text="[$(MSBuildProjectName)] Building SPA ($(PnpmTool) run $(DashboardSpaBuildScript))..."
+    />
+    <Exec
+      Condition="'$(DashboardSpaCache)' != 'true' or !Exists('$(DashboardSpaCacheHitFile)')"
+      Command="$(PnpmTool) run $(DashboardSpaBuildScript)"
+      WorkingDirectory="$(DashboardSpaRoot)"
+    />
+    <Exec
+      Condition="'$(DashboardSpaCache)' == 'true' and Exists('$(DashboardSpaCacheScript)') and !Exists('$(DashboardSpaCacheHitFile)')"
+      Command="$(NodeTool) &quot;$(DashboardSpaCacheScript)&quot; store --project &quot;$(MSBuildProjectName)&quot; --dist &quot;$(DashboardSpaDist)&quot; --stamp &quot;$(DashboardSpaBuildStamp)&quot; --key-file &quot;$(DashboardSpaCacheKeyFile)&quot;"
+    />
   </Target>
 
   <!--

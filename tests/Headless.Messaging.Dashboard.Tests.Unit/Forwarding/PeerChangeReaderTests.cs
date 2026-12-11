@@ -51,7 +51,7 @@ public sealed class PeerChangeReaderTests : TestBase
         using var reader = _Reader(nodeA);
         var started = _network.NextCallAsync(call => _IsStart(call, "node-b"));
         reader.Watch("node-b");
-        await _AdvanceUntilAsync(started);
+        await started.WaitAsync(_WaitTimeout, AbortToken);
         var change = _publisher.NextAsync(e =>
             string.Equals(e.Kind, "change", StringComparison.Ordinal)
             && string.Equals(e.Node, "node-b", StringComparison.Ordinal)
@@ -63,7 +63,8 @@ public sealed class PeerChangeReaderTests : TestBase
             "order-1",
             AbortToken
         );
-        await _AdvanceUntilAsync(change);
+        _time.Advance(PeerChangeReader.PollInterval);
+        await change.WaitAsync(_WaitTimeout, AbortToken);
 
         // then
         var relayed = (await change).Change!;
