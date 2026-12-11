@@ -275,6 +275,7 @@ public static class SetupHeadlessOpenApi
         // After the deduplication, so the tag source names the operation id the document publishes.
         options.AddDocumentTransformer(new EntityTagSourceTransformer());
         options.AddDocumentTransformer(new ManagedHeadersTransformer());
+        options.AddDocumentTransformer(new WireContractTransformer());
         // Before the null ordering, which then also orders the nullable members of the variants it added.
         options.AddDocumentTransformer(genericNullability);
         options.AddDocumentTransformer(new NullAlternativeLastTransformer());

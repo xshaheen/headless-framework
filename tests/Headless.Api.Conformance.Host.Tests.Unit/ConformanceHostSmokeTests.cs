@@ -267,6 +267,21 @@ public sealed class ConformanceHostSmokeTests : TestBase
 
         _Codes(paths["/problems/conflict"]!["post"]!).Should().Equal("409 g:concurrency_failure");
 
+        // The error-code table holds every code an operation lists, and the header names a client branches on.
+        var table = document["x-headless-error-codes"]!
+            .AsArray()
+            .ToDictionary(
+                entry => (string)entry!["code"]!,
+                entry => string.Join(",", entry!["statuses"]!.AsArray().Select(status => (int)status!)),
+                StringComparer.Ordinal
+            );
+        table.Should().Contain("g:concurrency_failure", "409").And.Contain("g:idempotency_key_required", "400");
+        document["x-headless-headers"]!
+            .AsArray()
+            .Select(header => (string?)header!["name"])
+            .Should()
+            .Contain(["Api-Version", "Idempotency-Key", "If-Match"]);
+
         // Every header parameter is text, and Api-Version is declared once instead of on each operation.
         var headers = paths
             .AsObject()

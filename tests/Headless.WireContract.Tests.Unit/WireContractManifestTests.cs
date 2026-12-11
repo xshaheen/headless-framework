@@ -3,6 +3,7 @@
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Headless;
+using Headless.Api;
 using Headless.Testing.Tests;
 using ErrorCodeStatusAttribute = Headless.Primitives.ErrorCodeStatusAttribute;
 
@@ -152,7 +153,7 @@ public sealed partial class WireContractManifestTests : TestBase
         names.Should().Contain(["If-Match", "If-None-Match", "Retry-After", "WWW-Authenticate", "Idempotent-Replayed"]);
     }
 
-    private static ErrorCodeReading _ReadRepositoryCodes()
+    private static WireErrorCodeReading _ReadRepositoryCodes()
     {
         return WireContractManifest.ReadErrorCodes(
             WireContractManifest

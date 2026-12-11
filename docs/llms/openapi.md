@@ -94,6 +94,7 @@ app.MapScalarOpenApi();
 | Document | Duplicate operation ids numbered (`Orders_Find`, `Orders_Find2`) |
 | Document | `x-headless-entity-tag-source` on each `If-Match` write that has a `GET` on its path template, naming the id the document publishes |
 | Document | `x-headless-managed-headers` at the root under header API versioning, with that header removed from every operation |
+| Document | `x-headless-error-codes` and `x-headless-headers` at the root: every error code the loaded `*ErrorCodes` classes declare, and the header names |
 | Document | A generic component removed when every use moved to its nullable variant |
 | Document | The `null` alternative of every `oneOf` or `anyOf` listed last, so a nullable object reads as the object first in generated clients |
 | Document | Native `ProblemDetails`, `HttpValidationProblemDetails`, and `ValidationProblemDetails` components removed once no response references them |
@@ -382,6 +383,8 @@ Every Headless document carries `x-headless-*` vendor extensions that tell a cli
 | `x-headless-idempotency` | operation | `{ "header": string, "required": boolean }` | The idempotency middleware covers the operation (`[RequireIdempotencyKey]`, `.RequireIdempotencyKey()`, `.WithIdempotency(...)`). `header` is the application-level `HttpIdempotencyOptions.HeaderName` (`Idempotency-Key` by default), and `required` is `KeyRequired`. The header parameter is still declared. |
 | `x-headless-problem-codes` | operation | `[{ "status": integer, "code": string }]`, ordered by status, then code | The operation can answer at least one known error code: the `If-Match` precondition codes of `[RequireIfMatch]` (400 `g:if_match_invalid`, 412 `g:precondition_failed`, 428 `g:if_match_required`, and 400 `g:if_none_match_invalid` for create-only writes), the idempotency codes of the endpoint's options, and every code the endpoint declares with `ProducesErrorCode`, at each status of its `[ErrorCodeStatus]`. A code that answers at two statuses is two entries. |
 | `x-headless-entity-tag-source` | operation | string: an `operationId` | The operation takes an `If-Match` header and a `GET` exists on the same path template (parameter names ignored, so `/notes/{id}` matches `/notes/{noteId}`). It names that read, whose `ETag` the write sends back. |
+| `x-headless-error-codes` | document root | `[{ "code": string, "statuses": [integer], "fieldError": boolean, "constants": [{ "package": string, "type": string, "name": string }] }]`, ordered by code | Always. Every error code the running application can answer, the framework's and yours, in the shape of an `errorCodes` entry of the [wire contract](api.md#the-wire-contract-for-non-net-clients). Every code an operation's `x-headless-problem-codes` lists is in it. |
+| `x-headless-headers` | document root | `[{ "name": string, "package": string, "constant": string }]`, ordered by name | Always. The `HttpHeaderNames` table of the wire contract. |
 | `x-headless-managed-headers` | document root | `[{ "name": string, "purpose": "api-version" }]` | The application reads the API version from a header (`ApiVersioningOptions.ApiVersionReader` includes a `HeaderApiVersionReader`). Those headers are removed from every operation's parameters, because the client sets them once in its transport. |
 
 Every header parameter's schema is `{ "type": "string" }`, because a header travels as text. A bound `[FromHeader] int` header is a string in the document, not an integer.
@@ -392,7 +395,17 @@ What the extensions leave out:
 - An `If-Match` write with no `GET` on its own path template gets no `x-headless-entity-tag-source`. A parent or sibling read is never guessed; give the write a read on its path, or have the client fetch the tag itself.
 - An application that reads the version from the query string, the URL, or the media type gets no `x-headless-managed-headers`.
 
-Declare the codes your own handler or services answer, so a generated client can branch on them. Keep each code in your own `*ErrorCodes` class as a `public const string` marked `[ErrorCodeStatus]` (`Headless.Primitives`), then declare it on the endpoint by that class and constant. The statuses come from the attribute, so the declaration never restates them, and a status the operation does not document yet is added as a typed problem response:
+**Add your own codes to the table.** Keep each code in a public static class whose name ends in `ErrorCodes`, as a `public const string` marked `[ErrorCodeStatus]` (`Headless.Primitives`). The table reads every such class in the assemblies loaded when the document is generated, so a code in your API project appears with no other step. A constant without `[ErrorCodeStatus]` is left out. When the class lives in an assembly nothing may have loaded yet, such as a contracts library only clients use, add that assembly:
+
+```csharp
+builder.Services.ConfigureHeadlessOpenApi(options =>
+    options.ErrorCodeAssemblies.Add(typeof(OrderErrorCodes).Assembly)
+);
+```
+
+A code two constants declare with different statuses lists every status either one names.
+
+Declare the codes your own handler or services answer, so a generated client can branch on them per operation. The declaration is optional: the table already lists the code. Keep each code in your own `*ErrorCodes` class as a `public const string` marked `[ErrorCodeStatus]` (`Headless.Primitives`), then declare it on the endpoint by that class and constant. The statuses come from the attribute, so the declaration never restates them, and a status the operation does not document yet is added as a typed problem response:
 
 ```csharp
 public static class OrderErrorCodes
@@ -421,7 +434,7 @@ The declarations are endpoint metadata, so a test can check that a handler answe
 
 A middleware or filter you write declares its codes through `HttpContractMetadata`: set `ErrorCodes` on each `HttpResponseDescription`, and set `IdempotencyKey` to the key header when the feature makes retries safe (see [the API guide](api.md)).
 
-**Verify:** `GET /openapi/v1.json` shows `x-headless-problem-codes` on the endpoint with your code beside its status, `x-headless-idempotency` on each idempotent write, and `x-headless-entity-tag-source` on each `[RequireIfMatch]` write that has a read on its path. With header versioning, the root carries `x-headless-managed-headers` and no operation lists `Api-Version`. In a test, request the document through `WebApplicationFactory` and assert each extension.
+**Verify:** `GET /openapi/v1.json` lists your code with its statuses in the root `x-headless-error-codes`, shows `x-headless-problem-codes` on the endpoint with your code beside its status, `x-headless-idempotency` on each idempotent write, and `x-headless-entity-tag-source` on each `[RequireIfMatch]` write that has a read on its path. With header versioning, the root carries `x-headless-managed-headers` and no operation lists `Api-Version`. In a test, request the document through `WebApplicationFactory` and assert each extension.
 
 ### Runtime behavior
 

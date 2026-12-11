@@ -275,7 +275,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .ShouldBeJson(
                 """
                 {
-                  "(document)": ["x-headless-managed-headers"],
+                  "(document)": ["x-headless-error-codes", "x-headless-headers", "x-headless-managed-headers"],
                   "PUT /mvc/notes/{id}": ["x-headless-entity-tag-source", "x-headless-problem-codes"],
                   "PUT /notes/{id}": ["x-headless-entity-tag-source", "x-headless-problem-codes"],
                   "PATCH /notes/{id}/title": ["x-headless-entity-tag-source", "x-headless-problem-codes"],
@@ -286,6 +286,78 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 }
                 """
             );
+    }
+
+    [Fact]
+    public async Task should_publish_every_error_code_of_the_application_with_the_wire_contract_shape()
+    {
+        var document = await _GetDocumentAsync();
+        var table = document["x-headless-error-codes"]!.AsArray();
+
+        // An application's own codes, outside the Headless namespaces, join with no per-endpoint declaration.
+        table
+            .Single(entry => string.Equals((string?)entry!["code"], NoteErrorCodes.Archived, StringComparison.Ordinal))
+            .ShouldBeJson(
+                """
+                {
+                  "code": "notes:archived",
+                  "statuses": [409, 423],
+                  "fieldError": false,
+                  "constants": [{ "package": "Headless.OpenApi.Tests.Unit", "type": "Tests.NoteErrorCodes", "name": "Archived" }]
+                }
+                """
+            );
+
+        // The framework's codes are there too, field codes marked.
+        table
+            .Single(entry =>
+                string.Equals((string?)entry!["code"], GeneralErrorCodes.NotAuthorized, StringComparison.Ordinal)
+            )!["statuses"]
+            .ShouldBeJson("[401, 403]");
+        (
+            (bool?)
+                table.Single(entry =>
+                    string.Equals(
+                        (string?)entry!["code"],
+                        ApiResultErrorCodes.ValidationFailed,
+                        StringComparison.Ordinal
+                    )
+                )!["fieldError"]
+        )
+            .Should()
+            .BeTrue();
+
+        document["x-headless-headers"]!
+            .AsArray()
+            .Single(entry => string.Equals((string?)entry!["name"], "If-Match", StringComparison.Ordinal))
+            .ShouldBeJson("""{ "name": "If-Match", "package": "Headless.Extensions", "constant": "IfMatch" }""");
+    }
+
+    [Fact]
+    public async Task should_list_only_problem_codes_the_error_code_table_holds()
+    {
+        var document = await _GetDocumentAsync();
+        var table = document["x-headless-error-codes"]!
+            .AsArray()
+            .ToDictionary(
+                entry => (string)entry!["code"]!,
+                entry => entry!["statuses"]!.AsArray().Select(status => (int)status!).ToList(),
+                StringComparer.Ordinal
+            );
+
+        var listed = document["paths"]!
+            .AsObject()
+            .SelectMany(path => path.Value!.AsObject().Select(method => method.Value!))
+            .SelectMany(_Codes)
+            .ToList();
+
+        listed.Should().NotBeEmpty();
+
+        foreach (var (status, code) in listed)
+        {
+            table.Should().ContainKey(code, "every code an operation lists must be in the document's table");
+            table[code].Should().Contain(status, code);
+        }
     }
 
     [Fact]

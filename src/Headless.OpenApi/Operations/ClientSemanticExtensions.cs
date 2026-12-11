@@ -22,4 +22,13 @@ internal static class ClientSemanticExtensions
 
     /// <summary>Document: <c>[{ "name": string, "purpose": string }]</c>, the request headers the client sets on every call.</summary>
     public const string ManagedHeaders = "x-headless-managed-headers";
+
+    /// <summary>
+    /// Document: <c>[{ "code": string, "statuses": [int], "fieldError": bool, "constants": [{ "package", "type", "name" }] }]</c>,
+    /// every error code the application can answer, ordered by code, in the shape of <c>eng/wire-contract.json</c>.
+    /// </summary>
+    public const string ErrorCodes = "x-headless-error-codes";
+
+    /// <summary>Document: <c>[{ "name": string, "package": string, "constant": string }]</c>, the header names, by name.</summary>
+    public const string Headers = "x-headless-headers";
 }

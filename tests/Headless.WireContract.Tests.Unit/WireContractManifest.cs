@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using Headless.Api;
 using Headless.Api.Identity.Resources;
 using Headless.Api.Resources;
 using Headless.Captcha;
@@ -18,9 +18,10 @@ using Headless.Settings.Resources;
 namespace Tests;
 
 /// <summary>
-/// Builds <c>eng/wire-contract.json</c>, the error codes and header names a client of a Headless API branches on, from
-/// the constants themselves: every <c>public const string</c> of a public <c>*ErrorCodes</c> class with its
-/// <see cref="ErrorCodeStatusAttribute"/>, and every constant of <see cref="HttpHeaderNames"/>.
+/// Builds <c>eng/wire-contract.json</c>, the error codes and header names a client of a Headless API branches on, with
+/// the reader the OpenAPI document's <c>x-headless-error-codes</c> table also uses (<see cref="HeadlessWireContract"/>):
+/// every <c>public const string</c> of a public <c>*ErrorCodes</c> class with its <see cref="ErrorCodeStatusAttribute"/>,
+/// and every constant of <see cref="HttpHeaderNames"/>.
 /// </summary>
 internal static class WireContractManifest
 {
@@ -63,79 +64,23 @@ internal static class WireContractManifest
     /// <summary>Every public <c>*ErrorCodes</c> class the anchors' assemblies hold, wire or not, nested ones excluded.</summary>
     public static IReadOnlyList<Type> FindErrorCodeClasses(IEnumerable<Type> anchors)
     {
-        return anchors
-            .Select(anchor => anchor.Assembly)
-            .Distinct()
-            .SelectMany(assembly => assembly.GetExportedTypes())
-            .Where(type =>
-                type is { IsAbstract: true, IsSealed: true, IsNested: false }
-                && type.Name.EndsWith("ErrorCodes", StringComparison.Ordinal)
-            )
-            .OrderBy(type => type.FullName, StringComparer.Ordinal)
-            .ToList();
+        return HeadlessWireContract.FindErrorCodeClasses(anchors.Select(anchor => anchor.Assembly));
     }
 
     /// <summary>Reads the error codes of <paramref name="classes"/>, nested classes included.</summary>
-    public static ErrorCodeReading ReadErrorCodes(IEnumerable<Type> classes)
+    public static WireErrorCodeReading ReadErrorCodes(IEnumerable<Type> classes)
     {
-        var constants = new List<ErrorCodeConstant>();
-        var problems = new List<string>();
-
-        foreach (var type in classes)
-        {
-            _ReadConstants(type, constants, problems);
-        }
-
-        var codes = new List<ErrorCodeEntry>();
-
-        foreach (var group in constants.GroupBy(constant => constant.Code, StringComparer.Ordinal))
-        {
-            var first = group.First();
-
-            // The same code declared twice (GeneralErrorCodes.Forbidden repeats ApiResultErrorCodes.Forbidden) must
-            // describe one wire behavior, or a client could not tell which status the code means.
-            foreach (var other in group.Skip(1))
-            {
-                if (!other.Statuses.SequenceEqual(first.Statuses) || other.IsFieldError != first.IsFieldError)
-                {
-                    problems.Add(
-                        $"{other.QualifiedName} declares {first.Code} with statuses [{string.Join(", ", other.Statuses)}] "
-                            + $"(field error: {other.IsFieldError}), but {first.QualifiedName} declares "
-                            + $"[{string.Join(", ", first.Statuses)}] (field error: {first.IsFieldError})."
-                    );
-                }
-            }
-
-            codes.Add(
-                new ErrorCodeEntry(
-                    first.Code,
-                    first.Statuses,
-                    first.IsFieldError,
-                    group.OrderBy(constant => constant.QualifiedName, StringComparer.Ordinal).ToList()
-                )
-            );
-        }
-
-        codes.Sort((left, right) => string.CompareOrdinal(left.Code, right.Code));
-
-        return new ErrorCodeReading(codes, problems);
+        return HeadlessWireContract.ReadErrorCodes(classes);
     }
 
     /// <summary>The header constants of <see cref="HttpHeaderNames"/>, ordered by wire name.</summary>
-    public static IReadOnlyList<HeaderEntry> ReadHeaders()
+    public static IReadOnlyList<WireHeader> ReadHeaders()
     {
-        return _PublicStringConstants(typeof(HttpHeaderNames))
-            .Select(field => new HeaderEntry(
-                (string)field.GetRawConstantValue()!,
-                field.Name,
-                typeof(HttpHeaderNames).Assembly.GetName().Name!
-            ))
-            .OrderBy(header => header.Name, StringComparer.Ordinal)
-            .ToList();
+        return HeadlessWireContract.ReadHeaders();
     }
 
     /// <summary>Renders the manifest as the committed file's text: two-space indent, LF line ends, a final newline.</summary>
-    public static string Render(IReadOnlyList<ErrorCodeEntry> codes, IReadOnlyList<HeaderEntry> headers)
+    public static string Render(IReadOnlyList<WireErrorCode> codes, IReadOnlyList<WireHeader> headers)
     {
         using var stream = new MemoryStream();
 
@@ -197,70 +142,4 @@ internal static class WireContractManifest
 
         return Encoding.UTF8.GetString(stream.ToArray()) + "\n";
     }
-
-    private static void _ReadConstants(Type type, List<ErrorCodeConstant> constants, List<string> problems)
-    {
-        foreach (var field in _PublicStringConstants(type))
-        {
-            var code = (string)field.GetRawConstantValue()!;
-            var qualifiedName = $"{_DisplayName(type)}.{field.Name}";
-            var attribute = field.GetCustomAttribute<ErrorCodeStatusAttribute>();
-
-            if (attribute is null)
-            {
-                problems.Add(
-                    $"{qualifiedName} ({code}) has no [ErrorCodeStatus]: declare the statuses it answers with."
-                );
-
-                continue;
-            }
-
-            constants.Add(
-                new ErrorCodeConstant(
-                    code,
-                    attribute.Statuses.Order().ToList(),
-                    attribute.IsFieldError,
-                    type.Assembly.GetName().Name!,
-                    _DisplayName(type),
-                    field.Name
-                )
-            );
-        }
-
-        foreach (var nested in type.GetNestedTypes(BindingFlags.Public))
-        {
-            _ReadConstants(nested, constants, problems);
-        }
-    }
-
-    private static IEnumerable<FieldInfo> _PublicStringConstants(Type type)
-    {
-        return type.GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)
-            .Where(field => field is { IsLiteral: true, IsInitOnly: false } && field.FieldType == typeof(string));
-    }
-
-    private static string _DisplayName(Type type) => type.FullName!.Replace('+', '.');
 }
-
-internal sealed record ErrorCodeConstant(
-    string Code,
-    IReadOnlyList<int> Statuses,
-    bool IsFieldError,
-    string Package,
-    string TypeName,
-    string Name
-)
-{
-    public string QualifiedName => $"{TypeName}.{Name}";
-}
-
-internal sealed record ErrorCodeEntry(
-    string Code,
-    IReadOnlyList<int> Statuses,
-    bool IsFieldError,
-    IReadOnlyList<ErrorCodeConstant> Constants
-);
-
-internal sealed record ErrorCodeReading(IReadOnlyList<ErrorCodeEntry> Codes, IReadOnlyList<string> Problems);
-
-internal sealed record HeaderEntry(string Name, string Constant, string Package);
