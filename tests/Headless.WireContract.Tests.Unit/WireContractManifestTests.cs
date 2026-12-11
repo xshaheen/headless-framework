@@ -123,15 +123,15 @@ public sealed partial class WireContractManifestTests : TestBase
     [InlineData(typeof(UnauthorizedException), 401)]
     [InlineData(typeof(ForbiddenException), 403)]
     [InlineData(typeof(ConflictException), 409)]
-    public void should_list_the_status_of_each_exception_that_defaults_to_a_code(Type exception, int status)
+    public void should_give_each_exception_default_code_only_its_own_status(Type exception, int status)
     {
-        // Each exception created from a message alone answers with its default code, so the code's entry must list the
-        // status that exception maps to.
+        // Each exception created from a message alone answers with its default code, and that code belongs to the one
+        // status the exception maps to, so a client tells a 401, a 403, and a 409 apart by code alone.
         var code = (string)exception.GetField("DefaultErrorCode")!.GetRawConstantValue()!;
         var entry = _ReadRepositoryCodes()
             .Codes.Single(entry => string.Equals(entry.Code, code, StringComparison.Ordinal));
 
-        entry.Statuses.Should().Contain(status);
+        entry.Statuses.Should().Equal(status);
     }
 
     [Fact]

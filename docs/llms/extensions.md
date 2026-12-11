@@ -48,8 +48,8 @@ To define your own strongly-typed primitive, use the source generator in `Headle
 
 The factories carry the same data as the exception path:
 
-- Conflict takes a message, one `ErrorDescriptor`, or many. A message-only conflict uses `ApiResultErrorCodes.Default`.
-- Unauthorized and forbidden keep their descriptors.
+- Conflict takes a message, one `ErrorDescriptor`, or many. A message-only conflict uses `ApiResultErrorCodes.Conflict` (`g:conflict`).
+- Unauthorized and forbidden keep their descriptors. A message-only unauthorized result uses `ApiResultErrorCodes.Unauthorized` (`g:unauthorized`), and a forbidden reason uses `ApiResultErrorCodes.Forbidden` (`g:forbidden`).
 - Not found takes a `string`, `Guid`, `int`, or `long` key.
 - Validation takes a field-keyed descriptor map. A string-only validation pair uses `ApiResultErrorCodes.ValidationFailed`.
 

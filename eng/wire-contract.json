@@ -521,6 +521,25 @@
       ]
     },
     {
+      "code": "g:conflict",
+      "statuses": [
+        409
+      ],
+      "fieldError": false,
+      "constants": [
+        {
+          "package": "Headless.Api",
+          "type": "Headless.Api.Resources.GeneralErrorCodes",
+          "name": "Conflict"
+        },
+        {
+          "package": "Headless.Primitives",
+          "type": "Headless.Primitives.ApiResultErrorCodes",
+          "name": "Conflict"
+        }
+      ]
+    },
+    {
       "code": "g:contains_scripts",
       "statuses": [
         422
@@ -1847,6 +1866,25 @@
           "package": "Headless.MultiTenancy",
           "type": "Headless.MultiTenancy.Resources.TenancyErrorCodes",
           "name": "Unknown"
+        }
+      ]
+    },
+    {
+      "code": "g:unauthorized",
+      "statuses": [
+        401
+      ],
+      "fieldError": false,
+      "constants": [
+        {
+          "package": "Headless.Api",
+          "type": "Headless.Api.Resources.GeneralErrorCodes",
+          "name": "Unauthorized"
+        },
+        {
+          "package": "Headless.Primitives",
+          "type": "Headless.Primitives.ApiResultErrorCodes",
+          "name": "Unauthorized"
         }
       ]
     },
