@@ -4,6 +4,7 @@ using Headless.Messaging;
 using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
+using Tests.Helpers;
 
 namespace Tests.RequestReply;
 
@@ -11,11 +12,6 @@ namespace Tests.RequestReply;
 /// Covers the one place replies leave a responder host: a request names its own reply address, so an address outside
 /// the reserved reply namespace must never reach the transport.
 /// </summary>
-/// <remarks>
-/// Its dropped-reply listener is process-wide, so it shares the request/reply collection with the caller tests, whose
-/// late replies would otherwise land in its measurements.
-/// </remarks>
-[Collection(RequestReplyCollection.Name)]
 public sealed class ReplySenderTests : TestBase
 {
     private const string _ValidAddress = "headless.reply.0f8fad5bd9cb469fa16570867728950e";
@@ -37,7 +33,7 @@ public sealed class ReplySenderTests : TestBase
         var transport = Substitute.For<IReplyTransport>();
         transport.IsReplyAddress(Arg.Any<string>()).Returns(true);
         var sender = new ReplySender(transport, NullLogger<ReplySender>.Instance);
-        using var measurements = new RequestReplyMeasurements();
+        using var measurements = _RecordDrops();
 
         // when
         var sent = await sender.SendAsync(address, _Reply(), AbortToken);
@@ -45,7 +41,7 @@ public sealed class ReplySenderTests : TestBase
         // then
         sent.Should().Be(ReplySendOutcome.AddressRefused);
         await transport.DidNotReceiveWithAnyArgs().SendAsync(default!, default, AbortToken);
-        measurements.InvalidAddressDrops.Should().Equal("invalid_reply_address");
+        measurements.Values.Should().Equal("invalid_reply_address");
     }
 
     [Fact]
@@ -55,15 +51,23 @@ public sealed class ReplySenderTests : TestBase
         var transport = Substitute.For<IReplyTransport>();
         transport.IsReplyAddress(_ValidAddress).Returns(false);
         var sender = new ReplySender(transport, NullLogger<ReplySender>.Instance);
-        using var measurements = new RequestReplyMeasurements();
+        using var measurements = _RecordDrops();
 
-        // when
+        // when: another test scope records the same drop while this recorder is active
+        await dropInAnotherScopeAsync(sender);
         var sent = await sender.SendAsync(_ValidAddress, _Reply(), AbortToken);
 
         // then
         sent.Should().Be(ReplySendOutcome.AddressRefused);
         await transport.DidNotReceiveWithAnyArgs().SendAsync(default!, default, AbortToken);
-        measurements.InvalidAddressDrops.Should().Equal("invalid_reply_address");
+        measurements.Values.Should().Equal("invalid_reply_address");
+
+        static async Task dropInAnotherScopeAsync(ReplySender sender)
+        {
+            using var otherMeasurements = _RecordDrops();
+            await sender.SendAsync(_ValidAddress, _Reply(), AbortToken);
+            otherMeasurements.Values.Should().Equal("invalid_reply_address");
+        }
     }
 
     [Fact]
@@ -100,6 +104,9 @@ public sealed class ReplySenderTests : TestBase
         // then
         sent.Should().Be(ReplySendOutcome.Failed);
     }
+
+    private static ScopedCounterTagRecorder _RecordDrops() =>
+        new(MessagingMetrics.RequestReplyDroppedRepliesName, MessagingMetrics.TagRequestReplyDropReason);
 
     private static TransportMessage _Reply()
     {

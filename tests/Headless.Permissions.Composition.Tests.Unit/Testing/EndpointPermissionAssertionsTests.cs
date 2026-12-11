@@ -63,6 +63,104 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         await act.Should().NotThrowAsync();
     }
 
+    [Fact]
+    public async Task should_list_each_endpoint_without_a_permission_name_in_strict_mode()
+    {
+        // given
+        await using var app = await _StartAsync(
+            app =>
+            {
+                var admin = app.MapGroup("/ops").RequireAuthorization(_RegisteredPolicy);
+                admin.MapGet("/audit", () => "audit");
+                admin.MapPut("/orders", () => "orders").RequireAuthorization(_Permission);
+                admin.MapGet("/public", () => "public").AllowAnonymous();
+                admin.MapGet("/me", () => "me").WithMetadata(new ExemptFromPermissionsAttribute("own profile"));
+                app.MapGet("/inline", () => "inline").RequireAuthorization(policy => policy.RequireRole("ops"));
+                app.MapGet("/requirement", () => "requirement").WithMetadata(new OperatorRequirementData());
+            },
+            controllers: [typeof(DeclaredOrdersController)],
+            mapControllers: routes => routes.MapControllers().RequireAuthorization(_RegisteredPolicy)
+        );
+
+        await EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services);
+        await EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services, _ => { });
+
+        // when
+        var act = () =>
+            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(
+                app.Services,
+                options => options.RequirePermissionName = true
+            );
+
+        // then
+        var failure = (await act.Should().ThrowAsync<Exception>()).Which.Message;
+        failure
+            .Should()
+            .Contain("4 endpoint(s) declare none")
+            .And.Contain("GET /ops/audit: policy 'Admins' is not a permission name")
+            .And.MatchRegex(@"GET /mvc/orders/admin \([^\r\n]+\): policy 'Admins' is not a permission name")
+            .And.Contain("GET /inline: attached authorization declares no permission name")
+            .And.Contain("GET /requirement: attached authorization declares no permission name");
+    }
+
+    [Fact]
+    public async Task should_skip_excluded_endpoints_before_checking_their_authorization()
+    {
+        // given
+        await using var app = await _StartAsync(app =>
+        {
+            app.MapPut("/orders", () => "orders").RequireAuthorization(_Permission);
+            app.MapGet("/dashboard", () => "dashboard")
+                .RequireAuthorization(policy => policy.RequireAuthenticatedUser())
+                .RequireAuthorization("Dashboard.MappedElsewhere");
+        });
+
+        // when
+        var act = () =>
+            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(
+                app.Services,
+                options =>
+                {
+                    options.RequirePermissionName = true;
+                    options.Exclude = endpoint => endpoint.Metadata.GetMetadata<AuthorizationPolicy>() is not null;
+                }
+            );
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_match_permission_names_with_the_configured_policy_prefix()
+    {
+        // given
+        await using var app = await _StartAsync(
+            app =>
+            {
+                app.MapPut("/orders", () => "orders").RequireAuthorization("permission:" + _Permission);
+                app.MapGet("/admin", () => "admin").RequireAuthorization(_Permission);
+            },
+            configure: services =>
+            {
+                services.Configure<PermissionManagementOptions>(options => options.PolicyNamePrefix = "permission:");
+                services.AddAuthorizationBuilder().AddPolicy(_Permission, policy => policy.RequireRole("admin"));
+            }
+        );
+
+        // when
+        var act = () =>
+            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(
+                app.Services,
+                options => options.RequirePermissionName = true
+            );
+
+        // then
+        (await act.Should().ThrowAsync<Exception>())
+            .Which.Message.Should()
+            .Contain("1 endpoint(s) declare none")
+            .And.Contain("GET /admin: policy 'Orders.Edit' is not a permission name");
+    }
+
     [Theory]
     [InlineData("none", "no authorization metadata")]
     [InlineData("bare", "[Authorize] names no policy")]
@@ -348,6 +446,10 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         [HttpPut("{id:int}")]
         [Authorize(_Permission)]
         public int Edit(int id) => id;
+
+        [HttpGet("admin")]
+        [Authorize(_RegisteredPolicy)]
+        public string Admin() => "admin";
 
         [HttpGet("public")]
         [AllowAnonymous]
