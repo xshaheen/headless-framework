@@ -11,6 +11,9 @@ public static class MessageDescriber
     /// <returns>An <see cref="ErrorDescriptor"/> with code <c>g:feature_currently_not_available</c>.</returns>
     public static ErrorDescriptor FeatureCurrentlyUnavailable()
     {
-        return new(code: "g:feature_currently_not_available", description: Messages.g_feature_currently_unavailable);
+        return new(
+            code: FeatureErrorCodes.CurrentlyNotAvailable,
+            description: Messages.g_feature_currently_unavailable
+        );
     }
 }

@@ -53,6 +53,18 @@ public static class HttpHeaderNames
     /// <summary>Standard entity tag header (<c>ETag</c>) for cache validation and conditional requests.</summary>
     public const string ETag = "ETag";
 
+    /// <summary>Standard conditional-request header (<c>If-Match</c>) carrying the entity tag a write expects the resource to still have.</summary>
+    public const string IfMatch = "If-Match";
+
+    /// <summary>Standard conditional-request header (<c>If-None-Match</c>); <c>*</c> on a write makes it create-only.</summary>
+    public const string IfNoneMatch = "If-None-Match";
+
+    /// <summary>Standard response header (<c>Retry-After</c>) giving the seconds, or the date, after which a retry can succeed.</summary>
+    public const string RetryAfter = "Retry-After";
+
+    /// <summary>Standard challenge header (<c>WWW-Authenticate</c>) on a 401 response, naming the scheme and, for an expired bearer token, <c>error="invalid_token"</c>.</summary>
+    public const string WwwAuthenticate = "WWW-Authenticate";
+
     /// <summary>Standard encoding applied to the response body (<c>Content-Encoding</c>), e.g. <c>gzip</c> or <c>br</c>.</summary>
     public const string ContentEncoding = "Content-Encoding";
 

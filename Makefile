@@ -1338,6 +1338,10 @@ test-project: ## Run one test project (auto-restores only when stale unless AUTO
 	fi
 	$(DOTNET) test --project "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" --no-restore --results-directory "$(TEST_RESULTS_DIR)" $(TEST_ARGS) $(TEST_FILTER) $(MSBUILD_ARGS)
 
+.PHONY: wire-contract
+wire-contract: ## Regenerate eng/wire-contract.json (every error code with its statuses, every header name) from the *ErrorCodes classes and HttpHeaderNames.
+	@WIRE_CONTRACT_UPDATE=true $(MAKE) --no-print-directory test-project TEST_PROJECT=tests/Headless.WireContract.Tests.Unit/Headless.WireContract.Tests.Unit.csproj TEST_FILTER="--filter-method *should_match_the_committed_manifest"
+
 .PHONY: test-project-fast
 test-project-fast: ## Run one prebuilt test project without restore/build.
 	@test -n "$(TEST_PROJECT)" || (echo "TEST_PROJECT is required. Example: make test-project-fast TEST_PROJECT=tests/Headless.Api.Composition.Tests.Unit/Headless.Api.Composition.Tests.Unit.csproj" && exit 2)

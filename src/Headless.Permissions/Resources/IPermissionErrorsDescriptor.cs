@@ -123,10 +123,10 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
 
     internal static ErrorDescriptor CreateVersionMismatch(string providerName)
     {
-        return new ErrorDescriptor("g:permission_version_mismatch", Messages.permissions_version_mismatch).WithParam(
-            "providerName",
-            providerName
-        );
+        return new ErrorDescriptor(
+            PermissionErrorCodes.VersionMismatch,
+            Messages.permissions_version_mismatch
+        ).WithParam("providerName", providerName);
     }
 
     public ErrorDescriptor PermissionProviderNotDefined(string permissionName, string providerName)

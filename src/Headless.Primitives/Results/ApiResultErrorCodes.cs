@@ -7,11 +7,14 @@ namespace Headless.Primitives;
 public static class ApiResultErrorCodes
 {
     /// <summary>An unclassified expected error in the framework's general descriptor namespace.</summary>
+    [ErrorCodeStatus(409)]
     public const string Default = "g:error";
 
     /// <summary>Caller is authenticated but is not permitted to perform the operation.</summary>
+    [ErrorCodeStatus(403)]
     public const string Forbidden = "g:forbidden";
 
     /// <summary>A field value failed validation without a more specific descriptor code.</summary>
+    [ErrorCodeStatus(422, IsFieldError = true)]
     public const string ValidationFailed = "g:validation_failed";
 }

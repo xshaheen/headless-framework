@@ -70,7 +70,20 @@ Other packages:
 
 ### Problem details and error codes
 
-`AddHeadlessProblemDetails()`, which `AddHeadless()` calls, registers `IProblemDetailsCreator` and one exception handler for every exception the framework knows (see [the exception table](#map-your-own-exceptions-and-errors)). Every problem body carries the extensions `traceId`, `buildNumber`, `commitNumber`, `instance`, and `timestamp`. Every framework error code, FluentValidation failures included, has the shape `g:lower_snake_case` (`g:tenant_required`, `g:cross_tenant_write`, `g:idempotency_key_reused`) and appears in `error.code` or `errors[].code`. Branch on the `public const string` values of the `*ErrorCodes` holders: `GeneralErrorCodes` and `IdentityErrorCodes` (in `Headless.Api.Resources`), and `HttpIdempotencyErrorCodes`.
+`AddHeadlessProblemDetails()`, which `AddHeadless()` calls, registers `IProblemDetailsCreator` and one exception handler for every exception the framework knows (see [the exception table](#map-your-own-exceptions-and-errors)). Every problem body carries the extensions `traceId`, `buildNumber`, `commitNumber`, `instance`, and `timestamp`. Every framework error code, FluentValidation failures included, has the shape `g:lower_snake_case` (`g:tenant_required`, `g:cross_tenant_write`, `g:idempotency_key_reused`) and appears in `error.code` or `errors[].code`. Branch on the `public const string` values of the `*ErrorCodes` holders: `GeneralErrorCodes` (`Headless.Api.Resources`), `IdentityErrorCodes` (`Headless.Api.Identity.Resources`), `HttpIdempotencyErrorCodes`, `FluentValidatorErrorCodes`, `TenancyErrorCodes`, `CaptchaErrorCodes`, `FeatureErrorCodes`, `PermissionErrorCodes`, and `SettingErrorCodes`.
+
+#### The wire contract for non-.NET clients
+
+A client written in another language, such as a TypeScript web client, reads codes and header names from `eng/wire-contract.json` in the framework repository, at the release tag your server runs. Never copy a code or header string into client code by hand: a renamed code then fails only at run time.
+
+- `errorCodes[]`: each `code`, the `statuses` a response carrying it can have (`g:not_authorized` lists 401 and 403), `fieldError` (`true` for a validation code that travels in the `errors` map of a 422, keyed by field), and the `constants` that declare it, each with its NuGet `package`, `type`, and `name`.
+- `headers[]`: every `HttpHeaderNames` constant (`If-Match`, `If-None-Match`, `Retry-After`, `WWW-Authenticate`, `Idempotency-Key`, `Idempotent-Replayed`, ...), with its `package` and `constant` name.
+- Each constant carries `ErrorCodeStatusAttribute` (`Headless.Primitives`), which the file is generated from. Put it on your own `*ErrorCodes` constants to keep the same table for your application's codes.
+- `schemaVersion`: changes only when the file's shape changes. The file carries no framework version: the release tag you read it at is the version, so pin the same tag as the server's `Headless.*` packages.
+
+The statuses are the framework's own answers. A status your application chooses, through `HeadlessProblemDetailsOptions.MapError` or its own exception, is not in the file. Codes outside the `g:`, `auth:`, and `user:` spaces that a module writes, such as `setting:not_defined` or `permissions:undefined`, are not in it yet.
+
+**Verify:** `GET https://raw.githubusercontent.com/xshaheen/headless-framework/<tag>/eng/wire-contract.json` returns the file, and the `g:not_authorized` entry lists `[401, 403]`.
 
 #### What clients branch on, and what is localized
 
