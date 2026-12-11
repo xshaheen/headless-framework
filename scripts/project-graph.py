@@ -579,6 +579,12 @@ def write_category_files(out_dir: Path, report: dict[str, object], solution: Pat
         (out_dir / f"{category}.txt").write_text("".join(f"{item}\n" for item in listed), encoding="utf-8")
         for project in missing:
             print(f"[affected] not in {solution.name}, left out of {category}.slnf and {category}.txt: {project}", file=sys.stderr)
+    # Emit project names for HeadlessAnalyzeProjectsFile (Headless.NET.Sdk 0.11.0+) on non-global changes
+    # so unchanged ProjectReference dependencies skip redundant Roslyn analyzer passes during proof builds.
+    changed_path = out_dir / "changed.txt"
+    changed_listed = [line for line in changed_path.read_text(encoding="utf-8").splitlines() if line] if changed_path.is_file() else []
+    narrowed_names = sorted({PurePosixPath(p).stem for p in changed_listed}) if changed_listed and not report.get("global_triggers") else []
+    (out_dir / "changed-names.txt").write_text("".join(f"{name}\n" for name in narrowed_names), encoding="utf-8")
 
 
 # Measured CI unit-test module wall times (seconds on 4-vCPU runners) used to balance unit shards
