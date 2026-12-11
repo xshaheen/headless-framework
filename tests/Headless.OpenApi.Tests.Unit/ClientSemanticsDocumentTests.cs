@@ -327,6 +327,13 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .Should()
             .BeTrue();
 
+        // A message-only 401, 403, or 409 answers its own per-status code, and no catch-all code is published.
+        table
+            .Select(entry => (string?)entry!["code"])
+            .Should()
+            .Contain([ApiResultErrorCodes.Unauthorized, ApiResultErrorCodes.Forbidden, ApiResultErrorCodes.Conflict])
+            .And.NotContain("g:error");
+
         // A code no endpoint declares is still in the table, and in no operation's list.
         table
             .Single(entry => string.Equals((string?)entry!["code"], NoteErrorCodes.Retired, StringComparison.Ordinal))![

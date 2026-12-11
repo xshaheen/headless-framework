@@ -596,22 +596,6 @@
       ]
     },
     {
-      "code": "g:error",
-      "statuses": [
-        401,
-        403,
-        409
-      ],
-      "fieldError": false,
-      "constants": [
-        {
-          "package": "Headless.Primitives",
-          "type": "Headless.Primitives.ApiResultErrorCodes",
-          "name": "Default"
-        }
-      ]
-    },
-    {
       "code": "g:exact_length",
       "statuses": [
         422
