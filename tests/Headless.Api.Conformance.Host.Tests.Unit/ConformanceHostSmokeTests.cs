@@ -272,7 +272,7 @@ public sealed class ConformanceHostSmokeTests : TestBase
             .AsArray()
             .ToDictionary(
                 entry => (string)entry!["code"]!,
-                entry => string.Join(",", entry!["statuses"]!.AsArray().Select(status => (int)status!)),
+                entry => string.Join(',', entry!["statuses"]!.AsArray().Select(status => (int)status!)),
                 StringComparer.Ordinal
             );
         table.Should().Contain("g:concurrency_failure", "409").And.Contain("g:idempotency_key_required", "400");
