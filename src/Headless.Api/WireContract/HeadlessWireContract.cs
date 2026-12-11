@@ -13,9 +13,9 @@ namespace Headless.Api;
 /// and every constant of <see cref="HttpHeaderNames"/>.
 /// </summary>
 /// <remarks>
-/// The framework's published <c>eng/wire-contract.json</c> and the OpenAPI document's <c>x-headless-error-codes</c> and
-/// <c>x-headless-headers</c> extensions are both built from it, so they cannot disagree. An application's own
-/// <c>*ErrorCodes</c> classes are read the same way.
+/// The OpenAPI document's <c>x-headless-error-codes</c> and <c>x-headless-headers</c> extensions are built from it, so a
+/// client reads the codes and header names from the document the server publishes, never from a copy that can drift.
+/// An application's own <c>*ErrorCodes</c> classes are read the same way as the framework's.
 /// </remarks>
 [PublicAPI]
 public static class HeadlessWireContract
