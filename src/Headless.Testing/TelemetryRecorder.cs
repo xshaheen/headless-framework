@@ -69,9 +69,14 @@ public sealed class TelemetryRecorder : IDisposable
                     }
                 },
             };
+            // Every value type an instrument may carry, so no matching measurement is dropped silently.
+            _meterListener.SetMeasurementEventCallback<byte>((i, v, t, _) => _Record(i, v, t));
+            _meterListener.SetMeasurementEventCallback<short>((i, v, t, _) => _Record(i, v, t));
             _meterListener.SetMeasurementEventCallback<int>((i, v, t, _) => _Record(i, v, t));
             _meterListener.SetMeasurementEventCallback<long>((i, v, t, _) => _Record(i, v, t));
+            _meterListener.SetMeasurementEventCallback<float>((i, v, t, _) => _Record(i, v, t));
             _meterListener.SetMeasurementEventCallback<double>((i, v, t, _) => _Record(i, v, t));
+            _meterListener.SetMeasurementEventCallback<decimal>((i, v, t, _) => _Record(i, (double)v, t));
             _meterListener.Start();
         }
     }
@@ -137,7 +142,12 @@ public sealed class TelemetryRecorder : IDisposable
     /// <summary>One captured measurement: the instrument that recorded it and the value with its tags.</summary>
     /// <param name="Instrument">The instrument name that recorded the measurement.</param>
     /// <param name="Unit">The instrument's unit of measurement, if it declared one.</param>
-    /// <param name="Value">The recorded value.</param>
+    /// <param name="Value">
+    /// The recorded value as a <see cref="double" />. Every instrument value type is recorded: <see cref="byte" />,
+    /// <see cref="short" />, <see cref="int" />, <see cref="float" />, and <see cref="double" /> convert exactly, a
+    /// <see cref="long" /> beyond 2^53 and a <see cref="decimal" /> with more than about 15 significant digits are
+    /// rounded to the nearest <see cref="double" />.
+    /// </param>
     /// <param name="Tags">The measurement's tags, keyed by tag name.</param>
     public sealed record Measurement(
         string Instrument,

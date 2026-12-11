@@ -159,6 +159,30 @@ public sealed class TelemetryRecorderTests
         recorder.Activities.Should().BeEmpty();
     }
 
+    [Fact]
+    public void should_record_float_and_decimal_measurements_of_a_scoped_meter()
+    {
+        using var host = _CreateMetricsServices();
+        var meterFactory = host.GetRequiredService<IMeterFactory>();
+        using var recorder = TelemetryRecorder.ForMeterFactory(meterFactory, "Headless.Testing.ScopedValueTypeTests");
+        var duration = _CreateInstrument(
+            host,
+            "Headless.Testing.ScopedValueTypeTests",
+            meter => meter.CreateHistogram<float>("test.duration", unit: "s")
+        );
+        var amount = _CreateInstrument(
+            host,
+            "Headless.Testing.ScopedValueTypeTests",
+            meter => meter.CreateCounter<decimal>("test.amount", unit: "{currency}")
+        );
+
+        duration.Record(1.25f);
+        amount.Add(2.5m);
+
+        recorder.Of("test.duration").Should().ContainSingle().Which.Value.Should().Be(1.25);
+        recorder.Of("test.amount").Should().ContainSingle().Which.Value.Should().Be(2.5);
+    }
+
     private static ServiceProvider _CreateMetricsServices()
     {
         var services = new ServiceCollection();
@@ -169,10 +193,18 @@ public sealed class TelemetryRecorderTests
 
     private static Counter<long> _CreateRowsCounter(ServiceProvider host, string meterName)
     {
-#pragma warning disable CA2000 // False positive: the IMeterFactory owns the meters it creates and disposes them with the provider.
-        var meter = host.GetRequiredService<IMeterFactory>().Create(meterName);
-#pragma warning restore CA2000
+        return _CreateInstrument(host, meterName, meter => meter.CreateCounter<long>("test.rows", unit: "{row}"));
+    }
 
-        return meter.CreateCounter<long>("test.rows", unit: "{row}");
+    private static TInstrument _CreateInstrument<TInstrument>(
+        ServiceProvider host,
+        string meterName,
+        Func<Meter, TInstrument> create
+    )
+        where TInstrument : Instrument
+    {
+#pragma warning disable CA2000 // False positive: the IMeterFactory owns the meters it creates and disposes them with the provider.
+        return create(host.GetRequiredService<IMeterFactory>().Create(meterName));
+#pragma warning restore CA2000
     }
 }

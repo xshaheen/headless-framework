@@ -213,6 +213,7 @@ capture.Of("headless.audit_log.rows.written").Sum(m => m.Value).Should().Be(1);
 - Create the recorder before the code under test runs. A measurement recorded before it starts is not captured.
 - A meter with the same name that another `IMeterFactory` created, or that code constructed with `new Meter(...)`, is not recorded.
 - The recorder records no spans, because an `ActivitySource` has no owning host. Use the constructor to record spans.
+- Every instrument value type is recorded as a `double` in `Measurement.Value`. A `decimal` with more than about 15 significant digits, or a `long` beyond 2^53, is rounded, so assert such a value with a tolerance.
 - Dispose the recorder to stop listening.
 
 **Verify:** the total matches the work the test did while another test emits the same instrument on its own host.
