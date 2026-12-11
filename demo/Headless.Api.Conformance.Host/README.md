@@ -1,6 +1,6 @@
 # Headless.Api.Conformance.Host
 
-A listening ASP.NET Core host that a web client's conformance suite starts and drives over HTTP, in Node and in a browser. Preconditions, idempotency, problem documents, CORS, and multipart handling are the framework's own. Sign-in and refresh are a test-only reference protocol, because the framework issues no tokens. Every store lives in process memory, so the host needs no database.
+A listening ASP.NET Core host that a web client's conformance suite starts and drives over HTTP, in Node and in a browser. Preconditions, idempotency, problem documents, CORS, multipart handling, and the OpenAPI document are the framework's own. Sign-in and refresh are a test-only reference protocol, because the framework issues no tokens. Every store lives in process memory, so the host needs no database.
 
 ## Run
 
@@ -34,6 +34,9 @@ The host listens on `http://localhost:<CONFORMANCE_PORT>` in the Development env
 | `POST /uploads` (multipart) | 200 `{ contentType, boundary, fields, files[] }` echoing what the server parsed. |
 | `POST /problems/validation` `{ name }` | 422 with `errors.name[].code` (for example `g:must_be_not_empty`). |
 | `POST /problems/conflict` | 409 with `errors[].code` `g:concurrency_failure` (a conflict lists its errors; the other problems above carry one `error.code`). |
+| `GET /openapi/v1.json` | The OpenAPI document, with every `x-headless-*` client semantics extension: the idempotency key of `POST /orders`, the `If-Match` codes and tag source of `PUT /notes/{id}`, the declared `g:concurrency_failure` of `POST /problems/conflict`, and `Api-Version` as a managed header. |
 | `GET /problems/rate-limited` | 200 once per host lifetime hour, then 429 `g:rate_limit_exceeded` with `Retry-After`. |
+
+The host reads the API version from the `Api-Version` header and assumes the default version when a request omits it, so a client may send the header or leave it out.
 
 Error codes and header names come from `eng/wire-contract.json` at the same tag.

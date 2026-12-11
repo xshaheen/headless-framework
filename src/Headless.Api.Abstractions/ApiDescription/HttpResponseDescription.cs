@@ -29,4 +29,14 @@ public sealed record HttpResponseDescription
 
     /// <summary>When the endpoint returns the response.</summary>
     public string Description { get; }
+
+    /// <summary>
+    /// The error codes (<c>error.code</c> of the problem-details body) the response can carry. Default is empty.
+    /// </summary>
+    /// <remarks>
+    /// Headless.OpenApi lists them with <see cref="StatusCode"/> in the operation's <c>x-headless-problem-codes</c>
+    /// extension, so a generated client can branch on a code without copying the string. List only codes the feature
+    /// writes at this status.
+    /// </remarks>
+    public IReadOnlyList<string> ErrorCodes { get; init; } = [];
 }

@@ -244,14 +244,17 @@ public static class ProblemEndpoints
         // 422 with errors[field][].code from the validator's rules.
         problems.MapPost("/validation", (ValidatedRequest request) => Results.Ok(request)).ValidateArguments();
 
-        // 409 with errors[].code g:concurrency_failure: a conflict lists its errors.
-        problems.MapPost(
-            "/conflict",
-            () =>
-            {
-                throw new ConflictException(GeneralMessageDescriber.ConcurrencyFailure());
-            }
-        );
+        // 409 with errors[].code g:concurrency_failure: a conflict lists its errors. The declaration puts the code in the
+        // operation's x-headless-problem-codes.
+        problems
+            .MapPost(
+                "/conflict",
+                () =>
+                {
+                    throw new ConflictException(GeneralMessageDescriber.ConcurrencyFailure());
+                }
+            )
+            .ProducesErrorCode(typeof(GeneralErrorCodes), GeneralErrorCodes.ConcurrencyFailure);
 
         // 200 once per hour, then 429 with error.code g:rate_limit_exceeded and Retry-After.
         problems.MapGet("/rate-limited", () => Results.Ok()).RequireRateLimiting(RateLimitPolicy);

@@ -371,6 +371,17 @@ public sealed class HeadlessOpenApiOptionsTests : TestBase
         result.Errors.Should().ContainSingle().Which.PropertyName.Should().Be("FluentValidationRules[0]");
     }
 
+    [Fact]
+    public void should_reject_a_null_error_code_assembly()
+    {
+        var options = new HeadlessOpenApiOptions();
+        options.ErrorCodeAssemblies.Add(null!);
+
+        var result = new HeadlessOpenApiOptionsValidator().Validate(options);
+
+        result.Errors.Should().ContainSingle().Which.PropertyName.Should().Be("ErrorCodeAssemblies[0]");
+    }
+
     private static string[] _ResponseCodes(JsonNode operation) => operation["responses"]!.ExactStatusCodes();
 
     private sealed record TestSurfaceMetadata(string SurfaceName) : IApiSurfaceMetadata;

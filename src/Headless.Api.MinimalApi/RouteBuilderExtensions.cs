@@ -48,6 +48,35 @@ public static class RouteBuilderExtensions
     }
 
     /// <summary>
+    /// Declares an error code the endpoint can answer, by the <c>public const string</c> that holds it in an
+    /// <c>*ErrorCodes</c> class, for the API document and the clients generated from it. The statuses come from the
+    /// constant's <see cref="ErrorCodeStatusAttribute"/>. See <see cref="ProducesErrorCodeAttribute"/>.
+    /// </summary>
+    /// <typeparam name="TBuilder">The endpoint or route group builder type.</typeparam>
+    /// <param name="builder">The endpoint or route group builder to configure.</param>
+    /// <param name="errorCodes">The <c>*ErrorCodes</c> class, such as <c>typeof(OrderErrorCodes)</c>.</param>
+    /// <param name="code">The code, passed as the constant itself, such as <c>OrderErrorCodes.OutOfStock</c>.</param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="builder"/>, <paramref name="errorCodes"/>, or <paramref name="code"/> is <see langword="null"/>.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="code"/> is empty or white space, or no <c>public const string</c> of <paramref name="errorCodes"/>
+    /// with that value carries <see cref="ErrorCodeStatusAttribute"/>.
+    /// </exception>
+    public static TBuilder ProducesErrorCode<TBuilder>(
+        this TBuilder builder,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields)] Type errorCodes,
+        string code
+    )
+        where TBuilder : IEndpointConventionBuilder
+    {
+        Argument.IsNotNull(builder);
+
+        return builder.WithMetadata(new ProducesErrorCodeAttribute(errorCodes, code));
+    }
+
+    /// <summary>
     /// Emits an <c>ETag</c> response field when a successful endpoint result exposes
     /// <see cref="IHasEntityTag"/>.
     /// </summary>

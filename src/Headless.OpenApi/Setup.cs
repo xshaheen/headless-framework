@@ -246,6 +246,9 @@ public static class SetupHeadlessOpenApi
         options.AddOperationTransformer(new RateLimitingResponseTransformer());
         options.AddOperationTransformer(new EntityTagResponseTransformer());
         options.AddOperationTransformer(new HttpContractTransformer());
+        // After the If-Match and contract transformers, from the same metadata; before the problem types, which type the
+        // responses a declared error code adds.
+        options.AddOperationTransformer(new ClientSemanticsTransformer());
         // After the feature contracts, so a feature's own description of a 400 or 413 wins over the generic one.
         options.AddOperationTransformer(new RequestReadingResponseTransformer());
         // Before the file rules, which write a part's encoding only into the multipart body.
@@ -262,11 +265,17 @@ public static class SetupHeadlessOpenApi
         options.AddOperationTransformer(new TenantResolutionTransformer());
         // Last, so every exact status is already in place and the ranges cover only what the operation does not list.
         options.AddOperationTransformer(new ProblemResponseRangeTransformer());
+        // Last among the operation transformers, so it also types the headers the earlier ones declared.
+        options.AddOperationTransformer(new HeaderParameterSchemaTransformer());
 
         options.AddDocumentTransformer(new DocumentInfoTransformer());
         options.AddDocumentTransformer(new SecuritySchemesTransformer());
         options.AddDocumentTransformer(new TenantServersTransformer());
         options.AddDocumentTransformer(new OperationIdDeduplicationTransformer());
+        // After the deduplication, so the tag source names the operation id the document publishes.
+        options.AddDocumentTransformer(new EntityTagSourceTransformer());
+        options.AddDocumentTransformer(new ManagedHeadersTransformer());
+        options.AddDocumentTransformer(new WireContractTransformer());
         // Before the null ordering, which then also orders the nullable members of the variants it added.
         options.AddDocumentTransformer(genericNullability);
         options.AddDocumentTransformer(new NullAlternativeLastTransformer());

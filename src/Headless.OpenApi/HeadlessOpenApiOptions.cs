@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Reflection;
 using FluentValidation;
 using Headless.Http;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
@@ -110,6 +111,17 @@ public sealed class HeadlessOpenApiOptions
     /// </remarks>
     public bool ThrowOnSchemaProcessingError { get; set; }
 
+    /// <summary>
+    /// Assemblies whose public <c>*ErrorCodes</c> classes join the document's <c>x-headless-error-codes</c> table even
+    /// when nothing has loaded them yet. Default is empty.
+    /// </summary>
+    /// <remarks>
+    /// The table already reads every assembly loaded when the document is generated, which covers the framework's codes
+    /// and any assembly your endpoints use. Add an assembly that only declares codes, such as
+    /// <c>typeof(OrderErrorCodes).Assembly</c>, so its codes appear whether or not a request has touched it.
+    /// </remarks>
+    public IList<Assembly> ErrorCodeAssemblies { get; } = [];
+
     // Built on first use, once the options are configured and validated; the options instance is not mutated after that.
     private IReadOnlyDictionary<string, OpenApiSecurityScheme>? _securitySchemes;
     private FluentValidationRule[]? _fluentValidationRules;
@@ -212,5 +224,7 @@ internal sealed class HeadlessOpenApiOptionsValidator : AbstractValidator<Headle
             );
 
         RuleForEach(x => x.FluentValidationRules).NotNull();
+
+        RuleForEach(x => x.ErrorCodeAssemblies).NotNull();
     }
 }

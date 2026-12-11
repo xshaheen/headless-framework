@@ -147,7 +147,8 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
             .Should()
             .ContainSingle()
             .Subject;
-        contract.RequestHeaders.Should().ContainSingle().Which.Required.Should().BeTrue();
+        contract.RequestHeaders.Should().BeEmpty();
+        contract.IdempotencyKey!.Required.Should().BeTrue();
         getAction.Selectors[0].EndpointMetadata.OfType<Headless.Api.HttpContractMetadata>().Should().BeEmpty();
         disabledAction.Selectors[0].EndpointMetadata.OfType<Headless.Api.HttpContractMetadata>().Should().BeEmpty();
     }
