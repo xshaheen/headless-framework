@@ -272,11 +272,19 @@ public sealed class ConformanceHostSmokeTests : TestBase
             .AsObject()
             .SelectMany(path => path.Value!.AsObject().Select(operation => operation.Value!))
             .SelectMany(operation => operation["parameters"]?.AsArray() ?? [])
-            .Where(parameter => (string?)parameter!["in"] == "header")
+            .Where(parameter => string.Equals((string?)parameter!["in"], "header", StringComparison.Ordinal))
             .ToList();
         headers.Should().NotBeEmpty();
-        headers.Should().OnlyContain(parameter => (string?)parameter!["schema"]!["type"] == "string");
-        headers.Should().NotContain(parameter => (string?)parameter!["name"] == "Api-Version");
+        headers
+            .Should()
+            .OnlyContain(parameter =>
+                string.Equals((string?)parameter!["schema"]!["type"], "string", StringComparison.Ordinal)
+            );
+        headers
+            .Should()
+            .NotContain(parameter =>
+                string.Equals((string?)parameter!["name"], "Api-Version", StringComparison.Ordinal)
+            );
     }
 
     [Fact]

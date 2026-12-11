@@ -7,7 +7,7 @@ namespace Headless.OpenApi;
 
 /// <summary>Types every header parameter as <c>type: string</c>, because a header travels as text.</summary>
 /// <remarks>
-/// The native generator types a bound header by its CLR type, so an <c>int</c> header becomes an integer, or an
+/// The native generator types a bound header by its CLR type, so an <see langword="int"/> header becomes an integer, or an
 /// integer-or-string union under the Headless JSON options. A generated client would then ask for a number and have to
 /// format it itself. A string schema keeps its format; any other schema, a component reference included, is replaced.
 /// </remarks>

@@ -12,6 +12,7 @@ using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -22,8 +23,6 @@ namespace Tests;
 /// </summary>
 public sealed class ClientSemanticsDocumentTests : TestBase
 {
-    private const string _CustomCode = "notes:locked";
-
     [Fact]
     public async Task should_keep_the_shape_of_every_client_semantics_extension()
     {
@@ -129,17 +128,18 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             var operation = document.Operation(path, "put");
             var codes = _Codes(operation);
 
-            codes.Should().Contain((409, _CustomCode), path);
+            codes.Should().Contain((409, NoteErrorCodes.Locked), path);
             codes.Should().Contain((412, GeneralErrorCodes.PreconditionFailed), path);
             ((string?)operation["responses"]!["409"]!["content"]!["application/problem+json"]!["schema"]!["$ref"])
                 .Should()
                 .Be("#/components/schemas/ConflictProblemDetails", path);
         }
 
-        // A declared status the operation did not document yet is added, so the code has a response to travel in.
+        // Each status of the code's [ErrorCodeStatus] is listed, and a status the operation did not document yet is
+        // added, so the code has a response to travel in.
         var archive = document.Operation("/notes/{id}/archive", "post");
-        _Codes(archive).Should().Contain((423, "notes:archived"));
-        ((string?)archive["responses"]!["423"]!["description"]).Should().Contain("notes:archived");
+        _Codes(archive).Should().Contain([(409, NoteErrorCodes.Archived), (423, NoteErrorCodes.Archived)]);
+        ((string?)archive["responses"]!["423"]!["description"]).Should().Contain(NoteErrorCodes.Archived);
     }
 
     [Fact]
@@ -213,6 +213,27 @@ public sealed class ClientSemanticsDocumentTests : TestBase
         document.Operation("/ping", "get").Parameter("Api-Version");
     }
 
+    [Fact]
+    public async Task should_expose_the_declared_codes_as_endpoint_metadata_without_a_document()
+    {
+        // A coverage test reads each endpoint's declared set from the routing data, with no document generated.
+        var builder = WebApplication.CreateBuilder();
+        builder.Services.AddRouting();
+        await using var app = builder.Build();
+        app.MapPost("/notes/{id:guid}/archive", (Guid id) => TypedResults.NoContent())
+            .ProducesErrorCode(typeof(NoteErrorCodes), NoteErrorCodes.Archived);
+
+        var endpoint = ((IEndpointRouteBuilder)app)
+            .DataSources.SelectMany(source => source.Endpoints)
+            .Single(candidate => candidate.DisplayName?.Contains("/archive", StringComparison.Ordinal) is true);
+
+        var declared = endpoint.Metadata.GetOrderedMetadata<ProducesErrorCodeAttribute>();
+
+        declared.Should().ContainSingle();
+        declared[0].Code.Should().Be("notes:archived");
+        declared[0].Statuses.Should().Equal(409, 423);
+    }
+
     private Task<JsonNode> _GetDocumentAsync()
     {
         return OpenApiTestHost.GetDocumentAsync(
@@ -241,7 +262,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 notes
                     .MapPut("/{id:guid}", (Guid id, NoteBody body) => TypedResults.Ok(new NoteView(id, body.Text)))
                     .RequireIfMatch(allowCreateOnly: false)
-                    .ProducesErrorCode(_CustomCode, StatusCodes.Status409Conflict);
+                    .ProducesErrorCode(typeof(NoteErrorCodes), NoteErrorCodes.Locked);
                 notes
                     .MapGet("/{noteId:guid}/title", (Guid noteId) => TypedResults.Ok(new NoteView(noteId, "title")))
                     .WithName("getNoteTitle");
@@ -254,7 +275,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 notes
                     .MapPost("/{id:guid}/archive", (Guid id) => TypedResults.NoContent())
                     .RequireIfMatch()
-                    .ProducesErrorCode("notes:archived", StatusCodes.Status423Locked);
+                    .ProducesErrorCode(typeof(NoteErrorCodes), NoteErrorCodes.Archived);
                 notes
                     .MapPost("", (NoteBody body) => TypedResults.Ok(new NoteView(Guid.Empty, body.Text)))
                     .RequireIdempotencyKey();
@@ -328,6 +349,16 @@ public sealed class ClientSemanticsDocumentTests : TestBase
     }
 }
 
+/// <summary>An application's own codes, outside the Headless namespaces, declared the way a consumer declares them.</summary>
+public static class NoteErrorCodes
+{
+    [ErrorCodeStatus(409)]
+    public const string Locked = "notes:locked";
+
+    [ErrorCodeStatus(409, 423)]
+    public const string Archived = "notes:archived";
+}
+
 public sealed record NoteBody(string Text);
 
 public sealed record NoteView(Guid Id, string Text) : IHasEntityTag
@@ -350,6 +381,6 @@ public sealed class MvcNotesController : ControllerBase
 
     [HttpPut("{id:guid}")]
     [RequireIfMatch]
-    [ProducesErrorCode("notes:locked", StatusCodes.Status409Conflict)]
+    [ProducesErrorCode(typeof(NoteErrorCodes), NoteErrorCodes.Locked)]
     public ActionResult<NoteView> Update(Guid id, NoteBody body) => new NoteView(id, body.Text);
 }

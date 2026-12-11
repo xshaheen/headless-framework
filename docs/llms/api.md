@@ -81,7 +81,7 @@ A client written in another language, such as a TypeScript web client, reads cod
 - Each constant carries `ErrorCodeStatusAttribute` (`Headless.Primitives`), which the file is generated from. Put it on your own `*ErrorCodes` constants to keep the same table for your application's codes.
 - `schemaVersion`: changes only when the file's shape changes. The file carries no framework version: the release tag you read it at is the version, so pin the same tag as the server's `Headless.*` packages.
 
-The file lists every code the framework can answer. Which codes one operation can answer travels in the OpenAPI document instead, as `x-headless-problem-codes` (see [Client semantics extensions](openapi.md#client-semantics-extensions)). Declare your own endpoint's codes there with `ProducesErrorCode(code, status)` (`Headless.Api.Abstractions`).
+The file lists every code the framework can answer. Which codes one operation can answer travels in the OpenAPI document instead, as `x-headless-problem-codes` (see [Client semantics extensions](openapi.md#client-semantics-extensions)). Declare your own endpoint's codes there with `ProducesErrorCode(typeof(MyErrorCodes), MyErrorCodes.X)` (`Headless.Api.Abstractions`); the statuses come from the constant's `[ErrorCodeStatus]`.
 
 The statuses are the framework's own answers. A status your application chooses, through `HeadlessProblemDetailsOptions.MapError` or its own exception, is not in the file. Codes outside the `g:`, `auth:`, and `user:` spaces that a module writes, such as `setting:not_defined` or `permissions:undefined`, are not in it yet.
 

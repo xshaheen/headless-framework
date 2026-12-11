@@ -55,7 +55,7 @@ app.MapScalarOpenApi();
   - A description already set by an attribute or by the native XML-comment generator wins.
 - Reference `Microsoft.AspNetCore.OpenApi` directly in a project that calls `AddOpenApi(...)`. With only a transitive reference the build fails with CS9137 (interceptors not enabled), because the package's build targets do not flow transitively.
 - Set a stable operation id with `WithOperationId(...)` or `[OperationId(...)]`, never with `WithName`. An endpoint name must be unique across the app, so a repeated `WithName` fails every request, and it cannot repeat across surface documents. See [Operation ids](#operation-ids).
-- Declare each error code your endpoint answers with `ProducesErrorCode(code, status)` or `[ProducesErrorCode]`, never only in a description. A generated client reads codes from `x-headless-problem-codes`; a code in prose is invisible to it. See [Client semantics extensions](#client-semantics-extensions).
+- Declare each error code your endpoint answers with `.ProducesErrorCode(typeof(MyErrorCodes), MyErrorCodes.X)` or `[ProducesErrorCode(typeof(MyErrorCodes), MyErrorCodes.X)]`, where the constant carries `[ErrorCodeStatus]`, never only in a description or by restating its status. A generated client reads codes from `x-headless-problem-codes`; a code in prose is invisible to it. See [Client semantics extensions](#client-semantics-extensions).
 - Headless ships no Swagger UI. Use `MapScalarOpenApi()` or any UI that reads `/openapi/{documentName}.json`.
 
 ## Core Concepts
@@ -376,7 +376,7 @@ Every Headless document carries `x-headless-*` vendor extensions that tell a cli
 | Extension | Where | Shape | Present when |
 | --- | --- | --- | --- |
 | `x-headless-idempotency` | operation | `{ "header": string, "required": boolean }` | The idempotency middleware covers the operation (`[RequireIdempotencyKey]`, `.RequireIdempotencyKey()`, `.WithIdempotency(...)`). `header` is the application-level `HttpIdempotencyOptions.HeaderName` (`Idempotency-Key` by default), and `required` is `KeyRequired`. The header parameter is still declared. |
-| `x-headless-problem-codes` | operation | `[{ "status": integer, "code": string }]`, ordered by status, then code | The operation can answer at least one known error code: the `If-Match` precondition codes of `[RequireIfMatch]` (400 `g:if_match_invalid`, 412 `g:precondition_failed`, 428 `g:if_match_required`, and 400 `g:if_none_match_invalid` for create-only writes), the idempotency codes of the endpoint's options, and every code the endpoint declares with `ProducesErrorCode`. A code that answers at two statuses is two entries. |
+| `x-headless-problem-codes` | operation | `[{ "status": integer, "code": string }]`, ordered by status, then code | The operation can answer at least one known error code: the `If-Match` precondition codes of `[RequireIfMatch]` (400 `g:if_match_invalid`, 412 `g:precondition_failed`, 428 `g:if_match_required`, and 400 `g:if_none_match_invalid` for create-only writes), the idempotency codes of the endpoint's options, and every code the endpoint declares with `ProducesErrorCode`, at each status of its `[ErrorCodeStatus]`. A code that answers at two statuses is two entries. |
 | `x-headless-entity-tag-source` | operation | string: an `operationId` | The operation takes an `If-Match` header and a `GET` exists on the same path template (parameter names ignored, so `/notes/{id}` matches `/notes/{noteId}`). It names that read, whose `ETag` the write sends back. |
 | `x-headless-managed-headers` | document root | `[{ "name": string, "purpose": "api-version" }]` | The application reads the API version from a header (`ApiVersioningOptions.ApiVersionReader` includes a `HeaderApiVersionReader`). Those headers are removed from every operation's parameters, because the client sets them once in its transport. |
 
@@ -388,18 +388,32 @@ What the extensions leave out:
 - An `If-Match` write with no `GET` on its own path template gets no `x-headless-entity-tag-source`. A parent or sibling read is never guessed; give the write a read on its path, or have the client fetch the tag itself.
 - An application that reads the version from the query string, the URL, or the media type gets no `x-headless-managed-headers`.
 
-Declare the codes your own handler or services answer, so a generated client can branch on them. The status must be 400 to 599. A status the operation does not document yet is added as a typed problem response:
+Declare the codes your own handler or services answer, so a generated client can branch on them. Keep each code in your own `*ErrorCodes` class as a `public const string` marked `[ErrorCodeStatus]` (`Headless.Primitives`), then declare it on the endpoint by that class and constant. The statuses come from the attribute, so the declaration never restates them, and a status the operation does not document yet is added as a typed problem response:
 
 ```csharp
+public static class OrderErrorCodes
+{
+    [ErrorCodeStatus(409)]
+    public const string OutOfStock = "orders:out_of_stock";
+
+    [ErrorCodeStatus(409, 422)]
+    public const string PriceChanged = "orders:price_changed";
+}
+
 // Minimal API: on the endpoint or its route group.
 app.MapPost("/orders", CreateOrder)
-    .ProducesErrorCode(OrderErrorCodes.OutOfStock, StatusCodes.Status409Conflict);
+    .ProducesErrorCode(typeof(OrderErrorCodes), OrderErrorCodes.OutOfStock)
+    .ProducesErrorCode(typeof(OrderErrorCodes), OrderErrorCodes.PriceChanged);
 
 // MVC: on the action or the controller, once per code.
 [HttpPost]
-[ProducesErrorCode(OrderErrorCodes.OutOfStock, StatusCodes.Status409Conflict)]
+[ProducesErrorCode(typeof(OrderErrorCodes), OrderErrorCodes.OutOfStock)]
 public IActionResult Create(CreateOrderRequest request) => Ok();
 ```
+
+`ProducesErrorCodeAttribute` (`Headless.Api.Abstractions`) throws `ArgumentException` when the class has no `public const string` with that value marked `[ErrorCodeStatus]`. For an MVC attribute the exception surfaces when MVC first builds its endpoints; for `.ProducesErrorCode(...)` it surfaces at the call.
+
+The declarations are endpoint metadata, so a test can check that a handler answers only codes its operation declares without generating a document: read `endpoint.Metadata.GetOrderedMetadata<ProducesErrorCodeAttribute>()` from `EndpointDataSource.Endpoints`, and compare each attribute's `Code` and `Statuses` with the codes the handler can return.
 
 A middleware or filter you write declares its codes through `HttpContractMetadata`: set `ErrorCodes` on each `HttpResponseDescription`, and set `IdempotencyKey` to the key header when the feature makes retries safe (see [the API guide](api.md)).
 

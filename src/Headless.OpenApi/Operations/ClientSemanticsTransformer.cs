@@ -72,7 +72,10 @@ internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
 
         foreach (var declared in metadata.OfType<ProducesErrorCodeAttribute>())
         {
-            codes.Add(new ProblemCode(declared.StatusCode, declared.Code));
+            foreach (var status in declared.Statuses)
+            {
+                codes.Add(new ProblemCode(status, declared.Code));
+            }
         }
 
         _AddDeclaredResponses(operation, metadata);
@@ -101,12 +104,13 @@ internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
         return Task.CompletedTask;
     }
 
-    // An endpoint that declares a code answers a problem response at its status, so the document must show it.
+    // An endpoint that declares a code answers a problem response at each of its statuses, so the document must show it.
     private static void _AddDeclaredResponses(OpenApiOperation operation, IReadOnlyList<object> metadata)
     {
         var declared = metadata
             .OfType<ProducesErrorCodeAttribute>()
-            .GroupBy(attribute => attribute.StatusCode)
+            .SelectMany(attribute => attribute.Statuses.Select(status => (Status: status, attribute.Code)))
+            .GroupBy(entry => entry.Status)
             .ToList();
 
         if (declared.Count == 0)
@@ -118,7 +122,7 @@ internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
 
         foreach (var group in declared)
         {
-            var codes = string.Join(", ", group.Select(attribute => attribute.Code).Distinct(StringComparer.Ordinal));
+            var codes = string.Join(", ", group.Select(entry => entry.Code).Distinct(StringComparer.Ordinal));
 
             responses.TryAdd(
                 group.Key.ToString(CultureInfo.InvariantCulture),
