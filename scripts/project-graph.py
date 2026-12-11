@@ -581,6 +581,205 @@ def write_category_files(out_dir: Path, report: dict[str, object], solution: Pat
             print(f"[affected] not in {solution.name}, left out of {category}.slnf and {category}.txt: {project}", file=sys.stderr)
 
 
+# Measured CI unit-test module wall times (seconds on 4-vCPU runners) used to balance unit shards
+# and order heaviest modules first inside each shard's .slnf so stragglers start at t=0.
+CI_UNIT_WEIGHTS: dict[str, float] = {
+    "Headless.Messaging.Dashboard.Tests.Unit": 57.0,
+    "Headless.OpenApi.Tests.Unit": 34.0,
+    "Headless.Jobs.Composition.Tests.Unit": 34.0,
+    "Headless.Api.Composition.Tests.Unit": 33.0,
+    "Headless.Messaging.Kafka.Tests.Unit": 32.0,
+    "Headless.Messaging.PackageReference.Tests.Unit": 28.0,
+    "Headless.Docs.Examples.Tests.Unit": 26.0,
+    "Headless.Dashboard.Tests.Unit": 21.0,
+    "Headless.PushNotifications.Firebase.Tests.Unit": 17.0,
+    "Headless.Messaging.Tests.Unit": 16.0,
+    "Headless.Generator.Primitives.Tests.Unit": 16.0,
+    "Headless.Payments.Paymob.CashOut.Tests.Unit": 12.0,
+    "Headless.Cloudflare.AspNetCore.Tests.Unit": 11.0,
+    "Headless.Imaging.NetVips.Tests.Unit": 11.0,
+    "Headless.Testing.Tests.Unit": 10.0,
+    "Headless.Tus.Tests.Unit": 9.0,
+    "Headless.Api.Conformance.Host.Tests.Unit": 9.0,
+    "Headless.Sitemaps.Tests.Unit": 8.0,
+    "Headless.Messaging.Testing.Tests.Unit": 8.0,
+    "Headless.Hosting.Tests.Unit": 8.0,
+    "Headless.Caching.Tests.Unit": 7.0,
+    "Headless.Payments.Paymob.CashIn.Tests.Unit": 7.0,
+    "Headless.Idempotency.InMemory.Tests.Unit": 7.0,
+    "Headless.Messaging.SourceGenerator.Tests.Unit": 7.0,
+    "Headless.Fencing.InMemory.Tests.Unit": 7.0,
+}
+DEFAULT_UNIT_WEIGHT = 2.5
+
+
+def project_domain(project: str) -> str:
+    parts = PurePosixPath(project).stem.split(".")
+    return parts[1] if len(parts) > 1 else parts[0]
+
+
+def is_analyzer_or_generator(project: str) -> bool:
+    stem = PurePosixPath(project).stem
+    return stem.endswith((".Analyzers", ".SourceGenerator")) or stem.startswith("Headless.Generator.")
+
+
+def unit_shard_count(count: int) -> int:
+    if count <= 0:
+        return 0
+    if count <= 20:
+        return 1
+    if count <= 55:
+        return 2
+    if count <= 105:
+        return 3
+    return 4
+
+
+def analyzer_shard_count(count: int) -> int:
+    if count <= 0:
+        return 0
+    if count <= 60:
+        return 1
+    if count <= 140:
+        return 2
+    if count <= 260:
+        return 3
+    return 4
+
+
+def partition_unit_shards(unit_projects: list[str], listed: set[str]) -> list[list[str]]:
+    """Partition unit test projects into balanced, heaviest-first shards with domain affinity."""
+    candidates = [p for p in unit_projects if p in listed]
+    shard_count = unit_shard_count(len(candidates))
+    if shard_count == 0:
+        return []
+    ranked = sorted(candidates, key=lambda p: (-CI_UNIT_WEIGHTS.get(PurePosixPath(p).stem, DEFAULT_UNIT_WEIGHT), p))
+    shards: list[list[str]] = [[] for _ in range(shard_count)]
+    weights = [0.0] * shard_count
+    domains: list[set[str]] = [set() for _ in range(shard_count)]
+
+    for project in ranked:
+        weight = CI_UNIT_WEIGHTS.get(PurePosixPath(project).stem, DEFAULT_UNIT_WEIGHT)
+        domain = project_domain(project)
+        min_weight = min(weights)
+        affinity = [i for i in range(shard_count) if domain in domains[i] and weights[i] <= min_weight + 15.0]
+        if affinity:
+            target = min(affinity, key=lambda i: (weights[i], len(shards[i]), i))
+        else:
+            target = min(range(shard_count), key=lambda i: (weights[i], len(shards[i]), i))
+        shards[target].append(project)
+        weights[target] += weight
+        domains[target].add(domain)
+
+    return [shard for shard in shards if shard]
+
+
+def partition_analyzer_shards(target_projects: list[str], listed: set[str]) -> list[list[str]]:
+    """Partition projects into domain-clustered analyzer shards of balanced project count."""
+    candidates = sorted(p for p in target_projects if p in listed)
+    shard_count = analyzer_shard_count(len(candidates))
+    if shard_count == 0:
+        return []
+    if shard_count == 1:
+        return [candidates]
+
+    by_domain: dict[str, list[str]] = {}
+    for project in candidates:
+        by_domain.setdefault(project_domain(project), []).append(project)
+
+    max_group = max(1, (len(candidates) + shard_count - 1) // shard_count)
+    chunks: list[list[str]] = []
+    for _, items in sorted(by_domain.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        if len(items) <= max_group:
+            chunks.append(items)
+        else:
+            for start in range(0, len(items), max_group):
+                chunks.append(items[start : start + max_group])
+
+    shards: list[list[str]] = [[] for _ in range(shard_count)]
+    for chunk in sorted(chunks, key=lambda c: (-len(c), c[0])):
+        target = min(range(shard_count), key=lambda i: (len(shards[i]), i))
+        shards[target].extend(chunk)
+
+    return [sorted(shard) for shard in shards if shard]
+
+
+def _write_env(path: Path, values: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f"{key}={value}\n" for key, value in values.items()]
+    path.write_text("".join(lines), encoding="utf-8")
+
+
+def _write_ci_shards(
+    out_dir: Path,
+    solution_path: Path,
+    projects: dict[str, Project],
+    unit_targets: list[str],
+    analyzer_targets: list[str],
+    changed_projects: set[str],
+    non_unit_targets: list[str],
+) -> dict[str, str]:
+    listed = solution_projects(solution_path) if solution_path.is_file() else set(projects)
+    shards_dir = out_dir / "shards"
+    shards_dir.mkdir(parents=True, exist_ok=True)
+
+    unit_shards = partition_unit_shards(unit_targets, listed)
+    for idx, shard in enumerate(unit_shards, start=1):
+        slnf = shards_dir / f"unit-shard-{idx}.slnf"
+        if solution_path.is_file():
+            write_solution_filter(slnf, solution_path, shard)
+        _write_env(
+            shards_dir / f"unit-shard-{idx}.meta.env",
+            {
+                "SHARD_SOLUTION": slnf.as_posix(),
+                "SHARD_SPA": "true" if builds_spa(shard, projects) else "false",
+                "SHARD_PROJECTS": str(len(shard)),
+            },
+        )
+
+    analyzer_shards = partition_analyzer_shards(analyzer_targets, listed)
+    for idx, shard in enumerate(analyzer_shards, start=1):
+        slnf = shards_dir / f"analyzer-shard-{idx}.slnf"
+        names_file = shards_dir / f"analyzer-shard-{idx}.names.txt"
+        changed_file = shards_dir / f"analyzer-shard-{idx}.changed.txt"
+        if solution_path.is_file():
+            write_solution_filter(slnf, solution_path, shard)
+        names_file.write_text("".join(f"{PurePosixPath(p).stem}\n" for p in shard), encoding="utf-8")
+        shard_changed = sorted(p for p in shard if p in changed_projects)
+        changed_file.write_text("".join(f"{p}\n" for p in shard_changed), encoding="utf-8")
+        _write_env(
+            shards_dir / f"analyzer-shard-{idx}.meta.env",
+            {
+                "SHARD_SOLUTION": slnf.as_posix(),
+                "SHARD_NAMES_FILE": names_file.as_posix(),
+                "SHARD_CHANGED_FILE": changed_file.as_posix(),
+                "SHARD_HAS_CHANGED": "true" if shard_changed else "false",
+                "SHARD_SPA": "true" if builds_spa(shard, projects) else "false",
+                "SHARD_PROJECTS": str(len(shard)),
+            },
+        )
+
+    non_unit_listed = sorted(p for p in non_unit_targets if p in listed)
+    if non_unit_listed:
+        non_unit_slnf = shards_dir / "non-unit.slnf"
+        if solution_path.is_file():
+            write_solution_filter(non_unit_slnf, solution_path, non_unit_listed)
+        _write_env(
+            shards_dir / "non-unit.meta.env",
+            {
+                "SHARD_SOLUTION": non_unit_slnf.as_posix(),
+                "SHARD_SPA": "true" if builds_spa(non_unit_listed, projects) else "false",
+                "SHARD_PROJECTS": str(len(non_unit_listed)),
+            },
+        )
+
+    return {
+        "unit_shards": json.dumps(list(range(1, len(unit_shards) + 1)), separators=(",", ":")),
+        "analyzer_shards": json.dumps(list(range(1, len(analyzer_shards) + 1)), separators=(",", ":")),
+        "non_unit_compile": "true" if non_unit_listed else "false",
+    }
+
+
 def ci_scope(event: str, base: str, head: str, out_dir: Path, solution: str, projects: dict[str, Project]) -> dict[str, str]:
     """Choose the CI scope. Only a pull request narrows it; pushes, releases and dispatches build everything.
 
@@ -588,11 +787,31 @@ def ci_scope(event: str, base: str, head: str, out_dir: Path, solution: str, pro
     change breaks through a chain of references. Anything the project graph cannot attribute to a project, such
     as a workflow, a script, the Makefile, a build-wide props file or package versions, runs everything.
     """
-    full = {"scope": "full", "solution": solution, "unit_solution": "", "build_projects": "all", "unit_tests": "all", "spa": "true"}
+    solution_path = REPO_ROOT / solution
 
-    def fall_back(reason: str) -> dict[str, str]:
+    def fall_back(reason: str, pr_changed: set[str] | None = None) -> dict[str, str]:
         print(f"[ci-scope] full run: {reason}", file=sys.stderr)
-        return full
+        all_listed = sorted(solution_projects(solution_path)) if solution_path.is_file() else sorted(projects)
+        all_units = sorted(p for p in all_listed if p in projects and projects[p].kind == "unit")
+        shard_outputs = _write_ci_shards(
+            out_dir,
+            solution_path,
+            projects,
+            unit_targets=all_units,
+            analyzer_targets=all_listed,
+            changed_projects=pr_changed or set(),
+            # Full analyzer shards compile every project in the solution, so no separate non-unit compile job is needed.
+            non_unit_targets=[],
+        )
+        return {
+            "scope": "full",
+            "solution": solution,
+            "unit_solution": "",
+            "build_projects": "all",
+            "unit_tests": "all",
+            "spa": "true",
+            **shard_outputs,
+        }
 
     if event != "pull_request":
         return fall_back(f"event {event or '(none)'} always builds the whole solution")
@@ -600,19 +819,45 @@ def ci_scope(event: str, base: str, head: str, out_dir: Path, solution: str, pro
     if files is None:
         return fall_back(f"cannot diff {base or '(no base)'}..{head}")
     report = select_affected(base, projects, files, transitive=True)
+    changed: list[str] = report["changed_projects"]  # type: ignore[assignment]
     triggers: list[str] = report["global_triggers"]  # type: ignore[assignment]
     if triggers:
-        return fall_back("build-wide file changed: " + ", ".join(triggers))
+        return fall_back("build-wide file changed: " + ", ".join(triggers), pr_changed=set(changed))
     outside = [file for file in report["unmapped_files"] if not is_documentation(file)]  # type: ignore[union-attr]
     if outside:
-        return fall_back("path outside every project: " + ", ".join(outside[:10]) + (" ..." if len(outside) > 10 else ""))
+        return fall_back(
+            "path outside every project: " + ", ".join(outside[:10]) + (" ..." if len(outside) > 10 else ""),
+            pr_changed=set(changed),
+        )
 
     build: list[str] = report["build_projects"]  # type: ignore[assignment]
     unit: list[str] = report["unit_tests"]  # type: ignore[assignment]
-    write_category_files(out_dir, report, REPO_ROOT / solution)
+    write_category_files(out_dir, report, solution_path)
+
+    # On ordinary PRs, Roslyn analyzers run on changed projects (matching local `make verify-affected`),
+    # while unit shards + compile-non-unit still compile every transitive dependent with compiler warnings
+    # as errors. Editing an analyzer or source generator widens analysis to every affected project.
+    analyzer_targets = build if any(is_analyzer_or_generator(p) for p in changed) else changed
+    covered = build_closure(unit, projects) | build_closure(analyzer_targets, projects)
+    # Benchmarks are deferred off ordinary PRs; full runs (main push, release, global triggers) still compile
+    # and analyze every benchmark via the full analyzer shards.
+    non_unit = [
+        p
+        for p in build
+        if p not in covered and p in projects and projects[p].kind != "benchmark"
+    ]
+    shard_outputs = _write_ci_shards(
+        out_dir,
+        solution_path,
+        projects,
+        unit_targets=unit,
+        analyzer_targets=analyzer_targets,
+        changed_projects=set(changed),
+        non_unit_targets=non_unit,
+    )
     print(
-        f"[ci-scope] affected run: {len(report['changed_projects'])} changed, {len(build)} to build, "  # type: ignore[arg-type]
-        f"{len(unit)} unit-test project(s)",
+        f"[ci-scope] affected run: {len(changed)} changed, {len(build)} to build, "
+        f"{len(unit)} unit-test project(s), {len(analyzer_targets)} analyzed, {len(non_unit)} non-unit compile",
         file=sys.stderr,
     )
     return {
@@ -622,6 +867,7 @@ def ci_scope(event: str, base: str, head: str, out_dir: Path, solution: str, pro
         "build_projects": str(len(build)),
         "unit_tests": str(len(unit)),
         "spa": "true" if builds_spa(build, projects) else "false",
+        **shard_outputs,
     }
 
 
@@ -1028,8 +1274,11 @@ def main() -> int:
             print(f"[affected]   package versions changed in {file}, selected by lock file: {', '.join(packages)}", file=sys.stderr)
         return 0
     if args.list == "json":
-        json.dump(report, sys.stdout, indent=2)
-        print()
+        try:
+            sys.stdout.write(json.dumps(report, indent=2) + "\n")
+            sys.stdout.flush()
+        except BrokenPipeError:
+            pass
     else:
         items = report[CATEGORIES[args.list]]  # type: ignore[assignment]
         for item in items:

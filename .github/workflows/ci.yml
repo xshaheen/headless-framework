@@ -43,72 +43,27 @@ env:
   TEST_RESULTS_DIR: ./artifacts/test-results
 
 jobs:
+  # Kept intentionally lean so downstream .NET and frontend jobs start in ~10s. Script self-tests,
+  # layering checks, and test-discipline run in parallel in the `scripts` job instead of blocking here.
   changes:
     name: "Select checks"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
       dotnet: ${{ steps.changes.outputs.dotnet }}
       dotnet-scope: ${{ steps.scope.outputs.scope }}
       dashboards: ${{ steps.changes.outputs.dashboards }}
       tus: ${{ steps.changes.outputs.tus }}
+      unit-shards: ${{ steps.scope.outputs.unit_shards }}
+      analyzer-shards: ${{ steps.scope.outputs.analyzer_shards }}
+      non-unit-compile: ${{ steps.scope.outputs.non_unit_compile }}
     steps:
       - name: "Check out repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
-
-      - name: "Verify check selection"
-        run: bash tests/scripts/test-ci-changes.sh
-
-      - name: "Verify pre-push hook"
-        run: bash tests/scripts/test-pre-push.sh
-
-      - name: "Verify proof coverage gate"
-        run: bash tests/scripts/test-proof-coverage-gate.sh
-
-      - name: "Verify messaging integration workflow logic"
-        run: bash tests/scripts/test-messaging-integration.sh
-
-      - name: "Verify proof bundle pruning"
-        run: bash tests/scripts/test-proof-prune.sh
-
-      - name: "Verify package-version scoping"
-        run: bash tests/scripts/test-affected-package-versions.sh
-
-      - name: "Verify imported build-file scoping"
-        run: bash tests/scripts/test-affected-imports.sh
-
-      - name: "Verify integration-gate unit suite selection"
-        run: bash tests/scripts/test-affected-integration-units.sh
-
-      - name: "Verify proof analyzer stage"
-        run: bash tests/scripts/test-proof-analyzers.sh
-
-      - name: "Verify proof re-run scope"
-        run: bash tests/scripts/test-proof-reruns.sh
-
-      - name: "Verify proof reuse"
-        run: bash tests/scripts/test-proof-reuse.sh
-
-      - name: "Verify make prove verdicts"
-        run: bash tests/scripts/test-prove.sh
-
-      # Stdlib Python over tracked files, under a second, so it runs on every event here instead of in a
-      # job of its own; ci-changes.sh skips docs-only changes for the .NET jobs, and this is the only
-      # check a docs-only change gets.
-      - name: "Check package dependency direction"
-        run: make check-layering
-
-      # Same reasoning: stdlib Python over tracked test files, about a second. It holds every test file to
-      # eng/test-discipline-baseline.txt, so a real wait or an unreasoned skip cannot land through a path the
-      # local gate did not check.
-      - name: "Check test waits, clocks, timeouts, and skips"
-        run: make test-discipline
-
-      - name: "Verify test-discipline ratchet"
-        run: bash tests/scripts/test-test-discipline.sh
 
       - name: "Select checks from changed paths"
         id: changes
@@ -117,26 +72,87 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: bash scripts/ci-changes.sh >> "$GITHUB_OUTPUT"
 
-      # The .NET jobs recompute the same scope from the same commits for their solution filters; this copy
-      # only lets them skip outright when a pull request touches no project.
-      - name: "Select .NET scope"
+      - name: "Select .NET scope and shards"
         id: scope
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: make ci-scope >> "$GITHUB_OUTPUT"
 
+  # Runs in parallel from t=0 alongside check selection so script tests and static Python checks
+  # never sit on the critical path to .NET compilation. Docs-only PRs still get full invariant checks.
+  scripts:
+    name: "Lint · Scripts & invariants"
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: "Check package dependency direction"
+        run: make check-layering
+
+      - name: "Check test waits, clocks, timeouts, and skips"
+        run: make test-discipline
+
+      - name: "Verify build and CI scripts"
+        run: |
+          set -euo pipefail
+          tests=(
+            tests/scripts/test-ci-changes.sh
+            tests/scripts/test-ci-shards.sh
+            tests/scripts/test-prune-nuget-cache.sh
+            tests/scripts/test-pre-push.sh
+            tests/scripts/test-proof-coverage-gate.sh
+            tests/scripts/test-messaging-integration.sh
+            tests/scripts/test-proof-prune.sh
+            tests/scripts/test-affected-package-versions.sh
+            tests/scripts/test-affected-imports.sh
+            tests/scripts/test-affected-integration-units.sh
+            tests/scripts/test-proof-analyzers.sh
+            tests/scripts/test-proof-reruns.sh
+            tests/scripts/test-proof-reuse.sh
+            tests/scripts/test-prove.sh
+            tests/scripts/test-test-discipline.sh
+          )
+          log_dir=$(mktemp -d)
+          trap 'rm -rf "$log_dir"' EXIT
+          pids=()
+          for script in "${tests[@]}"; do
+            name=$(basename "$script")
+            ( bash "$script" > "$log_dir/$name.log" 2>&1 ) &
+            pids+=("$!:$name")
+          done
+          failed=0
+          for entry in "${pids[@]}"; do
+            pid="${entry%%:*}"
+            name="${entry#*:}"
+            if wait "$pid"; then
+              echo "PASS: $name"
+            else
+              echo "::error::Script test failed: $name"
+              cat "$log_dir/$name.log"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
   format:
     name: "Lint · C# formatting"
     needs: changes
     if: needs.changes.outputs.dotnet == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - name: "Check out repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -144,31 +160,64 @@ jobs:
         with:
           global-json-file: "./global.json"
 
+      - name: "Restore CSharpier tool cache"
+        id: tool-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.nuget/packages/csharpier
+            ~/.nuget/packages/.tools
+          key: ${{ runner.os }}-${{ runner.arch }}-csharpier-v1-${{ hashFiles('dotnet-tools.json') }}
+
       - name: "Restore .NET tools"
         run: make tools
 
-      - name: "Check C# formatting (CSharpier)"
+      - name: "Save CSharpier tool cache"
+        if: steps.tool-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.nuget/packages/csharpier
+            ~/.nuget/packages/.tools
+          key: ${{ steps.tool-cache.outputs.cache-primary-key }}
+
+      - name: "Check C# formatting (changed files)"
+        if: github.event_name == 'pull_request'
+        run: make format-check-changed AFFECTED_BASE=${{ github.event.pull_request.base.sha }}
+
+      - name: "Check C# formatting (full repository)"
+        if: github.event_name != 'pull_request'
         run: make format-check
 
-  # The analyzer quality gate. Roslyn analyzers are over half of the compiler's CPU on this 4-vCPU runner, so the
-  # test job builds with -p:RunAnalyzers=false (source generators still run; compiler output is unaffected) and this
-  # job builds the same solution with every analyzer in parallel. CI treats warnings as errors in both builds.
+  # The analyzer quality gate. Roslyn analyzers are over half of the compiler's CPU, so unit-test jobs
+  # build with -p:RunAnalyzers=false and this sharded job enforces every analyzer rule in parallel.
+  #
+  # On ordinary PRs, Roslyn analyzers run on changed projects only (matching local `make verify-affected`,
+  # with info-level diagnostics checked directly from the build's analyzers.sarif logs — no second build),
+  # while unit shards + compile-non-unit still compile every transitive dependent with compiler warnings as
+  # errors. On pushes to main, releases, dispatches, and build-wide/analyzer PRs, all 550 projects are
+  # sharded across 4 runners using eng/AnalyzerScope.targets so each project is analyzed once and shared
+  # dependencies compile without redundant analyzer passes.
   analyzers:
-    name: "Lint · .NET analyzers"
+    name: "Lint · .NET analyzers (${{ matrix.shard }})"
     needs: changes
-    if: needs.changes.outputs.dotnet == 'true' && needs.changes.outputs.dotnet-scope != 'empty'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    if: needs.changes.outputs.dotnet == 'true' && needs.changes.outputs.analyzer-shards != '[]'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.analyzer-shards) }}
     steps:
       - name: "Check out repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          # MinVer derives the version from tags and commit height.
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -176,67 +225,100 @@ jobs:
         with:
           global-json-file: "./global.json"
 
+      - name: "Restore NuGet cache"
+        id: nuget-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-v2-
+
+      - name: "Select .NET scope and shard"
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          make ci-scope >> "$GITHUB_OUTPUT"
+          cat "artifacts/ci-scope/shards/analyzer-shard-${SHARD}.meta.env" >> "$GITHUB_OUTPUT"
+
+      - name: "Restore dashboard SPA cache"
+        id: spa-cache
+        if: steps.scope.outputs.SHARD_SPA == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            src/Headless.Dashboard/wwwroot/dist
+            src/Headless.DevInbox.Dashboard/wwwroot/dist
+            src/Headless.Jobs.Dashboard/wwwroot/dist
+            src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.RateLimiting.Dashboard/wwwroot/dist
+            src/Headless.Cluster.Dashboard/wwwroot/dist
+            src/Headless.Idempotency.Dashboard/wwwroot/dist
+            src/Headless.Leases.Dashboard/wwwroot/dist
+            src/Headless.Sequences.Dashboard/wwwroot/dist
+          key: spa-dist-v1-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'pnpm-workspace.yaml', '.npmrc', 'eng/DashboardSpa.targets', 'src/Headless.*Dashboard/wwwroot/package.json', 'src/Headless.*Dashboard/wwwroot/index.html', 'src/Headless.*Dashboard/wwwroot/vite.config.*', 'src/Headless.*Dashboard/wwwroot/tsconfig*.json', 'src/Headless.*Dashboard/wwwroot/src/**', 'src/Headless.*Dashboard/wwwroot/public/**', 'src/Headless.Dashboard/wwwroot/packages/**') }}
+
       - name: "Set up pnpm"
+        if: steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: "Set up Node.js"
+        if: steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
-      - name: "Restore NuGet cache"
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: "Build dashboard SPAs"
+        if: steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        run: make -j4 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
+
+      - name: "Build shard with analyzers"
+        env:
+          BuildDashboardSpa: "false"
+          SCOPE_SOLUTION: ${{ steps.scope.outputs.SHARD_SOLUTION }}
+          NAMES_FILE: ${{ steps.scope.outputs.SHARD_NAMES_FILE }}
+          WRITE_SARIF: ${{ github.event_name == 'pull_request' && steps.scope.outputs.SHARD_HAS_CHANGED == 'true' }}
+        run: |
+          make rebuild SOLUTION="$SCOPE_SOLUTION" \
+            MSBUILD_ARGS="-p:CustomAfterMicrosoftCommonTargets=$GITHUB_WORKSPACE/eng/AnalyzerScope.targets -p:HeadlessAnalyzeProjectsFile=$GITHUB_WORKSPACE/$NAMES_FILE -p:HeadlessWriteScopedAnalyzerErrorLog=$WRITE_SARIF -p:ReportAnalyzer=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false -p:HeadlessSymbolFormat=none -p:DebugType=none -p:DebugSymbols=false"
+
+      - name: "Analyze changed projects (info level)"
+        if: github.event_name == 'pull_request' && steps.scope.outputs.SHARD_HAS_CHANGED == 'true'
+        env:
+          BuildDashboardSpa: "false"
+          CHANGED_FILE: ${{ steps.scope.outputs.SHARD_CHANGED_FILE }}
+        run: make ci-check-analyzer-logs CI_ANALYZER_CHANGED_FILE="$CHANGED_FILE"
+
+      # Only a full run's primary analyzer shard saves the NuGet cache, after restoring the complete
+      # solution and pruning every stale version so the cache never bloats across dependency bumps.
+      - name: "Complete and prune NuGet cache"
+        if: steps.scope.outputs.scope == 'full' && matrix.shard == 1 && steps.nuget-cache.outputs.cache-hit != 'true'
+        run: |
+          dotnet restore headless-framework.slnx -p:Configuration=Release -p:RestoreUseStaticGraphEvaluation=true --locked-mode -v:q -nologo
+          python3 scripts/prune-nuget-cache.py
+
+      - name: "Save NuGet cache"
+        if: steps.scope.outputs.scope == 'full' && matrix.shard == 1 && steps.nuget-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', 'global.json', 'dotnet-tools.json') }}
-          restore-keys: |
-            ${{ runner.os }}-nuget-
-
-      # A pull request analyzes the projects it changed and every transitive dependent; other events, and
-      # changes outside any project, analyze the whole solution (see `make ci-scope`).
-      - name: "Select .NET scope"
-        id: scope
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.sha }}
-        run: make ci-scope >> "$GITHUB_OUTPUT"
-
-      # Built in its own step, as in the build job, so the .NET build below only embeds wwwroot/dist.
-      - name: "Build dashboard SPAs"
-        if: steps.scope.outputs.spa == 'true'
-        run: make -j2 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
-
-      # Each compile also writes its analyzer findings to a compiler log, which the info-level step below reads
-      # instead of analyzing every changed project a second time under dotnet format: a change to a Directory.Build.props
-      # marks hundreds of projects changed, and that second pass ran past the job's timeout.
-      - name: "Build solution with analyzers"
-        if: steps.scope.outputs.scope != 'empty'
-        env:
-          BuildDashboardSpa: "false"
-          SCOPE_SOLUTION: ${{ steps.scope.outputs.solution }}
-        run: make rebuild SOLUTION="$SCOPE_SOLUTION" MSBUILD_ARGS="-p:HeadlessWriteAnalyzerErrorLog=true"
-
-      # The build above fails on warnings and errors only. Info-level suggestions are gated here, on
-      # the projects the pull request changed, so the local `make verify-affected` gate and CI agree
-      # without making every PR pay for findings in projects it never touched.
-      - name: "Analyze changed projects (info level)"
-        if: github.event_name == 'pull_request'
-        env:
-          BuildDashboardSpa: "false"
-        run: make quality-analyzers-affected AFFECTED_BASE=${{ github.event.pull_request.base.sha }}
+          key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
 
   dashboards:
     name: "Frontend · ${{ matrix.name }} dashboard"
     needs: changes
     if: needs.changes.outputs.dashboards == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        # Every dashboard is a member of the repository-root npm workspace, so its lockfile is the root one.
+        # Every dashboard is a member of the repository-root pnpm workspace, so its lockfile is the root one.
         include:
           - name: Shell
             target: dashboard-shell-test
@@ -282,8 +364,6 @@ jobs:
           cache: pnpm
           cache-dependency-path: ${{ matrix.lockfile }}
 
-      # The same target a local run uses: pnpm install from the lockfile, then lint, type-check, unit tests, and the
-      # Vite build, each run even when an earlier one fails.
       - name: "Lint, type-check, test, and build"
         run: make ${{ matrix.target }}
 
@@ -291,7 +371,7 @@ jobs:
     name: "Frontend · Tus demo"
     needs: changes
     if: needs.changes.outputs.tus == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     defaults:
       run:
@@ -320,31 +400,20 @@ jobs:
         run: pnpm run build
 
   build:
-    name: ".NET · Build & unit tests (${{ matrix.tz }})"
+    name: ".NET · Unit tests (${{ matrix.tz }} · ${{ matrix.shard }})"
     needs: changes
-    if: needs.changes.outputs.dotnet == 'true' && needs.changes.outputs.dotnet-scope != 'empty'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    if: needs.changes.outputs.dotnet == 'true' && needs.changes.outputs.unit-shards != '[]'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: read
     strategy:
       fail-fast: false
       matrix:
-        # UTC is the primary leg and the only NuGet cache writer. No leg collects coverage: instrumentation slowed
-        # the main-push suite by about four minutes and nothing gates on it, so coverage.yml measures it off the
-        # path to the required check.
-        #
-        # Africa/Cairo is a release-only leg. GitHub runners are UTC, so a UTC-only pipeline structurally cannot
-        # catch a local-offset bug: code that trusts DateTime.Kind, calls ToUniversalTime() on an Unspecified
-        # value, or builds a DateTimeOffset from a bare DateTime behaves identically on a UTC box and silently
-        # shifts by the offset everywhere else. That is exactly how the AWS LastModified defect survived. Cairo
-        # (UTC+2/+3) is also DST-observing. Keeping it off pull requests trades PR time for catching such a
-        # regression at release (or on a release_checks dispatch) instead of before merge.
-        #
-        # The axis itself is computed because `include` cannot drop a leg: an include entry that matches no
-        # combination is added as a new one.
+        # Africa/Cairo is a release-only leg catching local-offset and DST bugs that UTC masks.
         tz: ${{ fromJSON((github.event_name == 'release' || inputs.release_checks) && '["UTC", "Africa/Cairo"]' || '["UTC"]') }}
+        shard: ${{ fromJSON(needs.changes.outputs.unit-shards) }}
     env:
       PRIMARY: ${{ matrix.tz == 'UTC' }}
     steps:
@@ -352,8 +421,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          # MinVer derives the version from tags and commit height.
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -361,80 +430,180 @@ jobs:
         with:
           global-json-file: "./global.json"
 
+      - name: "Restore NuGet cache"
+        id: nuget-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-v2-
+
+      - name: "Select .NET scope and shard"
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          make ci-scope >> "$GITHUB_OUTPUT"
+          cat "artifacts/ci-scope/shards/unit-shard-${SHARD}.meta.env" >> "$GITHUB_OUTPUT"
+
+      - name: "Restore dashboard SPA cache"
+        id: spa-cache
+        if: steps.scope.outputs.SHARD_SPA == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            src/Headless.Dashboard/wwwroot/dist
+            src/Headless.DevInbox.Dashboard/wwwroot/dist
+            src/Headless.Jobs.Dashboard/wwwroot/dist
+            src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.RateLimiting.Dashboard/wwwroot/dist
+            src/Headless.Cluster.Dashboard/wwwroot/dist
+            src/Headless.Idempotency.Dashboard/wwwroot/dist
+            src/Headless.Leases.Dashboard/wwwroot/dist
+            src/Headless.Sequences.Dashboard/wwwroot/dist
+          key: spa-dist-v1-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'pnpm-workspace.yaml', '.npmrc', 'eng/DashboardSpa.targets', 'src/Headless.*Dashboard/wwwroot/package.json', 'src/Headless.*Dashboard/wwwroot/index.html', 'src/Headless.*Dashboard/wwwroot/vite.config.*', 'src/Headless.*Dashboard/wwwroot/tsconfig*.json', 'src/Headless.*Dashboard/wwwroot/src/**', 'src/Headless.*Dashboard/wwwroot/public/**', 'src/Headless.Dashboard/wwwroot/packages/**') }}
+
       - name: "Set up pnpm"
+        if: steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: "Set up Node.js"
+        if: steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
-      # Restore and save are split so there is no post-job cache step (the combined action spent ~15s there
-      # even on a primary-key hit) and only the primary leg writes. The cache lives outside the workspace and
-      # is keyed on the lock files, which pin the exact package set.
-      - name: "Restore NuGet cache"
-        id: nuget-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', 'global.json', 'dotnet-tools.json') }}
-          restore-keys: |
-            ${{ runner.os }}-nuget-
-
-      # A pull request builds and tests the projects it changed, every transitive dependent, and their test
-      # projects; pushes, releases, dispatches, and changes outside any project build everything.
-      - name: "Select .NET scope"
-        id: scope
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.sha }}
-        run: make ci-scope >> "$GITHUB_OUTPUT"
-
-      # Build the dashboard SPAs in their own step. The build below runs with BuildDashboardSpa=false and only
-      # embeds the already-built wwwroot/dist.
       - name: "Build dashboard SPAs"
-        if: steps.scope.outputs.spa == 'true'
-        run: make -j2 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
+        if: steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        run: make -j4 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
 
-      - name: "Build solution"
-        if: steps.scope.outputs.scope != 'empty'
-        # Analyzers run in the parallel "Lint · .NET analyzers" job, so they are skipped on the path to the tests.
-        env:
-          BuildDashboardSpa: "false"
-          SCOPE_SOLUTION: ${{ steps.scope.outputs.solution }}
-        run: make rebuild SOLUTION="$SCOPE_SOLUTION" MSBUILD_ARGS=-p:RunAnalyzers=false
-
-      # Only a full run saves: a scoped restore downloads only its projects' packages, and a partial cache saved
-      # under a new lock-file key would be the exact-key hit every later full run restores from.
-      - name: "Save NuGet cache"
-        if: env.PRIMARY == 'true' && steps.scope.outputs.scope == 'full' && steps.nuget-cache.outputs.cache-hit != 'true'
+      - name: "Save dashboard SPA cache"
+        if: env.PRIMARY == 'true' && matrix.shard == 1 && steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.nuget/packages
-          key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
+          path: |
+            src/Headless.Dashboard/wwwroot/dist
+            src/Headless.DevInbox.Dashboard/wwwroot/dist
+            src/Headless.Jobs.Dashboard/wwwroot/dist
+            src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.RateLimiting.Dashboard/wwwroot/dist
+            src/Headless.Cluster.Dashboard/wwwroot/dist
+            src/Headless.Idempotency.Dashboard/wwwroot/dist
+            src/Headless.Leases.Dashboard/wwwroot/dist
+            src/Headless.Sequences.Dashboard/wwwroot/dist
+          key: ${{ steps.spa-cache.outputs.cache-primary-key }}
 
-      # A static name: GitHub shows a step-name expression unevaluated until the step starts.
+      - name: "Build shard"
+        env:
+          BuildDashboardSpa: "false"
+          SCOPE_SOLUTION: ${{ steps.scope.outputs.SHARD_SOLUTION }}
+        run: make rebuild SOLUTION="$SCOPE_SOLUTION" MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false"
+
       - name: "Run unit tests"
-        if: steps.scope.outputs.scope == 'full' || steps.scope.outputs.unit_solution != ''
         env:
           TZ: ${{ matrix.tz }}
           CI_COVERAGE: "false"
-          CI_TEST_SOLUTION: ${{ steps.scope.outputs.unit_solution }}
+          CI_TEST_SOLUTION: ${{ steps.scope.outputs.SHARD_SOLUTION }}
+          TEST_MAX_PARALLEL: "4"
         run: make ci-test
 
       - name: "Upload test results"
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-results-${{ env.PRIMARY == 'true' && 'utc' || 'africa-cairo' }}
+          name: test-results-${{ env.PRIMARY == 'true' && 'utc' || 'africa-cairo' }}-shard-${{ matrix.shard }}
           path: |
             artifacts/test-results/**/*.trx
             artifacts/test-results/**/*.dmp
             artifacts/test-results/**/*.crash.sequence.log
           if-no-files-found: warn
           retention-days: 14
+
+  # On scoped PRs, compiles any affected integration, chaos, harness, demo, or src projects not
+  # already covered by unit-test shards or the PR analyzer job (benchmarks stay on full/release runs).
+  compile-non-unit:
+    name: ".NET · Compile non-unit"
+    needs: changes
+    if: needs.changes.outputs.dotnet == 'true' && needs.changes.outputs.non-unit-compile == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: false
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: "Set up .NET SDK"
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: "./global.json"
+
+      - name: "Restore NuGet cache"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-v2-
+
+      - name: "Select .NET non-unit scope"
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          make ci-scope >> "$GITHUB_OUTPUT"
+          cat artifacts/ci-scope/shards/non-unit.meta.env >> "$GITHUB_OUTPUT"
+
+      - name: "Restore dashboard SPA cache"
+        id: spa-cache
+        if: steps.scope.outputs.SHARD_SPA == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            src/Headless.Dashboard/wwwroot/dist
+            src/Headless.DevInbox.Dashboard/wwwroot/dist
+            src/Headless.Jobs.Dashboard/wwwroot/dist
+            src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.RateLimiting.Dashboard/wwwroot/dist
+            src/Headless.Cluster.Dashboard/wwwroot/dist
+            src/Headless.Idempotency.Dashboard/wwwroot/dist
+            src/Headless.Leases.Dashboard/wwwroot/dist
+            src/Headless.Sequences.Dashboard/wwwroot/dist
+          key: spa-dist-v1-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'pnpm-workspace.yaml', '.npmrc', 'eng/DashboardSpa.targets', 'src/Headless.*Dashboard/wwwroot/package.json', 'src/Headless.*Dashboard/wwwroot/index.html', 'src/Headless.*Dashboard/wwwroot/vite.config.*', 'src/Headless.*Dashboard/wwwroot/tsconfig*.json', 'src/Headless.*Dashboard/wwwroot/src/**', 'src/Headless.*Dashboard/wwwroot/public/**', 'src/Headless.Dashboard/wwwroot/packages/**') }}
+
+      - name: "Set up pnpm"
+        if: steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: "Set up Node.js"
+        if: steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: "Build dashboard SPAs"
+        if: steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        run: make -j4 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
+
+      - name: "Build non-unit projects"
+        env:
+          BuildDashboardSpa: "false"
+          SCOPE_SOLUTION: ${{ steps.scope.outputs.SHARD_SOLUTION }}
+        run: make rebuild SOLUTION="$SCOPE_SOLUTION" MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false -p:HeadlessSymbolFormat=none -p:DebugType=none -p:DebugSymbols=false"
 
   pack:
     name: ".NET · Build & pack"
@@ -458,27 +627,46 @@ jobs:
         with:
           global-json-file: "./global.json"
 
+      - name: "Restore NuGet cache"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-v2-
+
+      - name: "Restore dashboard SPA cache"
+        id: spa-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            src/Headless.Dashboard/wwwroot/dist
+            src/Headless.DevInbox.Dashboard/wwwroot/dist
+            src/Headless.Jobs.Dashboard/wwwroot/dist
+            src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.RateLimiting.Dashboard/wwwroot/dist
+            src/Headless.Cluster.Dashboard/wwwroot/dist
+            src/Headless.Idempotency.Dashboard/wwwroot/dist
+            src/Headless.Leases.Dashboard/wwwroot/dist
+            src/Headless.Sequences.Dashboard/wwwroot/dist
+          key: spa-dist-v1-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'pnpm-workspace.yaml', '.npmrc', 'eng/DashboardSpa.targets', 'src/Headless.*Dashboard/wwwroot/package.json', 'src/Headless.*Dashboard/wwwroot/index.html', 'src/Headless.*Dashboard/wwwroot/vite.config.*', 'src/Headless.*Dashboard/wwwroot/tsconfig*.json', 'src/Headless.*Dashboard/wwwroot/src/**', 'src/Headless.*Dashboard/wwwroot/public/**', 'src/Headless.Dashboard/wwwroot/packages/**') }}
+
       - name: "Set up pnpm"
+        if: steps.spa-cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: "Set up Node.js"
+        if: steps.spa-cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
-      - name: "Restore NuGet cache"
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', 'global.json', 'dotnet-tools.json') }}
-          restore-keys: |
-            ${{ runner.os }}-nuget-
-
-      # Build the dashboard SPAs first, then embed the dist output during build.
+      # Build the dashboard SPAs first when cache missed, then embed the dist output during build.
       - name: "Build dashboard SPAs"
-        run: make -j2 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
+        if: steps.spa-cache.outputs.cache-hit != 'true'
+        run: make -j4 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
 
       - name: "Build solution"
         env:
@@ -526,13 +714,13 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', 'global.json', 'dotnet-tools.json') }}
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
           restore-keys: |
-            ${{ runner.os }}-nuget-
+            ${{ runner.os }}-nuget-v2-
 
       - name: "Build broker conformance suites"
         # Analyzer coverage comes from the "Lint · .NET analyzers" job.
-        run: make build-messaging-conformance-evidence MSBUILD_ARGS=-p:RunAnalyzers=false
+        run: make build-messaging-conformance-evidence MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false"
 
       - name: "Run broker conformance scenarios"
         run: make ci-messaging-conformance-evidence
@@ -563,8 +751,8 @@ jobs:
   ci-status:
     name: "CI status"
     if: always()
-    needs: [ changes, format, analyzers, dashboards, tus-demo, build, pack, messaging-conformance, r2-conformance ]
-    runs-on: ubuntu-latest
+    needs: [ changes, scripts, format, analyzers, dashboards, tus-demo, build, compile-non-unit, pack, messaging-conformance, r2-conformance ]
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
       - name: "Check job results"
@@ -624,7 +812,7 @@ jobs:
         run: make verify-packages
 
       - name: "Attest package provenance"
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f2f3c20e0e7370d762115 # v4.2.2
         with:
           subject-path: "${{ env.PACKAGES_DIR }}/*.nupkg"
 
