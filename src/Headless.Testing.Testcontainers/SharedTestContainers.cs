@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -50,6 +51,12 @@ public static class SharedTestContainers
     /// uses. A host cleanup removes a shared container only when no volume carries this label with the container's name.
     /// </summary>
     public const string LeaseLabel = "org.headless.testing.shared.lease";
+
+    /// <summary>
+    /// The label recording the host process ID that created a lease volume, so a host cleanup can detect and prune an
+    /// orphaned lease volume left behind if both the test process and its resource reaper die.
+    /// </summary>
+    public const string LeasePidLabel = "org.headless.testing.shared.pid";
 
     // A loser of the create race finds the winner's container only once Docker lists it, which on a host that has
     // just pulled the image can take several seconds: about 23 s of backoff in total before giving up.
@@ -231,22 +238,23 @@ public static class SharedTestContainers
                 return;
             }
 
-            var reaped = await _StartResourceReaperAsync(cancellationToken).ConfigureAwait(false);
+            _ = await _StartResourceReaperAsync(cancellationToken).ConfigureAwait(false);
 
-            // The volume carries the resource reaper's session label (the builder's default), so Ryuk removes it a
-            // few seconds after this process exits or dies; nothing here has to remove it on the way out.
+            // The volume carries the resource reaper's session label (the builder's default) and this process's PID,
+            // so Ryuk removes it after exit and a host cleanup can detect and prune an orphaned lease if Ryuk dies.
             var lease = new VolumeBuilder()
                 .WithName($"{name}-lease-{ResourceReaper.DefaultSessionId:N}")
                 .WithLabel(LeaseLabel, name)
+                .WithLabel(LeasePidLabel, Environment.ProcessId.ToString(CultureInfo.InvariantCulture))
                 .Build();
 
             await lease.CreateAsync(cancellationToken).ConfigureAwait(false);
             _Leases[name] = lease;
 
-            if (!reaped && !_releaseOnExit)
+            if (!_releaseOnExit)
             {
-                // No reaper in this process: release the leases on a normal exit. A killed process leaves its leases
-                // behind, which keeps the containers alive (the safe side) until someone removes the volumes.
+                // Release the leases on normal process exit even when Ryuk is running, so a slow or interrupted reaper
+                // never leaves an orphaned lease behind to pin an idle shared container.
                 _releaseOnExit = true;
                 AppDomain.CurrentDomain.ProcessExit += static (_, _) => _ReleaseLeases();
             }

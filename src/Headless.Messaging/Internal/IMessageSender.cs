@@ -77,7 +77,8 @@ internal sealed class MessageSender : IMessageSender
         _retryPolicy = opts.RetryPolicy;
         _retryPipeline = new MessagingPublishRetryPipeline(_retryPolicy, _timeProvider, logger);
         _connectivity = serviceProvider.GetRequiredService<TransportConnectivity>();
-        _stateObservers = new MessageStateObservers(serviceProvider);
+        _stateObservers =
+            serviceProvider.GetService<MessageStateObservers>() ?? new MessageStateObservers(serviceProvider);
 
         // IHostApplicationLifetime is optional so MessageSender remains usable in test contexts
         // (and non-hosted scenarios). When absent, shutdown cancellation cannot be observed and
