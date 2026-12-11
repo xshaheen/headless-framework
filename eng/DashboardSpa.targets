@@ -104,9 +104,7 @@
     Inputs="$(MSBuildThisFileFullPath);$(DashboardSpaInputManifest);@(DashboardSpaInput)"
     Outputs="$(DashboardSpaBuildStamp)"
   >
-    <Exec
-      Command="$(NodeTool) &quot;$(DashboardSpaCacheScript)&quot; restore --manifest &quot;$(DashboardSpaInputManifest)&quot; --targets &quot;$(MSBuildThisFileFullPath)&quot; --repo-root &quot;$(DashboardSpaPnpmRoot)&quot; --project &quot;$(MSBuildProjectName)&quot; --dist &quot;$(DashboardSpaDist)&quot; --stamp &quot;$(DashboardSpaBuildStamp)&quot; --configuration &quot;$(Configuration)&quot; --build-script &quot;$(DashboardSpaBuildScript)&quot; --key-file &quot;$(DashboardSpaCacheKeyFile)&quot; --hit-file &quot;$(DashboardSpaCacheHitFile)&quot;"
-    />
+    <Exec Command="$(NodeTool) &quot;$(DashboardSpaCacheScript)&quot; restore --manifest &quot;$(DashboardSpaInputManifest)&quot; --targets &quot;$(MSBuildThisFileFullPath)&quot; --repo-root &quot;$(DashboardSpaPnpmRoot)&quot; --project &quot;$(MSBuildProjectName)&quot; --dist &quot;$(DashboardSpaDist)&quot; --stamp &quot;$(DashboardSpaBuildStamp)&quot; --configuration &quot;$(Configuration)&quot; --build-script &quot;$(DashboardSpaBuildScript)&quot; --key-file &quot;$(DashboardSpaCacheKeyFile)&quot; --hit-file &quot;$(DashboardSpaCacheHitFile)&quot;" />
   </Target>
 
   <!-- Install node_modules from the lockfile; re-runs only when pnpm-lock.yaml changes and cache missed. -->
