@@ -12,6 +12,8 @@ namespace Headless.Api.Identity.Resources;
 /// <remarks>
 /// The framework answers with 409 when an application returns or throws these as a conflict, which is how
 /// <see cref="IdentityResultExtensions.ToResult"/> failures surface unless the application maps them to another status.
+/// The request-limit codes (the <c>*_attempts_exceeded</c> and <c>*_cooldown</c> codes) are the exception: they travel
+/// in a <see cref="TooManyRequestsException"/>, which the framework answers with 429 and a <c>Retry-After</c> header.
 /// </remarks>
 [PublicAPI]
 public static class IdentityErrorCodes
@@ -114,10 +116,10 @@ public static class IdentityErrorCodes
         [ErrorCodeStatus(409)]
         public const string UsedBeforePassword = "auth:used_before_password";
 
-        [ErrorCodeStatus(409)]
+        [ErrorCodeStatus(429)]
         public const string RequestForgetPasswordAttemptsExceeded = "user:request_forget_password_attempts_exceeded";
 
-        [ErrorCodeStatus(409)]
+        [ErrorCodeStatus(429)]
         public const string RequestForgetPasswordCooldown = "user:request_forget_password_cooldown";
     }
 
@@ -133,10 +135,10 @@ public static class IdentityErrorCodes
         [ErrorCodeStatus(409)]
         public const string ExpiredToken = "auth:expired_token";
 
-        [ErrorCodeStatus(409)]
+        [ErrorCodeStatus(429)]
         public const string RequestVerifyEmailCooldown = "user:request_verify_email_cooldown";
 
-        [ErrorCodeStatus(409)]
+        [ErrorCodeStatus(429)]
         public const string RequestVerifyEmailAttemptsExceeded = "user:request_verify_email_attempts_exceeded";
 
         [ErrorCodeStatus(409)]

@@ -3,6 +3,7 @@
 using System.Text.RegularExpressions;
 using Headless;
 using Headless.Api;
+using Headless.Api.Identity.Resources;
 using Headless.Api.Resources;
 using Headless.Testing.Tests;
 using ErrorCodeStatusAttribute = Headless.Primitives.ErrorCodeStatusAttribute;
@@ -113,6 +114,18 @@ public sealed partial class HeadlessWireContractTests : TestBase
         var code = (string)exception.GetField("DefaultErrorCode")!.GetRawConstantValue()!;
 
         _Entry(code).Statuses.Should().Equal(status);
+    }
+
+    [Theory]
+    [InlineData(IdentityErrorCodes.Passwords.RequestForgetPasswordAttemptsExceeded)]
+    [InlineData(IdentityErrorCodes.Passwords.RequestForgetPasswordCooldown)]
+    [InlineData(IdentityErrorCodes.Emails.RequestVerifyEmailAttemptsExceeded)]
+    [InlineData(IdentityErrorCodes.Emails.RequestVerifyEmailCooldown)]
+    public void should_list_identity_request_limit_codes_as_429_only(string code)
+    {
+        // These codes travel in a TooManyRequestsException, which the exception handler answers with 429; listing 409
+        // too would make a generated client expect a conflict the framework never writes for them.
+        _Entry(code).Statuses.Should().Equal(429);
     }
 
     [Fact]
