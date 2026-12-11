@@ -39,11 +39,11 @@ public sealed class ProducesErrorCodeAttributeTests : TestBase
     [Theory]
     [InlineData("shop:field")]
     [InlineData("shop:redirect")]
-    public void should_reject_a_field_code_or_a_status_that_is_not_an_error(string code)
+    public void should_reject_a_field_code_or_a_status_that_is_not_an_error(string declaredCode)
     {
-        var create = () => new ProducesErrorCodeAttribute(typeof(ShopErrorCodes), code);
+        var create = () => new ProducesErrorCodeAttribute(typeof(ShopErrorCodes), declaredCode);
 
-        create.Should().Throw<ArgumentException>().WithParameterName("code");
+        create.Should().Throw<ArgumentException>().WithMessage($"*'{declaredCode}'*");
     }
 
     [Theory]
