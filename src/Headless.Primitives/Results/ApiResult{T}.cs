@@ -231,11 +231,11 @@ public readonly struct ApiResult<T> : IEquatable<ApiResult<T>>
         return new ApiResult<T>(new ConflictError(code, message));
     }
 
-    /// <summary>Creates a failed result representing a conflict with the default general error code.</summary>
+    /// <summary>Creates a failed result representing a conflict with the <see cref="ApiResultErrorCodes.Conflict"/> code.</summary>
     /// <param name="message">The human-readable message describing the conflict.</param>
     /// <returns>A failed result containing a <see cref="ConflictError"/>.</returns>
     public static ApiResult<T> Conflict(string message) =>
-        Conflict(new ErrorDescriptor(ApiResultErrorCodes.Default, message));
+        Conflict(new ErrorDescriptor(ApiResultErrorCodes.Conflict, message));
 
     /// <summary>Creates a failed result representing one conflict descriptor.</summary>
     /// <param name="error">The descriptor describing the conflict.</param>
@@ -301,9 +301,9 @@ public readonly struct ApiResult<T> : IEquatable<ApiResult<T>>
 
     /// <summary>Creates a failed result representing an unauthorized operation.</summary>
     /// <param name="message">The human-readable unauthorized condition.</param>
-    /// <param name="code">The machine-readable code; defaults to <see cref="ApiResultErrorCodes.Default"/>.</param>
+    /// <param name="code">The machine-readable code; defaults to <see cref="ApiResultErrorCodes.Unauthorized"/>.</param>
     /// <returns>A failed result containing the supplied unauthorized condition.</returns>
-    public static ApiResult<T> Unauthorized(string message, string code = ApiResultErrorCodes.Default) =>
+    public static ApiResult<T> Unauthorized(string message, string code = ApiResultErrorCodes.Unauthorized) =>
         Unauthorized(new ErrorDescriptor(code, message));
 
     // Implicit conversions

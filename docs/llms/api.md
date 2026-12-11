@@ -623,9 +623,9 @@ Exception mapping from `AddHeadlessProblemDetails()`:
 | `MissingTenantContextException` | 403 with `error.code: g:tenant_required` |
 | `TenantMismatchException` (thrown by `ICurrentTenant.EnterOrVerify`) | 403 with `error.code: g:tenant_mismatch`. Neither tenant id reaches the response |
 | `CrossTenantWriteException` | 409 with `error.code: g:cross_tenant_write` |
-| `UnauthorizedException` | 401. A descriptor's description becomes `detail` |
-| `ForbiddenException` | 403 with `error`. Its description becomes `detail` |
-| `ConflictException` | 409 with `errors` |
+| `UnauthorizedException` | 401. A descriptor's description becomes `detail`. Created from a message alone, `error.code` is `g:unauthorized` |
+| `ForbiddenException` | 403 with `error`. Its description becomes `detail`. Created from a message alone, `error.code` is `g:forbidden` |
+| `ConflictException` | 409 with `errors`. Created from a message alone, `errors[].code` is `g:conflict` |
 | `TooManyRequestsException` | 429 with a `Retry-After` header (whole seconds, rounded up, at least 1), `retryAfter`, and an optional `error` |
 | `IfMatchRequiredException` (thrown by `IIfMatchContext.GetRequiredEntityTag()`) | 428 with `error.code: g:if_match_required` |
 | `PreconditionFailedException` | 412 with `error.code: g:precondition_failed`. Throw it when a precondition the request sent evaluates to false, such as a create-only write whose resource already exists ([ETag concurrency](#etag-concurrency)) |

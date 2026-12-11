@@ -14,9 +14,26 @@ namespace Headless.Api.Resources;
 [PublicAPI]
 public static class GeneralErrorCodes
 {
-    /// <summary>Caller is authenticated but not permitted to perform the operation. Maps to 403.</summary>
+    /// <summary>
+    /// The request lacks valid authentication credentials, the default code of an unauthorized error created from a
+    /// message alone. Maps to 401.
+    /// </summary>
+    [ErrorCodeStatus(401)]
+    public const string Unauthorized = ApiResultErrorCodes.Unauthorized;
+
+    /// <summary>
+    /// Caller is authenticated but not permitted to perform the operation, the default code of a forbidden error
+    /// created from a message alone. Maps to 403.
+    /// </summary>
     [ErrorCodeStatus(403)]
     public const string Forbidden = ApiResultErrorCodes.Forbidden;
+
+    /// <summary>
+    /// The operation conflicts with the resource's state or a business rule, the default code of a conflict error
+    /// created from a message alone. Maps to 409.
+    /// </summary>
+    [ErrorCodeStatus(409)]
+    public const string Conflict = ApiResultErrorCodes.Conflict;
 
     /// <summary>
     /// The endpoint was configured with a request type that does not match the argument supplied to

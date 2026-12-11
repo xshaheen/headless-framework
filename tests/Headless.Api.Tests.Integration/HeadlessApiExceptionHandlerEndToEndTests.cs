@@ -78,6 +78,53 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         body.Should().Contain(GeneralErrorCodes.TenantRequired);
     }
 
+    // A client tells a 401, a 403, and a 409 apart by code alone, so each exception created from a message alone must
+    // answer with its own status's default code. The literals pin the wire values a non-.NET client compares against.
+    [Theory]
+    [InlineData("unauthorized", 401, "g:unauthorized")]
+    [InlineData("forbidden", 403, "g:forbidden")]
+    [InlineData("conflict", 409, "g:conflict")]
+    public async Task should_answer_a_message_only_exception_with_its_status_default_code_on_minimal_api(
+        string kind,
+        int status,
+        string code
+    )
+    {
+        // given
+        await using var app = await _CreateAppAsync(
+            handlerSetup: _ => { },
+            endpoint: () => throw MessageOnlyException(kind)
+        );
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync("/throw", AbortToken);
+
+        // then
+        await _AssertDefaultCodeAsync(response, status, code);
+    }
+
+    [Theory]
+    [InlineData("unauthorized", 401, "g:unauthorized")]
+    [InlineData("forbidden", 403, "g:forbidden")]
+    [InlineData("conflict", 409, "g:conflict")]
+    public async Task should_answer_a_message_only_exception_with_its_status_default_code_on_mvc(
+        string kind,
+        int status,
+        string code
+    )
+    {
+        // given
+        await using var app = await _CreateMvcAppAsync();
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync($"/mvc/throw-message-only/{kind}", AbortToken);
+
+        // then
+        await _AssertDefaultCodeAsync(response, status, code);
+    }
+
     [Fact]
     public async Task should_map_conflict_exception_to_normalized_409()
     {
@@ -365,22 +412,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     public async Task should_map_missing_tenant_context_exception_thrown_from_mvc_controller_to_normalized_403()
     {
         // given - same global handler reaches MVC controllers as well as Minimal-API endpoints
-        var builder = WebApplication.CreateBuilder(
-            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
-        );
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
-
-        builder.Services.AddRouting();
-        builder.Services.AddHttpContextAccessor();
-        builder.Services.TryAddSingleton(TimeProvider.System);
-        builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
-        builder.Services.AddHeadlessProblemDetails();
-        builder.Services.AddControllers().AddApplicationPart(typeof(TenancyThrowingController).Assembly);
-
-        await using var app = builder.Build();
-        app.UseExceptionHandler();
-        app.MapControllers();
-        await app.StartAsync(AbortToken);
+        await using var app = await _CreateMvcAppAsync();
 
         using var client = _CreateClient(app);
 
@@ -472,6 +504,57 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         return app;
     }
 
+    private async Task<WebApplication> _CreateMvcAppAsync()
+    {
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
+        );
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+
+        builder.Services.AddRouting();
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.TryAddSingleton(TimeProvider.System);
+        builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
+        builder.Services.AddHeadlessProblemDetails();
+        builder.Services.AddControllers().AddApplicationPart(typeof(TenancyThrowingController).Assembly);
+
+        var app = builder.Build();
+        app.UseExceptionHandler();
+        app.MapControllers();
+        await app.StartAsync(AbortToken);
+        return app;
+    }
+
+    internal static Exception MessageOnlyException(string kind)
+    {
+        return kind switch
+        {
+            "unauthorized" => new UnauthorizedException("Session expired"),
+            "forbidden" => new ForbiddenException("Only owners can edit"),
+            "conflict" => new ConflictException("Email already exists"),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, message: null),
+        };
+    }
+
+    private async Task _AssertDefaultCodeAsync(HttpResponseMessage response, int status, string code)
+    {
+        ((int)response.StatusCode).Should().Be(status);
+        response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
+
+        var json = await response.Content.ReadAsStringAsync(AbortToken);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        root.GetProperty("status").GetInt32().Should().Be(status);
+
+        // A 409 carries a descriptor collection in errors; a 401 and a 403 carry one descriptor in error.
+        var descriptor =
+            status == StatusCodes.Status409Conflict
+                ? root.GetProperty("errors").EnumerateArray().Single()
+                : root.GetProperty("error");
+        descriptor.GetProperty("code").GetString().Should().Be(code);
+        json.Should().NotContain("g:error");
+    }
+
     private static HttpClient _CreateClient(WebApplication app)
     {
         return new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
@@ -501,5 +584,11 @@ public sealed class TenancyThrowingController : Microsoft.AspNetCore.Mvc.Control
     public Microsoft.AspNetCore.Mvc.IActionResult ThrowTenancy()
     {
         throw new MissingTenantContextException();
+    }
+
+    [Microsoft.AspNetCore.Mvc.HttpGet("throw-message-only/{kind}")]
+    public Microsoft.AspNetCore.Mvc.IActionResult ThrowMessageOnly(string kind)
+    {
+        throw HeadlessApiExceptionHandlerEndToEndTests.MessageOnlyException(kind);
     }
 }
