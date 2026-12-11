@@ -680,6 +680,44 @@ public sealed class MembershipServiceTests : TestBase
         sut.Identity.Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_not_publish_a_fresh_identity_when_membership_is_lost_while_a_registration_starts()
+    {
+        // given: a registered, fenced node
+        var realTime = new FakeTimeProvider();
+        var store = new FakeMembershipStore();
+        var source = new MembershipEventSource(NullLogger<MembershipEventSource>.Instance, new FakeTimeProvider());
+        using var sut = _CreateService(store, _FenceOptions(), source: source, realTimeProvider: realTime);
+        sut.EnableSelfFence();
+        var first = await sut.RegisterAsync(AbortToken);
+        store.NextIncarnation = new NodeIncarnation(2);
+
+        // when: the node fail-stops after RegisterAsync found no loss but before it read the lease, so it sees the
+        // dropped lease and starts a new registration that runs through its store write after the loss
+        Task? loss = null;
+        sut.RegisterLossCheckedHookForTest = () =>
+        {
+            sut.RegisterLossCheckedHookForTest = null;
+            loss = sut.FailStopAsync(first).AsTask();
+        };
+
+        var act = async () => await sut.RegisterAsync(AbortToken);
+
+        // then: the registration reached the store but refuses to publish its identity
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        loss.Should().NotBeNull();
+        await loss!.WaitAsync(AbortToken);
+        store.AllocateIncarnationCalls.Should().Be(2);
+        store.Descriptors.Should().HaveCount(2);
+        sut.Identity.Should().BeNull();
+        sut.TryGetFence(out _, out _).Should().BeFalse();
+        sut.LocalMembershipLostToken.IsCancellationRequested.Should().BeTrue();
+
+        // and: no fence was armed for an unpublished identity, so nothing follows the one loss
+        realTime.Advance(TimeSpan.FromSeconds(10));
+        source.GetEntries().Select(static entry => entry.Event).Should().Equal(new LocalMembershipLost(first));
+    }
+
     // DeadThreshold 3s with a 1s margin: the fence budget is 2s.
     private static CoordinationOptions _FenceOptions()
     {
