@@ -138,6 +138,8 @@ MESSAGING_CONFORMANCE_EVIDENCE_MODULES ?= $(foreach provider,$(MESSAGING_CONFORM
 # Dashboard jobs already type-check, lint, and unit-test the SPAs.
 DASHBOARD_BUILD_SCRIPT ?= build
 MSBUILD_ARGS ?=
+# Optional core budget passed to MSBuild outside MSBUILD_ARGS so changing concurrency does not invalidate proof-reuse keys.
+BUILD_PARALLEL_ARGS = $(if $(BUILD_CPUS),-m:$(BUILD_CPUS),)
 # Static-graph restore evaluates each project once through MSBuild's project graph instead of recursively walking
 # references per project; a forced solution restore measured ~5s versus ~8s locally.
 RESTORE_ARGS ?= -p:RestoreUseStaticGraphEvaluation=true
@@ -158,13 +160,13 @@ QUALITY_FIX_ARGS = --no-restore --severity "$(QUALITY_FIX_SEVERITY)" -v minimal 
 # with its own lock file, so the run leaves the regular outputs and the committed packages.lock.json files untouched.
 REFERENCES_LOG ?= $(ARTIFACTS_DIR)/quality-references.log
 REFERENCES_REPORT ?= $(ARTIFACTS_DIR)/quality-references.txt
-REFERENCES_BUILD_ARGS = --configuration "$(CONFIGURATION)" -v:q -nologo /clp:ErrorsOnly -p:HeadlessReferenceTrimmer=true "-flp:warningsonly;logfile=$(REFERENCES_LOG)" $(MSBUILD_ARGS)
-QUALITY_BUILD_ARGS = --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:NoSummary $(MSBUILD_ARGS)
-TEST_MAX_PARALLEL ?= 3
+REFERENCES_BUILD_ARGS = --configuration "$(CONFIGURATION)" -v:q -nologo /clp:ErrorsOnly -p:HeadlessReferenceTrimmer=true "-flp:warningsonly;logfile=$(REFERENCES_LOG)" $(BUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
+QUALITY_BUILD_ARGS = --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:NoSummary $(BUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
+TEST_MAX_PARALLEL ?= $(if $(BUILD_CPUS),2,3)
 # Local unit-test runs only. The full unit suite (128 modules, 15k tests) measured 142 s at 3, 91 s at 6
 # and 92 s at 8 parallel modules on a 14-core machine. TEST_MAX_PARALLEL stays at 3 for integration
-# modules, which each start containers, and for CI's smaller runners.
-UNIT_TEST_MAX_PARALLEL ?= 6
+# modules (2 under BUILD_CPUS), which each start containers, and for CI's smaller runners.
+UNIT_TEST_MAX_PARALLEL ?= $(if $(BUILD_CPUS),$(BUILD_CPUS),6)
 # Per test module. The affected test stages pass it too (unless TEST_ARGS already carries a --timeout); the longest
 # module in recent proof runs took about 7 min under load. It only cancels the session's token, so a test blocked
 # where it never observes cancellation runs past it: a broker suite was still running 7 min into a 4m --timeout.
@@ -255,9 +257,12 @@ COVERAGE_BRANCH_FLOOR ?= 70
 COVERAGE_GATE ?= warn
 COVERAGE_FLOOR_ARGS = --unit-floor $(COVERAGE_UNIT_FLOOR) --line-floor $(COVERAGE_LINE_FLOOR) --branch-floor $(COVERAGE_BRANCH_FLOOR) --coverage-gate-mode $(COVERAGE_GATE)
 # MTP coverage arguments for a test stage whose `coverage` shell variable is true, into the `coverage_args` array.
+# Scopes DynamicCodeCoverage instrumentation to the changed src/ assemblies (falling back to base settings for shared sources).
 COVERAGE_ARGS_FN = coverage_args=(); \
 	if [ "$$coverage" = "true" ]; then \
 		settings="$$($(DOTNET) msbuild "$(COVERAGE_SETTINGS_PROJECT)" -getProperty:HeadlessCoverageSettingsPath -nologo -v:quiet)"; \
+		scoped="$$run/coverage.runsettings"; \
+		if $(PROOF) coverage-settings --dir "$$run" --base-settings "$$settings" --out "$$scoped"; then settings="$$scoped"; fi; \
 		coverage_args=(--coverage --coverage-output-format cobertura --coverage-settings "$$settings"); \
 	fi;
 # The proof builds pass eng/ProofErrorLog.targets, so every compile writes its diagnostics, info level included, to
@@ -304,7 +309,7 @@ AFFECTED_BUILD_STAGES = if [ -s "$$run/build.txt" ]; then \
 				while IFS= read -r project; do mark_restored "$$project"; done < "$$run/build.txt"; \
 			else status=1; fi; \
 		fi; \
-		$(PROOF) run --dir "$$run" --name build -- $(DOTNET) build "$$run/build.slnf" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo $(PROOF_ERROR_LOG_ARGS) $(MSBUILD_ARGS) || status=1; \
+		$(PROOF) run --dir "$$run" --name build -- $(DOTNET) build "$$run/build.slnf" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo $(PROOF_ERROR_LOG_ARGS) $(BUILD_PARALLEL_ARGS) $(MSBUILD_ARGS) || status=1; \
 	fi;
 # An analyzer finding sends the change back for an edit, and that edit re-runs every suite, so verify-affected and
 # the integration gate analyze right after the build (the stage reads the build's compiler logs) and skip their suites
@@ -757,7 +762,7 @@ format-changed: ## Format the C# files changed vs AFFECTED_BASE, committed or no
 # `make quality-analyzers` (both --no-incremental) is what actually re-checks everything.
 .PHONY: hook-build
 hook-build: ## Manual: incremental solution build over warm outputs (no restore, no clean). Agent shells fail on analyzer warnings.
-	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS)
+	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(BUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: ci-build
 ci-build: format-check rebuild ci-test pack-built verify-packages ## CI: check formatting, clean-build, test with coverage, then pack and verify already-built projects.
@@ -770,15 +775,15 @@ build: ## Build the solution; asserts restore (run `make restore` after a packag
 	@$(ASSERT_RESTORED); stale=0; first=""; \
 	while IFS= read -r project; do assert_restored "$$project" 2>/dev/null || { stale=$$((stale + 1)); [ -n "$$first" ] || first="$$project"; }; done < <($(SOLUTION_PROJECTS)); \
 	if [ $$stale -gt 0 ]; then printf 'ERROR: %d solution project(s) are not restored or are stale, first %s.\n       Run: make restore   (or `make bootstrap` in a fresh clone/worktree)\n' "$$stale" "$$first" >&2; exit 1; fi
-	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS)
+	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(BUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: rebuild
 rebuild: restore ## Build the solution without incremental compilation.
-	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS)
+	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:ErrorsOnly $(BUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: rebuild-no-restore
 rebuild-no-restore: ## Build without restore or incremental compilation; use after an explicit restore.
-	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS)
+	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:ErrorsOnly $(BUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: build-project
 # Restores in its own recipe rather than through a restore-project prerequisite, so a missing PROJECT
@@ -787,21 +792,21 @@ build-project: ## Build one project; preferred when working on a specified proje
 	@test -n "$(PROJECT)" || (echo "PROJECT is required. Example: make build-project PROJECT=src/Headless.Api/Headless.Api.csproj" && exit 2)
 	$(RESTORE_PROJECT)
 	@$(MARK_RESTORED); mark_restored "$(PROJECT)"
-	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS)
+	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(BUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: build-project-no-restore
 build-project-no-restore: ## Build one project without restore; use after restore-project.
 	@test -n "$(PROJECT)" || (echo "PROJECT is required. Example: make build-project-no-restore PROJECT=src/Headless.Api/Headless.Api.csproj" && exit 2)
-	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS)
+	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(BUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: build-fast
 build-fast: ## NOT A QUALITY GATE. Type-check the solution with analyzers and MinVer off; needs a prior `make restore`.
-	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(FAST_BUILD_ARGS) $(MSBUILD_ARGS)
+	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(FAST_BUILD_ARGS) $(BUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: build-project-fast
 build-project-fast: ## NOT A QUALITY GATE. Type-check one project with analyzers and MinVer off; needs a prior restore.
 	@test -n "$(PROJECT)" || (echo "PROJECT is required. Example: make build-project-fast PROJECT=src/Headless.Api/Headless.Api.csproj" && exit 2)
-	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(FAST_BUILD_ARGS) $(MSBUILD_ARGS)
+	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(FAST_BUILD_ARGS) $(BUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: quality-analyzers
 quality-analyzers: ## Report build warnings/errors and analyzer suggestions without writing changes.
@@ -848,7 +853,7 @@ quality-analyzers-affected: ## Analyze the projects changed vs AFFECTED_BASE; wr
 	run="$(PROOF_RUN)-quality"; status=0; \
 	if [ ! -s "$$run/changed.txt" ]; then printf '\033[33m[quality-analyzers-affected]\033[0m no changed project vs %s; nothing analyzed.\n' "$(AFFECTED_BASE)"; exit 0; fi; \
 	$(PROOF) run --dir "$$run" --name restore -- $(DOTNET) restore "$$run/changed.slnf" --locked-mode -v:q -nologo || status=1; \
-	$(PROOF) run --dir "$$run" --name build -- $(DOTNET) build "$$run/changed.slnf" --configuration "$(CONFIGURATION)" --no-restore -v:minimal -nologo $(PROOF_ERROR_LOG_ARGS) $(MSBUILD_ARGS) || status=1; \
+	$(PROOF) run --dir "$$run" --name build -- $(DOTNET) build "$$run/changed.slnf" --configuration "$(CONFIGURATION)" --no-restore -v:minimal -nologo $(PROOF_ERROR_LOG_ARGS) $(BUILD_PARALLEL_ARGS) $(MSBUILD_ARGS) || status=1; \
 	$(AFFECTED_ANALYZER_STAGE) \
 	$(PROOF) summarize --dir "$$run" > /dev/null || status=1; \
 	$(PROOF_REPORT) "$$run"; exit $$status
