@@ -1,16 +1,11 @@
 name: "Coverage"
 
-# Coverage is reported, never gated, so it runs beside CI instead of inside the required "CI status" check:
-# instrumenting every unit-test module slowed the main-push suite by about four minutes. Each push to main still
-# gets a report; a newer push cancels an older run because only the latest main matters.
+# Coverage is reported, never gated, so it runs weekly and on demand instead of on every push to main:
+# PR local gates already enforce changed-line coverage floors, while a weekly whole-solution run tracks
+# repository-wide trends without burning runner minutes on every merge.
 on:
-  push:
-    branches: [ main ]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/*.md'
+  schedule:
+    - cron: "0 4 * * 0"
   workflow_dispatch:
 
 concurrency:
@@ -34,7 +29,7 @@ env:
 jobs:
   coverage:
     name: ".NET · Unit-test coverage"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     permissions:
       contents: read
@@ -44,8 +39,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          # MinVer derives the version from tags and commit height.
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -53,33 +47,51 @@ jobs:
         with:
           global-json-file: "./global.json"
 
+      # CI's primary build leg owns the cache writes; this workflow only reads.
+      - name: "Restore NuGet cache"
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-v2-
+
+      - name: "Restore dashboard SPA dist cache"
+        id: spa-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            src/Headless.Dashboard/wwwroot/dist
+            src/Headless.Jobs.Dashboard/wwwroot/dist
+            src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.RateLimiting.Dashboard/wwwroot/dist
+            src/Headless.Cluster.Dashboard/wwwroot/dist
+            src/Headless.Idempotency.Dashboard/wwwroot/dist
+            src/Headless.Leases.Dashboard/wwwroot/dist
+            src/Headless.Sequences.Dashboard/wwwroot/dist
+          key: spa-dist-v1-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'pnpm-workspace.yaml', '.npmrc', 'eng/DashboardSpa.targets', 'src/Headless.*Dashboard/wwwroot/package.json', 'src/Headless.*Dashboard/wwwroot/index.html', 'src/Headless.*Dashboard/wwwroot/vite.config.*', 'src/Headless.*Dashboard/wwwroot/tsconfig*.json', 'src/Headless.*Dashboard/wwwroot/src/**', 'src/Headless.*Dashboard/wwwroot/public/**', 'src/Headless.Dashboard/wwwroot/packages/**') }}
+
       - name: "Set up pnpm"
+        if: steps.spa-cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: "Set up Node.js"
+        if: steps.spa-cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
-      # CI's primary build leg owns the cache writes; this workflow only reads.
-      - name: "Restore NuGet cache"
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', 'global.json', 'dotnet-tools.json') }}
-          restore-keys: |
-            ${{ runner.os }}-nuget-
-
-      # Built in its own step, so the .NET build below only embeds wwwroot/dist.
+      # Built in its own step on cache miss, so the .NET build below only embeds wwwroot/dist.
       - name: "Build dashboard SPAs"
+        if: steps.spa-cache.outputs.cache-hit != 'true'
         run: make -j2 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
 
       - name: "Build solution"
         env:
           BuildDashboardSpa: "false"
-        run: make rebuild MSBUILD_ARGS=-p:RunAnalyzers=false
+        run: make rebuild MSBUILD_ARGS='-p:RunAnalyzers=false -p:MinVerSkip=true'
 
       - name: "Run unit tests with coverage"
         env:

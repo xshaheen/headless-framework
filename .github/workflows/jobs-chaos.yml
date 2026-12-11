@@ -47,7 +47,7 @@ env:
 jobs:
   chaos:
     name: "Jobs chaos · ${{ matrix.label }}"
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runs_on }}
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
@@ -56,10 +56,12 @@ jobs:
           - key: jobs
             label: "multi-node suite"
             project: tests/Headless.Jobs.Tests.Chaos/Headless.Jobs.Tests.Chaos.csproj
+            runs_on: ubuntu-latest
             timeout_minutes: 240
           - key: distributed-locks
             label: "distributed-lock suite"
             project: tests/Headless.DistributedLocks.Tests.Chaos/Headless.DistributedLocks.Tests.Chaos.csproj
+            runs_on: ubuntu-24.04-arm
             timeout_minutes: 120
     permissions:
       contents: read
@@ -81,9 +83,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', 'global.json', 'dotnet-tools.json') }}
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
           restore-keys: |
-            ${{ runner.os }}-nuget-
+            ${{ runner.os }}-nuget-v2-
 
       - name: "Restore the chaos project"
         env:
