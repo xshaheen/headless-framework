@@ -210,6 +210,77 @@ def git(*args: str, strict: bool = False) -> str:
 COVERAGE_NOT_NEEDED = 3
 
 
+def _project_assembly_name(project_rel: str) -> str:
+    """Resolve <AssemblyName> from a .csproj when set, else fall back to the project file stem."""
+    path = REPO_ROOT / project_rel
+    try:
+        root = ET.fromstring(path.read_text(encoding="utf-8"))
+    except (OSError, ET.ParseError):
+        return path.stem
+    for elem in root.iter():
+        if elem.tag.rsplit("}", 1)[-1] == "AssemblyName" and elem.text and elem.text.strip():
+            name = elem.text.strip()
+            if "$(" not in name:
+                return name
+    return path.stem
+
+
+def write_coverage_settings(directory: Path, base_settings: Path, out_path: Path) -> int:
+    """Write a runsettings file scoped to the changed src/ assemblies, preserving all base exclusions.
+
+    Falls back to copying base_settings verbatim whenever changed src/ files sit outside the changed
+    src/ project folders (for example shared source included by multiple projects) or no measured src/
+    project changed.
+    """
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    affected_path = directory / "affected.json"
+    if not affected_path.is_file() or not base_settings.is_file():
+        shutil.copyfile(base_settings, out_path)
+        return 0
+    try:
+        affected = json.loads(affected_path.read_text(encoding="utf-8"))
+        projects = affected.get("changed_projects") or []
+        base = affected.get("base") or ""
+        src_projects = [
+            p for p in projects
+            if isinstance(p, str) and p.startswith("src/") and not UNMEASURED_ASSEMBLY.search(Path(p).stem)
+        ]
+        if not src_projects or not base:
+            shutil.copyfile(base_settings, out_path)
+            return 0
+        project_dirs = tuple(f"{Path(p).parent.as_posix().rstrip('/')}/" for p in src_projects)
+        sources = changed_source_lines(base, strict=True)
+        for source in sources:
+            parts = Path(source).parts
+            if UNMEASURED_ASSEMBLY.search(parts[1] if len(parts) > 2 else ""):
+                continue
+            if not source.startswith(project_dirs):
+                shutil.copyfile(base_settings, out_path)
+                return 0
+        assemblies = sorted({_project_assembly_name(p) for p in src_projects})
+        tree = ET.parse(base_settings)
+        root = tree.getroot()
+        code_cov = root.find(".//CodeCoverage")
+        if code_cov is None:
+            shutil.copyfile(base_settings, out_path)
+            return 0
+        module_paths = code_cov.find("ModulePaths")
+        if module_paths is None:
+            module_paths = ET.SubElement(code_cov, "ModulePaths")
+        existing_include = module_paths.find("Include")
+        if existing_include is not None:
+            module_paths.remove(existing_include)
+        include = ET.Element("Include")
+        for asm in assemblies:
+            item = ET.SubElement(include, "ModulePath")
+            item.text = rf".*{re.escape(asm)}\.dll$"
+        module_paths.insert(0, include)
+        tree.write(out_path, encoding="utf-8", xml_declaration=False)
+    except (OSError, ValueError, ET.ParseError, GitFailure):
+        shutil.copyfile(base_settings, out_path)
+    return 0
+
+
 def coverage_needed(directory: Path) -> int:
     """Exit 0 when a coverage report could say something about this change, 3 when it could not.
 
@@ -1158,6 +1229,10 @@ def main() -> int:
     reuse_mods.add_argument("--coverage", choices=("true", "false"), default="false", help="true: reuse only modules whose earlier run kept coverage")
     needed = commands.add_parser("coverage-needed", help="exit 3 when the change edits no src/ code the coverage settings measure, so a report could judge nothing")
     needed.add_argument("--dir", required=True, type=Path)
+    cov_settings = commands.add_parser("coverage-settings", help="write a runsettings file scoped to the changed src/ assemblies")
+    cov_settings.add_argument("--dir", required=True, type=Path)
+    cov_settings.add_argument("--base-settings", required=True, type=Path)
+    cov_settings.add_argument("--out", required=True, type=Path)
     keep = commands.add_parser("keep-coverage", help="gzip each keyed module's Cobertura report into coverage/modules/ before the merge deletes it")
     keep.add_argument("--dir", required=True, type=Path)
     clean = commands.add_parser("analyzers-clean", help="exit 1 when the bundle's analyzer stage reported a visible finding")
@@ -1201,6 +1276,8 @@ def main() -> int:
         return keep_module_coverage(args.dir)
     if args.command == "coverage-needed":
         return coverage_needed(args.dir)
+    if args.command == "coverage-settings":
+        return write_coverage_settings(args.dir, args.base_settings, args.out)
     if args.command == "reuse":
         return reuse_bundle(args.dir, args.root, args.key)
     floors = {"unit": args.unit_floor, "line": args.line_floor, "branch": args.branch_floor}

@@ -143,9 +143,10 @@ export MSBUILDDISABLENODEREUSE ?= 1
 export DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER ?= 1
 AUTO_RESTORE ?= true
 MSBUILD_ARGS ?=
-# Bounded MSBuild node parallelism when invoked under x-slot (kept out of MSBUILD_ARGS so proof reuse keys
-# stay identical across exclusive and shared slots, and never passed to MTP `dotnet test --project`).
-MSBUILD_PARALLEL_ARGS ?= $(if $(X_SLOT_BUILD_JOBS),-m:$(X_SLOT_BUILD_JOBS),)
+# Optional core budget passed to MSBuild outside MSBUILD_ARGS so changing concurrency does not invalidate proof-reuse
+# keys, and never passed to MTP `dotnet test --project`. Honors BUILD_CPUS or X_SLOT_BUILD_JOBS.
+_BUILD_CPUS_BUDGET = $(or $(BUILD_CPUS),$(X_SLOT_BUILD_JOBS))
+MSBUILD_PARALLEL_ARGS ?= $(if $(_BUILD_CPUS_BUDGET),-m:$(_BUILD_CPUS_BUDGET),)
 # Static-graph restore evaluates each project once through MSBuild's project graph instead of recursively walking
 # references per project; a forced solution restore measured ~5s versus ~8s locally.
 RESTORE_ARGS ?= -p:RestoreUseStaticGraphEvaluation=true
@@ -168,11 +169,11 @@ REFERENCES_LOG ?= $(ARTIFACTS_DIR)/quality-references.log
 REFERENCES_REPORT ?= $(ARTIFACTS_DIR)/quality-references.txt
 REFERENCES_BUILD_ARGS = --configuration "$(CONFIGURATION)" -v:q -nologo /clp:ErrorsOnly -p:HeadlessReferenceTrimmer=true "-flp:warningsonly;logfile=$(REFERENCES_LOG)" $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 QUALITY_BUILD_ARGS = --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:NoSummary $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
-TEST_MAX_PARALLEL ?= 3
+TEST_MAX_PARALLEL ?= $(if $(_BUILD_CPUS_BUDGET),2,3)
 # Local unit-test runs only. The full unit suite (128 modules, 15k tests) measured 142 s at 3, 91 s at 6
 # and 92 s at 8 parallel modules on a 14-core machine. TEST_MAX_PARALLEL stays at 3 for integration
-# modules, which each start containers, and for CI's smaller runners.
-UNIT_TEST_MAX_PARALLEL ?= 6
+# modules (2 under BUILD_CPUS), which each start containers, and for CI's smaller runners.
+UNIT_TEST_MAX_PARALLEL ?= $(if $(_BUILD_CPUS_BUDGET),$(_BUILD_CPUS_BUDGET),6)
 # Per test module. The affected test stages pass it too (unless TEST_ARGS already carries a --timeout); the longest
 # module in recent proof runs took about 7 min under load. It only cancels the session's token, so a test blocked
 # where it never observes cancellation runs past it: a broker suite was still running 7 min into a 4m --timeout.
@@ -263,9 +264,12 @@ COVERAGE_BRANCH_FLOOR ?= 70
 COVERAGE_GATE ?= warn
 COVERAGE_FLOOR_ARGS = --unit-floor $(COVERAGE_UNIT_FLOOR) --line-floor $(COVERAGE_LINE_FLOOR) --branch-floor $(COVERAGE_BRANCH_FLOOR) --coverage-gate-mode $(COVERAGE_GATE)
 # MTP coverage arguments for a test stage whose `coverage` shell variable is true, into the `coverage_args` array.
+# Scopes DynamicCodeCoverage instrumentation to the changed src/ assemblies (falling back to base settings for shared sources).
 COVERAGE_ARGS_FN = coverage_args=(); \
 	if [ "$$coverage" = "true" ]; then \
 		settings="$$($(DOTNET) msbuild "$(COVERAGE_SETTINGS_PROJECT)" -getProperty:HeadlessCoverageSettingsPath -nologo -v:quiet)"; \
+		scoped="$$run/coverage.runsettings"; \
+		if $(PROOF) coverage-settings --dir "$$run" --base-settings "$$settings" --out "$$scoped"; then settings="$$scoped"; fi; \
 		coverage_args=(--coverage --coverage-output-format cobertura --coverage-settings "$$settings"); \
 	fi;
 # The proof builds pass HeadlessWriteAnalyzerErrorLog=true (from Headless.NET.Sdk 0.10.0+), so every compile writes
