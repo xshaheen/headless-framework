@@ -21,6 +21,10 @@ Commands:
 from __future__ import annotations
 
 import argparse
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
 import gzip
 import json
 import re
@@ -71,6 +75,19 @@ def relative(path: str) -> str:
     return path.removeprefix(_ROOT_PREFIX)
 
 
+def _append_stage(directory: Path, stage: Stage) -> None:
+    line = json.dumps(asdict(stage)) + "\n"
+    with (directory / "stages.jsonl").open("a", encoding="utf-8") as stages:
+        if fcntl is not None:
+            fcntl.flock(stages.fileno(), fcntl.LOCK_EX)
+        try:
+            stages.write(line)
+            stages.flush()
+        finally:
+            if fcntl is not None:
+                fcntl.flock(stages.fileno(), fcntl.LOCK_UN)
+
+
 def run_stage(directory: Path, name: str, command: list[str]) -> int:
     directory.mkdir(parents=True, exist_ok=True)
     log_path = directory / f"{name}.log"
@@ -83,8 +100,7 @@ def run_stage(directory: Path, name: str, command: list[str]) -> int:
             log.write(line)
         exit_code = process.wait()
     stage = Stage(name, command, exit_code, round(time.monotonic() - started, 1), log_path.name)
-    with (directory / "stages.jsonl").open("a", encoding="utf-8") as stages:
-        stages.write(json.dumps(asdict(stage)) + "\n")
+    _append_stage(directory, stage)
     return exit_code
 
 
@@ -92,8 +108,7 @@ def skip_stage(directory: Path, name: str, reason: str) -> int:
     directory.mkdir(parents=True, exist_ok=True)
     print(f"[proof] {name} skipped: {reason}")
     stage = Stage(name, [], -1, 0.0, "", reason)
-    with (directory / "stages.jsonl").open("a", encoding="utf-8") as stages:
-        stages.write(json.dumps(asdict(stage)) + "\n")
+    _append_stage(directory, stage)
     return 0
 
 

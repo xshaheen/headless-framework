@@ -58,7 +58,20 @@ public sealed class PackageReferenceFenceTests : TestBase
         var startInfo = new ProcessStartInfo
         {
             FileName = "dotnet",
-            ArgumentList = { "build", projectPath, "-v:q", "-nologo", "/clp:ErrorsOnly", "-p:NuGetAudit=false" },
+            ArgumentList =
+            {
+                "build",
+                projectPath,
+                "-c",
+                "Release",
+                "-v:q",
+                "-nologo",
+                "/clp:ErrorsOnly",
+                "-p:NuGetAudit=false",
+                "-p:RunAnalyzers=false",
+                "-p:MinVerSkip=true",
+                "-p:GenerateDocumentationFile=false",
+            },
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
