@@ -164,8 +164,17 @@ public sealed class SequentialConsumerTests : TestBase
             host.Faults.DelayStoreCommit(StorageOperation.ChangeReceiveRetryState, successWriteDelay);
         }
 
+        var beforeWrite = host.Clock.WaitMark;
         _Release("a-2");
         await host.WithinBoundAsync(probe.WhenCompletedAsync("a-2", 1), AbortToken);
+
+        // The delayed commit is due its delay after the write starts, and the pipeline starts the write on its own task
+        // after the handler returns. Moving the clock before that task runs would push the commit past the deadline
+        // below, so wait, without moving time, until the write is parked on the store (due exactly its delay ahead).
+        if (successWriteLandsLate)
+        {
+            await host.WhenWaitArmedAsync(beforeWrite, due => due == successWriteDelay, AbortToken);
+        }
 
         // The pipeline writes the outcome after the handler returns, on its own task, so wait for the stored row.
         var finished = host.WaitForEveryRowAsync(static row => row.StatusName == StatusName.Succeeded, AbortToken);
