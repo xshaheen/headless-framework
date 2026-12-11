@@ -255,7 +255,6 @@ wall-clock 7 tests/Headless.PushNotifications.Apns.Tests.Unit/ApnsCertificateAut
 real-wait 1 tests/Headless.PushNotifications.Apns.Tests.Unit/FakeApnsServer.cs
 real-wait 1 tests/Headless.SchemaRunner.Tests.Harness/SchemaRunnerConformanceTests.cs
 wall-clock 3 tests/Headless.SchemaRunner.Tests.Harness/SchemaRunnerConformanceTests.cs
-real-wait 1 tests/Headless.Sequences.SqlServer.Tests.Integration/SqlServerSequenceDeadlockRetryTests.cs
 real-wait 1 tests/Headless.Sequences.SqlServer.Tests.Integration/SqlServerSequencesLockingTests.cs
 real-wait 2 tests/Headless.Sequences.Tests.Harness/SequencesConformanceTests.cs
 wall-clock 1 tests/Headless.Settings.Storage.SqlServer.Tests.Integration/SqlServerSettingsStorageTests.cs
