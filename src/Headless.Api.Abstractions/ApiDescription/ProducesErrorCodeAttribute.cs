@@ -96,7 +96,7 @@ public sealed class ProducesErrorCodeAttribute(
         }
 
         // A field code travels in the errors map of a 422, keyed by field, never as the response's own error.code.
-        if (declarations.Any(declaration => declaration.IsFieldError))
+        if (declarations.Exists(declaration => declaration.IsFieldError))
         {
             throw new ArgumentException(
                 $"'{code}' is a field error code ([ErrorCodeStatus(IsFieldError = true)]); it is not an operation's error code.",
