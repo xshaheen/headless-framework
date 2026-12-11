@@ -46,12 +46,12 @@ endef
 need_wiki = [ -n "$($(1))" ] || { echo "$@: no .wiki/ at or above $(REPO_ROOT), and captures are kept only in a project with a wiki. Run x-project-init to create it." >&2; exit 1; }
 
 DOTNET ?= dotnet
-NPM ?= npm
+PNPM ?= pnpm
 SOLUTION ?= headless-framework.slnx
-# The repository-root npm workspace: one lockfile installs the dashboard shell, its SDK, its modules, and the Jobs
-# dashboard module. The Messaging Vue SPA stays outside it, with its own lockfile.
-NPM_WORKSPACE_DIR ?= .
-NPM_WORKSPACE_FILES ?= package.json package-lock.json .npmrc
+# The repository-root pnpm workspace: one lockfile installs the dashboard shell, its SDK, its Vite preset, and every
+# dashboard module from pnpm's shared content-addressable store.
+PNPM_WORKSPACE_DIR ?= .
+PNPM_WORKSPACE_FILES ?= package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc
 SHELL_DASHBOARD_DIR ?= src/Headless.Dashboard/wwwroot
 JOBS_DASHBOARD_DIR ?= src/Headless.Jobs.Dashboard/wwwroot
 DEV_INBOX_DASHBOARD_DIR ?= src/Headless.DevInbox.Dashboard/wwwroot
@@ -501,10 +501,10 @@ doctor: ## Check prerequisites per capability group with a fix for each; JSON=1 
 	  if [ -f "$(SOLUTION)" ]; then echo "quality|dotnet|solution|ok|$(SOLUTION)|"; else echo "quality|dotnet|solution|fail|$(SOLUTION) not found|make SOLUTION=<path>.slnx"; fi; \
 	  $(doctor_manifest_tools); \
 	  tool quality scripts $(PYTHON) 'brew install python3'; \
-	  if ! command -v node >/dev/null 2>&1; then echo "quality|dashboards|node|missing|node is not on PATH; the dashboard SPAs build with npm (Node 22+)|https://nodejs.org"; \
+	  if ! command -v node >/dev/null 2>&1; then echo "quality|dashboards|node|missing|node is not on PATH; the dashboard SPAs build with pnpm (Node 22+)|https://nodejs.org"; \
 	  else v="$$(node --version 2>/dev/null)"; major="$${v#v}"; major="$${major%%.*}"; \
 	    if [ "$${major:-0}" -ge 22 ]; then echo "quality|dashboards|node|ok|$$v|"; else echo "quality|dashboards|node|fail|$$v is below the Node 22 the dashboard SPAs need|https://nodejs.org"; fi; fi; \
-	  if command -v $(NPM) >/dev/null 2>&1; then echo "quality|dashboards|npm|ok|$$(command -v $(NPM))|"; else echo "quality|dashboards|npm|missing|$(NPM) is not on PATH|https://nodejs.org"; fi; \
+	  if command -v $(PNPM) >/dev/null 2>&1; then echo "quality|dashboards|pnpm|ok|$$(command -v $(PNPM))|"; else echo "quality|dashboards|pnpm|missing|$(PNPM) is not on PATH|https://pnpm.io/installation"; fi; \
 	  p="$$(git config core.hooksPath || true)"; p="$${p/#\~/$$HOME}"; \
 	  if [ "$$p" = .githooks ] || { [ -n "$$p" ] && grep -qs '\.githooks/' "$$p/pre-commit" "$$p/pre-push"; }; then echo "quality|git|hooks|ok|$$p runs .githooks|"; else echo "quality|git|hooks|gated|core.hooksPath does not run .githooks|make hooks"; fi; \
 	  if command -v $(PYTHON) >/dev/null 2>&1 && [ -f scripts/project-graph.py ]; then echo "invariants|layering|check-layering|ok|make check-layering|"; else echo "invariants|layering|check-layering|unavailable|needs $(PYTHON) and scripts/project-graph.py|brew install python3"; fi; \
@@ -897,49 +897,49 @@ quality-fix-project: ## Apply analyzer fixes for QUALITY_DIAGNOSTICS in PROJECT,
 	$(DOTNET) csharpier format .
 
 .PHONY: dashboards
-dashboards: dashboard-shell dashboard-jobs dashboard-messaging dashboard-rate-limiting dashboard-cluster dashboard-dev-inbox dashboard-idempotency dashboard-leases dashboard-sequences ## Rebuild every SPA dashboard (npm ci + vite build into wwwroot/dist).
+dashboards: dashboard-shell dashboard-jobs dashboard-messaging dashboard-rate-limiting dashboard-cluster dashboard-dev-inbox dashboard-idempotency dashboard-leases dashboard-sequences ## Rebuild every SPA dashboard (pnpm install + vite build into wwwroot/dist).
 
-# Internal: fail early with a clear message when Node/npm is missing.
+# Internal: fail early with a clear message when Node/pnpm is missing.
 .PHONY: _node-check
 _node-check:
-	@command -v $(NPM) >/dev/null 2>&1 || { echo "ERROR: '$(NPM)' not found on PATH. Node 22+ is required to build the dashboards. Install from https://nodejs.org (LTS)."; exit 1; }
+	@command -v $(PNPM) >/dev/null 2>&1 || { echo "ERROR: '$(PNPM)' not found on PATH. Node 22+ and pnpm are required to build the dashboards. Install from https://pnpm.io/installation."; exit 1; }
 
 .PHONY: dashboard-shell
-dashboard-shell: _npm-workspace ## Rebuild the dashboard shell (npm ci at the root workspace + the shell, module, and budget builds into wwwroot/dist).
-	cd "$(SHELL_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-shell: _pnpm-workspace ## Rebuild the dashboard shell (pnpm install at the root workspace + the shell, module, and budget builds into wwwroot/dist).
+	cd "$(SHELL_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 
 .PHONY: dashboard-jobs
-dashboard-jobs: _npm-workspace ## Rebuild the Jobs dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(JOBS_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-jobs: _pnpm-workspace ## Rebuild the Jobs dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(JOBS_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 
-# Internal: one npm ci of the root workspace for every dashboard built from it, so `make -j dashboards` installs once
-# instead of two installs racing over the same node_modules.
-.PHONY: _npm-workspace
-_npm-workspace: _node-check
-	cd "$(NPM_WORKSPACE_DIR)" && $(NPM) ci --no-audit --no-fund
+# Internal: one pnpm install of the root workspace for every dashboard built from it, so `make -j dashboards` installs
+# once instead of two installs racing over the same node_modules.
+.PHONY: _pnpm-workspace
+_pnpm-workspace: _node-check
+	cd "$(PNPM_WORKSPACE_DIR)" && $(PNPM) install --frozen-lockfile
 
 .PHONY: dashboard-messaging
-dashboard-messaging: _npm-workspace ## Rebuild the Messaging dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(MESSAGING_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-messaging: _pnpm-workspace ## Rebuild the Messaging dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(MESSAGING_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 
 .PHONY: dashboard-rate-limiting
-dashboard-rate-limiting: _npm-workspace ## Rebuild the Rate limits dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(RATE_LIMITING_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-rate-limiting: _pnpm-workspace ## Rebuild the Rate limits dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(RATE_LIMITING_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 .PHONY: dashboard-cluster
-dashboard-cluster: _npm-workspace ## Rebuild the Cluster dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(CLUSTER_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-cluster: _pnpm-workspace ## Rebuild the Cluster dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(CLUSTER_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 .PHONY: dashboard-dev-inbox
-dashboard-dev-inbox: _npm-workspace ## Rebuild the Dev inbox dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(DEV_INBOX_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-dev-inbox: _pnpm-workspace ## Rebuild the Dev inbox dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(DEV_INBOX_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 .PHONY: dashboard-idempotency
-dashboard-idempotency: _npm-workspace ## Rebuild the Idempotency dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(IDEMPOTENCY_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-idempotency: _pnpm-workspace ## Rebuild the Idempotency dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(IDEMPOTENCY_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 .PHONY: dashboard-leases
-dashboard-leases: _npm-workspace ## Rebuild the Leases dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(LEASES_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-leases: _pnpm-workspace ## Rebuild the Leases dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(LEASES_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 .PHONY: dashboard-sequences
-dashboard-sequences: _npm-workspace ## Rebuild the Sequences dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(SEQUENCES_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-sequences: _pnpm-workspace ## Rebuild the Sequences dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(SEQUENCES_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 
 # The SPA gates CI's dashboard job runs, through each SPA's own package scripts. `type-check` plus `build-only` is
 # what `npm run build` runs in parallel; they run apart here so a failure names its stage. The other scripts stay
@@ -968,26 +968,26 @@ dashboard-sequences: _npm-workspace ## Rebuild the Sequences dashboard module (n
 # the install failed.
 DASHBOARD_CHECK_FN = dashboard_check() { \
 	local name="$$1" dir="$$2" lock_dir="$$2" script failed=""; \
-	command -v $(NPM) >/dev/null 2>&1 || { echo "ERROR: $(NPM) is not on PATH; the dashboard SPAs need Node 22+. Install from https://nodejs.org" >&2; return 4; }; \
-	while [ ! -f "$$lock_dir/package-lock.json" ] && [ "$$lock_dir" != . ] && [ "$$lock_dir" != / ]; do lock_dir="$$(dirname "$$lock_dir")"; done; \
-	if [ ! -f "$$lock_dir/node_modules/.package-lock.json" ] || [ "$$lock_dir/package-lock.json" -nt "$$lock_dir/node_modules/.package-lock.json" ]; then \
-		(cd "$$lock_dir" && $(NPM) ci --no-audit --no-fund) || { echo "[dashboard-$$name] npm ci failed" >&2; return 1; }; \
+	command -v $(PNPM) >/dev/null 2>&1 || { echo "ERROR: $(PNPM) is not on PATH; the dashboard SPAs need Node 22+ and pnpm. Install from https://pnpm.io/installation" >&2; return 4; }; \
+	while [ ! -f "$$lock_dir/pnpm-lock.yaml" ] && [ "$$lock_dir" != . ] && [ "$$lock_dir" != / ]; do lock_dir="$$(dirname "$$lock_dir")"; done; \
+	if [ ! -f "$$lock_dir/node_modules/.modules.yaml" ] || [ "$$lock_dir/pnpm-lock.yaml" -nt "$$lock_dir/node_modules/.modules.yaml" ]; then \
+		(cd "$$lock_dir" && $(PNPM) install --frozen-lockfile) || { echo "[dashboard-$$name] pnpm install failed" >&2; return 1; }; \
 	fi; \
 	"$$lock_dir/node_modules/.bin/prettier" --check --log-level warn "$$dir" || failed="$$failed format:check"; \
-	(cd "$$dir" && $(NPM) run lint:check) || failed="$$failed lint:check"; \
-	(cd "$$dir" && $(NPM) run type-check) || failed="$$failed type-check"; \
-	(cd "$$dir" && $(NPM) run test:unit) || failed="$$failed test:unit"; \
-	(cd "$$dir" && $(NPM) run build-only) || failed="$$failed build-only"; \
+	(cd "$$dir" && $(PNPM) run lint:check) || failed="$$failed lint:check"; \
+	(cd "$$dir" && $(PNPM) run type-check) || failed="$$failed type-check"; \
+	(cd "$$dir" && $(PNPM) run test:unit) || failed="$$failed test:unit"; \
+	(cd "$$dir" && $(PNPM) run build-only) || failed="$$failed build-only"; \
 	if [ -n "$$failed" ]; then echo "[dashboard-$$name] failed:$$failed" >&2; return 3; fi; \
 	echo "[dashboard-$$name] passed: format:check lint:check type-check test:unit build-only"; }
 
 .PHONY: dashboards-format
 dashboards-format: ## Format the dashboard SPAs' sources with Prettier (writes files; each dashboard-<name>-test checks them).
-	$(NPM) run format
+	$(PNPM) run format
 
 .PHONY: dashboards-format-check
 dashboards-format-check: ## Check every dashboard SPA's formatting with Prettier; exit 3 when a file needs make dashboards-format.
-	@$(NPM) run format:check || exit 3
+	@$(PNPM) run format:check || exit 3
 
 .PHONY: dashboard-shell-test
 dashboard-shell-test: ## Lint, type-check, unit-test, and build the dashboard shell's workspace, size budgets included (CI's Shell dashboard job).
@@ -1041,7 +1041,7 @@ dashboards-test: ## Run every dashboard SPA's CI gates (dashboard-shell-test, da
 CHANGED_DASHBOARDS_FN = changed_dashboards() { \
 	local base spa dir file paths; base="$$(git merge-base "$(AFFECTED_BASE)" HEAD 2>/dev/null || true)"; \
 	for spa in "shell $(SHELL_DASHBOARD_DIR)" "jobs $(JOBS_DASHBOARD_DIR)" "messaging $(MESSAGING_DASHBOARD_DIR)" "rate-limiting $(RATE_LIMITING_DASHBOARD_DIR)" "cluster $(CLUSTER_DASHBOARD_DIR)" "dev-inbox $(DEV_INBOX_DASHBOARD_DIR)" "idempotency $(IDEMPOTENCY_DASHBOARD_DIR)" "leases $(LEASES_DASHBOARD_DIR)" "sequences $(SEQUENCES_DASHBOARD_DIR)"; do dir="$${spa\#* }"; paths=("$$dir"); \
-		for file in $(NPM_WORKSPACE_FILES); do paths+=("$(NPM_WORKSPACE_DIR)/$$file"); done; \
+		for file in $(PNPM_WORKSPACE_FILES); do paths+=("$(PNPM_WORKSPACE_DIR)/$$file"); done; \
 		if [ -z "$$base" ] || [ -n "$$(git diff --name-only "$$base" -- "$${paths[@]}"; git ls-files --others --exclude-standard -- "$${paths[@]}")" ]; then echo "$$spa"; fi; \
 	done; }
 

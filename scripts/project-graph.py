@@ -528,7 +528,7 @@ NPM_WORKSPACE_PROJECTS = (
     "src/Headless.Leases.Dashboard/Headless.Leases.Dashboard.csproj",
     "src/Headless.Sequences.Dashboard/Headless.Sequences.Dashboard.csproj",
 )
-NPM_WORKSPACE_FILES = ("package.json", "package-lock.json", ".npmrc")
+NPM_WORKSPACE_FILES = ("package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", ".npmrc")
 
 
 def builds_spa(build: list[str], projects: dict[str, Project]) -> bool:
