@@ -15,9 +15,9 @@ namespace Headless.OpenApi;
 /// </summary>
 /// <remarks>
 /// The table reads every public <c>*ErrorCodes</c> class in the assemblies loaded when the document is generated, plus
-/// <see cref="HeadlessOpenApiOptions.ErrorCodeAssemblies"/>, with <see cref="HeadlessWireContract"/>, the reader the
-/// framework's <c>eng/wire-contract.json</c> is generated with, so each entry has that file's shape. Only a constant
-/// marked <c>[ErrorCodeStatus]</c> joins, so an application adds its own codes by marking them, with no per-endpoint
+/// <see cref="HeadlessOpenApiOptions.ErrorCodeAssemblies"/>, with <see cref="HeadlessWireContract"/>, so each entry is
+/// one <see cref="WireErrorCode"/> and each header one <see cref="WireHeader"/>. Only a constant marked
+/// <c>[ErrorCodeStatus]</c> joins, so an application adds its own codes by marking them, with no per-endpoint
 /// declaration. Every class an endpoint names in <see cref="ProducesErrorCodeAttribute"/> joins too, so a code an
 /// operation lists from a declaration or a framework feature is always in the table; a free string a custom
 /// <see cref="HttpContractMetadata"/> lists joins only when a marked constant holds it.

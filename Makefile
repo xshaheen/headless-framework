@@ -1342,10 +1342,6 @@ test-project: ## Run one test project (auto-restores only when stale unless AUTO
 	fi
 	$(DOTNET) test --project "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" --no-restore --results-directory "$(TEST_RESULTS_DIR)" $(TEST_ARGS) $(TEST_FILTER) $(MSBUILD_ARGS)
 
-.PHONY: wire-contract
-wire-contract: ## Regenerate eng/wire-contract.json (every error code with its statuses, every header name) from the *ErrorCodes classes and HttpHeaderNames.
-	@WIRE_CONTRACT_UPDATE=true $(MAKE) --no-print-directory test-project TEST_PROJECT=tests/Headless.WireContract.Tests.Unit/Headless.WireContract.Tests.Unit.csproj TEST_FILTER="--filter-method *should_match_the_committed_manifest"
-
 CONFORMANCE_PORT ?= 5310
 CONFORMANCE_ORIGIN ?= http://localhost:5173
 CONFORMANCE_HOST_PROJECT := demo/Headless.Api.Conformance.Host/Headless.Api.Conformance.Host.csproj

@@ -6,13 +6,14 @@ using Headless.Testing.Tests;
 namespace Tests;
 
 /// <summary>
-/// Keeps every <c>g:</c> error code in a public <c>*ErrorCodes</c> class, where the wire contract reads it: a code
-/// written as a string literal anywhere else never reaches the manifest, so a client would copy it by hand again.
+/// Keeps every <c>g:</c> error code in a public <c>*ErrorCodes</c> class, where <see cref="Headless.Api.HeadlessWireContract"/>
+/// reads it: a code written as a string literal anywhere else never reaches the OpenAPI document's
+/// <c>x-headless-error-codes</c> table, so a client would copy it by hand again.
 /// </summary>
 public sealed partial class ErrorCodeLiteralTests : TestBase
 {
     /// <summary>
-    /// Files that may spell a code out, with the reason. A code they spell must still be in the manifest, unless it is
+    /// Files that may spell a code out, with the reason. A code they spell must still be one the framework declares, unless it is
     /// listed in <see cref="_NotOnTheWire"/>.
     /// </summary>
     private static readonly Dictionary<string, string> _Allowed = new(StringComparer.Ordinal)
@@ -25,7 +26,7 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
             "an internal result whose 400 response is written without an error code",
     };
 
-    /// <summary>Codes an allowed file spells that no response carries, so the manifest leaves them out.</summary>
+    /// <summary>Codes an allowed file spells that no response carries, so no error-code table lists them.</summary>
     private static readonly HashSet<string> _NotOnTheWire = new(StringComparer.Ordinal) { "g:bad_request" };
 
     [Fact]
@@ -44,16 +45,9 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
     }
 
     [Fact]
-    public void should_spell_only_manifest_codes_in_allowed_files()
+    public void should_spell_only_declared_codes_in_allowed_files()
     {
-        var known = WireContractManifest
-            .ReadErrorCodes(
-                WireContractManifest
-                    .FindErrorCodeClasses(WireContractManifest.AssemblyAnchors)
-                    .Where(type => !WireContractManifest.NonWireClasses.ContainsKey(type.FullName!))
-            )
-            .Codes.Select(code => code.Code)
-            .ToHashSet(StringComparer.Ordinal);
+        var known = FrameworkErrorCodes.Read().Codes.Select(code => code.Code).ToHashSet(StringComparer.Ordinal);
 
         var unknown = _Literals()
             .Where(hit =>

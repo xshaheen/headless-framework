@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Headless;
 using Headless.Api;
@@ -10,46 +9,18 @@ using ErrorCodeStatusAttribute = Headless.Primitives.ErrorCodeStatusAttribute;
 
 namespace Tests;
 
-public sealed partial class WireContractManifestTests : TestBase
+public sealed partial class HeadlessWireContractTests : TestBase
 {
-    // Set by `make wire-contract`: the test then writes the generated manifest instead of comparing it.
-    private const string _UpdateVariable = "WIRE_CONTRACT_UPDATE";
-
-    [Fact]
-    public void should_match_the_committed_manifest()
-    {
-        var reading = _ReadRepositoryCodes();
-        var generated = WireContractManifest.Render(reading.Codes, WireContractManifest.ReadHeaders());
-        var path = Path.Combine(RepositoryFiles.Root, WireContractManifest.RelativePath);
-
-        if (string.Equals(Environment.GetEnvironmentVariable(_UpdateVariable), "true", StringComparison.Ordinal))
-        {
-            File.WriteAllText(path, generated);
-
-            return;
-        }
-
-        var committed = File.Exists(path) ? File.ReadAllText(path).ReplaceLineEndings("\n") : "";
-
-        committed
-            .Should()
-            .Be(
-                generated,
-                "{0} is generated from the constants; run `make wire-contract` after adding, renaming, or re-statusing an error code or header",
-                WireContractManifest.RelativePath
-            );
-    }
-
     [Fact]
     public void should_give_every_error_code_constant_a_status()
     {
-        _ReadRepositoryCodes().Problems.Should().BeEmpty();
+        FrameworkErrorCodes.Read().Problems.Should().BeEmpty();
     }
 
     [Fact]
     public void should_report_a_constant_without_a_status()
     {
-        var reading = WireContractManifest.ReadErrorCodes([typeof(UnannotatedErrorCodes)]);
+        var reading = HeadlessWireContract.ReadErrorCodes([typeof(UnannotatedErrorCodes)]);
 
         reading.Problems.Should().ContainSingle().Which.Should().Contain("UnannotatedErrorCodes.Missing");
         reading.Codes.Select(code => code.Code).Should().Equal("g:annotated");
@@ -58,7 +29,7 @@ public sealed partial class WireContractManifestTests : TestBase
     [Fact]
     public void should_report_one_code_declared_with_two_statuses()
     {
-        var reading = WireContractManifest.ReadErrorCodes([typeof(ConflictingErrorCodes)]);
+        var reading = HeadlessWireContract.ReadErrorCodes([typeof(ConflictingErrorCodes)]);
 
         reading.Problems.Should().ContainSingle().Which.Should().Contain("g:shared");
         // The entry still lists every status either constant declares, so a client handles both.
@@ -79,29 +50,27 @@ public sealed partial class WireContractManifestTests : TestBase
     }
 
     [Fact]
-    public void should_change_the_manifest_when_a_constant_is_added()
+    public void should_read_a_constant_added_to_an_error_codes_class()
     {
-        var codes = _ReadRepositoryCodes().Codes;
-        var headers = WireContractManifest.ReadHeaders();
-        var withExtra = WireContractManifest.ReadErrorCodes([
-            .. WireContractManifest
-                .FindErrorCodeClasses(WireContractManifest.AssemblyAnchors)
-                .Where(type => !WireContractManifest.NonWireClasses.ContainsKey(type.FullName!)),
+        var codes = FrameworkErrorCodes.Read().Codes;
+        var withExtra = HeadlessWireContract.ReadErrorCodes([
+            .. FrameworkErrorCodes.WireClasses(),
             typeof(ExtraErrorCodes),
         ]);
 
-        WireContractManifest
-            .Render(withExtra.Codes, headers)
-            .Should()
-            .NotBe(WireContractManifest.Render(codes, headers))
-            .And.Contain("\"g:extra_code\"");
+        codes.Should().NotContain(code => string.Equals(code.Code, "g:extra_code", StringComparison.Ordinal));
+        withExtra.Codes.Should().HaveCount(codes.Count + 1);
+        withExtra
+            .Codes.Single(code => string.Equals(code.Code, "g:extra_code", StringComparison.Ordinal))
+            .Statuses.Should()
+            .Equal(409);
     }
 
     [Fact]
     public void should_read_every_public_error_codes_class_in_src()
     {
-        var discovered = WireContractManifest
-            .FindErrorCodeClasses(WireContractManifest.AssemblyAnchors)
+        var discovered = FrameworkErrorCodes
+            .FindClasses()
             .Select(type => type.FullName!)
             .ToHashSet(StringComparer.Ordinal);
 
@@ -130,10 +99,7 @@ public sealed partial class WireContractManifestTests : TestBase
     [Fact]
     public void should_list_not_authorized_as_401_and_403()
     {
-        var entry = _CommittedCodes()
-            .Single(node => string.Equals((string?)node!["code"], "g:not_authorized", StringComparison.Ordinal))!;
-
-        entry["statuses"]!.AsArray().Select(status => (int)status!).Should().Equal(401, 403);
+        _Entry(GeneralErrorCodes.NotAuthorized).Statuses.Should().Equal(401, 403);
     }
 
     [Theory]
@@ -145,44 +111,32 @@ public sealed partial class WireContractManifestTests : TestBase
         // Each exception created from a message alone answers with its default code, and that code belongs to the one
         // status the exception maps to, so a client tells a 401, a 403, and a 409 apart by code alone.
         var code = (string)exception.GetField("DefaultErrorCode")!.GetRawConstantValue()!;
-        var entry = _ReadRepositoryCodes()
-            .Codes.Single(entry => string.Equals(entry.Code, code, StringComparison.Ordinal));
 
-        entry.Statuses.Should().Equal(status);
+        _Entry(code).Statuses.Should().Equal(status);
     }
 
     [Fact]
     public void should_mark_validation_rule_codes_as_422_field_errors()
     {
-        var entry = _CommittedCodes()
-            .Single(node => string.Equals((string?)node!["code"], "g:minimum_length", StringComparison.Ordinal))!;
+        var entry = _Entry("g:minimum_length");
 
-        entry["statuses"]!.AsArray().Select(status => (int)status!).Should().Equal(422);
-        ((bool)entry["fieldError"]!).Should().BeTrue();
+        entry.Statuses.Should().Equal(422);
+        entry.IsFieldError.Should().BeTrue();
     }
 
     [Fact]
     public void should_list_the_precondition_and_challenge_headers()
     {
-        var names = WireContractManifest.ReadHeaders().Select(header => header.Name).ToList();
+        var names = HeadlessWireContract.ReadHeaders().Select(header => header.Name).ToList();
 
         names.Should().Contain(["If-Match", "If-None-Match", "Retry-After", "WWW-Authenticate", "Idempotent-Replayed"]);
     }
 
-    private static WireErrorCodeReading _ReadRepositoryCodes()
+    private static WireErrorCode _Entry(string code)
     {
-        return WireContractManifest.ReadErrorCodes(
-            WireContractManifest
-                .FindErrorCodeClasses(WireContractManifest.AssemblyAnchors)
-                .Where(type => !WireContractManifest.NonWireClasses.ContainsKey(type.FullName!))
-        );
-    }
-
-    private static JsonArray _CommittedCodes()
-    {
-        var text = File.ReadAllText(Path.Combine(RepositoryFiles.Root, WireContractManifest.RelativePath));
-
-        return JsonNode.Parse(text)!["errorCodes"]!.AsArray();
+        return FrameworkErrorCodes
+            .Read()
+            .Codes.Single(entry => string.Equals(entry.Code, code, StringComparison.Ordinal));
     }
 
     [GeneratedRegex(@"^namespace\s+(?<ns>[\w.]+)\s*;", RegexOptions.Multiline, matchTimeoutMilliseconds: 1000)]

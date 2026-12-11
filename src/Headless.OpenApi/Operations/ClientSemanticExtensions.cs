@@ -25,7 +25,7 @@ internal static class ClientSemanticExtensions
 
     /// <summary>
     /// Document: <c>[{ "code": string, "statuses": [int], "fieldError": bool, "constants": [{ "package", "type", "name" }] }]</c>,
-    /// every error code the application can answer, ordered by code, in the shape of <c>eng/wire-contract.json</c>.
+    /// every error code the application can answer, ordered by code, one entry per <see cref="Headless.Api.WireErrorCode"/>.
     /// </summary>
     public const string ErrorCodes = "x-headless-error-codes";
 

@@ -39,4 +39,4 @@ The host listens on `http://localhost:<CONFORMANCE_PORT>` in the Development env
 
 The host reads the API version from the `Api-Version` header and assumes the default version when a request omits it, so a client may send the header or leave it out.
 
-Error codes and header names come from `eng/wire-contract.json` at the same tag.
+Error codes and header names come from the served document: `GET /openapi/v1.json` carries them as `x-headless-error-codes` and `x-headless-headers`.
