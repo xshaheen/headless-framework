@@ -87,7 +87,7 @@ internal static class HttpIdempotencyContract
 
         var inFlight =
             options.InFlightStrategy == InFlightStrategy.WaitAndReplay
-                ? $"Another request with the same {headerName} did not finish in time ({HttpIdempotencyErrorCodes.InFlightTimeout})."
+                ? $"Another request with the same {headerName} is still being processed ({HttpIdempotencyErrorCodes.InFlight}), or did not finish in time ({HttpIdempotencyErrorCodes.InFlightTimeout})."
                 : $"Another request with the same {headerName} is still being processed ({HttpIdempotencyErrorCodes.InFlight}).";
 
         var reused =

@@ -75,24 +75,41 @@ public sealed class ProducesErrorCodeAttribute(
     )
     {
         // Two constants may hold one code (an alias); the declaration answers every status either one lists.
-        int[] statuses =
-        [
-            .. errorCodes
-                .GetFields(BindingFlags.Public | BindingFlags.Static)
-                .Where(field =>
-                    field is { IsLiteral: true, IsInitOnly: false }
-                    && field.FieldType == typeof(string)
-                    && string.Equals((string?)field.GetRawConstantValue(), code, StringComparison.Ordinal)
-                )
-                .SelectMany(field => field.GetCustomAttribute<ErrorCodeStatusAttribute>()?.Statuses ?? [])
-                .Distinct(),
-        ];
+        var declarations = errorCodes
+            .GetFields(BindingFlags.Public | BindingFlags.Static)
+            .Where(field =>
+                field is { IsLiteral: true, IsInitOnly: false }
+                && field.FieldType == typeof(string)
+                && string.Equals((string?)field.GetRawConstantValue(), code, StringComparison.Ordinal)
+            )
+            .Select(field => field.GetCustomAttribute<ErrorCodeStatusAttribute>())
+            .OfType<ErrorCodeStatusAttribute>()
+            .ToList();
 
-        return statuses.Length > 0
-            ? statuses
-            : throw new ArgumentException(
+        if (declarations.Count == 0)
+        {
+            throw new ArgumentException(
                 $"'{errorCodes.FullName}' declares no public const string '{code}' marked [ErrorCodeStatus]. Declare the code "
                     + "there with the statuses that carry it.",
+                nameof(code)
+            );
+        }
+
+        // A field code travels in the errors map of a 422, keyed by field, never as the response's own error.code.
+        if (declarations.Any(declaration => declaration.IsFieldError))
+        {
+            throw new ArgumentException(
+                $"'{code}' is a field error code ([ErrorCodeStatus(IsFieldError = true)]); it is not an operation's error code.",
+                nameof(code)
+            );
+        }
+
+        int[] statuses = [.. declarations.SelectMany(declaration => declaration.Statuses).Distinct()];
+
+        return statuses.All(status => status is >= 400 and <= 599)
+            ? statuses
+            : throw new ArgumentException(
+                $"'{code}' lists a status outside 400 to 599 in its [ErrorCodeStatus]; a problem response is an error.",
                 nameof(code)
             );
     }

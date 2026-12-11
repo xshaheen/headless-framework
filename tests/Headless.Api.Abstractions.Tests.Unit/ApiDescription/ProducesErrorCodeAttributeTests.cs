@@ -37,6 +37,16 @@ public sealed class ProducesErrorCodeAttributeTests : TestBase
     }
 
     [Theory]
+    [InlineData("shop:field")]
+    [InlineData("shop:redirect")]
+    public void should_reject_a_field_code_or_a_status_that_is_not_an_error(string code)
+    {
+        var create = () => new ProducesErrorCodeAttribute(typeof(ShopErrorCodes), code);
+
+        create.Should().Throw<ArgumentException>().WithParameterName("code");
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData(" ")]
     public void should_reject_a_blank_code(string code)
@@ -59,4 +69,10 @@ public static class ShopErrorCodes
     public const string ClosedForMaintenance = Closed;
 
     public const string Undocumented = "shop:undocumented";
+
+    [ErrorCodeStatus(422, IsFieldError = true)]
+    public const string Field = "shop:field";
+
+    [ErrorCodeStatus(302)]
+    public const string Redirect = "shop:redirect";
 }

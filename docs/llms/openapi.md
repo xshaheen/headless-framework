@@ -415,7 +415,7 @@ app.MapPost("/orders", CreateOrder)
 public IActionResult Create(CreateOrderRequest request) => Ok();
 ```
 
-`ProducesErrorCodeAttribute` (`Headless.Api.Abstractions`) throws `ArgumentException` when the class has no `public const string` with that value marked `[ErrorCodeStatus]`. For an MVC attribute the exception surfaces when MVC first builds its endpoints; for `.ProducesErrorCode(...)` it surfaces at the call.
+`ProducesErrorCodeAttribute` (`Headless.Api.Abstractions`) throws `ArgumentException` when the class has no `public const string` with that value marked `[ErrorCodeStatus]`, when the constant is a field code (`IsFieldError = true`, which travels in a 422's `errors` map), or when it lists a status outside 400 to 599. For an MVC attribute the exception surfaces when MVC first builds its endpoints; for `.ProducesErrorCode(...)` it surfaces at the call.
 
 The declarations are endpoint metadata, so a test can check that a handler answers only codes its operation declares without generating a document: read `endpoint.Metadata.GetOrderedMetadata<ProducesErrorCodeAttribute>()` from `EndpointDataSource.Endpoints`, and compare each attribute's `Code` and `Statuses` with the codes the handler can return.
 
