@@ -141,7 +141,7 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
 
     internal static ErrorDescriptor CreateVersionMismatch(string providerName)
     {
-        return new ErrorDescriptor("g:setting_version_mismatch", Messages.setting_version_mismatch).WithParam(
+        return new ErrorDescriptor(SettingErrorCodes.VersionMismatch, Messages.setting_version_mismatch).WithParam(
             "providerName",
             providerName
         );

@@ -56,7 +56,10 @@ public static class GeneralMessageDescriber
         return new(code: GeneralErrorCodes.DuplicatedRequest, description: Messages.g_duplicated_request);
     }
 
-    /// <summary>Returns a descriptor for an unclassified server-side error (<c>g:unknown_error</c>).</summary>
+    /// <summary>
+    /// Returns a descriptor for an unclassified failure (<c>g:unknown_error</c>), which the Identity error describer
+    /// reports for an error it does not recognize.
+    /// </summary>
     public static ErrorDescriptor UnknownError()
     {
         return new(code: GeneralErrorCodes.UnknownError, description: Messages.g_unknown_error);

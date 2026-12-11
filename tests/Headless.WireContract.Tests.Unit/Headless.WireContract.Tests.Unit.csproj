@@ -1,0 +1,29 @@
+<Project Sdk="Headless.NET.Sdk.Test">
+  <PropertyGroup>
+    <RootNamespace>Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3.mtp-v2" />
+  </ItemGroup>
+  <!--
+    Every package that owns a public *ErrorCodes class or HttpHeaderNames, each referenced directly so a change to any
+    of them selects this project in the affected run.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Api\Headless.Api.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Api.Identity\Headless.Api.Identity.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Captcha.AspNetCore\Headless.Captcha.AspNetCore.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Features.Abstractions\Headless.Features.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.FluentValidation\Headless.FluentValidation.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Idempotency.ResponseReplay\Headless.Idempotency.ResponseReplay.csproj" />
+    <ProjectReference Include="..\..\src\Headless.MultiTenancy\Headless.MultiTenancy.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Permissions\Headless.Permissions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Primitives\Headless.Primitives.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Settings\Headless.Settings.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+</Project>

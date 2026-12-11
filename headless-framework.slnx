@@ -9,6 +9,7 @@
     </Folder>
     <Folder Name="/Api/">
         <Project Path="demo\Headless.Api.Demo\Headless.Api.Demo.csproj" />
+        <Project Path="demo/Headless.Api.Conformance.Host/Headless.Api.Conformance.Host.csproj" />
         <Project Path="src\Headless.Api.Abstractions\Headless.Api.Abstractions.csproj" />
         <Project Path="src\Headless.DataProtection.Blobs\Headless.DataProtection.Blobs.csproj" />
         <Project Path="src\Headless.Api.FluentValidation\Headless.Api.FluentValidation.csproj" />
@@ -34,6 +35,8 @@
         <Project Path="tests\Headless.Idempotency.ResponseReplay.Tests.Unit\Headless.Idempotency.ResponseReplay.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Api.Tests.Integration\Headless.Api.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Api.Tests.Unit\Headless.Api.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Api.Conformance.Host.Tests.Unit/Headless.Api.Conformance.Host.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.WireContract.Tests.Unit/Headless.WireContract.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/AuditLog/">
         <Project Path="src\Headless.AuditLog.Abstractions\Headless.AuditLog.Abstractions.csproj" />

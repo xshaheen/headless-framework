@@ -1342,6 +1342,20 @@ test-project: ## Run one test project (auto-restores only when stale unless AUTO
 	fi
 	$(DOTNET) test --project "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" --no-restore --results-directory "$(TEST_RESULTS_DIR)" $(TEST_ARGS) $(TEST_FILTER) $(MSBUILD_ARGS)
 
+.PHONY: wire-contract
+wire-contract: ## Regenerate eng/wire-contract.json (every error code with its statuses, every header name) from the *ErrorCodes classes and HttpHeaderNames.
+	@WIRE_CONTRACT_UPDATE=true $(MAKE) --no-print-directory test-project TEST_PROJECT=tests/Headless.WireContract.Tests.Unit/Headless.WireContract.Tests.Unit.csproj TEST_FILTER="--filter-method *should_match_the_committed_manifest"
+
+CONFORMANCE_PORT ?= 5310
+CONFORMANCE_ORIGIN ?= http://localhost:5173
+CONFORMANCE_HOST_PROJECT := demo/Headless.Api.Conformance.Host/Headless.Api.Conformance.Host.csproj
+
+.PHONY: conformance-host
+conformance-host: ## Run the web-client conformance host in the foreground on http://localhost:CONFORMANCE_PORT (5310), admitting CONFORMANCE_ORIGIN (http://localhost:5173) through CORS with credentials; no database. Ctrl-C stops it.
+	$(DOTNET) run --project "$(CONFORMANCE_HOST_PROJECT)" --configuration "$(CONFIGURATION)" --no-launch-profile -- \
+		--urls "http://localhost:$(CONFORMANCE_PORT)" --environment Development \
+		--Conformance:AllowedOrigin="$(CONFORMANCE_ORIGIN)" $(CONFORMANCE_ARGS)
+
 .PHONY: test-project-fast
 test-project-fast: ## Run one prebuilt test project without restore/build.
 	@test -n "$(TEST_PROJECT)" || (echo "TEST_PROJECT is required. Example: make test-project-fast TEST_PROJECT=tests/Headless.Api.Composition.Tests.Unit/Headless.Api.Composition.Tests.Unit.csproj" && exit 2)

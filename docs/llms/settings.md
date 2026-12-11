@@ -210,7 +210,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 
 ### Editing a group with optimistic concurrency
 
-An edit form reads a group of settings for one scope, lets an admin change them, and saves them back. `GetVersionedAsync` returns the values and the group's version. `SetVersionedAsync` saves only while the group still has that version. Otherwise it throws `ConflictException` with the error code `g:setting_version_mismatch` and writes nothing. Over HTTP, the version is the `ETag`, and the save takes it in `If-Match`. The Headless API exception handler maps the `ConflictException` to 409.
+An edit form reads a group of settings for one scope, lets an admin change them, and saves them back. `GetVersionedAsync` returns the values and the group's version. `SetVersionedAsync` saves only while the group still has that version. Otherwise it throws `ConflictException` with the error code `g:setting_version_mismatch` (`SettingErrorCodes.VersionMismatch`, namespace `Headless.Settings.Resources`) and writes nothing. Over HTTP, the version is the `ETag`, and the save takes it in `If-Match`. The Headless API exception handler maps the `ConflictException` to 409.
 
 ```csharp
 HashSet<string> branding = ["App.Theme", "App.LogoUrl"];

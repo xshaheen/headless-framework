@@ -99,10 +99,10 @@ public sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
 
     internal static ErrorDescriptor CreateVersionMismatch(string providerName)
     {
-        return new ErrorDescriptor("g:feature_version_mismatch", FeatureMessages.features_version_mismatch).WithParam(
-            "providerName",
-            providerName
-        );
+        return new ErrorDescriptor(
+            FeatureErrorCodes.VersionMismatch,
+            FeatureMessages.features_version_mismatch
+        ).WithParam("providerName", providerName);
     }
 
     internal static ErrorDescriptor CreateProviderNotAllowed(string featureName, string providerName)

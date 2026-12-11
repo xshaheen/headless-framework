@@ -1,0 +1,39 @@
+# Headless.Api.Conformance.Host
+
+A listening ASP.NET Core host that a web client's conformance suite starts and drives over HTTP, in Node and in a browser. Preconditions, idempotency, problem documents, CORS, and multipart handling are the framework's own. Sign-in and refresh are a test-only reference protocol, because the framework issues no tokens. Every store lives in process memory, so the host needs no database.
+
+## Run
+
+```sh
+make conformance-host CONFORMANCE_PORT=5310 CONFORMANCE_ORIGIN=http://localhost:5173
+```
+
+The host listens on `http://localhost:<CONFORMANCE_PORT>` in the Development environment and admits `CONFORMANCE_ORIGIN` through CORS with credentials. It runs in the foreground until stopped. Pass other settings through `CONFORMANCE_ARGS`, for example `CONFORMANCE_ARGS=--Conformance:AccessTokenLifetime=00:00:02`.
+
+**Verify:** `curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:5310/problems/conflict` prints `409`.
+
+| Setting (`Conformance:`) | Default | Meaning |
+| --- | --- | --- |
+| `AllowedOrigin` | `http://localhost:5173` | The one browser origin CORS admits, with credentials. `WWW-Authenticate` is exposed beside the framework's headers. |
+| `UserName`, `Password` | `conformance`, `conformance-password` | The only account sign-in accepts. Fixture values. |
+| `AccessTokenLifetime` | `00:00:05` | Access-token lifetime, validated on the real clock with no skew. |
+| `RefreshTokenLifetime` | `01:00:00` | Refresh-token lifetime. |
+| `IdempotencyInFlightLease` | `00:00:05` | Bounds the `Retry-After` of an in-flight 409. |
+
+## Endpoints
+
+| Request | Behavior |
+| --- | --- |
+| `POST /auth/sign-in` `{ userName, password }` | 200 `{ accessToken, tokenType: "Bearer", expiresIn }` and an httpOnly `conformance_refresh` cookie (`Path=/auth`, `SameSite=Strict`). Wrong credentials: 401 problem. |
+| `POST /auth/refresh` (cookie) | 200 with a new pair; the old refresh token stops working. Missing or used cookie: 401 problem. |
+| `GET /me` | 200 `{ userName }`. An expired token: 401 with `WWW-Authenticate: Bearer error="invalid_token"`. |
+| `POST /notes` `{ text }` | 201 with the note and its `ETag`. Needs a bearer token, as every route below except `/problems`. |
+| `GET /notes/{id}` | 200 with the note and its `ETag`. |
+| `PUT /notes/{id}` `{ text }` + `If-Match` | 200 with a new `ETag`; no `If-Match`: 428 `g:if_match_required`; a stale tag: 412 `g:precondition_failed`. |
+| `POST /orders` `{ item, delayMs? }` + `Idempotency-Key` | 201. A repeat with the same key replays the response with `Idempotent-Replayed: true`. A concurrent repeat while `delayMs` holds the first: 409 `g:idempotency_in_flight` with `Retry-After`. No key: 400 `g:idempotency_key_required`. |
+| `POST /uploads` (multipart) | 200 `{ contentType, boundary, fields, files[] }` echoing what the server parsed. |
+| `POST /problems/validation` `{ name }` | 422 with `errors.name[].code` (for example `g:must_be_not_empty`). |
+| `POST /problems/conflict` | 409 with `errors[].code` `g:concurrency_failure` (a conflict lists its errors; the other problems above carry one `error.code`). |
+| `GET /problems/rate-limited` | 200 once per host lifetime hour, then 429 `g:rate_limit_exceeded` with `Retry-After`. |
+
+Error codes and header names come from `eng/wire-contract.json` at the same tag.

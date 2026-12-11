@@ -33,8 +33,6 @@ namespace Headless.OpenApi;
 /// </remarks>
 internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
 {
-    private const string _RetryAfterHeader = "Retry-After";
-
     public async Task TransformAsync(
         OpenApiOperation operation,
         OpenApiOperationTransformerContext context,
@@ -199,12 +197,16 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
 
         var headers = response.Headers ??= new Dictionary<string, IOpenApiHeader>(StringComparer.OrdinalIgnoreCase);
 
-        if (headers.Keys.Any(name => string.Equals(name, _RetryAfterHeader, StringComparison.OrdinalIgnoreCase)))
+        if (
+            headers.Keys.Any(name =>
+                string.Equals(name, HttpHeaderNames.RetryAfter, StringComparison.OrdinalIgnoreCase)
+            )
+        )
         {
             return;
         }
 
-        headers[_RetryAfterHeader] = new OpenApiHeader
+        headers[HttpHeaderNames.RetryAfter] = new OpenApiHeader
         {
             Description = "The number of seconds to wait before retrying the request.",
             Required = required,

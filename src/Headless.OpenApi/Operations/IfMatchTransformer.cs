@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Headless.Http;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.OpenApi;
@@ -17,9 +18,6 @@ namespace Headless.OpenApi;
 /// </summary>
 internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
 {
-    private const string _IfMatchHeaderName = "If-Match";
-    private const string _IfNoneMatchHeaderName = "If-None-Match";
-
     public Task TransformAsync(
         OpenApiOperation operation,
         OpenApiOperationTransformerContext context,
@@ -36,13 +34,13 @@ internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
 
         // An action that binds the header itself ([FromHeader(Name = "If-Match")]) already declares it, and a
         // repeated name and location makes the document invalid; the filter still rejects a request without it.
-        var declared = _FindHeader(parameters, _IfMatchHeaderName);
+        var declared = _FindHeader(parameters, HttpHeaderNames.IfMatch);
 
         if (declared is null)
         {
             parameters.Add(
                 _CreateHeaderParameter(
-                    _IfMatchHeaderName,
+                    HttpHeaderNames.IfMatch,
                     required: !createOnly,
                     createOnly
                         ? "One strong entity tag returned by the resource. Omit it and send If-None-Match: * to create the resource."
@@ -55,11 +53,11 @@ internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
             concrete.Required = !createOnly;
         }
 
-        if (createOnly && _FindHeader(parameters, _IfNoneMatchHeaderName) is null)
+        if (createOnly && _FindHeader(parameters, HttpHeaderNames.IfNoneMatch) is null)
         {
             parameters.Add(
                 _CreateHeaderParameter(
-                    _IfNoneMatchHeaderName,
+                    HttpHeaderNames.IfNoneMatch,
                     required: false,
                     "Send * without If-Match to create the resource only when none exists."
                 )
