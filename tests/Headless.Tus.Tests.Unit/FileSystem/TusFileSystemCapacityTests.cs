@@ -181,8 +181,7 @@ public sealed class TusFileSystemCapacityTests : TestBase
         response.StatusCode.Should().Be(HttpStatusCode.InsufficientStorage);
         Directory
             .EnumerateFiles(host.Directory)
-            .Where(static path => !Path.GetFileName(path).StartsWith(".write-probe-", StringComparison.Ordinal))
             .Should()
-            .BeEmpty();
+            .NotContain(static path => !Path.GetFileName(path).StartsWith(".write-probe-", StringComparison.Ordinal));
     }
 }

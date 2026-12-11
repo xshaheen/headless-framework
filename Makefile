@@ -1325,7 +1325,7 @@ ci-check-analyzer-logs: ## CI: fail on info/warning/error analyzer findings from
 		--severity "$(QUALITY_SEVERITY)" $(if $(QUALITY_DIAGNOSTICS),--diagnostics $(QUALITY_DIAGNOSTICS),) \
 		-- $(DOTNET) format analyzers --no-restore --verify-no-changes --severity "$(QUALITY_SEVERITY)" -v minimal $(if $(QUALITY_DIAGNOSTICS),--diagnostics $(QUALITY_DIAGNOSTICS),) || rc=$$?; \
 	if [ $$rc -ne 0 ]; then \
-		$(PYTHON) -c 'import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []; [print(f"{doc[\"FilePath\"]}:{c[\"LineNumber\"]}:{c[\"CharNumber\"]} {c[\"FormatDescription\"]}", file=sys.stderr) for doc in data for c in doc.get("FileChanges", [])]' "$$dir/analyzers/build/format-report.json"; \
+		$(PYTHON) -c 'import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []; [print("%s:%s:%s %s" % (doc["FilePath"], c["LineNumber"], c["CharNumber"], c["FormatDescription"]), file=sys.stderr) for doc in data for c in doc.get("FileChanges", [])]' "$$dir/analyzers/build/format-report.json"; \
 		exit $$rc; \
 	fi
 
