@@ -13,7 +13,7 @@
     (e.g. BeforeTargets="CoreCompile") would skip name computation and break the
     runtime lookup.
 
-    Set BuildDashboardSpa=false to skip the npm build (e.g. when dist is supplied
+    Set BuildDashboardSpa=false to skip the pnpm build (e.g. when dist is supplied
     externally); the embed step still requires dist to exist.
   -->
 
@@ -28,15 +28,15 @@
       >$(DashboardSpaDist)/index.html</DashboardSpaBuildStamp>
     <DashboardSpaInputManifest>$(BaseIntermediateOutputPath)dashboard-spa-inputs.txt</DashboardSpaInputManifest>
     <!--
-      The folder holding the lockfile npm ci installs from: the SPA's own folder when it has a package-lock.json, else
-      the nearest folder above it that has one, which for a member of the repository-root npm workspace is the root.
+      The folder holding the lockfile pnpm installs from: the SPA's own folder when it has a pnpm-lock.yaml, else
+      the nearest folder above it that has one, which for a member of the repository-root pnpm workspace is the root.
       Each project's dist output and build stamp stay under its own wwwroot either way.
     -->
-    <DashboardSpaNpmRoot Condition="'$(DashboardSpaNpmRoot)' == ''"
-      >$([MSBuild]::GetDirectoryNameOfFileAbove('$(DashboardSpaRoot)', 'package-lock.json'))</DashboardSpaNpmRoot>
-    <DashboardSpaNpmRoot Condition="'$(DashboardSpaNpmRoot)' == ''">$(DashboardSpaRoot)</DashboardSpaNpmRoot>
+    <DashboardSpaPnpmRoot Condition="'$(DashboardSpaPnpmRoot)' == ''"
+      >$([MSBuild]::GetDirectoryNameOfFileAbove('$(DashboardSpaRoot)', 'pnpm-lock.yaml'))</DashboardSpaPnpmRoot>
+    <DashboardSpaPnpmRoot Condition="'$(DashboardSpaPnpmRoot)' == ''">$(DashboardSpaRoot)</DashboardSpaPnpmRoot>
     <BuildDashboardSpa Condition="'$(BuildDashboardSpa)' == ''">true</BuildDashboardSpa>
-    <NpmTool Condition="'$(NpmTool)' == ''">npm</NpmTool>
+    <PnpmTool Condition="'$(PnpmTool)' == ''">pnpm</PnpmTool>
   </PropertyGroup>
 
   <!-- Source inputs that, when changed, require a SPA rebuild. -->
@@ -46,11 +46,15 @@
     <DashboardSpaInput Include="$(DashboardSpaRoot)/index.html" />
     <DashboardSpaInput Include="$(DashboardSpaRoot)/package.json" />
     <DashboardSpaInput
-      Include="$(DashboardSpaNpmRoot)/package.json"
-      Condition="'$(DashboardSpaNpmRoot)' != '$(DashboardSpaRoot)'"
+      Include="$(DashboardSpaPnpmRoot)/package.json"
+      Condition="'$(DashboardSpaPnpmRoot)' != '$(DashboardSpaRoot)'"
     />
-    <DashboardSpaInput Include="$(DashboardSpaNpmRoot)/package-lock.json" />
-    <DashboardSpaInput Include="$(DashboardSpaNpmRoot)/.npmrc" Condition="Exists('$(DashboardSpaNpmRoot)/.npmrc')" />
+    <DashboardSpaInput
+      Include="$(DashboardSpaPnpmRoot)/pnpm-workspace.yaml"
+      Condition="Exists('$(DashboardSpaPnpmRoot)/pnpm-workspace.yaml')"
+    />
+    <DashboardSpaInput Include="$(DashboardSpaPnpmRoot)/pnpm-lock.yaml" />
+    <DashboardSpaInput Include="$(DashboardSpaPnpmRoot)/.npmrc" Condition="Exists('$(DashboardSpaPnpmRoot)/.npmrc')" />
     <DashboardSpaInput Include="$(DashboardSpaRoot)/vite.config.*" />
     <DashboardSpaInput Include="$(DashboardSpaRoot)/postcss.config.*" />
     <DashboardSpaInput Include="$(DashboardSpaRoot)/tailwind.config.*" />
@@ -77,18 +81,18 @@
     />
   </Target>
 
-  <!-- Install node_modules from the lockfile; re-runs only when package-lock.json changes. -->
+  <!-- Install node_modules from the lockfile; re-runs only when pnpm-lock.yaml changes. -->
   <Target
     Name="_RestoreDashboardSpa"
     Condition="'$(BuildDashboardSpa)' == 'true'"
-    Inputs="$(DashboardSpaNpmRoot)/package-lock.json"
-    Outputs="$(DashboardSpaNpmRoot)/node_modules/.package-lock.json"
+    Inputs="$(DashboardSpaPnpmRoot)/pnpm-lock.yaml"
+    Outputs="$(DashboardSpaPnpmRoot)/node_modules/.modules.yaml"
   >
     <Message
       Importance="high"
-      Text="[$(MSBuildProjectName)] Installing SPA dependencies ($(NpmTool) ci in $(DashboardSpaNpmRoot))..."
+      Text="[$(MSBuildProjectName)] Installing SPA dependencies ($(PnpmTool) install --frozen-lockfile in $(DashboardSpaPnpmRoot))..."
     />
-    <Exec Command="$(NpmTool) ci" WorkingDirectory="$(DashboardSpaNpmRoot)" />
+    <Exec Command="$(PnpmTool) install --frozen-lockfile" WorkingDirectory="$(DashboardSpaPnpmRoot)" />
   </Target>
 
   <!-- Build the SPA; re-runs only when inputs change or the build stamp is missing. -->
@@ -99,8 +103,8 @@
     Inputs="$(MSBuildThisFileFullPath);$(DashboardSpaInputManifest);@(DashboardSpaInput)"
     Outputs="$(DashboardSpaBuildStamp)"
   >
-    <Message Importance="high" Text="[$(MSBuildProjectName)] Building SPA ($(NpmTool) run build)..." />
-    <Exec Command="$(NpmTool) run build" WorkingDirectory="$(DashboardSpaRoot)" />
+    <Message Importance="high" Text="[$(MSBuildProjectName)] Building SPA ($(PnpmTool) run build)..." />
+    <Exec Command="$(PnpmTool) run build" WorkingDirectory="$(DashboardSpaRoot)" />
   </Target>
 
   <!--
@@ -111,7 +115,7 @@
     <!-- The build stamp, not index.html: a dashboard module's build writes no shell document. -->
     <Error
       Condition="!Exists('$(DashboardSpaBuildStamp)')"
-      Text="SPA build output not found at '$(DashboardSpaDist)'. Run '$(NpmTool) run build' in '$(DashboardSpaRoot)', or build with BuildDashboardSpa=true."
+      Text="SPA build output not found at '$(DashboardSpaDist)'. Run '$(PnpmTool) run build' in '$(DashboardSpaRoot)', or build with BuildDashboardSpa=true."
     />
     <ItemGroup>
       <EmbeddedResource Include="wwwroot/dist/**/*" Exclude="**/*/*.map" />

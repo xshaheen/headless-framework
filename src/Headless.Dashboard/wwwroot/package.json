@@ -7,7 +7,7 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "build": "npm run type-check && npm run build-only",
+    "build": "pnpm run type-check && pnpm run build-only",
     "build-only": "vite build -c apps/shell/vite.config.ts && node packages/vite/src/cli.ts finalize dist",
     "type-check": "tsc -p tsconfig.json",
     "test:unit": "vitest run",
@@ -28,6 +28,7 @@
     "jsdom": "31.0.1",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.74.0",
+    "vite": "8.4.1",
     "vitest": "5.1.2"
   }
 }
