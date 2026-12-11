@@ -75,6 +75,13 @@ internal sealed class MembershipService(
     /// </summary>
     internal TimeSpan FenceBudget => options.DeadThreshold - SelfFenceMargin.Resolve(options);
 
+    /// <summary>
+    /// Runs inside <see cref="RegisterAsync"/> between its lost-membership check and its lease read. That gap is the
+    /// only place a loss can land and still let a new registration start: a loss needs a held lease, and a
+    /// registration starts only once the lease is gone. A test sets it to make that race happen on every run.
+    /// </summary>
+    internal Action? RegisterLossCheckedHookForTest { get; set; }
+
     public ValueTask<NodeIdentity> RegisterAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -89,6 +96,8 @@ internal sealed class MembershipService(
             {
                 throw _MembershipLostException();
             }
+
+            RegisterLossCheckedHookForTest?.Invoke();
 
             // Single flight: the Jobs startup gate and the heartbeat service can both ask to register, and two
             // concurrent allocations would leave this process holding an incarnation the store already superseded.

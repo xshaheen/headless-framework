@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
 using Headless.Hosting;
@@ -11,6 +12,7 @@ using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -183,27 +185,20 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
     [Fact]
     public async Task should_serve_the_topic_when_provision_returns_even_right_after_a_delete()
     {
-        // given
-        var (provider, topic) = _Build();
+        // given — a broker that still deletes the topic when provision runs, and refuses its first two creates
+        await using var broker = new DeletingBroker(fixture.ConnectionString, refusals: 2);
+        var (provider, topic) = _Build(broker: broker);
         await using var _ = provider;
-        using var probe = KafkaTopics.BuildAdminClient(
-            new AdminClientConfig { BootstrapServers = fixture.ConnectionString }
-        );
-        var racedDeletes = 0;
 
-        // Round 0 provisions a fresh name. Every later round deletes the topic and provisions it again at once, inside
-        // the window in which the broker still refuses a create because it marks the name for deletion.
-        for (var round = 0; round <= 10; round++)
+        // Round 0 provisions a fresh name. Every later round deletes the topic and provisions it again at once.
+        for (var round = 0; round <= 3; round++)
         {
             // when
+            var deleted = round > 0 ? await _TopicIdAsync(topic) : null;
+
             if (round > 0)
             {
                 await provider.DeleteResourcesAsync(AbortToken);
-
-                if (await _ProbeCreateAsync(probe, topic, AbortToken) is "deleting")
-                {
-                    racedDeletes++;
-                }
             }
 
             await provider.ProvisionResourcesAsync(AbortToken);
@@ -215,14 +210,19 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
                 .Partitions.Should()
                 .HaveCount(2)
                 .And.OnlyContain(partition => partition.Leader != null, "provision returned in round {0}", round);
-
-            // and the topic provision created outlives any delete it raced
-            (await _ExistsOnceNotDeletingAsync(topic))
+            var created = await _TopicIdAsync(topic);
+            created
                 .Should()
-                .BeTrue("provision reported the topic created in round {0}", round);
+                .NotBe(deleted, "provision returned the topic the broker was still deleting in round {0}", round);
+
+            // and the topic provision created outlives the delete it raced
+            await broker.FinishDeletesAsync(AbortToken);
+            (await _TopicIdAsync(topic))
+                .Should()
+                .Be(created, "provision reported the topic created in round {0}", round);
         }
 
-        racedDeletes.Should().BePositive("a round proves the retry only when its provision raced the delete");
+        broker.RefusedCreates.Should().Be(3 * 2, "every raced round retried through both refusals");
 
         // and when — a consumer subscribes right after the last provision
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
@@ -233,12 +233,15 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
             .GetRequiredService<OrderConsumer>()
             .Received.Task.WaitAsync(TimeSpan.FromSeconds(60), AbortToken);
         await provider.DeleteResourcesAsync(AbortToken);
+        await broker.FinishDeletesAsync(AbortToken);
+        await broker.ObserveWorkAsync();
     }
 
     private (ServiceProvider Provider, string Topic) _Build(
         string? topic = null,
         bool consume = true,
-        ProvisioningFailureLog? log = null
+        ProvisioningFailureLog? log = null,
+        DeletingBroker? broker = null
     )
     {
         topic ??= $"topology-{Guid.NewGuid():N}";
@@ -272,6 +275,16 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
             }
         });
 
+        if (broker is not null)
+        {
+            services.RemoveAll<ITransportTopologyProvisioner>();
+            services.AddSingleton<ITransportTopologyProvisioner>(sp => new KafkaTopologyProvisioner(
+                sp.GetRequiredService<IOptions<KafkaMessagingOptions>>(),
+                broker.Connect,
+                broker.Describe
+            ));
+        }
+
         return (services.BuildServiceProvider(), topic);
     }
 
@@ -298,57 +311,13 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         return (await KafkaTopics.DescribeAsync(admin, [topic], AbortToken)).Single();
     }
 
-    // Waits until the broker no longer marks the name for deletion, then reports whether the topic exists. A
-    // validate-only create answers both and creates nothing: the broker accepts it once the name is free, refuses it
-    // as marked for deletion while a delete runs, and refuses it as existing otherwise.
-    private async Task<bool> _ExistsOnceNotDeletingAsync(string topic)
+    // The broker's id for the topic now holding the name, which a delete and create of that name change; null when no
+    // topic has it.
+    private async Task<string?> _TopicIdAsync(string topic)
     {
-        using var admin = KafkaTopics.BuildAdminClient(
-            new AdminClientConfig { BootstrapServers = fixture.ConnectionString }
-        );
+        var description = await _DescribeAsync(topic);
 
-        var answer = await Eventually.UntilAsync(
-            token => _ProbeCreateAsync(admin, topic, token),
-            static answer => answer is not "deleting",
-            TimeSpan.FromSeconds(30),
-            TimeSpan.FromMilliseconds(20),
-            cancellationToken: AbortToken
-        );
-
-        return answer is "exists";
-    }
-
-    // Answers "free", "deleting", or "exists" for a name without creating anything.
-    private static async Task<string> _ProbeCreateAsync(
-        IAdminClient admin,
-        string topic,
-        CancellationToken cancellationToken
-    )
-    {
-        try
-        {
-            await admin
-                .CreateTopicsAsync(
-                    [
-                        new TopicSpecification
-                        {
-                            Name = topic,
-                            NumPartitions = 1,
-                            ReplicationFactor = 1,
-                        },
-                    ],
-                    new CreateTopicsOptions { ValidateOnly = true }
-                )
-                .WaitAsync(cancellationToken);
-
-            return "free";
-        }
-        catch (CreateTopicsException e) when (KafkaTopics.OnlyAlreadyExists(e))
-        {
-            return e.Results[0].Error.Reason.Contains("marked for deletion", StringComparison.OrdinalIgnoreCase)
-                ? "deleting"
-                : "exists";
-        }
+        return KafkaTopics.IsMissing(description) ? null : description.TopicId.ToString();
     }
 
     private async Task<int?> _PartitionsAsync(string topic)
@@ -413,6 +382,236 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
             Received.TrySetResult();
 
             return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>
+    /// Stands in front of the real broker and holds each delete the provisioner sends in the state a broker keeps while
+    /// it deletes a topic: the old topic is still described and served, and a create of its name is refused as marked
+    /// for deletion. The delete finishes on the real broker at the first create after the refused ones, or at
+    /// <see cref="FinishDeletesAsync"/>, as a broker finishes it on its own whether or not anyone retries. A real
+    /// broker decides how long that window lasts, so a test that waits for it proves nothing on a fast one.
+    /// </summary>
+    /// <remarks>
+    /// The provisioner stops waiting for a create at its own deadline and then disposes the stand-in. Each create
+    /// therefore runs on a client of its own, under a token the stand-in's dispose cancels, and the stand-in keeps every
+    /// create it started, so a fault in one the provisioner abandoned still reaches the test.
+    /// </remarks>
+    private sealed class DeletingBroker(string servers, int refusals) : IAsyncDisposable
+    {
+        // Each name the broker is deleting, with the creates it still refuses.
+        private readonly ConcurrentDictionary<string, int> _deleting = new(StringComparer.Ordinal);
+
+        // The real client behind each stand-in the provisioner opened.
+        private readonly ConditionalWeakTable<IAdminClient, IAdminClient> _brokers = [];
+
+        // Every create the stand-ins started, and the lifetime each stand-in's dispose cancels.
+        private readonly ConcurrentQueue<Task> _work = new();
+        private readonly ConcurrentQueue<CancellationTokenSource> _lifetimes = new();
+        private int _refusedCreates;
+
+        public int RefusedCreates => Volatile.Read(ref _refusedCreates);
+
+        /// <summary>The provisioner's admin client factory: each client it opens talks to the real broker.</summary>
+        public IAdminClient Connect(AdminClientConfig config)
+        {
+            var broker = KafkaTopics.BuildAdminClient(config);
+#pragma warning disable CA2000 // False positive: ownership moves to _lifetimes, which DisposeAsync disposes once the creates it cancels have finished.
+            var lifetime = new CancellationTokenSource();
+#pragma warning restore CA2000
+            _lifetimes.Enqueue(lifetime);
+            var admin = Substitute.For<IAdminClient>();
+
+            admin
+                .DeleteTopicsAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<DeleteTopicsOptions>())
+                .Returns(call =>
+                {
+                    foreach (var name in call.Arg<IEnumerable<string>>())
+                    {
+                        _deleting[name] = refusals;
+                    }
+
+                    return Task.CompletedTask;
+                });
+            admin
+                .CreateTopicsAsync(Arg.Any<IEnumerable<TopicSpecification>>(), Arg.Any<CreateTopicsOptions>())
+                .Returns(call =>
+                {
+                    var work = _CreateAsync(
+                        config,
+                        [.. call.Arg<IEnumerable<TopicSpecification>>()],
+                        call.Arg<CreateTopicsOptions>(),
+                        lifetime.Token
+                    );
+                    _work.Enqueue(work);
+
+                    return work;
+                });
+            admin
+                .When(static a => a.Dispose())
+                .Do(_ =>
+                {
+                    lifetime.Cancel();
+                    broker.Dispose();
+                });
+            _brokers.Add(admin, broker);
+
+            return admin;
+        }
+
+        /// <summary>
+        /// The provisioner's describer: reads the real broker, which still serves a topic it is deleting. A describe is
+        /// an extension method that only Confluent's own client implements, so it cannot go through the stand-in.
+        /// </summary>
+        public Task<List<TopicDescription>> Describe(
+            IAdminClient admin,
+            IReadOnlyCollection<string> names,
+            CancellationToken cancellationToken
+        ) =>
+            KafkaTopics.DescribeSettlingAsync(
+                _brokers.TryGetValue(admin, out var broker) ? broker : admin,
+                names,
+                cancellationToken
+            );
+
+        /// <summary>Finishes every delete still held, as the broker does once its own work completes.</summary>
+        public async Task FinishDeletesAsync(CancellationToken cancellationToken)
+        {
+            using var broker = KafkaTopics.BuildAdminClient(new AdminClientConfig { BootstrapServers = servers });
+
+            foreach (var name in _deleting.Keys)
+            {
+                if (_deleting.TryRemove(name, out _))
+                {
+                    await _FinishDeleteAsync(broker, name, cancellationToken);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Fails with every fault a create hit other than the answer it returned or the cancellation its stand-in's
+        /// dispose caused, such as a call on a disposed client.
+        /// </summary>
+        public async Task ObserveWorkAsync()
+        {
+            await Task.WhenAll(_work).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+            // A refused create is the answer the provisioner read, and a cancelled one is a create it abandoned.
+            var faults = _work
+                .SelectMany(static work => work.Exception?.InnerExceptions ?? [])
+                .Where(static e => e is not CreateTopicsException)
+                .ToList();
+
+            if (faults.Count > 0)
+            {
+                throw new AggregateException("A create the stand-in started faulted.", faults);
+            }
+        }
+
+        // Stops every create still running, so none outlives the test, and throws nothing that would hide the test's
+        // own failure.
+        public async ValueTask DisposeAsync()
+        {
+            foreach (var lifetime in _lifetimes)
+            {
+                await lifetime.CancelAsync();
+            }
+
+            await Task.WhenAll(_work).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+            foreach (var lifetime in _lifetimes)
+            {
+                lifetime.Dispose();
+            }
+        }
+
+        private async Task _CreateAsync(
+            AdminClientConfig config,
+            List<TopicSpecification> topics,
+            CreateTopicsOptions? options,
+            CancellationToken cancellationToken
+        )
+        {
+            using var broker = KafkaTopics.BuildAdminClient(config);
+            var refused = new List<CreateTopicReport>();
+
+            foreach (var topic in topics)
+            {
+                if (!_deleting.TryGetValue(topic.Name, out var left))
+                {
+                    continue;
+                }
+
+                if (left > 0)
+                {
+                    _deleting[topic.Name] = left - 1;
+                    Interlocked.Increment(ref _refusedCreates);
+                    refused.Add(
+                        new CreateTopicReport
+                        {
+                            Topic = topic.Name,
+                            Error = new Error(
+                                ErrorCode.TopicAlreadyExists,
+                                $"Topic '{topic.Name}' is marked for deletion."
+                            ),
+                        }
+                    );
+                }
+                else if (_deleting.TryRemove(topic.Name, out _))
+                {
+                    await _FinishDeleteAsync(broker, topic.Name, cancellationToken);
+                }
+            }
+
+            if (refused.Count == 0)
+            {
+                await broker.CreateTopicsAsync(topics, options).WaitAsync(cancellationToken);
+
+                return;
+            }
+
+            // The broker still creates every other name, and reports one result per name.
+            var accepted = topics
+                .Where(topic => refused.TrueForAll(r => !string.Equals(r.Topic, topic.Name, StringComparison.Ordinal)))
+                .ToList();
+
+            if (accepted.Count > 0)
+            {
+                try
+                {
+                    await broker.CreateTopicsAsync(accepted, options).WaitAsync(cancellationToken);
+                    refused.AddRange(
+                        accepted.Select(static topic => new CreateTopicReport
+                        {
+                            Topic = topic.Name,
+                            Error = new Error(ErrorCode.NoError),
+                        })
+                    );
+                }
+                catch (CreateTopicsException e)
+                {
+                    refused.AddRange(e.Results);
+                }
+            }
+
+            throw new CreateTopicsException(refused);
+        }
+
+        // The delete has finished once the broker no longer describes the name; a describe before that could still
+        // read the old topic.
+        private static async Task _FinishDeleteAsync(
+            IAdminClient broker,
+            string name,
+            CancellationToken cancellationToken
+        )
+        {
+            await broker.DeleteTopicsAsync([name]).WaitAsync(cancellationToken);
+            await Eventually.UntilAsync(
+                async token => KafkaTopics.IsMissing((await KafkaTopics.DescribeAsync(broker, [name], token)).Single()),
+                TimeSpan.FromSeconds(30),
+                TimeSpan.FromMilliseconds(20),
+                cancellationToken: cancellationToken
+            );
         }
     }
 

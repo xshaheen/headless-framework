@@ -1370,6 +1370,19 @@ internal sealed class Dispatcher
     }
 
     /// <summary>
+    /// Completes once the stop that began has ended every attempt it cancelled, including one it stopped waiting for at
+    /// its bound; at once when no stop began. A stop that returns at its bound leaves such an attempt running until the
+    /// cancellation reaches it, renewing its lease all the while, so a simulated run that moves the clock next awaits this.
+    /// </summary>
+    internal Task WhenStopCompletedAsync()
+    {
+        lock (_shutdownGate)
+        {
+            return _eventualCleanupTask ?? Task.CompletedTask;
+        }
+    }
+
+    /// <summary>
     /// Runs one message a sequential consumer's sequencer hands over, unless an earlier message of its key is still
     /// unfinished in the store, on this host or another: queued, running, or waiting for a delayed retry.
     /// </summary>

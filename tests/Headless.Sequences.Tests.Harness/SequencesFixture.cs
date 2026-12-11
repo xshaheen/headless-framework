@@ -45,6 +45,19 @@ public interface ISequencesFixture
     /// <see langword="null" /> when the key has no row. The suite calls it only while no unit holds the row.
     /// </summary>
     Task<long?> ReadValueAsync(SequenceKey key, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Returns once the server shows <paramref name="waiter" />'s session waiting on a lock that
+    /// <paramref name="holder" />'s session holds, so a test cancels a call only after the driver sent it and the server
+    /// holds that very call in a lock wait.
+    /// </summary>
+    Task WaitUntilBlockedAsync(SequencesUnit waiter, SequencesUnit holder, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The driver's <see cref="DbException" /> type that carries a command the server cancelled in flight, which the
+    /// store's <see cref="OperationCanceledException" /> holds as its inner exception.
+    /// </summary>
+    Type CommandCancelledExceptionType { get; }
 }
 
 public static class SequencesFixtureExtensions
@@ -228,17 +241,19 @@ public sealed class SequencesHost(ServiceProvider services) : IAsyncDisposable
 /// </summary>
 public sealed class SequencesUnit : IAsyncDisposable
 {
-    private readonly DbConnection _connection;
     private readonly DbTransaction? _transaction;
 
     internal SequencesUnit(IUnitOfWork unit, DbConnection connection, DbTransaction? transaction)
     {
         Unit = unit;
-        _connection = connection;
+        Connection = connection;
         _transaction = transaction;
     }
 
     public IUnitOfWork Unit { get; }
+
+    /// <summary>The unit's open connection, for reading its server session; never run a command on it.</summary>
+    public DbConnection Connection { get; }
 
     public async Task CommitAsync(CancellationToken cancellationToken = default)
     {
@@ -269,6 +284,6 @@ public sealed class SequencesUnit : IAsyncDisposable
             await _transaction.DisposeAsync().ConfigureAwait(false);
         }
 
-        await _connection.DisposeAsync().ConfigureAwait(false);
+        await Connection.DisposeAsync().ConfigureAwait(false);
     }
 }

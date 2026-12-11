@@ -22,8 +22,9 @@ namespace Headless.Sql;
 /// <para>
 /// A call cancelled before its commit started throws <see cref="OperationCanceledException" /> carrying the caller's
 /// token, also when the driver reports the cancelled command as a database exception (SQL Server's <c>SqlException</c>
-/// "Operation cancelled by user"); the driver's exception is the <see cref="Exception.InnerException" />. A fault from
-/// the commit keeps its own type even then, because the commit may have landed.
+/// "Operation cancelled by user"). The <see cref="Exception.InnerException" /> is then the driver's
+/// <see cref="DbException" />, also when the body threw it wrapped (EF's <c>DbUpdateException</c> around a
+/// <c>SqlException</c>). A fault from the commit keeps its own type even then, because the commit may have landed.
 /// </para>
 /// <para>
 /// Only autonomous calls retry. A call running inside a caller's transaction must never be retried by the store: a
@@ -46,7 +47,8 @@ public static class SqlAutonomousTransaction
     /// <returns>The committed attempt's result.</returns>
     /// <exception cref="OperationCanceledException">
     /// <paramref name="cancellationToken" /> was cancelled before the commit started, including when the driver reported
-    /// the cancelled command as a database exception, which is then the <see cref="Exception.InnerException" />.
+    /// the cancelled command as a database exception, which is then the <see cref="Exception.InnerException" /> (the
+    /// <see cref="DbException" /> itself, not a wrapper around it).
     /// </exception>
     public static ValueTask<T> RunAsync<T>(
         string operation,
@@ -96,7 +98,8 @@ public static class SqlAutonomousTransaction
     /// </remarks>
     /// <exception cref="OperationCanceledException">
     /// <paramref name="cancellationToken" /> was cancelled before the commit started, including when the driver reported
-    /// the cancelled command as a database exception, which is then the <see cref="Exception.InnerException" />.
+    /// the cancelled command as a database exception, which is then the <see cref="Exception.InnerException" /> (the
+    /// <see cref="DbException" /> itself, not a wrapper around it).
     /// </exception>
     public static ValueTask<T> RetryAsync<T>(
         string operation,
@@ -166,15 +169,17 @@ public static class SqlAutonomousTransaction
         }
         // SqlClient reports a command it cancelled mid-flight as a provider error ("Operation cancelled by user", "the
         // batch is aborted"); surface the cancellation the caller asked for. A commit fault keeps its own type, because
-        // that commit may have landed and a cancellation would tell the caller it did not.
+        // that commit may have landed and a cancellation would tell the caller it did not. The inner exception is the
+        // driver's own fault, not a wrapper around it such as EF's DbUpdateException, so a caller reads the provider's
+        // error from InnerException whatever the body wrapped it in.
         catch (Exception ex)
             when (cancellationToken.IsCancellationRequested
                 && ex is not OperationCanceledException
                 && current is { CommitStarted: false }
-                && RelationalFaults.FindDatabaseException(ex) is not null
+                && RelationalFaults.FindDatabaseException(ex) is { } databaseException
             )
         {
-            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+            throw new OperationCanceledException(databaseException.Message, databaseException, cancellationToken);
         }
     }
 

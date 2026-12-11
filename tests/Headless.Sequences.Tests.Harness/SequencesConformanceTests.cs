@@ -473,28 +473,45 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         await using var unitA = await Fixture.BeginUnitAsync(host, AbortToken);
         await unitA.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
         await using var unitB = await Fixture.BeginUnitAsync(host, AbortToken);
-        using var cancellation = new CancellationTokenSource();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        using var probeCancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        Task? pending = null;
+        Task? blocked = null;
 
-        var pending = Task.Run(
-            async () => await unitB.Unit.Sequences.NextAsync(name, cancellationToken: cancellation.Token),
-            AbortToken
-        );
-        var first = await Task.WhenAny(
-            pending,
-            // The driver must cancel a command in flight, so the call has to be blocked on unit A's row lock first.
-            // real-wait: only a real lock wait on the server shows the call is blocked in flight.
-            Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
-        );
+        try
+        {
+            pending = Task.Run(
+                async () => await unitB.Unit.Sequences.NextAsync(name, cancellationToken: cancellation.Token),
+                AbortToken
+            );
+            // The driver must cancel a command in flight, so cancel only once the server holds unit B's call in a wait
+            // on unit A's row lock. A cancel that lands before the call reaches the server ends at its upfront token
+            // check, and would pass this test without a lock wait.
+            blocked = Fixture.WaitUntilBlockedAsync(unitB, unitA, probeCancellation.Token);
+            var first = await Task.WhenAny(pending, blocked);
 
-        first.Should().NotBeSameAs(pending, "the call waits on the row unit A holds");
+            first.Should().BeSameAs(blocked, "the call waits on the row unit A holds");
+            await blocked;
 
-        await cancellation.CancelAsync();
+            await cancellation.CancelAsync();
 
-        // SqlClient reports the command it cancelled as a SqlException; the caller must see the cancellation.
-        var act = async () => await pending.WaitAsync(SequencesFixtureExtensions.ReleaseTimeout, AbortToken);
-        (await act.Should().ThrowAsync<OperationCanceledException>())
-            .Which.CancellationToken.Should()
-            .Be(cancellation.Token);
+            // SqlClient reports the command it cancelled as a SqlException and Npgsql wraps the server's 57014 in its
+            // own cancellation; either way the caller sees the cancellation, with the driver's fault as its inner
+            // exception.
+            var act = async () => await pending.WaitAsync(SequencesFixtureExtensions.ReleaseTimeout, AbortToken);
+            var canceled = (await act.Should().ThrowAsync<OperationCanceledException>()).Which;
+            canceled.CancellationToken.Should().Be(cancellation.Token);
+            canceled.InnerException.Should().BeOfType(Fixture.CommandCancelledExceptionType);
+        }
+        finally
+        {
+            // Whichever step failed, end both commands before the units are disposed: unit B must not be disposed
+            // while its call still waits on unit A, and the probe must not outlive the test. The first failure is the
+            // one the test reports, so draining swallows what the cancelled commands throw.
+            await cancellation.CancelAsync();
+            await probeCancellation.CancelAsync();
+            await _DrainAsync(pending, blocked);
+        }
     }
 
     [Fact]
@@ -1217,6 +1234,13 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
     /// because an engine with one database write lock (SQLite) blocks the second unit at its begin rather than at the
     /// row; either way the call completes only once the first unit ends.
     /// </summary>
+    private static async Task _DrainAsync(params Task?[] tasks)
+    {
+        await Task.WhenAll(tasks.OfType<Task>())
+            .WaitAsync(SequencesFixtureExtensions.ReleaseTimeout)
+            .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+
     private async Task<(SequencesUnit Unit, long Value)> _TakeInSecondUnitAsync(SequencesHost host, string name)
     {
         var unit = await Fixture.BeginUnitAsync(host, AbortToken);

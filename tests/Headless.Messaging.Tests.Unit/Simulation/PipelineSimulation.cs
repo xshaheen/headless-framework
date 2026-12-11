@@ -290,8 +290,17 @@ internal static class PipelineHosts
     /// <summary>The longest wait <see cref="StepShortWaitsUntilAsync"/> steps to: back-offs and redelivery delays fit.</summary>
     public static readonly TimeSpan ShortWait = TimeSpan.FromSeconds(10);
 
+    /// <summary>The type name of the state a distributed-lock lease monitor's loss-deadline timer carries.</summary>
+    public const string LeaseDeadlineState = "Headless.DistributedLocks.LeaseMonitor+DeadlineTimerState";
+
+    /// <summary>The type name of the state a distributed-lock lease monitor's renewal-cadence timer carries.</summary>
+    public const string LeaseCadenceState = "Headless.DistributedLocks.LeaseMonitor+CadenceTimerState";
+
     // Far more steps than any scenario's back-offs need, so only a run that is going nowhere reaches it.
     private const int _MaxSteps = 500;
+
+    // How far short of a lease's loss deadline AdvanceAsync stops, to wait there for the renewal that moves it.
+    private static readonly TimeSpan _ShortOfLossDeadline = TimeSpan.FromMilliseconds(1);
 
     /// <summary>Sets retry pickup to poll far less often than <see cref="ShortWait"/>, for a test that steps short waits.</summary>
     public static void QuietRetryPickup(MessagingSetupBuilder setup) =>
@@ -400,7 +409,16 @@ internal static class PipelineHosts
             .ConfigureAwait(false);
     }
 
-    /// <summary>Drives a shutdown that began at <paramref name="mark"/> to its end; see <see cref="ShutDownAsync"/>.</summary>
+    /// <summary>
+    /// Drives a shutdown that began at <paramref name="mark"/> to its end, then waits, without moving time, until every
+    /// attempt the stop cancelled has ended; see <see cref="ShutDownAsync"/>.
+    /// </summary>
+    /// <remarks>
+    /// A stop that reaches its bound returns while an attempt it cancelled may still be running: the cancellation
+    /// reaches the handler on a thread-pool continuation, which a busy pool runs late. Until it does, the attempt keeps
+    /// renewing its lease on the clock, so a test that moved the clock next, through this host or one started on its
+    /// store, would see the row held long after the stop the real clock would have let it go at.
+    /// </remarks>
     public static async Task FinishShutdownAsync(
         this SimulationHost host,
         Task stopping,
@@ -419,7 +437,7 @@ internal static class PipelineHosts
             var nearest = host.Clock.PendingWaitsArmedSince(mark).FirstOrDefault(static due => due > TimeSpan.Zero);
             if (nearest > TimeSpan.Zero)
             {
-                host.Advance(nearest);
+                await host.AdvanceAsync(nearest, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
@@ -431,6 +449,9 @@ internal static class PipelineHosts
         }
 
         await stopping.ConfigureAwait(false);
+
+        var dispatcher = (Dispatcher)host.Services.GetRequiredService<IDispatcher>();
+        await host.WithinBoundAsync(dispatcher.WhenStopCompletedAsync(), cancellationToken).ConfigureAwait(false);
     }
 
     public static async Task EnqueueAsync(
@@ -478,7 +499,7 @@ internal static class PipelineHosts
             var nearest = host.Clock.PendingWaitsArmedSince(0).FirstOrDefault(static due => due > TimeSpan.Zero);
             if (nearest > TimeSpan.Zero && nearest <= ShortWait)
             {
-                host.Advance(nearest);
+                await host.AdvanceAsync(nearest, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
@@ -613,7 +634,8 @@ internal static class PipelineHosts
     /// <para>
     /// A pickup runs its claim and its attempts after the advance returns, on other threads, so time must not move again
     /// until it finishes: a later poll would find the pickup still running and skip it, and a long run of steps could
-    /// outrun the attempt's lease. Waiting on the pickup itself keeps every step at rest without waiting real time.
+    /// outrun the attempt's lease. Waiting on the pickup itself keeps every step at rest without waiting real time. The
+    /// advance itself holds for the renewals of the leases the host holds; see <see cref="AdvanceAsync"/>.
     /// </para>
     /// <para>
     /// A pickup hands each received retry to its consumer's retry queue and returns, so the wait also covers those retries
@@ -642,10 +664,9 @@ internal static class PipelineHosts
     )
     {
         await host.WhenRetryPickupParkedAsync(cancellationToken).ConfigureAwait(false);
-        await host.WaitForOwedLeaseRenewalsAsync(advance, cancellationToken).ConfigureAwait(false);
 
         var claims = host.Storage.CallsFinished(claim);
-        host.Advance(advance);
+        await host.AdvanceAsync(advance, cancellationToken).ConfigureAwait(false);
 
         // The mark is read before the count, so a claim finishing between the two still ends the wait.
         while (true)
@@ -709,47 +730,111 @@ internal static class PipelineHosts
     }
 
     /// <summary>
-    /// Waits, without moving time, until no lease monitor's loss deadline falls within <paramref name="advance"/>, so the
-    /// advance cannot report a held lease lost while the renewal that would have moved its deadline is still owed.
+    /// Moves the clock <paramref name="delta"/> as real time would pass for the leases the host holds: it does not move
+    /// while a lease's renewal is owed, and it stops just short of each loss deadline it would reach until the renewal
+    /// moves that deadline.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A lease monitor renews on a thread-pool continuation after its cadence fires, while its loss deadline is a timer
-    /// that fires inline on the thread that advances the clock. The renewal queues behind the continuations of whoever
-    /// drives the clock, so steps taken back to back can outrun it, and a 30-second auto-extended lease is lost at 27
-    /// seconds with its first renewal still queued. Production runs on the real clock, which cannot jump past a pending
-    /// renewal, so the loss would be the simulation's alone.
+    /// A lease monitor renews on a thread-pool continuation after its cadence fires, and arms its next cadence on that
+    /// thread once the renewal lands, while its loss deadline is a timer that fires inline on the thread that advances
+    /// the clock. The renewal, and the next cadence, queue behind the continuations of whoever drives the clock, so steps
+    /// taken back to back can reach the deadline with the renewal still owed, or move the clock past the point the next
+    /// cadence counts from, and a 30-second auto-extended lease is lost at 27 seconds. Production runs on the real
+    /// clock, which cannot jump past a renewal that is ready to run, so the loss would be the simulation's alone.
+    /// </para>
+    /// <para>
+    /// So each step first waits, without moving time, until every lease has its next renewal scheduled: a cadence timer
+    /// of that lease's own monitor, due before its loss deadline. An advance that would reach a loss
+    /// deadline stops just short of it, which fires the cadence the renewal comes from, and waits there for the renewal
+    /// to move the deadline. An advance of any length therefore keeps a lease whose store accepts its renewals, even one
+    /// longer than the 17 seconds between a 30-second lease's first renewal and its loss deadline.
     /// </para>
     /// <para>
     /// Only the deadline is held: the renewal may land on any step before it, so a test must not assert when a lease
-    /// renews. A lease whose monitor never renews, because its store refuses the renewal, still holds the clock here
-    /// until <see cref="WithinBoundAsync"/> fails the test with the locks it held.
-    /// </para>
-    /// <para>
-    /// The advance must be shorter than the gap between a held lease's renewal cadence and its loss deadline (17 seconds
-    /// for a 30-second lease): a longer one reaches a deadline whose renewal only that same advance would release, so it
-    /// waits out <see cref="WithinBoundAsync"/>. Step a host that holds a lease in poll intervals, as
-    /// <see cref="RunForAsync"/> does.
+    /// renews. A lease whose monitor stops renewing while its deadline stands, because its store reported it lost or
+    /// never answers, holds the clock until <see cref="WithinBoundAsync"/> fails the test with the timers it waits on;
+    /// move such a host's clock with <see cref="SimulationHost.Advance"/>.
     /// </para>
     /// </remarks>
-    public static Task WaitForOwedLeaseRenewalsAsync(
-        this SimulationHost host,
-        TimeSpan advance,
-        CancellationToken cancellationToken
-    ) =>
-        host.WithinBoundAsync(
-            host.Clock.WhenNoTimerDueWithinAsync(advance, _IsLeaseLossDeadline, cancellationToken),
-            cancellationToken
-        );
+    public static async Task AdvanceAsync(this SimulationHost host, TimeSpan delta, CancellationToken cancellationToken)
+    {
+        var target = host.Clock.GetUtcNow() + delta;
 
-    // The lease monitor's loss deadline is the only timer created with this state; the monitor is internal to the
-    // distributed-lock package, so it is matched by name. LeaseRenewalStepTests fails if the name stops matching.
+        while (true)
+        {
+            await host.WithinBoundAsync(
+                    host.Clock.WhenTimersAsync(_LeaseRenewalsScheduled, cancellationToken),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            var now = host.Clock.GetUtcNow();
+            var stopAt = target;
+            foreach (var timer in host.Clock.PendingTimers())
+            {
+                if (_IsLeaseLossDeadline(timer.State) && timer.DueAt - _ShortOfLossDeadline < stopAt)
+                {
+                    stopAt = timer.DueAt - _ShortOfLossDeadline;
+                }
+            }
+
+            // A step of zero fires only what is already due, as an advance of zero does; the next pass holds it.
+            host.Advance(stopAt > now ? stopAt - now : TimeSpan.Zero);
+
+            if (stopAt >= target)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether every lease's next renewal is scheduled: its loss deadline is not within the stop just short of it, and a
+    /// cadence timer of the same monitor falls due before it. Another lease's cadence never counts, so one lease cannot
+    /// stand in for another whose renewal is unscheduled.
+    /// </summary>
+    private static bool _LeaseRenewalsScheduled(DateTimeOffset now, IReadOnlyList<PendingTimer> timers)
+    {
+        foreach (var deadline in timers)
+        {
+            if (!_IsLeaseLossDeadline(deadline.State))
+            {
+                continue;
+            }
+
+            // At the stop: the cadence fired on the way here, so the renewal is owed whatever else is pending.
+            if (deadline.DueAt - now <= _ShortOfLossDeadline)
+            {
+                return false;
+            }
+
+            var lease = _LeaseMonitorOf(deadline.State);
+            var cadenceArmed = timers.Any(cadence =>
+                _IsLeaseCadence(cadence.State)
+                && ReferenceEquals(_LeaseMonitorOf(cadence.State), lease)
+                && cadence.DueAt < deadline.DueAt
+            );
+
+            if (!cadenceArmed)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // A lease monitor's loss deadline and its cadence are the only timers created with these states, and both states
+    // carry the same Monitor reference. The monitor is internal to the distributed-lock package, so the states are
+    // matched by name and the reference is read by reflection. LeaseRenewalStepTests fails if either name stops matching.
     private static bool _IsLeaseLossDeadline(object? state) =>
-        string.Equals(
-            state?.GetType().FullName,
-            "Headless.DistributedLocks.LeaseMonitor+DeadlineTimerState",
-            StringComparison.Ordinal
-        );
+        string.Equals(state?.GetType().FullName, LeaseDeadlineState, StringComparison.Ordinal);
+
+    private static bool _IsLeaseCadence(object? state) =>
+        string.Equals(state?.GetType().FullName, LeaseCadenceState, StringComparison.Ordinal);
+
+    private static object? _LeaseMonitorOf(object? state) => state?.GetType().GetProperty("Monitor")?.GetValue(state);
 
     /// <summary>
     /// Completes once retry pickup is at rest: no quadrant is picking up, and its next poll is armed. A poll is never
@@ -889,9 +974,22 @@ internal static class PipelineHosts
 
         var pending = string.Join(", ", host.Clock.PendingWaitsArmedSince(0));
         var timeline = host.Services.GetService<PipelineProbe>()?.Timeline ?? [];
+        var now = host.Clock.GetUtcNow();
 
-        return $"Simulated now {host.Clock.GetUtcNow():HH:mm:ss.fff}; pending waits due in {pending}."
-            + $"{Environment.NewLine}{string.Join(Environment.NewLine, timeline.Select(entry => $"  handler {entry}").Concat(lines))}";
+        // Whose each timer is, by the state its creator passed, so a hold that waits on a timer names it.
+        var timers = host
+            .Clock.PendingTimers()
+            .Select(timer =>
+                $"  timer due in {timer.DueAt - now} (armed #{timer.ArmedAt}): {timer.State?.GetType().Name ?? "no state"}"
+            );
+        var calls = Enum.GetValues<StorageOperation>()
+            .Select(operation => (operation, count: host.Storage.CallsFinished(operation)))
+            .Where(static entry => entry.count > 0)
+            .Select(static entry => $"{entry.operation} x{entry.count}");
+
+        return $"Simulated now {now:HH:mm:ss.fff}; pending waits due in {pending}."
+            + $"{Environment.NewLine}  store calls finished: {string.Join(", ", calls)}"
+            + $"{Environment.NewLine}{string.Join(Environment.NewLine, timeline.Select(entry => $"  handler {entry}").Concat(lines).Concat(timers))}";
     }
 
     /// <summary>Returns the received rows of <see cref="PipelineOrder"/>.</summary>
