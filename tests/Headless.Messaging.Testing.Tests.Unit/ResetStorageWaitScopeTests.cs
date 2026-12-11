@@ -4,7 +4,9 @@ using System.ComponentModel;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Testing;
+using Headless.Messaging.Testing.Internal;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -165,6 +167,57 @@ public sealed class ResetStorageWaitScopeTests : TestBase
 
         // then
         await act.Should().ThrowAsync<ArgumentNullException>();
+    }
+
+    [Fact]
+    public async Task should_forget_an_enlisted_publish_as_soon_as_its_unit_rolls_back()
+    {
+        await using var harness = await _CreateHarnessAsync();
+        var tracker = harness.GetRequiredService<HostStorageWork>();
+        var factory = harness.GetRequiredService<IUnitOfWorkFactory>();
+        await using var unit = await factory.BeginAsync(AbortToken);
+
+        var receipt = await unit.Outbox.PublishAsync(new AlphaEvent("rollback"), cancellationToken: AbortToken);
+        receipt.StorageId.HasValue.Should().BeTrue();
+        var id = receipt.StorageId.GetValueOrDefault();
+        tracker.Holds(MessageType.Publish, id).Should().BeTrue();
+
+        await unit.RollbackAsync();
+
+        tracker.Holds(MessageType.Publish, id).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_forget_rows_settled_elsewhere_or_deleted_during_a_scoped_reset()
+    {
+        await using var harness = await _CreateHarnessAsync();
+        var tracker = harness.GetRequiredService<HostStorageWork>();
+        var storage = harness.GetRequiredService<IDataStorage>();
+        var monitoring = storage.GetMonitoringApi();
+        var options = new PublishOptions { Delay = TimeSpan.FromHours(1) };
+        var settledReceipt = await harness.Publisher.PublishAsync(new AlphaEvent("settled"), options, AbortToken);
+        var deletedReceipt = await harness.Publisher.PublishAsync(new AlphaEvent("deleted"), options, AbortToken);
+        var pendingReceipt = await harness.Publisher.PublishAsync(new AlphaEvent("pending"), options, AbortToken);
+        var settledId = settledReceipt.StorageId.GetValueOrDefault();
+        var deletedId = deletedReceipt.StorageId.GetValueOrDefault();
+        var pendingId = pendingReceipt.StorageId.GetValueOrDefault();
+        var settled = await monitoring.GetPublishedMessageAsync(settledId, AbortToken);
+        settled.Should().NotBeNull();
+
+        // Write directly as another host would, so this host's observer hears neither change.
+        (await storage.ChangePublishStateAsync(settled, StatusName.Succeeded, cancellationToken: AbortToken))
+            .Should()
+            .BeTrue();
+        (await storage.DeletePublishedMessageAsync(deletedId, AbortToken)).Should().Be(1);
+
+        await harness.ResetAsync(
+            new MessagingHarnessResetOptions { StorageWait = StorageWaitScope.ThisHost },
+            AbortToken
+        );
+
+        tracker.Holds(MessageType.Publish, settledId).Should().BeFalse();
+        tracker.Holds(MessageType.Publish, deletedId).Should().BeFalse();
+        tracker.Holds(MessageType.Publish, pendingId).Should().BeTrue();
     }
 
     [Fact]

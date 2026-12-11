@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.Messaging.Testing.Internal;
 using Microsoft.Extensions.DependencyInjection;
@@ -143,8 +144,7 @@ public static class MessagingTestHarnessExtensions
     /// </para>
     /// <para>
     /// It waits on every in-flight row in the storage (<see cref="StorageWaitScope.All"/>). When several hosts share
-    /// one database, resolve the harness and call
-    /// <see cref="MessagingTestHarness.ResetAsync(MessagingHarnessResetOptions, CancellationToken)"/> with
+    /// one database, use <see cref="ResetMessagingHarnessAsync(IServiceProvider, StorageWaitScope, CancellationToken)"/> with
     /// <see cref="StorageWaitScope.ThisHost"/> instead, so a row another host stored and abandoned does not hold it.
     /// </para>
     /// </remarks>
@@ -156,12 +156,32 @@ public static class MessagingTestHarnessExtensions
     public static Task ResetMessagingHarnessAsync(
         this IServiceProvider services,
         CancellationToken cancellationToken = default
+    ) => services.ResetMessagingHarnessAsync(StorageWaitScope.All, cancellationToken);
+
+    /// <summary>
+    /// Resets the host's registered <see cref="MessagingTestHarness"/>, waiting for the stored rows selected by
+    /// <paramref name="storageWait"/>. Completes immediately when the host has no harness.
+    /// </summary>
+    /// <param name="services">The host's service provider.</param>
+    /// <param name="storageWait">Which stored rows to wait for. Use <see cref="StorageWaitScope.ThisHost"/> when hosts share storage.</param>
+    /// <param name="cancellationToken">Cancels the wait for in-flight work.</param>
+    /// <returns>A task that completes when the harness is reset, or immediately when none is registered.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
+    /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">A harness is registered and <paramref name="storageWait"/> is undefined.</exception>
+    /// <exception cref="TimeoutException">In-flight work did not settle within <see cref="MessagingTestHarness.DefaultTimeout"/>.</exception>
+    // Keep a positional default argument bound to the cancellation-token overload.
+    [OverloadResolutionPriority(-1)]
+    public static Task ResetMessagingHarnessAsync(
+        this IServiceProvider services,
+        StorageWaitScope storageWait,
+        CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(services);
 
         var harness = services.GetService<MessagingTestHarness>();
 
-        return harness?.ResetAsync(cancellationToken: cancellationToken) ?? Task.CompletedTask;
+        return harness?.ResetAsync(new MessagingHarnessResetOptions { StorageWait = storageWait }, cancellationToken)
+            ?? Task.CompletedTask;
     }
 }

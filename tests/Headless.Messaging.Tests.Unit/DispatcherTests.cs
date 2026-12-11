@@ -11,6 +11,7 @@ using Headless.Messaging.Transactions;
 using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -1633,7 +1634,8 @@ public sealed class DispatcherTests : TestBase
 
         public IReadOnlyCollection<(MessageType, Guid)> Taken => [.. _taken];
 
-        public void OnWorkTaken(MessageType messageType, Guid storageId) => _taken.Enqueue((messageType, storageId));
+        public void OnWorkTaken(MessageType messageType, Guid storageId, IUnitOfWork? unitOfWork) =>
+            _taken.Enqueue((messageType, storageId));
     }
 
     /// <summary>Holds every send until <see cref="Release"/>, without blocking a thread, then records it.</summary>

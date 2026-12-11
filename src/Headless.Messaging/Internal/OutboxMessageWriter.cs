@@ -5,6 +5,7 @@ using Headless.Messaging.Persistence;
 using Headless.Messaging.Transactions;
 using Headless.Messaging.Transport;
 using Headless.UnitOfWork;
+using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging.Internal;
 
@@ -14,7 +15,8 @@ internal sealed class OutboxMessageWriter(
     IMessageSerializer serializer,
     TimeProvider timeProvider,
     MessagingTelemetry? telemetry = null,
-    IMessageWorkObserver? workObserver = null
+    IMessageWorkObserver? workObserver = null,
+    ILogger<OutboxMessageWriter>? logger = null
 )
 {
     private readonly MessagingTelemetry _telemetry = telemetry ?? MessagingTelemetry.Default;
@@ -127,7 +129,13 @@ internal sealed class OutboxMessageWriter(
                 _TracingAfter(traceHandle, publishRequest.Message, publishRequest.Lane);
 
                 _AttachPreparedTransport(mediumMessage, envelope.Origin, transport);
-                workObserver?.OnWorkTaken(MessageType.Publish, mediumMessage.StorageId);
+                IMessageWorkObserver.Notify(
+                    workObserver,
+                    logger,
+                    MessageType.Publish,
+                    mediumMessage.StorageId,
+                    unitOfWork
+                );
                 buffer.Add(unitOfWork, mediumMessage);
 
                 return mediumMessage.StorageId;
@@ -148,7 +156,7 @@ internal sealed class OutboxMessageWriter(
             _TracingAfter(traceHandle, publishRequest.Message, publishRequest.Lane);
 
             _AttachPreparedTransport(immediateMessage, envelope.Origin, transport);
-            workObserver?.OnWorkTaken(MessageType.Publish, immediateMessage.StorageId);
+            IMessageWorkObserver.Notify(workObserver, logger, MessageType.Publish, immediateMessage.StorageId);
 
             if (decision.PublishAt is not null)
             {
@@ -227,7 +235,13 @@ internal sealed class OutboxMessageWriter(
         {
             _TracingAfter(row.Trace, row.Origin, row.Lane);
             _AttachPreparedTransport(row.Message, row.Origin, row.Transport);
-            workObserver?.OnWorkTaken(MessageType.Publish, row.Message.StorageId);
+            IMessageWorkObserver.Notify(
+                workObserver,
+                logger,
+                MessageType.Publish,
+                row.Message.StorageId,
+                row.UnitOfWork
+            );
             row.Buffer.Add(row.UnitOfWork, row.Message);
         }
     }

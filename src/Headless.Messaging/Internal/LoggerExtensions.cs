@@ -8,6 +8,18 @@ namespace Headless.Messaging.Internal;
 internal static partial class LoggerExtensions
 {
     [LoggerMessage(
+        EventId = 4159,
+        Level = LogLevel.Warning,
+        Message = "The messaging work observer failed for {MessageType} row {StorageId}."
+    )]
+    internal static partial void MessageWorkObserverFailed(
+        this ILogger logger,
+        Exception exception,
+        MessageType messageType,
+        Guid storageId
+    );
+
+    [LoggerMessage(
         EventId = 1,
         EventName = "ConsumerReceivedMessageAfterThreshold",
         Level = LogLevel.Warning,
