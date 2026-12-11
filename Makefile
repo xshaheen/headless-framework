@@ -188,6 +188,10 @@ AFFECTED_TIMEOUT_ARGS = $(if $(findstring --timeout,$(TEST_ARGS)),,--timeout $(T
 # dotnet test inherits this; EnableTestDumps=false opts out for a debugger session. CI sets the same value, so the SDK
 # adds the options once. The chaos targets alone pass their own longer hang timeout (CHAOS_HANG_TIMEOUT_SH).
 export EnableTestDumps ?= true
+# Fast unit-test targets opt out of MTP's per-module crash/hang dump controller relaunch (~0.4 s per module,
+# ~55 CPU-seconds across the ~140-module unit suite) because unit tests already run under --timeout and job
+# timeouts. Integration and chaos targets inherit EnableTestDumps=true above. Override with UNIT_TEST_DUMPS=true.
+UNIT_TEST_DUMPS ?= false
 # Inner-loop build flags. Analyzers are over half of the compiler's CPU on this solution (9 analyzer
 # packs, AnalysisMode=All, AnalysisLevel=latest-all, EnforceCodeStyleInBuild), and MinVer shells out
 # to git once per src project. Neither changes the emitted IL, so a compile-only loop can skip both.
@@ -332,7 +336,7 @@ AFFECTED_UNIT_STAGE = units="$${units:-unit}"; \
 	if [ $$status -ne 0 ]; then $(PROOF) skip --dir "$$run" --name unit-tests --reason "an earlier stage (build or analyzers) failed; fix it first, since the fix re-runs these tests anyway"; \
 	elif [ -s "$$run/$$units.txt" ]; then \
 		$(COVERAGE_ARGS_FN) \
-		$(PROOF) run --dir "$$run" --name unit-tests -- $(DOTNET) test --solution "$$run/$$units.slnf" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$$run/unit-tests" --max-parallel-test-modules $(UNIT_TEST_MAX_PARALLEL) $(AFFECTED_TIMEOUT_ARGS) $(TEST_ARGS) $(TEST_FILTER) $${coverage_args[@]+"$${coverage_args[@]}"} || status=1; \
+		$(PROOF) run --dir "$$run" --name unit-tests -- env EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test --solution "$$run/$$units.slnf" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$$run/unit-tests" --max-parallel-test-modules $(UNIT_TEST_MAX_PARALLEL) $(AFFECTED_TIMEOUT_ARGS) $(TEST_ARGS) $(TEST_FILTER) $${coverage_args[@]+"$${coverage_args[@]}"} || status=1; \
 	elif [ -s "$$run/$$units.reused.txt" ]; then $(PROOF) skip --dir "$$run" --name unit-tests --reason "reused: every selected module matched an earlier pass; see the reused modules below"; \
 	else printf '\033[33m[affected]\033[0m %s.txt selects no unit-test project; no unit tests ran.\n' "$$units"; fi;
 # The integration suites start their containers through Docker, so an unreachable daemon fails every fixture only after
@@ -1300,7 +1304,7 @@ ci-test: ## Run prebuilt unit tests with TRX and Cobertura coverage (CI_COVERAGE
 		fi; \
 		coverage_args=(--coverage --coverage-output-format cobertura --coverage-settings "$$coverage_settings"); \
 	fi; \
-	$(DOTNET) test $(CI_TEST_SELECTION) --results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) $(CI_REPORT_ARGS) $(CI_TEST_ARGS) $${coverage_args[@]+"$${coverage_args[@]}"}
+	EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test $(CI_TEST_SELECTION) --results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) $(CI_REPORT_ARGS) $(CI_TEST_ARGS) $${coverage_args[@]+"$${coverage_args[@]}"}
 
 # Only a pull request narrows the scope, to the changed projects and every transitive dependent plus their
 # tests; pushes, releases, dispatches, and any change the project graph cannot attribute to a project (a
@@ -1440,9 +1444,10 @@ verify-affected: ## Format-check the changed files, then build and analyze the a
 	$(PROOF_REUSE_STAGE) \
 	$(AFFECTED_COVERAGE_NEEDED_STAGE) \
 	$(AFFECTED_MODULE_REUSE_STAGE) \
-	$(AFFECTED_FORMAT_STAGE) \
-	$(AFFECTED_TEST_DISCIPLINE_STAGE) \
+	( $(AFFECTED_FORMAT_STAGE) ) & fmt_pid=$$!; \
+	( $(AFFECTED_TEST_DISCIPLINE_STAGE) ) & disc_pid=$$!; \
 	$(AFFECTED_BUILD_STAGES) \
+	wait "$$fmt_pid" || true; wait "$$disc_pid" || true; \
 	$(AFFECTED_FAIL_FAST_ANALYZER_STAGE) \
 	$(AFFECTED_UNIT_STAGE) \
 	$(AFFECTED_COVERAGE_MERGE_STAGE) \
@@ -1494,7 +1499,7 @@ test-timeout: ## Run all tests with an explicit MTP timeout. SDK defaults still 
 .PHONY: test-unit
 test-unit: build ## Run every *.Tests.Unit module in parallel (honors UNIT_TEST_MAX_PARALLEL, default 6).
 	@mkdir -p "$(TEST_RESULTS_DIR)/unit"
-	$(DOTNET) test --test-modules "$(UNIT_TEST_MODULES)" --root-directory "$(CURDIR)" --results-directory "$(TEST_RESULTS_DIR)/unit" --max-parallel-test-modules $(UNIT_TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
+	EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test --test-modules "$(UNIT_TEST_MODULES)" --root-directory "$(CURDIR)" --results-directory "$(TEST_RESULTS_DIR)/unit" --max-parallel-test-modules $(UNIT_TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
 
 .PHONY: test-integration
 test-integration: build ## Run every *.Tests.Integration module (honors TEST_MAX_PARALLEL; needs Docker). Lower TEST_MAX_PARALLEL on memory-constrained hosts.

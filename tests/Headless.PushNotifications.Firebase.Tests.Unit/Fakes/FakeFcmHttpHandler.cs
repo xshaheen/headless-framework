@@ -28,6 +28,8 @@ internal sealed class FakeFcmHttpHandler(TimeProvider timeProvider) : HttpMessag
 {
     private const string _FcmErrorType = "type.googleapis.com/google.firebase.fcm.v1.FcmError";
 
+    public TimeProvider TimeProvider => timeProvider;
+
     private readonly Lock _sync = new();
     private readonly List<(int Count, TaskCompletionSource Source)> _requestWaiters = [];
     private readonly ConcurrentQueue<FcmRecordedRequest> _requests = new();
@@ -194,11 +196,92 @@ internal sealed class FakeFcmHttpHandler(TimeProvider timeProvider) : HttpMessag
 }
 
 /// <summary>Routes every HTTP client the FirebaseAdmin SDK and its credential create to one fake handler.</summary>
-internal sealed class FakeHttpClientFactory(HttpMessageHandler handler) : HttpClientFactory
+internal sealed class FakeHttpClientFactory(FakeFcmHttpHandler handler) : HttpClientFactory
 {
     protected override HttpMessageHandler CreateHandler(CreateHttpClientArgs args)
     {
+        args.Initializers.Add(new ZeroDelayBackOffInitializer(handler.TimeProvider));
         return new NonDisposingHandler(handler);
+    }
+
+    // Runs after FirebaseAdmin's RetryHttpClientInitializer to preserve the SDK's retry count, eligibility
+    // predicates, and Retry-After > MaxTimeSpan bailout while collapsing real-time waits (up to 1+2+4+8 = 15s)
+    // to zero so unit tests stay fast.
+    private sealed class ZeroDelayBackOffInitializer(TimeProvider timeProvider) : IConfigurableHttpClientInitializer
+    {
+        public void Initialize(ConfigurableHttpClient httpClient)
+        {
+            var messageHandler = httpClient.MessageHandler;
+            var replacements = new Dictionary<BackOffHandler, BackOffHandler>(ReferenceEqualityComparer.Instance);
+
+            BackOffHandler Wrap(BackOffHandler existing)
+            {
+                if (replacements.TryGetValue(existing, out var cached))
+                {
+                    return cached;
+                }
+
+                var replacement = new ZeroDelayRetryAfterBackOffHandler(existing, timeProvider);
+                replacements[existing] = replacement;
+                return replacement;
+            }
+
+            // Google.Apis.Http marks the handler lists [Obsolete] for mutation, with no non-obsolete enumeration API.
+#pragma warning disable CS0618
+            var responseHandlers = messageHandler.UnsuccessfulResponseHandlers.OfType<BackOffHandler>().ToArray();
+            var exceptionHandlers = messageHandler.ExceptionHandlers.OfType<BackOffHandler>().ToArray();
+#pragma warning restore CS0618
+
+            foreach (var existing in responseHandlers)
+            {
+                messageHandler.RemoveUnsuccessfulResponseHandler(existing);
+                messageHandler.AddUnsuccessfulResponseHandler(Wrap(existing));
+            }
+
+            foreach (var existing in exceptionHandlers)
+            {
+                messageHandler.RemoveExceptionHandler(existing);
+                messageHandler.AddExceptionHandler(Wrap(existing));
+            }
+        }
+    }
+
+    private sealed class ZeroDelayRetryAfterBackOffHandler(BackOffHandler existing, TimeProvider timeProvider)
+        : BackOffHandler(
+            new Initializer(new ZeroDelayBackOff(existing.BackOff.MaxNumOfRetries))
+            {
+                MaxTimeSpan = existing.MaxTimeSpan,
+                HandleExceptionFunc = existing.HandleExceptionFunc,
+                HandleUnsuccessfulResponseFunc = existing.HandleUnsuccessfulResponseFunc,
+            }
+        )
+    {
+        public override Task<bool> HandleResponseAsync(HandleUnsuccessfulResponseArgs args)
+        {
+            var retryAfter = args.Response.Headers.RetryAfter;
+
+            if (retryAfter?.Delta is { } delta && delta > MaxTimeSpan)
+            {
+                return Task.FromResult(false);
+            }
+
+            if (retryAfter?.Date is { } date && date - timeProvider.GetUtcNow() > MaxTimeSpan)
+            {
+                return Task.FromResult(false);
+            }
+
+            return base.HandleResponseAsync(args);
+        }
+    }
+
+    private sealed class ZeroDelayBackOff(int maxNumOfRetries) : Google.Apis.Util.IBackOff
+    {
+        public int MaxNumOfRetries { get; } = maxNumOfRetries;
+
+        public TimeSpan GetNextBackOff(int currentRetry)
+        {
+            return currentRetry <= MaxNumOfRetries ? TimeSpan.Zero : TimeSpan.MinValue;
+        }
     }
 
     // The SDK disposes its clients with the app; the shared fake must outlive each of them.
