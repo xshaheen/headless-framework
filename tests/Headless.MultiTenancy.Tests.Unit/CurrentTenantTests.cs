@@ -43,7 +43,7 @@ public sealed class CurrentTenantTests
     {
         // given
         var currentTenantAccessor = AsyncLocalCurrentTenantAccessor.Instance;
-        currentTenantAccessor.Current = new TenantInformation("235", "Old Tenant");
+        using var old = currentTenantAccessor.Change(new TenantInformation("235", "Old Tenant"));
         var currentTenant = new CurrentTenant(currentTenantAccessor);
 
         // when
@@ -82,7 +82,7 @@ public sealed class CurrentTenantTests
     {
         // given
         var currentTenantAccessor = AsyncLocalCurrentTenantAccessor.Instance;
-        currentTenantAccessor.Current = new TenantInformation("123", "Test Tenant");
+        using var previous = currentTenantAccessor.Change(new TenantInformation("123", "Test Tenant"));
         var currentTenant = new CurrentTenant(currentTenantAccessor);
 
         // when

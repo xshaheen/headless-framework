@@ -107,6 +107,8 @@ Headless implements logical isolation: tenants share a database, a schema, and a
 
 When a request has no tenant claim, the HTTP middleware does not call `Change(null)`. The request stays in state 1, so "never set" and "explicitly host" stay distinct.
 
+Disposing a `Change` scope restores the enclosing tenant and also ends the scope in every task it started, so a background task that outlives the scope sees the enclosing tenant, not the one it inherited. Scopes may be disposed in any order. The same holds for `ITenantWriteGuardBypass.BeginBypass()`.
+
 ## Topics
 
 | Read when | Topic |
@@ -148,7 +150,7 @@ The tenant context and catalog contracts, with their default implementations.
 
 - **Tenant context:**
     - `ICurrentTenant`: the ambient tenant `Id`, `Name`, and `IsAvailable` for the current async flow. `Change(id, name)` scopes an override and restores the previous tenant on dispose. `EnterOrVerify(tenantId)` enters or checks a named tenant.
-    - `ICurrentTenantAccessor`: the low-level slot that holds the ambient `TenantInformation`. Middleware and framework infrastructure write it. Application code reads `ICurrentTenant`.
+    - `ICurrentTenantAccessor`: the low-level slot that holds the ambient `TenantInformation`. Middleware and framework infrastructure open a scope on it with `Change(tenantInformation)`; it has no setter. Application code reads `ICurrentTenant` and scopes the tenant with `ICurrentTenant.Change(id)`.
     - `ITenantWriteGuardBypass`: an operation-local bypass of the EF write guard for intentional host or admin writes.
     - `MissingTenantContextException`: an operation needs a tenant and none is ambient. Over HTTP it maps to 403 `g:tenant_required`.
     - `CrossTenantWriteException`: a guarded write targets another tenant's row. Over HTTP it maps to 409 `g:cross_tenant_write`.

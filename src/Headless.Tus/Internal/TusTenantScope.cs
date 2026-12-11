@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.MultiTenancy;
+using Headless.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -25,7 +26,7 @@ namespace Headless.Tus.Internal;
 /// </remarks>
 internal sealed class TusTenantScope(IOptions<TusTenantScopingOptions> options, IServiceProvider services)
 {
-    private readonly AsyncLocal<BoundTenant?> _bound = new();
+    private readonly AmbientValue<BoundTenant> _bound = new();
     private ICurrentTenant? _currentTenant;
 
     /// <summary>
@@ -39,10 +40,7 @@ internal sealed class TusTenantScope(IOptions<TusTenantScopingOptions> options, 
     /// </remarks>
     public BoundScope Bind(string? tenantId)
     {
-        var previous = _bound.Value;
-        _bound.Value = new BoundTenant(string.IsNullOrWhiteSpace(tenantId) ? null : tenantId);
-
-        return new BoundScope(_bound, previous);
+        return new BoundScope(_bound.Push(new BoundTenant(string.IsNullOrWhiteSpace(tenantId) ? null : tenantId)));
     }
 
     /// <summary>
@@ -62,7 +60,7 @@ internal sealed class TusTenantScope(IOptions<TusTenantScopingOptions> options, 
 
         string? tenantId;
 
-        if (_bound.Value is { } bound)
+        if (_bound.Current is { } bound)
         {
             if (bound.TenantId is null)
             {
@@ -105,19 +103,17 @@ internal sealed class TusTenantScope(IOptions<TusTenantScopingOptions> options, 
 
     internal readonly struct BoundScope : IDisposable
     {
-        private readonly AsyncLocal<BoundTenant?>? _slot;
-        private readonly BoundTenant? _previous;
+        private readonly IDisposable? _frame;
 
-        internal BoundScope(AsyncLocal<BoundTenant?> slot, BoundTenant? previous)
+        internal BoundScope(IDisposable frame)
         {
-            _slot = slot;
-            _previous = previous;
+            _frame = frame;
         }
 
         public void Dispose()
         {
-            // A default instance, used where nothing was bound, restores nothing.
-            _slot?.Value = _previous;
+            // A default instance, used where nothing was bound, ends nothing.
+            _frame?.Dispose();
         }
     }
 }

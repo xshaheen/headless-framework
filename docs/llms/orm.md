@@ -39,7 +39,7 @@ Neither tier is registered by default. No startup check covers them: a save thro
 - Chain `.AddDomainEvents()` and `.AddIntegrationEventOutbox()` off `AddHeadlessDbContextServices(...)`, which returns `IHeadlessDbContextBuilder`. `.AddIntegrationEventOutbox()` lives in `Headless.EntityFramework.Messaging` and takes no parameters.
 - Keep domain-event handlers replay-safe and keep external effects out of them. After the first handler returns, a pipeline-owned save no longer retries. See [Retry and replay](#retry-and-replay).
 - Customize the save pipeline with `options.AddSaveEntryProcessor<TProcessor>(ServiceLifetime)` on `HeadlessDbContextOptions`, and opt out of a built-in processor with `options.RemoveSaveEntryProcessor<TProcessor>()`. Replace `IHeadlessSaveChangesPipeline` only when you need full control of the save.
-- Insert a row that no signed-in user authored, such as a bulk import inside a request, with `db.Set<T>().Add(entity).SkipCreatedByIdStamp()` (namespace `Microsoft.EntityFrameworkCore.ChangeTracking`). The save keeps `CreatedById` as the entity holds it and still stamps `CreatedAt`. For a change no signed-in user made to an existing row, call `db.Entry(entity).SkipUpdatedByIdStamp()`, `SkipDeletedByIdStamp()`, or `SkipRestoredByIdStamp()` before the save. Do not null an actor ID back out in a second save, and do not change the current principal around the save: that also strips the actor from every other entity the save stamps.
+- Wrap an operation whose rows no signed-in user authored, such as a bulk import inside a request, in `using (stampActor.Change(StampActor.None)) { … }` on the injected `ICurrentStampActor`. Every entity the operation saves then records no `CreatedById`, `UpdatedById`, `DeletedById`, or `RestoredById`, whatever its type, and the timestamps are still stamped. Pass `new StampActor(serviceUserId, null)` instead to attribute the rows to a service account. Do not mark each `Add` call, because an entity type you miss is silently attributed to the signed-in user. Do not change the current principal around the save, because that also removes the actor from the audit log and turns authorization checks inside the operation anonymous. Do not null an actor ID back out in a second save. See [Setting the recorded actor](#setting-the-recorded-actor).
 - Declare a member that only the save stamps (`CreatedAt`, `CreatedById`, `UpdatedAt`, `UpdatedById`, `DeletedAt`, `DeletedById`, `RestoredAt`, `RestoredById`, `ConcurrencyStamp`) as a get-only auto-property, `{ get; }`, or keep `{ get; private set; }` when your own code also assigns it. The `HeadlessDbContext` conventions map each of these members by name, so EF Core stores and loads a get-only one through its backing field, and the save writes the stamp through the change tracker. Accept Roslynator's RCS1170 fix on these members; do not suppress it with `#pragma warning disable RCS1170`. A get-only property that no convention or `entity.Property(...)` call maps is not a column, so map any other EF-written member explicitly or keep a setter on it.
 - Configure audit capture in the EF model with `IsAudited()`, `ExcludeFromAudit()`, and `IsAuditSensitive(...)`. Domain entities carry no audit marker or attribute. Unconfigured entities follow `AuditLogOptions.AuditByDefault`.
 - Page a list query with `ToIndexPageAsync(index, size, ct)` or `ToIndexPageAsync(request, ct)`, and give an optional query-string page a default before the call. There is no overload that takes a nullable index, size, or request. The overloads that take no page input read every row: `ToIndexPageAsync(ct)`, `ToIndexPageAsync(orderBy, ascending, ct)`, and `ToIndexPageAsync(orderBy, ascending, selector, ct)`. Call them only on a query you have already bounded. `IDataGridRequest.Page` is required for the same reason.
@@ -117,7 +117,7 @@ The constants are EF Core named-filter names (for example, `"MultiTenantFilter"`
 `SaveChanges` and `SaveChangesAsync` run `IHeadlessSaveChangesPipeline`, which runs this chain of `IHeadlessSaveEntryProcessor` instances before the EF save:
 
 1. `HeadlessEntitySaveEntryProcessor`: stamps tenant IDs and concurrency stamps. Guid keys were already assigned when the entity was added.
-2. `HeadlessAuditSaveEntryProcessor`: stamps the create, update, and delete audit fields of `ICreateAudit`, `IUpdateAudit`, and `IDeleteAudit` entities. Every modified save restamps `UpdatedAt` and `UpdatedById`. An `IsDeleted` transition stamps the delete or restore pair and keeps the opposite pair as history. A non-null value the save set explicitly wins. A delete, restore, or update with no actor, neither given nor resolved from `ICurrentUser`, records a null actor ID, not the previous actor; a same-save `Update(now, byId, by)` still wins. The [`Skip{Property}Stamp()` extensions](#skipping-an-actor-stamp) override it for one entity.
+2. `HeadlessAuditSaveEntryProcessor`: stamps the create, update, and delete audit fields of `ICreateAudit`, `IUpdateAudit`, and `IDeleteAudit` entities. Every modified save restamps `UpdatedAt` and `UpdatedById`. An `IsDeleted` transition stamps the delete or restore pair and keeps the opposite pair as history. A non-null value the save set explicitly wins. A delete, restore, or update with no actor, neither given nor resolved, records a null actor ID, not the previous actor; a same-save `Update(now, byId, by)` still wins. The actor comes from `ICurrentStampActor`, which defaults to the ids of `ICurrentUser`. See [Setting the recorded actor](#setting-the-recorded-actor).
 3. `HeadlessLocalEventSaveEntryProcessor`: emits the `EntityCreated`, `EntityUpdated`, `EntityDeleted`, and `EntityChanged` lifecycle domain events on `IDomainEventEmitter` entities. With the built-in dispatcher, it emits a lifecycle event only when an `IDomainEventHandler<>` for that exact type is registered, closed or open generic. A custom `IDomainEventDispatcher` receives every lifecycle event.
 4. `HeadlessMessageCollectorSaveEntryProcessor`: collects pending domain and integration events.
 
@@ -125,18 +125,46 @@ A processor you add with `AddSaveEntryProcessor<TProcessor>` runs before the las
 
 With the tenant write guard active, the pipeline reuses that scan to recheck tenant ownership before persisting transactional saves. A save outside an explicit transaction takes a fresh scan for the same check when the chain includes a custom processor.
 
-#### Skipping an actor stamp
+#### Setting the recorded actor
 
-The `Skip{Property}Stamp()` extensions on `EntityEntry`, in `Microsoft.EntityFrameworkCore.ChangeTracking`, stop the processor from filling one actor ID from `ICurrentUser` for one entity. The matching timestamp is still stamped, and an explicitly set actor ID still wins.
+The recorded actor is who a row is attributed to: the value the save writes in `CreatedById`, `UpdatedById`, `DeletedById`, and `RestoredById`. It is separate from the acting principal in `ICurrentUser`, which authorization and the audit log read. The save takes the recorded actor from the first of these that applies:
 
-| Call | Effect | How long the mark lasts |
-| --- | --- | --- |
-| `SkipCreatedByIdStamp()` | `CreatedById` keeps the value the entity holds on insert. | Every insert of that instance, through failed saves and an explicit unit of work. |
-| `SkipUpdatedByIdStamp()` | The update records a null `UpdatedById`. | The next save that stamps `UpdatedAt`. |
-| `SkipDeletedByIdStamp()` | The soft delete records a null `DeletedById`. | The next save that stamps `DeletedAt`. |
-| `SkipRestoredByIdStamp()` | The restore records a null `RestoredById`. | The next save that stamps `RestoredAt`. |
+1. An actor ID the save sets explicitly, directly or through `Update`, `Delete`, or `Restore(now, byId, by)`.
+2. The entity's own override, set with `entry.StampAs(actor)`.
+3. The innermost open `ICurrentStampActor.Change(actor)` scope.
+4. The user and account IDs of `ICurrentUser`.
 
-A save that reaches an update, delete, or restore stamp removes that mark, whether the save commits or throws. If a save fails and you call `SaveChanges` again, the retry stamps the current user unless you mark the entry again. Mark the entry inside a `RunAsync` block, so a replay by the execution strategy marks it again. A soft delete or restore is also an update, so mark `UpdatedById` too when the change should carry no actor at all. Each call throws `ArgumentException` when the entity does not implement the matching `ICreateAudit<TId>`, `IUpdateAudit<TId>`, or `IDeleteAudit<TId>` with `UserId` or `AccountId`.
+To change the actor for a whole operation, open a scope. `ICurrentStampActor` is in `Headless.Context.Abstractions`, so application code calls it without a reference to EF Core. `AddHeadlessDbContextServices()` and `AddHeadless()` register it.
+
+```csharp
+using (stampActor.Change(StampActor.None))
+{
+    await unitOfWorkFactory.RunAsync(db, async (_, ct) =>
+    {
+        db.Customers.AddRange(importedCustomers); // CreatedById stays null
+        db.Orders.AddRange(importedOrders);       // CreatedById stays null
+        await db.SaveChangesAsync(ct);            // the audit log still records the signed-in user
+    }, cancellationToken);
+}
+```
+
+- The scope open when `SaveChanges` runs governs the whole save. An entity added inside the scope but saved after it closes records the signed-in user. Save inside the scope.
+- The override is total. With `new StampActor(userId, null)`, an entity whose actor IDs are `AccountId` records no actor, never the signed-in account.
+- The scope flows with the async context. A unit of work, a mediator send, a domain-event handler that runs during the save, and a save on another context in the same flow all see it. An integration message or a job enqueued inside the scope does not carry it, and its consumer stamps under its own context.
+- Disposing the scope restores the outer actor. It also ends the scope in every task the scope started, so a task that outlives the scope records the signed-in user.
+
+To change the actor for one entity, call `StampAs(actor)` on its entry, in namespace `Microsoft.EntityFrameworkCore.ChangeTracking`. Use it when one save must leave one entity's actor null while it stamps the others.
+
+```csharp
+db.Tests.Add(imported).StampAs(StampActor.None);
+db.Entry(existing).StampAs(new StampActor(serviceUserId, null));
+```
+
+- One call covers every actor ID the save stamps on that entity, so a soft delete records a null `DeletedById` and a null `UpdatedById`.
+- The override lasts until a save that includes the entity succeeds. A save that throws keeps it, so a retry records the same actor. A save that does not include the entity, because it is unchanged, also keeps it.
+- `StampAs` throws `ArgumentException` when the entity implements none of `ICreateAudit<TId>`, `IUpdateAudit<TId>`, or `IDeleteAudit<TId>` with `UserId` or `AccountId`.
+
+**Verify:** in a test, open `Change(StampActor.None)` under a signed-in `TestCurrentUser`, save an insert, and assert the reloaded row's `CreatedById` is null while its `CreatedAt` is set.
 
 An audited save issues one database save when every audit row's entity ID is known at capture: inserts with client-assigned keys, updates, and deletes. Audit rows for inserts whose key the store generates (identity, sequence, database default) follow in a second save. `SaveChanges` returns the count of your rows only, never audit rows. This holds for the EF audit store; the raw ADO.NET audit stores write after the entity save succeeds.
 
@@ -563,7 +591,7 @@ await db.SaveChangesOrConflictAsync("IX_Members_Email", MemberErrors.EmailTaken(
 - Registers the singleton `IUnitOfWorkFactory` (through `Headless.UnitOfWork.EntityFramework`).
 - `.AddDomainEvents()` registers `IDomainEventDispatcher`. `.AddIntegrationEventOutbox()` registers `IHeadlessOutboxDispatcher`.
 - Registers `TenantGuardOptions` and `ITenantWriteGuardBypass` always, with both guards off. The bypass registration is `TryAddSingleton`, shared with `AddHeadlessTenancy`, so your earlier registration wins.
-- Registers with `TryAddSingleton`, so your own registration wins: `TimeProvider.System`; keyed `IGuidGenerator` strategies (`Version7` and `SqlServer`) plus an unkeyed `Version7` default; `ICurrentTenantAccessor`; `ICurrentUser` as `NullCurrentUser`, which `AddHeadless()` replaces with the HTTP user in either call order; and `ICorrelationIdProvider`.
+- Registers with `TryAddSingleton`, so your own registration wins: `TimeProvider.System`; keyed `IGuidGenerator` strategies (`Version7` and `SqlServer`) plus an unkeyed `Version7` default; `ICurrentTenantAccessor`; `ICurrentUser` as `NullCurrentUser`, which `AddHeadless()` replaces with the HTTP user in either call order; `ICurrentStampActor` as `CurrentStampActor`; and `ICorrelationIdProvider`.
 - Registers `ICurrentTenant` as `CurrentTenant`, replacing only the framework fallback `NullCurrentTenant` and keeping your own implementation.
 - Registers `IAmbientDbTransactionAccessor` and `IAuditChangeCapture`, which reads the audit policy from the finalized EF model.
 - One compiled query plan serves every tenant; the tenant filter passes the current tenant as a query parameter.
