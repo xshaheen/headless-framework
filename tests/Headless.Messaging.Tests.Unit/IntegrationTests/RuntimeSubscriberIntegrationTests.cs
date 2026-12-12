@@ -568,15 +568,11 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
             cancellationToken.ThrowIfCancellationRequested();
             var createCount = Interlocked.Increment(ref _createCount);
 
-            if ((createCount & 1) == 1)
+            if (createCount == 2 && blockReplacementMetadataCreation)
             {
-                if (createCount == 3 && blockReplacementMetadataCreation)
-                {
-                    _replacementMetadataCreation.TrySetResult();
-                    await _releaseReplacementMetadataCreation.Task.WaitAsync(cancellationToken);
-                }
-
-                return new MetadataConsumerClient();
+                _replacementMetadataCreation.TrySetResult();
+                await _releaseReplacementMetadataCreation.Task.WaitAsync(cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
             }
 
             var listenerOrdinal = Interlocked.Increment(ref _listenerCreateCount);
@@ -637,14 +633,6 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
             while (active > observed)
             {
                 observed = Interlocked.CompareExchange(ref _maximumConcurrentListenerCount, active, observed);
-            }
-        }
-
-        private sealed class MetadataConsumerClient : ConsumerClientBase
-        {
-            public override ValueTask ListeningAsync(TimeSpan timeout, CancellationToken cancellationToken)
-            {
-                return ValueTask.CompletedTask;
             }
         }
 
