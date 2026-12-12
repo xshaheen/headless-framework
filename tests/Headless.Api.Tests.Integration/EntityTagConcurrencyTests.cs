@@ -197,6 +197,84 @@ public sealed class EntityTagConcurrencyTests : TestBase
         (await _FirstErrorCodeAsync(response)).Should().Be(GeneralErrorCodes.ConcurrencyFailure);
     }
 
+    [Theory]
+    [InlineData("", "g:setting_version_mismatch")]
+    [InlineData("", "g:feature_version_mismatch")]
+    [InlineData("", "g:permission_version_mismatch")]
+    [InlineData(_MvcPrefix, "g:setting_version_mismatch")]
+    [InlineData(_MvcPrefix, "g:feature_version_mismatch")]
+    [InlineData(_MvcPrefix, "g:permission_version_mismatch")]
+    public async Task should_answer_412_when_a_versioned_write_throws_version_mismatch_on_a_stale_if_match_tag(
+        string prefix,
+        string moduleCode
+    )
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"{prefix}/stale-version/{moduleCode}");
+        request.Headers.TryAddWithoutValidation("If-Match", "\"version-41\"");
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
+        var body = await _JsonAsync(response);
+        body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
+        body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.PreconditionFailed);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(_MvcPrefix)]
+    public async Task should_answer_412_on_version_mismatch_when_errors_run_in_a_fresh_scope(string prefix)
+    {
+        await using var app = await _CreateAppWithErrorScopeAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Put,
+            $"{prefix}/stale-version/g:setting_version_mismatch"
+        );
+        request.Headers.TryAddWithoutValidation("If-Match", "\"version-41\"");
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
+        var body = await _JsonAsync(response);
+        body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
+        body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.PreconditionFailed);
+    }
+
+    [Theory]
+    [InlineData("", "g:setting_version_mismatch", false)]
+    [InlineData("", "g:setting_version_mismatch", true)]
+    [InlineData("", "g:feature_version_mismatch", false)]
+    [InlineData("", "g:permission_version_mismatch", false)]
+    [InlineData(_MvcPrefix, "g:setting_version_mismatch", false)]
+    [InlineData(_MvcPrefix, "g:setting_version_mismatch", true)]
+    [InlineData(_MvcPrefix, "g:feature_version_mismatch", false)]
+    [InlineData(_MvcPrefix, "g:permission_version_mismatch", false)]
+    public async Task should_answer_409_with_module_code_when_an_unguarded_write_throws_version_mismatch(
+        string prefix,
+        string moduleCode,
+        bool sendIfMatch
+    )
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"{prefix}/unguarded-stale-version/{moduleCode}");
+        if (sendIfMatch)
+        {
+            request.Headers.TryAddWithoutValidation("If-Match", "\"version-41\"");
+        }
+
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await _FirstErrorCodeAsync(response)).Should().Be(moduleCode);
+    }
+
     // RequireIfMatchAttribute means the same thing however it reaches a Minimal API endpoint.
     [Theory]
     [InlineData("/orders/42")]
@@ -399,6 +477,8 @@ public sealed class EntityTagConcurrencyTests : TestBase
 
         app.MapPut("/stale/42", () => _ThrowStaleWrite()).RequireIfMatch();
         app.MapPut("/unguarded-stale/42", () => _ThrowStaleWrite());
+        app.MapPut("/stale-version/{code}", (string code) => _ThrowVersionMismatch(code)).RequireIfMatch();
+        app.MapPut("/unguarded-stale-version/{code}", (string code) => _ThrowVersionMismatch(code));
 
         // Each handler answers even when nothing checked the precondition, so only the check can produce the 428.
         app.MapPut("/metadata-only/42", (IIfMatchContext ifMatch) => _Version(ifMatch))
@@ -467,6 +547,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         app.MapHeadlessEndpoints();
         app.MapControllers();
         app.MapPut("/stale/42", () => _ThrowStaleWrite()).RequireIfMatch();
+        app.MapPut("/stale-version/{code}", (string code) => _ThrowVersionMismatch(code)).RequireIfMatch();
         // Answers only if the exception handler declined the error, so a fall-through shows as a 500 page, not a 412.
         app.Map(_ErrorPagePath, () => Results.Content("error page", "text/plain"));
 
@@ -479,6 +560,9 @@ public sealed class EntityTagConcurrencyTests : TestBase
     private const string _ErrorPagePath = "/error";
 
     private static string _ThrowStaleWrite() => throw new DbUpdateConcurrencyException("The order changed.");
+
+    private static string _ThrowVersionMismatch(string code) =>
+        throw new VersionMismatchException(new ErrorDescriptor(code, "The group changed."));
 
     private const string _MvcPrefix = "/" + EntityTagConcurrencyController.RoutePrefix;
 }
@@ -518,6 +602,15 @@ public sealed class EntityTagConcurrencyController : ControllerBase
 
     [HttpPut("unguarded-stale/42")]
     public string UpdateUnguardedStale() => throw new DbUpdateConcurrencyException("The order changed.");
+
+    [HttpPut("stale-version/{code}")]
+    [RequireIfMatch]
+    public string UpdateStaleVersion(string code) =>
+        throw new VersionMismatchException(new ErrorDescriptor(code, "The group changed."));
+
+    [HttpPut("unguarded-stale-version/{code}")]
+    public string UpdateUnguardedStaleVersion(string code) =>
+        throw new VersionMismatchException(new ErrorDescriptor(code, "The group changed."));
 
     [HttpPut("create-only/42")]
     [RequireIfMatch(AllowCreateOnly = true)]

@@ -471,7 +471,7 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
 
         // then only the first save landed, and the role's users see it
         read.Grants.Should().BeEquivalentTo(new Dictionary<string, bool?> { [first] = null, [second] = null });
-        var exception = (await act.Should().ThrowAsync<ConflictException>()).Which;
+        var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
         exception
             .Errors.Should()
             .ContainSingle()

@@ -219,6 +219,62 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5003 && e.Level == LogLevel.Warning);
     }
 
+    // A stale versioned write (Settings, Features, Permissions, or consumer stores) answers 412 when RequireIfMatch
+    // accepted an If-Match tag, and preserves the module's g:*_version_mismatch descriptor as 409 otherwise.
+    [Theory]
+    [InlineData("g:setting_version_mismatch", true, StatusCodes.Status412PreconditionFailed)]
+    [InlineData("g:setting_version_mismatch", false, StatusCodes.Status409Conflict)]
+    [InlineData("g:feature_version_mismatch", true, StatusCodes.Status412PreconditionFailed)]
+    [InlineData("g:feature_version_mismatch", false, StatusCodes.Status409Conflict)]
+    [InlineData("g:permission_version_mismatch", true, StatusCodes.Status412PreconditionFailed)]
+    [InlineData("g:permission_version_mismatch", false, StatusCodes.Status409Conflict)]
+    public async Task should_answer_version_mismatch_by_whether_the_request_sent_an_if_match_tag(
+        string moduleCode,
+        bool sentIfMatch,
+        int expectedStatus
+    )
+    {
+        // given
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        if (sentIfMatch)
+        {
+            httpContext.Features.Set(IfMatchTagAccepted.Instance);
+        }
+
+        var descriptor = new ErrorDescriptor(moduleCode, "The version changed.");
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(
+            httpContext,
+            new VersionMismatchException(descriptor),
+            AbortToken
+        );
+
+        // then
+        result.Should().BeTrue();
+        var problem = _AssertWrittenProblem(harness, httpContext, expectedStatus);
+
+        if (sentIfMatch)
+        {
+            problem
+                .Extensions["error"]
+                .Should()
+                .BeOfType<ErrorDescriptor>()
+                .Which.Code.Should()
+                .Be(GeneralErrorCodes.PreconditionFailed);
+        }
+        else
+        {
+            problem
+                .Extensions["errors"]
+                .Should()
+                .BeAssignableTo<IEnumerable<ErrorDescriptor>>()
+                .Which.Should()
+                .ContainSingle(error => error.Code == moduleCode);
+        }
+    }
+
     [Fact]
     public async Task should_describe_missing_tenant_context_in_the_culture_of_each_request()
     {

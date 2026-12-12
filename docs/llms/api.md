@@ -624,6 +624,7 @@ Exception mapping from `AddHeadlessProblemDetails()`:
 | `CrossTenantWriteException` | 409 with `errors[].code: g:cross_tenant_write` |
 | `UnauthorizedException` | 401. A descriptor's description becomes `detail`. Created from a message alone, `error.code` is `g:unauthorized` |
 | `ForbiddenException` | 403 with `error`. Its description becomes `detail`. Created from a message alone, `error.code` is `g:forbidden` |
+| `VersionMismatchException` (subclass of `ConflictException`, thrown by versioned saves in Settings, Features, and Permissions) | 412 with `error.code: g:precondition_failed` when the endpoint's `If-Match` check accepted the request's tag. A tag set on `IIfMatchContext` by hand does not count. Otherwise 409 with `errors` carrying the exception's descriptors (for example `g:setting_version_mismatch`, `g:feature_version_mismatch`, or `g:permission_version_mismatch`) |
 | `ConflictException` | 409 with `errors`. Created from a message alone, `errors[].code` is `g:conflict` |
 | `TooManyRequestsException` | 429 with a `Retry-After` header (whole seconds, rounded up, at least 1), `retryAfter`, and an optional `error`. A descriptor's description becomes `detail` |
 | `IfMatchRequiredException` (thrown by `IIfMatchContext.GetRequiredEntityTag()`) | 428 `precondition-required` with `error.code: g:if_match_required` |
@@ -1369,7 +1370,7 @@ public sealed class OrdersController(IOrderService service, IProblemDetailsCreat
 
 On Minimal APIs, `.RequireIfMatch()` and `RequireIfMatchAttribute` carried as metadata (`.WithMetadata(new RequireIfMatchAttribute())`, a route group's metadata, or `[RequireIfMatch]` on the handler) enforce the same check, once `AddHeadlessMinimalApiEntityTagConcurrency()` is registered.
 
-Both entity-tag setups register `IProblemDetailsCreator` themselves, so an app without `AddHeadlessProblemDetails()` still answers a missing or invalid `If-Match` with the 428 and 400 problems below, in the same body. The rows that come from a thrown exception (`GetRequiredEntityTag()`, `PreconditionFailedException`, and `DbUpdateConcurrencyException`) need the exception handler: register `AddHeadlessProblemDetails()` and call `UseExceptionHandler()`, or use `AddHeadless()` and `UseHeadless()`.
+Both entity-tag setups register `IProblemDetailsCreator` themselves, so an app without `AddHeadlessProblemDetails()` still answers a missing or invalid `If-Match` with the 428 and 400 problems below, in the same body. The rows that come from a thrown exception (`GetRequiredEntityTag()`, `PreconditionFailedException`, `VersionMismatchException`, and `DbUpdateConcurrencyException`) need the exception handler: register `AddHeadlessProblemDetails()` and call `UseExceptionHandler()`, or use `AddHeadless()` and `UseHeadless()`.
 
 To let a write create the resource only when none exists, use `[RequireIfMatch(AllowCreateOnly = true)]` (Minimal APIs: `.RequireIfMatch(allowCreateOnly: true)`). The most specific requirement decides: an action's attribute over its controller's, and either over a `MapControllers()` convention, so one action can opt in under a stricter controller attribute or a blanket convention. On a Minimal API endpoint, the last `RequireIfMatch(...)` call decides. A request with `If-None-Match: *` and no `If-Match` then reaches the handler with `IIfMatchContext.IsCreateOnly` set to `true` and no tag.
 
@@ -1384,8 +1385,10 @@ When `IsCreateOnly` is `true` and the resource already exists, throw `Preconditi
 | Create-only write whose resource already exists (`PreconditionFailedException`) | 412 `g:precondition_failed` |
 | `DbUpdateConcurrencyException` on a request that sent an accepted `If-Match` tag (the tag is stale) | 412 `g:precondition_failed` |
 | `DbUpdateConcurrencyException` on a request without an accepted `If-Match` tag | 409 `g:concurrency_failure` |
+| `VersionMismatchException` on a request that sent an accepted `If-Match` tag (for example a stale `SetVersionedAsync` save) | 412 `g:precondition_failed` |
+| `VersionMismatchException` on a request without an accepted `If-Match` tag | 409 with the exception's `errors` (such as `g:setting_version_mismatch`, `g:feature_version_mismatch`, or `g:permission_version_mismatch`) |
 
-A 412 for `DbUpdateConcurrencyException` means only that the request carried an accepted `If-Match` tag and the save hit a concurrency conflict. When one save writes several rows, a conflict on a row the tag does not guard also answers 412.
+A 412 for `DbUpdateConcurrencyException` or `VersionMismatchException` means only that the request carried an accepted `If-Match` tag and the save hit a concurrency conflict. When one save writes several rows, a conflict on a row the tag does not guard also answers 412.
 
 To check the tag's representation after it is parsed, pass `AddHeadlessMvcEntityTagConcurrency(options => ...)`. For PostgreSQL `xmin`, set `options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)`. The same option exists for Minimal APIs.
 

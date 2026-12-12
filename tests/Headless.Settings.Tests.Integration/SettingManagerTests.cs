@@ -487,7 +487,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
             );
 
         // then
-        var exception = (await act.Should().ThrowAsync<ConflictException>()).Which;
+        var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
         exception
             .Errors.Should()
             .ContainSingle()

@@ -89,7 +89,7 @@ public sealed class FeatureManagerTests : TestBase
             );
         if (stale)
         {
-            var exception = (await save.Should().ThrowExactlyAsync<ConflictException>()).Which;
+            var exception = (await save.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
             exception.Errors.Should().ContainSingle().Which.Code.Should().Be("g:feature_version_mismatch");
             await _bus.DidNotReceive()
                 .PublishAsync(
