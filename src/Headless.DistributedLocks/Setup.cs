@@ -110,32 +110,41 @@ public static class SetupDistributedLocks
     private sealed record DistributedLocksProviderRegistration(string Provider);
 }
 
-internal static class DistributedLockCoreServiceCollectionExtensions
+/// <summary>
+/// Extension methods for registering storage-backed distributed-lock primitives
+/// (<see cref="IDistributedLock"/>, <see cref="IDistributedReadWriteLock"/>, and
+/// <see cref="IDistributedSemaphoreProvider"/>) from an <see cref="IDistributedLocksOptionsExtension"/>.
+/// </summary>
+[PublicAPI]
+public static class DistributedLockCoreServiceCollectionExtensions
 {
     /// <summary>
     /// Registers mutex-lock core services using <typeparamref name="TStorage"/> as the
     /// singleton storage backend. Delegates to the factory overload.
     /// </summary>
-    internal static IServiceCollection AddDistributedLockCore<TStorage>(this IServiceCollection services)
+    public static IServiceCollection AddDistributedLockCore<TStorage>(this IServiceCollection services)
         where TStorage : class, IDistributedLockStorage
     {
+        Argument.IsNotNull(services);
+
         services.TryAddSingleton<TStorage>();
 
         return services.AddDistributedLockCore(static provider => provider.GetRequiredService<TStorage>());
     }
 
     /// <summary>
-    /// Registers the <see cref="DistributedLock"/> singleton, its <see cref="IDistributedLock"/>
-    /// alias, and the <see cref="IDistributedLockReleaseListener"/> enumerable entry using the supplied
-    /// <paramref name="storageFactory"/>. All registrations are idempotent via
-    /// <c>TryAdd*</c> so repeated calls (e.g., multi-provider extension) do not accumulate
-    /// duplicate descriptors.
+    /// Registers <see cref="IDistributedLock"/> and its <see cref="IDistributedLockReleaseListener"/>
+    /// entry using the supplied <paramref name="storageFactory"/>. All registrations are idempotent
+    /// via <c>TryAdd*</c> so repeated calls do not accumulate duplicate descriptors.
     /// </summary>
-    internal static IServiceCollection AddDistributedLockCore(
+    public static IServiceCollection AddDistributedLockCore(
         this IServiceCollection services,
         Func<IServiceProvider, IDistributedLockStorage> storageFactory
     )
     {
+        Argument.IsNotNull(services);
+        Argument.IsNotNull(storageFactory);
+
         services.AddSingletonOptionValue<DistributedLockOptions>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddHeadlessGuidGenerator();
@@ -169,26 +178,41 @@ internal static class DistributedLockCoreServiceCollectionExtensions
 
         return services;
     }
-}
 
-internal static class DistributedReadWriteLockCoreServiceCollectionExtensions
-{
     /// <summary>
-    /// Registers the <see cref="DistributedReadWriteLock"/> singleton and its
-    /// <see cref="IDistributedReadWriteLock"/> alias using <typeparamref name="TStorage"/> as
-    /// the storage backend. Registrations are idempotent via <c>TryAdd*</c>.
+    /// Registers reader-writer lock core services using <typeparamref name="TStorage"/> as the
+    /// singleton storage backend. Delegates to the factory overload.
     /// </summary>
-    internal static IServiceCollection AddDistributedReadWriteLockCore<TStorage>(this IServiceCollection services)
+    public static IServiceCollection AddDistributedReadWriteLockCore<TStorage>(this IServiceCollection services)
         where TStorage : class, IDistributedReadWriteLockStorage
     {
+        Argument.IsNotNull(services);
+
         services.TryAddSingleton<TStorage>();
+
+        return services.AddDistributedReadWriteLockCore(static provider => provider.GetRequiredService<TStorage>());
+    }
+
+    /// <summary>
+    /// Registers <see cref="IDistributedReadWriteLock"/> and its <see cref="IDistributedLockReleaseListener"/>
+    /// entry using the supplied <paramref name="storageFactory"/>. All registrations are idempotent via
+    /// <c>TryAdd*</c>.
+    /// </summary>
+    public static IServiceCollection AddDistributedReadWriteLockCore(
+        this IServiceCollection services,
+        Func<IServiceProvider, IDistributedReadWriteLockStorage> storageFactory
+    )
+    {
+        Argument.IsNotNull(services);
+        Argument.IsNotNull(storageFactory);
+
         services.AddSingletonOptionValue<DistributedLockOptions>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddHeadlessGuidGenerator();
         services.AddLocalReleaseSignal();
 
         services.TryAddSingleton<DistributedReadWriteLock>(provider => new DistributedReadWriteLock(
-            provider.GetRequiredService<TStorage>(),
+            storageFactory(provider),
             provider.GetRequiredService<IDistributedLockReleaseSignal>(),
             provider.GetRequiredService<DistributedLockOptions>(),
             provider.GetRequiredService<IGuidGenerator>(),
@@ -207,28 +231,41 @@ internal static class DistributedReadWriteLockCoreServiceCollectionExtensions
 
         return services;
     }
-}
 
-internal static class DistributedSemaphoreCoreServiceCollectionExtensions
-{
     /// <summary>
-    /// Registers the <see cref="DistributedSemaphoreProvider"/> singleton and its
-    /// <see cref="IDistributedSemaphoreProvider"/> alias using <typeparamref name="TStorage"/>
-    /// as the storage backend. Also registers the semaphore under
-    /// <see cref="IDistributedLockReleaseListener"/> so release wake-ups reach semaphore
-    /// waiters alongside mutex waiters. Registrations are idempotent via <c>TryAdd*</c>.
+    /// Registers semaphore core services using <typeparamref name="TStorage"/> as the
+    /// singleton storage backend. Delegates to the factory overload.
     /// </summary>
-    internal static IServiceCollection AddDistributedSemaphoreCore<TStorage>(this IServiceCollection services)
+    public static IServiceCollection AddDistributedSemaphoreCore<TStorage>(this IServiceCollection services)
         where TStorage : class, IDistributedSemaphoreStorage
     {
+        Argument.IsNotNull(services);
+
         services.TryAddSingleton<TStorage>();
+
+        return services.AddDistributedSemaphoreCore(static provider => provider.GetRequiredService<TStorage>());
+    }
+
+    /// <summary>
+    /// Registers <see cref="IDistributedSemaphoreProvider"/> and its
+    /// <see cref="IDistributedLockReleaseListener"/> entry using the supplied
+    /// <paramref name="storageFactory"/>. All registrations are idempotent via <c>TryAdd*</c>.
+    /// </summary>
+    public static IServiceCollection AddDistributedSemaphoreCore(
+        this IServiceCollection services,
+        Func<IServiceProvider, IDistributedSemaphoreStorage> storageFactory
+    )
+    {
+        Argument.IsNotNull(services);
+        Argument.IsNotNull(storageFactory);
+
         services.AddSingletonOptionValue<DistributedLockOptions>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddHeadlessGuidGenerator();
         services.AddLocalReleaseSignal();
 
         services.TryAddSingleton(provider => new DistributedSemaphoreProvider(
-            provider.GetRequiredService<TStorage>(),
+            storageFactory(provider),
             provider.GetRequiredService<IDistributedLockReleaseSignal>(),
             provider.GetRequiredService<DistributedLockOptions>(),
             provider.GetRequiredService<IGuidGenerator>(),
