@@ -5,7 +5,7 @@ using Amazon.S3;
 using Amazon.S3.Model;
 using Headless.Blobs;
 using Headless.Blobs.CloudflareR2;
-using Headless.Blobs.CloudflareR2.Internal;
+using Headless.Blobs.S3;
 using Headless.Hosting;
 using Headless.IO;
 using Headless.Testing.Tests;
@@ -21,7 +21,7 @@ namespace Tests;
 /// <summary>
 /// Verifies <c>AddHeadlessBlobs(blobs =&gt; blobs.UseCloudflareR2(…))</c> default and named registrations:
 /// options binding, validation, honest <see cref="IPublicUrlBlobStorage"/> advertisement, <c>CacheControl</c>
-/// propagation, standalone <see cref="TimeProvider"/> registration, per-store <see cref="R2ClientHolder"/>
+/// propagation, standalone <see cref="TimeProvider"/> registration, per-store <see cref="S3ClientHolder"/>
 /// isolation, and conditional readiness health check registration and probing. No network I/O is performed.
 /// </summary>
 public sealed class SetupCloudflareR2BlobTests : TestBase
@@ -191,8 +191,8 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
         await using var sp = services.BuildServiceProvider();
 
         // when
-        var holderA = sp.GetRequiredKeyedService<R2ClientHolder>("a");
-        var holderB = sp.GetRequiredKeyedService<R2ClientHolder>("b");
+        var holderA = sp.GetRequiredKeyedService<S3ClientHolder>("a");
+        var holderB = sp.GetRequiredKeyedService<S3ClientHolder>("b");
         var storageA = sp.GetRequiredService<IBlobStorageProvider>().GetStorage("a");
         var storageB = sp.GetRequiredService<IBlobStorageProvider>().GetStorage("b");
         var healthOptions = sp.GetRequiredService<IOptions<HealthCheckServiceOptions>>().Value;
@@ -303,7 +303,7 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
             .Returns(new PutObjectResponse { HttpStatusCode = HttpStatusCode.OK });
 
         var services = _CreateServices();
-        services.AddSingleton(_ => new R2ClientHolder(mockS3));
+        services.AddSingleton(_ => new S3ClientHolder(mockS3));
         services.AddHeadlessBlobs(blobs =>
             blobs.UseCloudflareR2(options =>
             {
@@ -334,7 +334,7 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
             capturedUpload!.Headers.CacheControl.Should().BeNull();
         }
 
-        // Single container-managed disposal through R2ClientHolder (S3BlobStorage has OwnsClient = false).
+        // Single container-managed disposal through S3ClientHolder (S3BlobStorage has OwnsClient = false).
         mockS3.Received(1).Dispose();
     }
 
@@ -348,7 +348,7 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
             .ThrowsAsync(new AmazonS3Exception("AccessDenied"));
 
         var services = _CreateServices();
-        services.AddKeyedSingleton("broken", (_, _) => new R2ClientHolder(mockS3));
+        services.AddKeyedSingleton("broken", (_, _) => new S3ClientHolder(mockS3));
         services.AddHeadlessBlobs(blobs =>
             blobs.AddNamed(
                 "broken",
@@ -406,7 +406,7 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
         // given
         var mockS3 = Substitute.For<IAmazonS3>();
         var services = _CreateServices();
-        services.AddKeyedSingleton("media", (_, _) => new R2ClientHolder(mockS3));
+        services.AddKeyedSingleton("media", (_, _) => new S3ClientHolder(mockS3));
         services.AddHeadlessBlobs(blobs =>
             blobs.AddNamed(
                 "media",
@@ -424,7 +424,7 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
             // when — resolve every keyed view of the named store
             var storage = sp.GetRequiredKeyedService<IBlobStorage>("media");
             var presigned = sp.GetRequiredKeyedService<IPresignedUrlBlobStorage>("media");
-            var holder = sp.GetRequiredKeyedService<R2ClientHolder>("media");
+            var holder = sp.GetRequiredKeyedService<S3ClientHolder>("media");
 
             // then — same underlying store, R2 normalizer strips dots in PublicContainerBaseUrls
             presigned.Should().BeSameAs(storage);
@@ -436,7 +436,7 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
                 .Be("https://cdn.example.com/media/logo.png");
         }
 
-        // Single container-managed disposal through keyed R2ClientHolder.
+        // Single container-managed disposal through keyed S3ClientHolder.
         mockS3.Received(1).Dispose();
     }
 
@@ -456,7 +456,7 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
         monitor.Get(Options.DefaultName).Returns(_ => currentOptions);
 
         var services = _CreateServices();
-        services.AddSingleton(_ => new R2ClientHolder(mockS3));
+        services.AddSingleton(_ => new S3ClientHolder(mockS3));
         services.AddHeadlessBlobs(blobs => blobs.UseCloudflareR2(_ConfigureR2));
         services.Replace(ServiceDescriptor.Singleton(monitor));
 
