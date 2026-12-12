@@ -410,7 +410,7 @@ public sealed class JobsDurableRetryTests : TestBase
             var manager = Substitute.For<IInternalJobManager>();
             manager
                 .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult(1));
+                .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
             manager
                 .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
                 .Returns(Task.FromResult<bool?>(false));

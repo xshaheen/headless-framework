@@ -408,7 +408,12 @@ public sealed class JobsMetricsTests : TestBase
         using var recorder = new MetricRecorder();
         var time = new FakeTimeProvider(_Now);
         var manager = _HealthyManager();
-        manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1), Task.FromResult(0));
+        manager
+            .RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(
+                Task.FromResult(JobLeaseRenewalResult.Active),
+                Task.FromResult(JobLeaseRenewalResult.Lost)
+            );
         var handler = _Handler(manager, _Registry(function), time);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var job = _Job(
@@ -671,7 +676,7 @@ public sealed class JobsMetricsTests : TestBase
     private static IInternalJobManager _HealthyManager()
     {
         var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1));
+        manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(JobLeaseRenewalResult.Active));
         manager.UpdateTickerAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1));
         manager
             .IsTimeJobCancellationRequestedAsync(default, AbortToken)

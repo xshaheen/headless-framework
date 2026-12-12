@@ -1207,41 +1207,42 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(acquired.ToArray());
     }
 
-    public Task<int> RenewTimeJobLeaseAsync(
+    public Task<JobLeaseRenewalResult> RenewTimeJobLeaseAsync(
         FencedRow<Guid> row,
         string claimOwner,
+        bool slideDescendants = true,
         CancellationToken cancellationToken = default
     )
     {
         // #316 sliding lease (mirror EF RenewTimeJobLeaseAsync): slide the claimed generation's expiry forward while
-        // it is still current under the claim owner. A lost, reclaimed, revoked, or terminalized attempt returns 0 ->
+        // it is still current under the claim owner. A lost, reclaimed, revoked, or terminalized attempt returns Lost ->
         // cancel-on-loss.
         Argument.IsNotNull(row);
         Argument.IsNotNullOrEmpty(claimOwner);
 
         if (!_IsLiveOwner(claimOwner))
         {
-            return Task.FromResult(0);
+            return Task.FromResult(JobLeaseRenewalResult.Lost);
         }
 
         var now = _timeProvider.GetUtcNow();
 
         // Retry a lost compare-and-swap: a concurrent write to the same running row (a renewal, a progress write, a
-        // cancellation request) is not a lost lease, and only the ownership fence below may answer 0.
+        // cancellation request) is not a lost lease, and only the ownership fence below may answer Lost.
         while (_timeJobs.TryGetValue(row.Key, out var job))
         {
-            // Renewal slides a RUNNING lease only: extending an Idle/Queued row would return 1 ("lease held") and
+            // Renewal slides a RUNNING lease only: extending an Idle/Queued row would return Active ("lease held") and
             // suppress cancel-on-loss. Mirror the EF RenewTimeJobLeaseAsync InProgress fence.
             if (job.Status != JobStatus.InProgress || !_IsHeldBy(job.Lease, claimOwner))
             {
-                return Task.FromResult(0);
+                return Task.FromResult(JobLeaseRenewalResult.Lost);
             }
 
             var renewed = RowLeaseRules.Renew(job.Lease, row.Generation, now, _leaseDuration);
 
             if (renewed.Status != LeaseRenewalStatus.Renewed)
             {
-                return Task.FromResult(0);
+                return Task.FromResult(JobLeaseRenewalResult.Lost);
             }
 
             var updatedTicker = _CloneTicker(job);
@@ -1251,12 +1252,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (_TryUpdateTimeJob(row.Key, updatedTicker, job))
             {
                 _SyncReconcileCandidate(updatedTicker);
-                _SlideClaimedDescendants(row.Key, claimOwner, renewed.Next.ExpiresAt, now);
-                return Task.FromResult(1);
+                if (slideDescendants)
+                {
+                    _SlideClaimedDescendants(row.Key, claimOwner, renewed.Next.ExpiresAt, now);
+                }
+
+                return Task.FromResult(
+                    updatedTicker.CancelRequested ? JobLeaseRenewalResult.Cancelled : JobLeaseRenewalResult.Active
+                );
             }
         }
 
-        return Task.FromResult(0);
+        return Task.FromResult(JobLeaseRenewalResult.Lost);
     }
 
     // A chain's continuations wait Idle under the claim, with the deadline of the node that runs before them, until it
@@ -3718,38 +3725,38 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(0);
     }
 
-    public Task<int> RenewCronJobOccurrenceLeaseAsync(
+    public Task<JobLeaseRenewalResult> RenewCronJobOccurrenceLeaseAsync(
         FencedRow<Guid> row,
         string claimOwner,
         CancellationToken cancellationToken = default
     )
     {
-        // #316 sliding lease (mirror EF RenewCronJobOccurrenceLeaseAsync). Lost/reclaimed/revoked/terminalized -> 0.
+        // #316 sliding lease (mirror EF RenewCronJobOccurrenceLeaseAsync). Lost/reclaimed/revoked/terminalized -> Lost.
         Argument.IsNotNull(row);
         Argument.IsNotNullOrEmpty(claimOwner);
 
         if (!_IsLiveOwner(claimOwner))
         {
-            return Task.FromResult(0);
+            return Task.FromResult(JobLeaseRenewalResult.Lost);
         }
 
         var now = _timeProvider.GetUtcNow();
 
         // Retry a lost compare-and-swap: a concurrent write to the same running row (a renewal, a progress write, a
-        // cancellation request) is not a lost lease, and only the ownership fence below may answer 0.
+        // cancellation request) is not a lost lease, and only the ownership fence below may answer Lost.
         while (_cronOccurrences.TryGetValue(row.Key, out var occurrence))
         {
             // Renewal slides a RUNNING lease only (see RenewTimeJobLeaseAsync InProgress fence).
             if (occurrence.Status != JobStatus.InProgress || !_IsHeldBy(occurrence.Lease, claimOwner))
             {
-                return Task.FromResult(0);
+                return Task.FromResult(JobLeaseRenewalResult.Lost);
             }
 
             var renewed = RowLeaseRules.Renew(occurrence.Lease, row.Generation, now, _leaseDuration);
 
             if (renewed.Status != LeaseRenewalStatus.Renewed)
             {
-                return Task.FromResult(0);
+                return Task.FromResult(JobLeaseRenewalResult.Lost);
             }
 
             var updatedOccurrence = _CloneCronOccurrence(occurrence);
@@ -3758,11 +3765,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             if (_TryUpdateCronOccurrence(row.Key, updatedOccurrence, occurrence))
             {
-                return Task.FromResult(1);
+                return Task.FromResult(JobLeaseRenewalResult.Active);
             }
         }
 
-        return Task.FromResult(0);
+        return Task.FromResult(JobLeaseRenewalResult.Lost);
     }
 
     public Task<bool> UpdateTimeJobProgressAsync(

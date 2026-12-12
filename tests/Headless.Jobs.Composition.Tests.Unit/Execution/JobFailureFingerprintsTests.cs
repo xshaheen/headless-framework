@@ -40,7 +40,9 @@ public sealed class JobFailureFingerprintsTests : TestBase
     {
         var written = new List<(JobStatus Status, int RetryCount, string? Fingerprint, bool Carried)>();
         var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager
+            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
         manager
             .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<bool?>(false));

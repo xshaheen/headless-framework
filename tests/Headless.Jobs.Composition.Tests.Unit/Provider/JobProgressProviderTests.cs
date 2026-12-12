@@ -242,7 +242,10 @@ public sealed class JobProgressProviderTests : TestBase
         var renewals = Enumerable
             .Range(0, 200)
             .Select(_ =>
-                Task.Run(() => fixture.Provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, AbortToken), AbortToken)
+                Task.Run(
+                    () => fixture.Provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, cancellationToken: AbortToken),
+                    AbortToken
+                )
             );
         var progress = Enumerable
             .Range(0, 200)
@@ -253,7 +256,7 @@ public sealed class JobProgressProviderTests : TestBase
                 )
             );
 
-        (await Task.WhenAll(renewals)).Should().AllBeEquivalentTo(1);
+        (await Task.WhenAll(renewals)).Should().AllBeEquivalentTo(JobLeaseRenewalResult.Active);
         (await Task.WhenAll(progress)).Should().AllBeEquivalentTo(true);
     }
 

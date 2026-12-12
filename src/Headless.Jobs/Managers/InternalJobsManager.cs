@@ -1317,14 +1317,14 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         return affected;
     }
 
-    public async Task<int> RenewLeaseAsync(
+    public async Task<JobLeaseRenewalResult> RenewLeaseAsync(
         JobExecutionState functionContext,
         CancellationToken cancellationToken = default
     )
     {
         if (functionContext.ClaimOwner is not { Length: > 0 } claimOwner || functionContext.ClaimedRow is not { } row)
         {
-            return 0;
+            return JobLeaseRenewalResult.Lost;
         }
 
         return functionContext.Type == JobType.CronJobOccurrence
@@ -1332,7 +1332,12 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 .RenewCronJobOccurrenceLeaseAsync(row, claimOwner, cancellationToken)
                 .ConfigureAwait(false)
             : await persistenceProvider
-                .RenewTimeJobLeaseAsync(row, claimOwner, cancellationToken)
+                .RenewTimeJobLeaseAsync(
+                    row,
+                    claimOwner,
+                    slideDescendants: functionContext.TimeJobChildren.Count > 0,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
     }
 

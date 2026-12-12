@@ -160,9 +160,9 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
             var renewed = await store.RenewTimeJobLeaseAsync(
                 JobsLeaseTables.TimeJob(running, live.Lease.Generation),
                 live.Lease.Holder!,
-                AbortToken
+                cancellationToken: AbortToken
             );
-            renewed.Should().Be(1);
+            renewed.Should().Be(JobLeaseRenewalResult.Active);
             clock.Advance(TimeSpan.FromMinutes(4));
             await store.ReclaimStalledTimeJobsAsync(AbortToken);
             await store.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken);

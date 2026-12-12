@@ -620,7 +620,9 @@ internal sealed class JobsExecutionTaskHandler
                 {
                     _cancellationRegistry.TrySignalDurableCancellation(cancellationRegistration);
                 }
-                else
+                // Durable cancellation is read in the lease renewal statement on every renewal tick, so a separate
+                // observation loop is only needed when the configured observation interval is shorter than renewal.
+                else if (_cancellationObservationInterval < _leaseRenewalInterval)
                 {
 #pragma warning disable CA2000 // Disposed by releaseExecutionAsync in the enclosing finally block.
                     observationCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -1679,6 +1681,11 @@ internal sealed class JobsExecutionTaskHandler
                 var renewal = await _TryRenewLeaseAsync(context, renewalLoopToken).ConfigureAwait(false);
                 if (renewal.Loss is not { } loss)
                 {
+                    if (renewal.CancellationRequested)
+                    {
+                        _cancellationRegistry.TrySignalDurableCancellation(registration);
+                    }
+
                     continue;
                 }
 
@@ -1709,7 +1716,7 @@ internal sealed class JobsExecutionTaskHandler
         using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(renewalLoopToken);
         waitCts.CancelAfter(_leaseRenewalInterval);
         CancellationTokenSource? renewalCts = null;
-        Task<int>? renewalTask = null;
+        Task<JobLeaseRenewalResult>? renewalTask = null;
         var waitCancelled = false;
 
         try
@@ -1718,8 +1725,9 @@ internal sealed class JobsExecutionTaskHandler
             renewalCts = new CancellationTokenSource();
 #pragma warning restore CA2000
             renewalTask = _internalJobsManager.RenewLeaseAsync(context, renewalCts.Token);
-            return await renewalTask.WaitAsync(waitCts.Token).ConfigureAwait(false) > 0
-                ? default
+            var result = await renewalTask.WaitAsync(waitCts.Token).ConfigureAwait(false);
+            return result.Renewed
+                ? new(Loss: null, Error: null, CancellationRequested: result.CancellationRequested)
                 : new(JobsLeaseLossReason.RenewalUnmatched, Error: null);
         }
         catch (OperationCanceledException)
@@ -1791,7 +1799,11 @@ internal sealed class JobsExecutionTaskHandler
 
     // One renewal's result: no loss while the lease is held, otherwise why it was lost and the error behind it.
     [StructLayout(LayoutKind.Auto)]
-    private readonly record struct LeaseRenewal(JobsLeaseLossReason? Loss, Exception? Error);
+    private readonly record struct LeaseRenewal(
+        JobsLeaseLossReason? Loss,
+        Exception? Error,
+        bool CancellationRequested = false
+    );
 
     private async Task<bool> _VerifyLeaseBeforeExecutionAsync(
         JobExecutionState context,
