@@ -168,7 +168,7 @@ public sealed class EgyptianNationalIdValidatorTests
 
         // Verify key governorates
         map["01"].Should().Be("القاهرة");
-        map["02"].Should().Be("آلإسكندرية");
+        map["02"].Should().Be("الإسكندرية");
         map["03"].Should().Be("بور سعيد");
         map["04"].Should().Be("السويس");
         map["11"].Should().Be("دمياط");
