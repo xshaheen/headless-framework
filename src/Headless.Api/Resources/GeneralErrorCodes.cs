@@ -80,7 +80,7 @@ public static class GeneralErrorCodes
     /// whose resource already exists. Maps to 412.
     /// </summary>
     [ErrorCodeStatus(412)]
-    public const string PreconditionFailed = "g:precondition_failed";
+    public const string PreconditionFailed = ApiResultErrorCodes.PreconditionFailed;
 
     /// <summary>The request was already processed or is a duplicate of an in-flight request. Maps to 409.</summary>
     [ErrorCodeStatus(409)]
@@ -110,7 +110,7 @@ public static class GeneralErrorCodes
 
     /// <summary>The caller exceeded an HTTP rate limit. Maps to 429.</summary>
     [ErrorCodeStatus(429)]
-    public const string RateLimitExceeded = "g:rate_limit_exceeded";
+    public const string RateLimitExceeded = ApiResultErrorCodes.RateLimitExceeded;
 
     /// <summary>The requested feature is temporarily unavailable. Maps to 409.</summary>
     [ErrorCodeStatus(409)]

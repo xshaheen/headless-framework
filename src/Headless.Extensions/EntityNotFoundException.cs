@@ -71,6 +71,6 @@ public class EntityNotFoundException : Exception
 
     private static string _BuildMessage(string entity, string key)
     {
-        return $"No entity founded - [{entity}:{key}]";
+        return $"Entity not found - [{entity}:{key}]";
     }
 }

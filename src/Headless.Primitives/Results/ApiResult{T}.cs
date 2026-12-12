@@ -306,6 +306,48 @@ public readonly struct ApiResult<T> : IEquatable<ApiResult<T>>
     public static ApiResult<T> Unauthorized(string message, string code = ApiResultErrorCodes.Unauthorized) =>
         Unauthorized(new ErrorDescriptor(code, message));
 
+    /// <summary>Creates a failed result representing a failed HTTP precondition (412).</summary>
+    /// <returns>A failed <see cref="ApiResult{T}"/> containing <see cref="PreconditionFailedError.Instance"/>.</returns>
+    public static ApiResult<T> PreconditionFailed() => new(PreconditionFailedError.Instance);
+
+    /// <summary>Creates a failed result representing a failed HTTP precondition (412).</summary>
+    /// <param name="error">The descriptor exposed in the 412 ProblemDetails response.</param>
+    /// <returns>A failed result containing the supplied precondition-failed descriptor.</returns>
+    public static ApiResult<T> PreconditionFailed(ErrorDescriptor error) => new(new PreconditionFailedError(error));
+
+    /// <summary>Creates a failed result representing a failed HTTP precondition (412).</summary>
+    /// <param name="message">The human-readable precondition failure message.</param>
+    /// <param name="code">The machine-readable code; defaults to <see cref="ApiResultErrorCodes.PreconditionFailed"/>.</param>
+    /// <returns>A failed result containing the supplied precondition failure.</returns>
+    public static ApiResult<T> PreconditionFailed(
+        string message,
+        string code = ApiResultErrorCodes.PreconditionFailed
+    ) => PreconditionFailed(new ErrorDescriptor(code, message));
+
+    /// <summary>Creates a failed result representing an exhausted rate or attempt limit (429).</summary>
+    /// <param name="retryAfter">How long the caller must wait before trying again.</param>
+    /// <param name="error">Optional descriptor naming the exhausted budget.</param>
+    /// <param name="limit">Optional maximum permits allowed per window.</param>
+    /// <param name="windowSeconds">Optional window length in whole seconds.</param>
+    /// <returns>A failed result containing a <see cref="TooManyRequestsError"/>.</returns>
+    public static ApiResult<T> TooManyRequests(
+        TimeSpan retryAfter,
+        ErrorDescriptor? error = null,
+        int? limit = null,
+        int? windowSeconds = null
+    ) => new(new TooManyRequestsError(retryAfter, error, limit, windowSeconds));
+
+    /// <summary>Creates a failed result representing a temporarily unavailable dependency (503).</summary>
+    /// <returns>A failed <see cref="ApiResult{T}"/> containing <see cref="ServiceUnavailableError.Instance"/>.</returns>
+    public static ApiResult<T> ServiceUnavailable() => new(ServiceUnavailableError.Instance);
+
+    /// <summary>Creates a failed result representing a temporarily unavailable dependency (503).</summary>
+    /// <param name="error">Optional descriptor describing the failed capability.</param>
+    /// <param name="retryAfter">Optional wait duration when recovery time is known.</param>
+    /// <returns>A failed result containing a <see cref="ServiceUnavailableError"/>.</returns>
+    public static ApiResult<T> ServiceUnavailable(ErrorDescriptor? error, TimeSpan? retryAfter = null) =>
+        new(new ServiceUnavailableError(error, retryAfter));
+
     // Implicit conversions
 
     /// <summary>Implicitly wraps a value in a successful <see cref="ApiResult{T}"/>.</summary>

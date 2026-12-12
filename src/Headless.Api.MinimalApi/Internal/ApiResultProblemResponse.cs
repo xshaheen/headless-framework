@@ -22,14 +22,20 @@ internal static class ApiResultProblemResponse
     {
         var creator = httpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
 
-        var problemDetails =
-            error is MalformedRequestError
-                ? creator.BadRequest()
-                : ApiResultErrorProblemDetails.Create(
-                    error,
-                    creator,
-                    ApiResultErrorProblemDetails.GetMappings(httpContext.RequestServices)
-                );
+        if (error is MalformedRequestError)
+        {
+            return TypedResults.Problem(creator.BadRequest()).ExecuteAsync(httpContext);
+        }
+
+        var problemDetails = ApiResultErrorProblemDetails.Create(
+            error,
+            creator,
+            ApiResultErrorProblemDetails.GetMappings(httpContext.RequestServices),
+            out var retryAfterSeconds,
+            out var noStore
+        );
+
+        ApiResultErrorProblemDetails.ApplyResponseHeaders(httpContext.Response, retryAfterSeconds, noStore);
 
         return TypedResults.Problem(problemDetails).ExecuteAsync(httpContext);
     }

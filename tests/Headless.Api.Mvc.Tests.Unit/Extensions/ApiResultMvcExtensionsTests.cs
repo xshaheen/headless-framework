@@ -295,6 +295,9 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
     [InlineData("validation", StatusCodes.Status422UnprocessableEntity)]
     [InlineData("forbidden", StatusCodes.Status403Forbidden)]
     [InlineData("unauthorized", StatusCodes.Status401Unauthorized)]
+    [InlineData("precondition-failed", StatusCodes.Status412PreconditionFailed)]
+    [InlineData("too-many-requests", StatusCodes.Status429TooManyRequests)]
+    [InlineData("service-unavailable", StatusCodes.Status503ServiceUnavailable)]
     [InlineData("aggregate", StatusCodes.Status409Conflict)]
     [InlineData("conflict", StatusCodes.Status409Conflict)]
     [InlineData("unknown", StatusCodes.Status409Conflict)]
@@ -311,6 +314,28 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         var objectResult = (ObjectResult)actionResult;
         objectResult.StatusCode.Should().Be(expectedStatus);
         objectResult.Value.Should().BeOfType<ProblemDetails>().Which.Status.Should().Be(expectedStatus);
+    }
+
+    [Fact]
+    public void should_apply_retry_after_and_cache_control_headers_when_mapping_429_and_503_errors()
+    {
+        // given
+        var creator = _CreateProblemDetailsCreator();
+        var rateLimitedController = _CreateController();
+        var unavailableController = _CreateController();
+
+        // when
+        _ = new TooManyRequestsError(TimeSpan.FromSeconds(12)).ToActionResult(rateLimitedController, creator);
+        _ = new ServiceUnavailableError(error: null, TimeSpan.FromSeconds(5)).ToActionResult(
+            unavailableController,
+            creator
+        );
+
+        // then
+        rateLimitedController.HttpContext.Response.Headers.RetryAfter.ToString().Should().Be("12");
+        rateLimitedController.HttpContext.Response.Headers.CacheControl.Should().BeEmpty();
+        unavailableController.HttpContext.Response.Headers.CacheControl.ToString().Should().Be("no-store");
+        unavailableController.HttpContext.Response.Headers.RetryAfter.ToString().Should().Be("5");
     }
 
     [Fact]
@@ -471,6 +496,9 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
                 typeof(ObjectResult)
             ),
             "unauthorized" => (UnauthorizedError.Instance, typeof(UnauthorizedObjectResult)),
+            "precondition-failed" => (PreconditionFailedError.Instance, typeof(ObjectResult)),
+            "too-many-requests" => (new TooManyRequestsError(TimeSpan.FromSeconds(10)), typeof(ObjectResult)),
+            "service-unavailable" => (ServiceUnavailableError.Instance, typeof(ObjectResult)),
             "aggregate" => (
                 new AggregateError
                 {
@@ -515,6 +543,28 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         creator
             .Unauthorized(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
             .Returns(new ProblemDetails { Status = StatusCodes.Status401Unauthorized, Title = "Unauthorized" });
+
+        creator
+            .PreconditionFailed(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .Returns(
+                new ProblemDetails { Status = StatusCodes.Status412PreconditionFailed, Title = "precondition-failed" }
+            );
+
+        creator
+            .TooManyRequests(
+                Arg.Any<int>(),
+                Arg.Any<string?>(),
+                Arg.Any<ErrorDescriptor?>(),
+                Arg.Any<int?>(),
+                Arg.Any<int?>()
+            )
+            .Returns(new ProblemDetails { Status = StatusCodes.Status429TooManyRequests, Title = "too-many-requests" });
+
+        creator
+            .ServiceUnavailable(Arg.Any<int?>(), Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .Returns(
+                new ProblemDetails { Status = StatusCodes.Status503ServiceUnavailable, Title = "service-unavailable" }
+            );
 
         creator
             .Conflict(Arg.Any<IReadOnlyCollection<ErrorDescriptor>>())

@@ -670,7 +670,7 @@ builder.Services.AddHeadlessProblemDetails(problems =>
 
 - A mapping covers the registered type and every type derived from it. The most derived registration wins, and registering a type again replaces its mapping.
 - Without `describe`, a mapped exception writes only the standard fields. Its message never reaches the response. A mapped error always carries its `ToErrorDescriptor()`.
-- Mapping a failure the framework already maps throws `InvalidOperationException`: every exception in the table above or derived from one, and `NotFoundError`, `ValidationError`, `ForbiddenError`, `UnauthorizedError`, `ConflictError`, and `AggregateError`. The framework's statuses never change.
+- Mapping a failure the framework already maps throws `InvalidOperationException`: every exception in the table above or derived from one, and `NotFoundError`, `ValidationError`, `ForbiddenError`, `UnauthorizedError`, `ConflictError`, `PreconditionFailedError`, `TooManyRequestsError`, `ServiceUnavailableError`, and `AggregateError`. The framework's statuses never change.
 - The status must be 400 to 599. `Headless.OpenApi` lists every mapped status on every operation, under the same switch as 404, 409, and 422. See [openapi.md](openapi.md#headlessopenapi).
 
 #### CDN caching
