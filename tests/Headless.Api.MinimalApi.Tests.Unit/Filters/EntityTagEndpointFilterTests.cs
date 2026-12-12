@@ -294,8 +294,19 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     {
         var creator = Substitute.For<IProblemDetailsCreator>();
         creator
-            .BadRequest(Arg.Any<string>(), Arg.Any<ErrorDescriptor>())
-            .Returns(new ProblemDetails { Status = StatusCodes.Status400BadRequest });
+            .BadRequest(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .Returns(call => new ProblemDetails
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Extensions = { ["error"] = call.ArgAt<ErrorDescriptor?>(1) },
+            });
+        creator
+            .PreconditionRequired(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .Returns(call => new ProblemDetails
+            {
+                Status = StatusCodes.Status428PreconditionRequired,
+                Extensions = { ["error"] = call.ArgAt<ErrorDescriptor?>(1) },
+            });
         return creator;
     }
 
