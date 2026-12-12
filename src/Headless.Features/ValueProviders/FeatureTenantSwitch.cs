@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Threading;
+
 namespace Headless.Features;
 
 /// <summary>
@@ -8,26 +10,14 @@ namespace Headless.Features;
 /// </summary>
 internal static class FeatureTenantSwitch
 {
-    private static readonly AsyncLocal<string?> _SwitchedTo = new();
+    private static readonly AmbientValue<string> _SwitchedTo = new();
 
     /// <summary>The tenant the current scope switched to, or <see langword="null"/> outside such a scope.</summary>
-    public static string? SwitchedTo => _SwitchedTo.Value;
+    public static string? SwitchedTo => _SwitchedTo.Current;
 
     /// <summary>
-    /// Marks the current flow as acting for <paramref name="tenantId"/> and returns the previous mark, which the caller
-    /// hands back to <see cref="Restore"/> when the operation ends.
+    /// Marks the current flow as acting for <paramref name="tenantId"/> until the returned handle is disposed.
     /// </summary>
-    public static string? Enter(string tenantId)
-    {
-        var previous = _SwitchedTo.Value;
-        _SwitchedTo.Value = tenantId;
-
-        return previous;
-    }
-
-    /// <summary>Restores the mark <see cref="Enter"/> replaced.</summary>
-    public static void Restore(string? previous)
-    {
-        _SwitchedTo.Value = previous;
-    }
+    [MustDisposeResource]
+    public static IDisposable Enter(string tenantId) => _SwitchedTo.Push(tenantId);
 }

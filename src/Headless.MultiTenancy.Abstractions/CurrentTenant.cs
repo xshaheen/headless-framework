@@ -23,22 +23,7 @@ public sealed class CurrentTenant(ICurrentTenantAccessor currentTenantAccessor) 
     /// <inheritdoc/>
     public IDisposable Change(string? id, string? name = null)
     {
-        return _SetCurrent(id, name);
-    }
-
-    [MustDisposeResource]
-    private IDisposable _SetCurrent(string? tenantId, string? name = null)
-    {
-        var currentScope = currentTenantAccessor.Current;
-
-        currentTenantAccessor.Current = new TenantInformation(tenantId, name);
-
-        // Tenant switching sits on per-request and per-message paths: the state-taking overload with a
-        // static lambda keeps the reset to a single allocation, unlike a closure over the accessor.
-        return DisposableFactory.Create(
-            (Accessor: currentTenantAccessor, Previous: currentScope),
-            static scope => scope.Accessor.Current = scope.Previous
-        );
+        return currentTenantAccessor.Change(new TenantInformation(id, name));
     }
 }
 

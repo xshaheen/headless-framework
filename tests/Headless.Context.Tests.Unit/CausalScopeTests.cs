@@ -104,18 +104,34 @@ public sealed class CausalScopeTests
     }
 
     [Fact]
-    public void should_refuse_to_close_a_scope_out_of_order()
+    public void should_keep_the_inner_scope_current_when_the_outer_scope_is_closed_first()
     {
         var outer = CausalScope.Begin("order-7", "run-1");
         var inner = CausalScope.Begin("order-8", "delivery-2");
 
         var closeOuterFirst = outer.Dispose;
 
-        closeOuterFirst.Should().Throw<InvalidOperationException>();
+        closeOuterFirst.Should().NotThrow();
         CausalScope.Current.Should().Be(new CausalContext("order-8", "delivery-2"));
         inner.Dispose();
-        outer.Dispose();
-        CausalScope.Current.Should().BeNull();
+        CausalScope.Current.Should().BeNull("the closed outer scope is not restored");
+    }
+
+    [Fact]
+    public async Task should_end_the_scope_in_a_task_that_outlives_it()
+    {
+        var scope = CausalScope.Begin("order-7", "run-1");
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var task = Task.Run(async () =>
+        {
+            await closed.Task;
+            return CausalScope.Current;
+        });
+
+        scope.Dispose();
+        closed.SetResult();
+
+        (await task).Should().BeNull();
     }
 
     [Fact]

@@ -108,13 +108,10 @@ public sealed class EventEmissionScopeTests : TestBase
     }
 
     [Fact]
-    public void should_restore_parent_after_exception_and_reject_out_of_order_disposal()
+    public void should_restore_parent_after_exception_and_tolerate_out_of_order_disposal()
     {
         var parent = EventEmissionScope.Begin(new EventEmissionContext("root", "message", "tenant"));
         var child = EventEmissionScope.Begin(new EventEmissionContext("nested", "child"));
-        Action invalidDispose = parent.Dispose;
-        invalidDispose.Should().Throw<InvalidOperationException>();
-        EventEmissionScope.Current!.CorrelationId.Should().Be("nested");
         child.Dispose();
         EventEmissionScope.Current!.CorrelationId.Should().Be("root");
 
@@ -127,6 +124,14 @@ public sealed class EventEmissionScopeTests : TestBase
         EventEmissionScope.Current!.CorrelationId.Should().Be("root");
         parent.Dispose();
         EventEmissionScope.Current.Should().BeNull();
+
+        var outer = EventEmissionScope.Begin(new EventEmissionContext("outer"));
+        var inner = EventEmissionScope.Begin(new EventEmissionContext("inner"));
+        Action closeOuterFirst = outer.Dispose;
+        closeOuterFirst.Should().NotThrow();
+        EventEmissionScope.Current!.CorrelationId.Should().Be("inner");
+        inner.Dispose();
+        EventEmissionScope.Current.Should().BeNull("the closed outer scope is not restored");
     }
 
     [Fact]

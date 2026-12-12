@@ -20,6 +20,8 @@ public sealed class AuditedBaseStampingTests : TestBase
     private static readonly DateTimeOffset _Start = new(2026, 3, 1, 9, 0, 0, TimeSpan.Zero);
 
     private readonly FakeTimeProvider _clock = new(_Start);
+    private static readonly UserId _ServiceUserId = "import-service";
+
     private readonly TestCurrentUser _currentUser = new() { UserId = "user-1", IsAuthenticated = true };
 
     public static TheoryData<string> Rows =>
@@ -50,35 +52,60 @@ public sealed class AuditedBaseStampingTests : TestBase
 
     [Theory]
     [MemberData(nameof(Rows))]
-    public async Task should_leave_creator_null_and_stamp_created_at_when_created_by_id_stamp_skipped(string kind)
+    public async Task should_leave_creator_null_and_stamp_created_at_when_entry_stamped_as_none(string kind)
     {
         // given
         await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
         await using var db = harness.CreateContext();
-        var skipped = _Create(kind);
-        var stamped = _Create(kind);
-        db.Add(skipped).SkipCreatedByIdStamp();
-        db.Add(stamped);
+        var imported = _Create(kind);
+        var authored = _Create(kind);
+        db.Add(imported).StampAs(StampActor.None);
+        db.Add(authored);
 
         // when
         await db.SaveChangesAsync(AbortToken);
 
         // then
-        var savedSkipped = await harness.ReloadAsync(skipped);
-        savedSkipped.CreatedAt.Should().Be(_Start);
-        savedSkipped.CreatedById.Should().BeNull();
-        var savedStamped = await harness.ReloadAsync(stamped);
-        savedStamped.CreatedById.Should().Be(_currentUser.UserId, "the mark leaves other entities of the save alone");
+        var savedImported = await harness.ReloadAsync(imported);
+        savedImported.CreatedAt.Should().Be(_Start);
+        savedImported.CreatedById.Should().BeNull();
+        var savedAuthored = await harness.ReloadAsync(authored);
+        savedAuthored
+            .CreatedById.Should()
+            .Be(_currentUser.UserId, "the override leaves other entities of the save alone");
     }
 
     [Fact]
-    public async Task should_keep_explicit_creator_when_created_by_id_stamp_skipped()
+    public async Task should_record_the_given_actor_when_entry_stamped_as_a_service_account()
     {
         // given
         await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
         await using var db = harness.CreateContext();
         var entity = new AuditedNote { Id = Guid.CreateVersion7(), Name = "note" };
-        var entry = db.Add(entity).SkipCreatedByIdStamp();
+        db.Add(entity).StampAs(new StampActor(_ServiceUserId, AccountId: null));
+
+        // when
+        await db.SaveChangesAsync(AbortToken);
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        entity.Rename("synced");
+        db.Entry(entity).StampAs(new StampActor(_ServiceUserId, AccountId: null));
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        var saved = await harness.ReloadAsync(entity);
+        saved.CreatedById.Should().Be(_ServiceUserId);
+        saved.UpdatedById.Should().Be(_ServiceUserId);
+        saved.UpdatedAt.Should().Be(_Start.AddMinutes(5));
+    }
+
+    [Fact]
+    public async Task should_keep_explicit_creator_when_entry_stamped_as_none()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
+        await using var db = harness.CreateContext();
+        var entity = new AuditedNote { Id = Guid.CreateVersion7(), Name = "note" };
+        var entry = db.Add(entity).StampAs(StampActor.None);
         entry.Property(x => x.CreatedById).CurrentValue = (UserId)"importer-of-record";
 
         // when
@@ -90,13 +117,13 @@ public sealed class AuditedBaseStampingTests : TestBase
     }
 
     [Fact]
-    public async Task should_stamp_updater_when_created_by_id_stamp_skipped_entity_modified()
+    public async Task should_stamp_the_signed_in_user_again_after_the_save_that_used_the_entry_override()
     {
         // given
         await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
         await using var db = harness.CreateContext();
         var entity = new AuditedNote { Id = Guid.CreateVersion7(), Name = "note" };
-        db.Add(entity).SkipCreatedByIdStamp();
+        db.Add(entity).StampAs(StampActor.None);
         await db.SaveChangesAsync(AbortToken);
         _clock.Advance(TimeSpan.FromMinutes(5));
 
@@ -107,79 +134,11 @@ public sealed class AuditedBaseStampingTests : TestBase
         // then
         var saved = await harness.ReloadAsync(entity);
         saved.CreatedById.Should().BeNull();
-        saved.UpdatedById.Should().Be(_currentUser.UserId, "the mark covers only the creator");
+        saved.UpdatedById.Should().Be(_currentUser.UserId, "the override ended with the insert that used it");
     }
 
     [Fact]
-    public void should_throw_when_created_by_id_stamp_skipped_for_entity_without_creator()
-    {
-        // given
-        using var connection = new SqliteConnection("Data Source=:memory:");
-        using var db = new ModelOnlyDbContext(
-            new DbContextOptionsBuilder<ModelOnlyDbContext>().UseSqlite(connection).Options
-        );
-        var entry = db.Add(new UnauditedRow { Id = Guid.CreateVersion7() });
-
-        // when
-        var act = () => entry.SkipCreatedByIdStamp();
-
-        // then
-        act.Should().Throw<ArgumentException>().WithParameterName("entry");
-    }
-
-    [Theory]
-    [MemberData(nameof(Rows))]
-    public async Task should_record_null_updater_once_when_updated_by_id_stamp_skipped(string kind)
-    {
-        // given
-        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
-        await using var db = harness.CreateContext();
-        var entity = _Create(kind);
-        db.Add(entity);
-        await db.SaveChangesAsync(AbortToken);
-        _clock.Advance(TimeSpan.FromMinutes(5));
-
-        // when
-        entity.Rename("imported");
-        db.Entry(entity).SkipUpdatedByIdStamp();
-        await db.SaveChangesAsync(AbortToken);
-
-        // then
-        var skipped = await harness.ReloadAsync(entity);
-        skipped.UpdatedAt.Should().Be(_Start.AddMinutes(5));
-        skipped.UpdatedById.Should().BeNull();
-        skipped.CreatedById.Should().Be(_currentUser.UserId);
-
-        // and the mark is gone after the save that used it
-        _clock.Advance(TimeSpan.FromMinutes(5));
-        entity.Rename("edited");
-        await db.SaveChangesAsync(AbortToken);
-        var edited = await harness.ReloadAsync(entity);
-        edited.UpdatedById.Should().Be(_currentUser.UserId);
-    }
-
-    [Fact]
-    public async Task should_keep_updated_by_id_skip_until_a_save_stamps_the_update()
-    {
-        // given
-        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
-        await using var db = harness.CreateContext();
-        var entity = new AuditedNote { Id = Guid.CreateVersion7(), Name = "note" };
-        db.Add(entity).SkipUpdatedByIdStamp();
-
-        // when: the insert stamps no update, so it leaves the mark for the first update
-        await db.SaveChangesAsync(AbortToken);
-        entity.Rename("imported");
-        await db.SaveChangesAsync(AbortToken);
-
-        // then
-        var saved = await harness.ReloadAsync(entity);
-        saved.CreatedById.Should().Be(_currentUser.UserId);
-        saved.UpdatedById.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_stamp_updater_on_resave_when_updated_by_id_stamp_skipped_save_failed()
+    public async Task should_keep_the_entry_override_until_a_save_that_includes_it_succeeds()
     {
         // given
         await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
@@ -188,7 +147,7 @@ public sealed class AuditedBaseStampingTests : TestBase
         db.Add(entity);
         await db.SaveChangesAsync(AbortToken);
         entity.Name = null!; // violates NOT NULL, so the save fails after the stamps ran
-        db.Entry(entity).SkipUpdatedByIdStamp();
+        db.Entry(entity).StampAs(StampActor.None);
         var failed = async () => await db.SaveChangesAsync(AbortToken);
         await failed.Should().ThrowAsync<DbUpdateException>();
 
@@ -199,98 +158,278 @@ public sealed class AuditedBaseStampingTests : TestBase
         // then
         var saved = await harness.ReloadAsync(entity);
         saved.Name.Should().Be("fixed");
-        saved.UpdatedById.Should().Be(_currentUser.UserId, "the failed save used up the mark");
-    }
+        saved.UpdatedById.Should().BeNull("the failed save kept the override for the retry");
 
-    [Theory]
-    [MemberData(nameof(DeletableRows))]
-    public async Task should_record_null_deleter_once_when_deleted_by_id_stamp_skipped(string kind)
-    {
-        // given
-        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
-        await using var db = harness.CreateContext();
-        var entity = (IDeletableRow)_Create(kind);
-        db.Add(entity);
+        // and the successful retry ended it
+        entity.Rename("edited");
         await db.SaveChangesAsync(AbortToken);
-        _clock.Advance(TimeSpan.FromMinutes(5));
-
-        // when
-        entity.SoftDelete();
-        db.Entry(entity).SkipDeletedByIdStamp();
-        await db.SaveChangesAsync(AbortToken);
-
-        // then
-        var skipped = (IDeletableRow)await harness.ReloadAsync((IAuditedRow)entity);
-        skipped.DeletedAt.Should().Be(_Start.AddMinutes(5));
-        skipped.DeletedById.Should().BeNull();
-        skipped.UpdatedById.Should().Be(_currentUser.UserId, "only the deleter mark was set");
-
-        // and the mark is gone after the save that used it
-        entity.Undelete();
-        await db.SaveChangesAsync(AbortToken);
-        _clock.Advance(TimeSpan.FromMinutes(5));
-        entity.SoftDelete();
-        await db.SaveChangesAsync(AbortToken);
-        var redeleted = (IDeletableRow)await harness.ReloadAsync((IAuditedRow)entity);
-        redeleted.DeletedById.Should().Be(_currentUser.UserId);
-    }
-
-    [Theory]
-    [MemberData(nameof(DeletableRows))]
-    public async Task should_record_null_restorer_once_when_restored_by_id_stamp_skipped(string kind)
-    {
-        // given
-        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
-        await using var db = harness.CreateContext();
-        var entity = (IDeletableRow)_Create(kind);
-        db.Add(entity);
-        await db.SaveChangesAsync(AbortToken);
-        entity.SoftDelete();
-        await db.SaveChangesAsync(AbortToken);
-        _clock.Advance(TimeSpan.FromMinutes(5));
-
-        // when
-        entity.Undelete();
-        db.Entry(entity).SkipRestoredByIdStamp();
-        await db.SaveChangesAsync(AbortToken);
-
-        // then
-        var skipped = (IDeletableRow)await harness.ReloadAsync((IAuditedRow)entity);
-        skipped.RestoredAt.Should().Be(_Start.AddMinutes(5));
-        skipped.RestoredById.Should().BeNull();
-        skipped.DeletedById.Should().Be(_currentUser.UserId);
-
-        // and the mark is gone after the save that used it
-        entity.SoftDelete();
-        await db.SaveChangesAsync(AbortToken);
-        entity.Undelete();
-        await db.SaveChangesAsync(AbortToken);
-        var restored = (IDeletableRow)await harness.ReloadAsync((IAuditedRow)entity);
-        restored.RestoredById.Should().Be(_currentUser.UserId);
+        var edited = await harness.ReloadAsync(entity);
+        edited.UpdatedById.Should().Be(_currentUser.UserId);
     }
 
     [Fact]
-    public async Task should_throw_when_actor_stamp_skipped_for_entity_without_that_actor()
+    public async Task should_keep_the_entry_override_while_the_entry_is_not_saved()
     {
         // given
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await using var modelOnly = new ModelOnlyDbContext(
-            new DbContextOptionsBuilder<ModelOnlyDbContext>().UseSqlite(connection).Options
-        );
-        var unaudited = modelOnly.Add(new UnauditedRow { Id = Guid.CreateVersion7() });
         await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
         await using var db = harness.CreateContext();
-        var updateOnly = db.Add(new AuditedNote { Id = Guid.CreateVersion7(), Name = "note" });
+        var entity = new AuditedNote { Id = Guid.CreateVersion7(), Name = "note" };
+        db.Add(entity);
+        await db.SaveChangesAsync(AbortToken);
+        db.Entry(entity).StampAs(StampActor.None);
+        db.Add(new AuditedNote { Id = Guid.CreateVersion7(), Name = "other" });
+        await db.SaveChangesAsync(AbortToken);
 
         // when
-        var skipUpdate = () => unaudited.SkipUpdatedByIdStamp();
-        var skipDelete = () => updateOnly.SkipDeletedByIdStamp();
-        var skipRestore = () => updateOnly.SkipRestoredByIdStamp();
+        entity.Rename("imported");
+        await db.SaveChangesAsync(AbortToken);
 
         // then
-        skipUpdate.Should().Throw<ArgumentException>().WithParameterName("entry");
-        skipDelete.Should().Throw<ArgumentException>().WithParameterName("entry");
-        skipRestore.Should().Throw<ArgumentException>().WithParameterName("entry");
+        var saved = await harness.ReloadAsync(entity);
+        saved.UpdatedById.Should().BeNull("a save that did not include the entry left its override in place");
+    }
+
+    [Theory]
+    [MemberData(nameof(DeletableRows))]
+    public async Task should_record_null_deleter_and_updater_when_entry_stamped_as_none_is_soft_deleted(string kind)
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
+        await using var db = harness.CreateContext();
+        var entity = (IDeletableRow)_Create(kind);
+        db.Add(entity);
+        await db.SaveChangesAsync(AbortToken);
+        _clock.Advance(TimeSpan.FromMinutes(5));
+
+        // when
+        entity.SoftDelete();
+        db.Entry(entity).StampAs(StampActor.None);
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        var saved = (IDeletableRow)await harness.ReloadAsync((IAuditedRow)entity);
+        saved.DeletedAt.Should().Be(_Start.AddMinutes(5));
+        saved.DeletedById.Should().BeNull();
+        saved.UpdatedById.Should().BeNull("one override covers every actor id the save stamps");
+        saved.CreatedById.Should().Be(_currentUser.UserId);
+    }
+
+    [Theory]
+    [MemberData(nameof(DeletableRows))]
+    public async Task should_record_null_restorer_when_entry_stamped_as_none_is_restored(string kind)
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
+        await using var db = harness.CreateContext();
+        var entity = (IDeletableRow)_Create(kind);
+        db.Add(entity);
+        await db.SaveChangesAsync(AbortToken);
+        entity.SoftDelete();
+        await db.SaveChangesAsync(AbortToken);
+        _clock.Advance(TimeSpan.FromMinutes(5));
+
+        // when
+        entity.Undelete();
+        db.Entry(entity).StampAs(StampActor.None);
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        var saved = (IDeletableRow)await harness.ReloadAsync((IAuditedRow)entity);
+        saved.RestoredAt.Should().Be(_Start.AddMinutes(5));
+        saved.RestoredById.Should().BeNull();
+        saved.DeletedById.Should().Be(_currentUser.UserId, "the earlier delete keeps its own actor as history");
+    }
+
+    [Fact]
+    public void should_throw_when_entry_stamped_for_an_entity_without_actor_ids()
+    {
+        // given
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        using var db = new ModelOnlyDbContext(
+            new DbContextOptionsBuilder<ModelOnlyDbContext>().UseSqlite(connection).Options
+        );
+        var entry = db.Add(new UnauditedRow { Id = Guid.CreateVersion7() });
+
+        // when
+        var act = () => entry.StampAs(StampActor.None);
+
+        // then
+        act.Should().Throw<ArgumentException>().WithParameterName("entry");
+    }
+
+    [Fact]
+    public async Task should_leave_creator_null_for_every_entity_type_when_stamp_actor_changed_to_none()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
+        await using var db = harness.CreateContext();
+        var rows = new[]
+        {
+            _Create(nameof(AuditedNote)),
+            _Create(nameof(AuditedLedger)),
+            _Create(nameof(DeletableNote)),
+            _Create(nameof(DeletableLedger)),
+        };
+
+        // when
+        using (harness.StampActor.Change(StampActor.None))
+        {
+            db.AddRange(rows);
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        // then
+        foreach (var row in rows)
+        {
+            var saved = await harness.ReloadAsync(row);
+            saved.CreatedAt.Should().Be(_Start);
+            saved.CreatedById.Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public async Task should_record_the_scope_actor_on_update_delete_and_restore()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
+        await using var db = harness.CreateContext();
+        var entity = new DeletableNote { Id = Guid.CreateVersion7(), Name = "note" };
+        db.Add(entity);
+        await db.SaveChangesAsync(AbortToken);
+
+        // when
+        using (harness.StampActor.Change(new StampActor(_ServiceUserId, AccountId: null)))
+        {
+            entity.SoftDelete();
+            await db.SaveChangesAsync(AbortToken);
+            entity.Undelete();
+            entity.Rename("restored");
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        // then
+        var saved = await harness.ReloadAsync(entity);
+        saved.CreatedById.Should().Be(_currentUser.UserId);
+        saved.DeletedById.Should().Be(_ServiceUserId);
+        saved.RestoredById.Should().Be(_ServiceUserId);
+        saved.UpdatedById.Should().Be(_ServiceUserId);
+    }
+
+    [Fact]
+    public async Task should_stamp_the_signed_in_user_again_after_the_stamp_actor_scope_is_disposed()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
+        await using var db = harness.CreateContext();
+        var imported = new AuditedNote { Id = Guid.CreateVersion7(), Name = "imported" };
+
+        using (harness.StampActor.Change(StampActor.None))
+        {
+            db.Add(imported);
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        // when
+        var authored = new AuditedNote { Id = Guid.CreateVersion7(), Name = "authored" };
+        db.Add(authored);
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        (await harness.ReloadAsync(imported))
+            .CreatedById.Should()
+            .BeNull();
+        (await harness.ReloadAsync(authored)).CreatedById.Should().Be(_currentUser.UserId);
+    }
+
+    [Fact]
+    public async Task should_apply_the_stamp_actor_scope_to_a_save_on_another_context_in_the_same_flow()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
+        await using var first = harness.CreateContext();
+        await using var second = harness.CreateContext();
+        var a = new AuditedNote { Id = Guid.CreateVersion7(), Name = "a" };
+        var b = new AuditedNote { Id = Guid.CreateVersion7(), Name = "b" };
+
+        // when
+        using (harness.StampActor.Change(StampActor.None))
+        {
+            first.Add(a);
+            await first.SaveChangesAsync(AbortToken);
+            second.Add(b);
+            await second.SaveChangesAsync(AbortToken);
+        }
+
+        // then
+        (await harness.ReloadAsync(a))
+            .CreatedById.Should()
+            .BeNull();
+        (await harness.ReloadAsync(b)).CreatedById.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_keep_an_explicit_creator_inside_the_stamp_actor_scope()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
+        await using var db = harness.CreateContext();
+        var entity = new AuditedNote { Id = Guid.CreateVersion7(), Name = "note" };
+
+        // when
+        using (harness.StampActor.Change(StampActor.None))
+        {
+            var entry = db.Add(entity);
+            entry.Property(x => x.CreatedById).CurrentValue = (UserId)"importer-of-record";
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        // then
+        (await harness.ReloadAsync(entity))
+            .CreatedById.Should()
+            .Be((UserId)"importer-of-record");
+    }
+
+    [Fact]
+    public async Task should_prefer_the_entry_override_over_the_stamp_actor_scope()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
+        await using var db = harness.CreateContext();
+        var entity = new AuditedNote { Id = Guid.CreateVersion7(), Name = "note" };
+
+        // when
+        using (harness.StampActor.Change(StampActor.None))
+        {
+            db.Add(entity).StampAs(new StampActor(_ServiceUserId, AccountId: null));
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        // then
+        (await harness.ReloadAsync(entity))
+            .CreatedById.Should()
+            .Be(_ServiceUserId);
+    }
+
+    [Fact]
+    public async Task should_stamp_with_the_scope_open_when_the_save_runs_not_when_the_entity_was_added()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
+        await using var db = harness.CreateContext();
+        var entity = new AuditedNote { Id = Guid.CreateVersion7(), Name = "note" };
+
+        using (harness.StampActor.Change(StampActor.None))
+        {
+            db.Add(entity);
+        }
+
+        // when
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        (await harness.ReloadAsync(entity))
+            .CreatedById.Should()
+            .Be(_currentUser.UserId);
     }
 
     [Theory]
@@ -656,6 +795,8 @@ public sealed class AuditedBaseStampingTests : TestBase
             await using var db = CreateContext();
             await db.Database.EnsureCreatedAsync(AbortToken);
         }
+
+        public ICurrentStampActor StampActor => _provider.GetRequiredService<ICurrentStampActor>();
 
         public TContext CreateContext()
         {

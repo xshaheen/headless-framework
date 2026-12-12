@@ -1,27 +1,28 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Threading;
 
 namespace Headless.Domain;
 
 /// <summary>Provides nestable asynchronous-flow-local business lineage.</summary>
-/// <remarks>Dispose in strict reverse creation order in the owning flow.</remarks>
+/// <remarks>
+/// Disposing a scope ends it in every task it started, and makes the nearest enclosing scope that is still open current
+/// again. Scopes may be disposed in any order: disposing an outer scope first leaves an inner one current.
+/// </remarks>
 [PublicAPI]
 public sealed class EventEmissionScope : IDisposable
 {
-    private static readonly AsyncLocal<EventEmissionScope?> _Current = new();
-    private readonly EventEmissionScope? _parent;
-    private readonly EventEmissionContext _context;
+    private static readonly AmbientValue<EventEmissionContext> _Current = new();
+    private readonly IDisposable _frame;
 
     private EventEmissionScope(EventEmissionContext context)
     {
-        _context = Argument.IsNotNull(context);
-        _parent = _Current.Value;
-        _Current.Value = this;
+        _frame = _Current.Push(Argument.IsNotNull(context));
     }
 
     /// <summary>Gets the current immutable business lineage, or <see langword="null"/> outside an active scope.</summary>
-    public static EventEmissionContext? Current => _Current.Value?._context;
+    public static EventEmissionContext? Current => _Current.Current;
 
     /// <summary>Establishes the parent lineage for newly raised occurrences in this asynchronous flow.</summary>
     /// <param name="context">The event emission context.</param>
@@ -41,19 +42,6 @@ public sealed class EventEmissionScope : IDisposable
         return new(new(parent.CorrelationId, parent.EventId, parent.TenantId));
     }
 
-    /// <summary>Restores the enclosing scope.</summary>
-    /// <exception cref="InvalidOperationException">The scope is not the current scope in this asynchronous flow.</exception>
-#pragma warning disable CA1065 // Strict LIFO rejection prevents silently corrupting ambient business lineage.
-    public void Dispose()
-    {
-        if (!ReferenceEquals(_Current.Value, this))
-        {
-            throw new InvalidOperationException(
-                "Event emission scopes must be disposed in strict LIFO order in their owning async flow."
-            );
-        }
-
-        _Current.Value = _parent;
-    }
-#pragma warning restore CA1065
+    /// <summary>Ends the scope. Disposing it again does nothing.</summary>
+    public void Dispose() => _frame.Dispose();
 }
