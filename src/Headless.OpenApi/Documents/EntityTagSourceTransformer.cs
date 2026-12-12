@@ -2,6 +2,7 @@
 
 using System.Text;
 using System.Text.Json.Nodes;
+using Headless.Api;
 using Headless.Http;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
@@ -9,19 +10,35 @@ using Microsoft.OpenApi;
 namespace Headless.OpenApi;
 
 /// <summary>
-/// Adds <c>x-headless-entity-tag-source</c> to each operation that takes an <c>If-Match</c> header: the
-/// <c>operationId</c> of the <c>GET</c> on the same path, the read whose <c>ETag</c> the write sends back.
+/// Adds <c>x-headless-entity-tag-source</c> to an <c>If-Match</c> write from its declaration or a same-path read.
 /// </summary>
 /// <remarks>
 /// Paths match by template with the parameter names ignored, so <c>/notes/{id}</c> and <c>/notes/{noteId}</c> are one
-/// resource; when two reads share a template, the one that documents an <c>ETag</c> response header wins. The read need
-/// not document the header itself: an untyped result (<c>Results.Ok(...)</c>) hides the body type the header is
-/// documented from, while the entity-tag filter still writes it. When the path has no <c>GET</c>, the operation gets no
-/// extension: a client must then find the tag itself, and the read is never guessed from a parent or sibling path. It
-/// runs after <see cref="OperationIdDeduplicationTransformer"/>, so it names the id the document publishes.
+/// resource. Inference requires a <c>GET</c> that documents an <c>ETag</c> header on a successful response. It runs
+/// after <see cref="OperationIdDeduplicationTransformer"/>, so it names the id the document publishes.
 /// </remarks>
-internal sealed class EntityTagSourceTransformer : IOpenApiDocumentTransformer
+internal sealed class EntityTagSourceTransformer : IOpenApiOperationTransformer, IOpenApiDocumentTransformer
 {
+    // Operation metadata carries the declaration to the completed document without serializing an unresolved id.
+    private const string _DeclaredSourceKey = "Headless:DeclaredEntityTagSource";
+
+    public Task TransformAsync(
+        OpenApiOperation operation,
+        OpenApiOperationTransformerContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        var declaration = context.Description.GetEndpointMetadata().OfType<EntityTagSourceAttribute>().LastOrDefault();
+
+        if (declaration is not null)
+        {
+            (operation.Metadata ??= new Dictionary<string, object>(StringComparer.Ordinal))[_DeclaredSourceKey] =
+                declaration.OperationId;
+        }
+
+        return Task.CompletedTask;
+    }
+
     public Task TransformAsync(
         OpenApiDocument document,
         OpenApiDocumentTransformerContext context,
@@ -33,7 +50,8 @@ internal sealed class EntityTagSourceTransformer : IOpenApiDocumentTransformer
             return Task.CompletedTask;
         }
 
-        var reads = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var readIds = new HashSet<string>(StringComparer.Ordinal);
+        var readsByTemplate = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var (path, item) in paths)
         {
@@ -45,25 +63,33 @@ internal sealed class EntityTagSourceTransformer : IOpenApiDocumentTransformer
                 continue;
             }
 
-            // Two paths that differ only in parameter names share a template; the read that documents its ETag wins.
-            var template = _Template(path);
+            readIds.Add(read.OperationId);
 
-            if (!reads.ContainsKey(template) || _ReturnsEntityTag(read))
+            if (_ReturnsEntityTag(read))
             {
-                reads[template] = read.OperationId;
+                readsByTemplate[_Template(path)] = read.OperationId;
             }
         }
 
         foreach (var (path, item) in paths)
         {
-            if (item.Operations is null || !reads.TryGetValue(_Template(path), out var source))
+            if (item.Operations is null)
             {
                 continue;
             }
 
+            var inferredSource = readsByTemplate.GetValueOrDefault(_Template(path));
+
             foreach (var (method, operation) in item.Operations)
             {
                 if (method == HttpMethod.Get || !_TakesIfMatch(operation))
+                {
+                    continue;
+                }
+
+                var source = _ResolveSource(operation, inferredSource, readIds);
+
+                if (source is null)
                 {
                     continue;
                 }
@@ -75,6 +101,20 @@ internal sealed class EntityTagSourceTransformer : IOpenApiDocumentTransformer
         }
 
         return Task.CompletedTask;
+    }
+
+    private static string? _ResolveSource(OpenApiOperation operation, string? inferredSource, HashSet<string> readIds)
+    {
+        if (
+            operation.Metadata?.TryGetValue(_DeclaredSourceKey, out var declaredSource) == true
+            && declaredSource is string operationId
+        )
+        {
+            // A surface can exclude the declared GET. Substituting another read could give the client a different tag.
+            return readIds.Contains(operationId) ? operationId : null;
+        }
+
+        return inferredSource;
     }
 
     private static bool _ReturnsEntityTag(OpenApiOperation operation)

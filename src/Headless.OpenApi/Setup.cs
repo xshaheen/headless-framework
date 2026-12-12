@@ -245,6 +245,8 @@ public static class SetupHeadlessOpenApi
         options.AddOperationTransformer(new IfMatchTransformer());
         options.AddOperationTransformer(new RateLimitingResponseTransformer());
         options.AddOperationTransformer(new EntityTagResponseTransformer());
+        var entityTagSource = new EntityTagSourceTransformer();
+        options.AddOperationTransformer(entityTagSource);
         options.AddOperationTransformer(new HttpContractTransformer());
         // After the If-Match and contract transformers, from the same metadata; before the problem types, which type the
         // responses a declared error code adds.
@@ -273,7 +275,7 @@ public static class SetupHeadlessOpenApi
         options.AddDocumentTransformer(new TenantServersTransformer());
         options.AddDocumentTransformer(new OperationIdDeduplicationTransformer());
         // After the deduplication, so the tag source names the operation id the document publishes.
-        options.AddDocumentTransformer(new EntityTagSourceTransformer());
+        options.AddDocumentTransformer(entityTagSource);
         options.AddDocumentTransformer(new ManagedHeadersTransformer());
         options.AddDocumentTransformer(new WireContractTransformer());
         // Before the null ordering, which then also orders the nullable members of the variants it added.
