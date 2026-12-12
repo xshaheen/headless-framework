@@ -19,7 +19,7 @@ public sealed class EntityNotFoundExceptionTests
         // then
         exception.Entity.Should().Be(entity);
         exception.Key.Should().Be(key.ToString());
-        exception.Message.Should().Be($"No entity founded - [{entity}:{key}]");
+        exception.Message.Should().Be($"Entity not found - [{entity}:{key}]");
     }
 
     [Fact]
@@ -35,7 +35,7 @@ public sealed class EntityNotFoundExceptionTests
         // then
         exception.Entity.Should().Be(entity);
         exception.Key.Should().Be(key);
-        exception.Message.Should().Be($"No entity founded - [{entity}:{key}]");
+        exception.Message.Should().Be($"Entity not found - [{entity}:{key}]");
     }
 
     [Fact]
@@ -51,7 +51,7 @@ public sealed class EntityNotFoundExceptionTests
         // then
         exception.Entity.Should().Be(entity);
         exception.Key.Should().Be(key.ToString(CultureInfo.InvariantCulture));
-        exception.Message.Should().Be($"No entity founded - [{entity}:{key}]");
+        exception.Message.Should().Be($"Entity not found - [{entity}:{key}]");
     }
 
     [Fact]
@@ -67,6 +67,6 @@ public sealed class EntityNotFoundExceptionTests
         // then
         exception.Entity.Should().Be(entity);
         exception.Key.Should().Be(key.ToString(CultureInfo.InvariantCulture));
-        exception.Message.Should().Be($"No entity founded - [{entity}:{key}]");
+        exception.Message.Should().Be($"Entity not found - [{entity}:{key}]");
     }
 }

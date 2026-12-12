@@ -337,6 +337,12 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             (new UnauthorizedException(reason), new UnauthorizedError(reason)),
             (new ForbiddenException(reason), new ForbiddenError(reason)),
             (new ConflictException(conflicts), new ConflictError(conflicts)),
+            (new PreconditionFailedException(), PreconditionFailedError.Instance),
+            (
+                new TooManyRequestsException(TimeSpan.FromSeconds(15), reason),
+                new TooManyRequestsError(TimeSpan.FromSeconds(15), reason)
+            ),
+            (new ServiceUnavailableException("Dependency unavailable.", reason), new ServiceUnavailableError(reason)),
             (
                 new FluentValidation.ValidationException(failures),
                 new ValidationError
@@ -356,9 +362,36 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             await harness.Handler.TryHandleAsync(httpContext, thrown, AbortToken);
 
             // then
-            var expected = ApiResultErrorProblemDetails.Create(returned, creator, mappings: null);
+            var expected = ApiResultErrorProblemDetails.Create(
+                returned,
+                creator,
+                mappings: null,
+                out var expectedRetryAfter,
+                out var expectedNoStore
+            );
             httpContext.Response.StatusCode.Should().Be(expected.Status, thrown.GetType().Name);
             harness.Written.Should().ContainSingle().Which.Should().BeEquivalentTo(expected, thrown.GetType().Name);
+
+            if (expectedRetryAfter is { } seconds)
+            {
+                httpContext
+                    .Response.Headers.RetryAfter.ToString()
+                    .Should()
+                    .Be(seconds.ToString(CultureInfo.InvariantCulture), thrown.GetType().Name);
+            }
+            else
+            {
+                httpContext.Response.Headers.RetryAfter.Should().BeEmpty(thrown.GetType().Name);
+            }
+
+            if (expectedNoStore)
+            {
+                httpContext.Response.Headers.CacheControl.ToString().Should().Be("no-store", thrown.GetType().Name);
+            }
+            else
+            {
+                httpContext.Response.Headers.CacheControl.Should().BeEmpty(thrown.GetType().Name);
+            }
         }
     }
 

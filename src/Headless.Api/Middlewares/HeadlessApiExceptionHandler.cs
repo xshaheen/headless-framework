@@ -353,16 +353,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
         }
 
         httpContext.Response.StatusCode = statusCode;
-
-        if (retryAfterSeconds is { } seconds)
-        {
-            httpContext.Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
-        }
-
-        if (noStore)
-        {
-            httpContext.Response.Headers.CacheControl = "no-store";
-        }
+        ApiResultErrorProblemDetails.ApplyResponseHeaders(httpContext.Response, retryAfterSeconds, noStore);
 
         bool written;
         try

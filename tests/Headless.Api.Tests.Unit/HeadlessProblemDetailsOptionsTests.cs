@@ -40,9 +40,15 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
 
         // when
         var mapNotFound = () => options.MapError<NotFoundError>(StatusCodes.Status410Gone);
+        var mapPrecondition = () => options.MapError<PreconditionFailedError>(StatusCodes.Status409Conflict);
+        var mapTooMany = () => options.MapError<TooManyRequestsError>(StatusCodes.Status503ServiceUnavailable);
+        var mapUnavailable = () => options.MapError<ServiceUnavailableError>(StatusCodes.Status500InternalServerError);
 
         // then
         mapNotFound.Should().Throw<InvalidOperationException>().WithMessage("*NotFoundError*");
+        mapPrecondition.Should().Throw<InvalidOperationException>().WithMessage("*PreconditionFailedError*");
+        mapTooMany.Should().Throw<InvalidOperationException>().WithMessage("*TooManyRequestsError*");
+        mapUnavailable.Should().Throw<InvalidOperationException>().WithMessage("*ServiceUnavailableError*");
     }
 
     [Theory]

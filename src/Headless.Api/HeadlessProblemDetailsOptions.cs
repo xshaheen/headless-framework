@@ -32,6 +32,9 @@ public sealed class HeadlessProblemDetailsOptions
         typeof(ForbiddenError),
         typeof(UnauthorizedError),
         typeof(ConflictError),
+        typeof(PreconditionFailedError),
+        typeof(TooManyRequestsError),
+        typeof(ServiceUnavailableError),
         typeof(AggregateError),
     ];
 

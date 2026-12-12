@@ -73,7 +73,9 @@ public sealed class ApiResultErrorTests
     {
         // given
         var generic = UnauthorizedError.Instance;
-        var structured = new UnauthorizedError(new ErrorDescriptor("unauthorized", "Authentication required."));
+        var structured = new UnauthorizedError(
+            new ErrorDescriptor(ApiResultErrorCodes.Unauthorized, "Authentication required.")
+        );
 
         // then
         generic.Should().NotBe(structured);
@@ -165,8 +167,215 @@ public sealed class ApiResultErrorTests
 
         // then
         error1.Should().BeSameAs(error2);
-        error1.Code.Should().Be("unauthorized");
+        error1.Code.Should().Be(ApiResultErrorCodes.Unauthorized);
         error1.Message.Should().Be("Authentication required.");
+    }
+
+    [Fact]
+    public void should_create_and_compare_precondition_failed_too_many_requests_and_service_unavailable_errors()
+    {
+        // given
+        var preconditionDescriptor = new ErrorDescriptor("app:stale", "The document changed.");
+        var rateDescriptor = new ErrorDescriptor("app:otp_limit", "Too many OTP attempts.");
+        var unavailableDescriptor = new ErrorDescriptor("app:redis_down", "Cache unavailable.");
+
+        // when
+        var preconditionDefault = PreconditionFailedError.Instance;
+        var preconditionStructured = new PreconditionFailedError(preconditionDescriptor);
+        var tooManyA = new TooManyRequestsError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 5, windowSeconds: 60);
+        var tooManyB = new TooManyRequestsError(
+            TimeSpan.FromSeconds(30),
+            new ErrorDescriptor("app:otp_limit", "Too many OTP attempts."),
+            limit: 5,
+            windowSeconds: 60
+        );
+        var unavailableDefault = ServiceUnavailableError.Instance;
+        var unavailableStructured = new ServiceUnavailableError(unavailableDescriptor, TimeSpan.FromSeconds(15));
+
+        // then
+        preconditionDefault.Code.Should().Be(ApiResultErrorCodes.PreconditionFailed);
+        preconditionDefault.Message.Should().Be("A precondition the request sent evaluated to false.");
+        preconditionDefault.Should().NotBe(preconditionStructured);
+        preconditionDefault.GetHashCode().Should().Be(PreconditionFailedError.Instance.GetHashCode());
+        preconditionDefault.Equals((PreconditionFailedError?)null).Should().BeFalse();
+        preconditionStructured
+            .Should()
+            .Be(new PreconditionFailedError(new ErrorDescriptor("app:stale", "The document changed.")));
+        preconditionStructured
+            .GetHashCode()
+            .Should()
+            .Be(new PreconditionFailedError(new ErrorDescriptor("app:stale", "The document changed.")).GetHashCode());
+        preconditionStructured
+            .Should()
+            .NotBe(new PreconditionFailedError(new ErrorDescriptor("app:other", "The document changed.")));
+        preconditionStructured.Should().NotBe(new PreconditionFailedError(new ErrorDescriptor("app:stale", "Other.")));
+        preconditionStructured.Code.Should().Be("app:stale");
+        preconditionStructured.Message.Should().Be("The document changed.");
+
+        tooManyA.Should().Be(tooManyB);
+        tooManyA.GetHashCode().Should().Be(tooManyB.GetHashCode());
+        tooManyA.Equals((TooManyRequestsError?)null).Should().BeFalse();
+        tooManyA
+            .Should()
+            .NotBe(new TooManyRequestsError(TimeSpan.FromSeconds(31), rateDescriptor, limit: 5, windowSeconds: 60));
+        tooManyA
+            .Should()
+            .NotBe(new TooManyRequestsError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 6, windowSeconds: 60));
+        tooManyA
+            .Should()
+            .NotBe(new TooManyRequestsError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 5, windowSeconds: 61));
+        tooManyA
+            .Should()
+            .NotBe(new TooManyRequestsError(TimeSpan.FromSeconds(30), error: null, limit: 5, windowSeconds: 60));
+        tooManyA
+            .Should()
+            .NotBe(
+                new TooManyRequestsError(
+                    TimeSpan.FromSeconds(30),
+                    new ErrorDescriptor("app:other", "Too many OTP attempts."),
+                    limit: 5,
+                    windowSeconds: 60
+                )
+            );
+        tooManyA
+            .Should()
+            .NotBe(
+                new TooManyRequestsError(
+                    TimeSpan.FromSeconds(30),
+                    new ErrorDescriptor("app:otp_limit", "Other."),
+                    limit: 5,
+                    windowSeconds: 60
+                )
+            );
+        new TooManyRequestsError(TimeSpan.FromSeconds(10)).Code.Should().Be(ApiResultErrorCodes.RateLimitExceeded);
+        new TooManyRequestsError(TimeSpan.FromSeconds(10)).Message.Should().Be("Too many requests. Try again later.");
+        tooManyA.Code.Should().Be("app:otp_limit");
+        tooManyA.Limit.Should().Be(5);
+        tooManyA.WindowSeconds.Should().Be(60);
+
+        unavailableDefault.Code.Should().Be(ApiResultErrorCodes.ServiceUnavailable);
+        unavailableDefault.Message.Should().Be("The service is temporarily unavailable. Try again later.");
+        unavailableDefault.RetryAfter.Should().BeNull();
+        unavailableDefault.GetHashCode().Should().Be(ServiceUnavailableError.Instance.GetHashCode());
+        unavailableDefault.Equals((ServiceUnavailableError?)null).Should().BeFalse();
+        unavailableStructured
+            .Should()
+            .Be(
+                new ServiceUnavailableError(
+                    new ErrorDescriptor("app:redis_down", "Cache unavailable."),
+                    TimeSpan.FromSeconds(15)
+                )
+            );
+        unavailableStructured
+            .GetHashCode()
+            .Should()
+            .Be(
+                new ServiceUnavailableError(
+                    new ErrorDescriptor("app:redis_down", "Cache unavailable."),
+                    TimeSpan.FromSeconds(15)
+                ).GetHashCode()
+            );
+        unavailableStructured
+            .Should()
+            .NotBe(new ServiceUnavailableError(unavailableDescriptor, TimeSpan.FromSeconds(20)));
+        unavailableStructured.Should().NotBe(new ServiceUnavailableError(error: null, TimeSpan.FromSeconds(15)));
+        unavailableStructured
+            .Should()
+            .NotBe(
+                new ServiceUnavailableError(
+                    new ErrorDescriptor("app:other", "Cache unavailable."),
+                    TimeSpan.FromSeconds(15)
+                )
+            );
+        unavailableStructured
+            .Should()
+            .NotBe(
+                new ServiceUnavailableError(new ErrorDescriptor("app:redis_down", "Other."), TimeSpan.FromSeconds(15))
+            );
+        unavailableStructured.Code.Should().Be("app:redis_down");
+        unavailableStructured.RetryAfter.Should().Be(TimeSpan.FromSeconds(15));
+        unavailableDefault.Should().NotBe(unavailableStructured);
+    }
+
+    [Theory]
+    [InlineData(0, 60, "limit")]
+    [InlineData(-1, 60, "limit")]
+    [InlineData(5, 0, "windowSeconds")]
+    [InlineData(5, -2, "windowSeconds")]
+    public void should_reject_non_positive_quota_metadata_on_too_many_requests_error(
+        int limit,
+        int windowSeconds,
+        string expectedParam
+    )
+    {
+        var act = () => new TooManyRequestsError(TimeSpan.FromSeconds(10), limit: limit, windowSeconds: windowSeconds);
+
+        act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName(expectedParam);
+    }
+
+    [Fact]
+    public void should_construct_412_429_and_503_results_from_api_result_factories()
+    {
+        var genericPrecondition = ApiResult<string>.PreconditionFailed();
+        var genericPreconditionMsg = ApiResult<string>.PreconditionFailed("Version changed.");
+        var genericPreconditionDescriptor = ApiResult<string>.PreconditionFailed(
+            new ErrorDescriptor("app:stale", "Stale.")
+        );
+        var unitPreconditionDefault = ApiResult.PreconditionFailed();
+        var unitPrecondition = ApiResult.PreconditionFailed("Version changed.");
+        var genericTooMany = ApiResult<string>.TooManyRequests(TimeSpan.FromSeconds(12));
+        var unitTooMany = ApiResult.TooManyRequests(
+            TimeSpan.FromSeconds(12),
+            new ErrorDescriptor("app:limit", "Slow down."),
+            limit: 3,
+            windowSeconds: 60
+        );
+        var genericUnavailable = ApiResult<string>.ServiceUnavailable();
+        var genericUnavailableStructured = ApiResult<string>.ServiceUnavailable(
+            new ErrorDescriptor("app:down", "Try later."),
+            TimeSpan.FromSeconds(5)
+        );
+        var unitUnavailableDefault = ApiResult.ServiceUnavailable();
+        var unitUnavailable = ApiResult.ServiceUnavailable(
+            new ErrorDescriptor("app:down", "Try later."),
+            TimeSpan.FromSeconds(5)
+        );
+
+        genericPrecondition.Error.Should().BeSameAs(PreconditionFailedError.Instance);
+        genericPreconditionMsg
+            .Error.Should()
+            .BeOfType<PreconditionFailedError>()
+            .Which.Message.Should()
+            .Be("Version changed.");
+        genericPreconditionDescriptor
+            .Error.Should()
+            .BeOfType<PreconditionFailedError>()
+            .Which.Code.Should()
+            .Be("app:stale");
+        unitPreconditionDefault.Error.Should().BeSameAs(PreconditionFailedError.Instance);
+        unitPrecondition
+            .Error.Should()
+            .BeOfType<PreconditionFailedError>()
+            .Which.Message.Should()
+            .Be("Version changed.");
+        genericTooMany
+            .Error.Should()
+            .BeOfType<TooManyRequestsError>()
+            .Which.RetryAfter.Should()
+            .Be(TimeSpan.FromSeconds(12));
+        unitTooMany.Error.Should().BeOfType<TooManyRequestsError>().Which.Limit.Should().Be(3);
+        genericUnavailable.Error.Should().BeSameAs(ServiceUnavailableError.Instance);
+        genericUnavailableStructured
+            .Error.Should()
+            .BeOfType<ServiceUnavailableError>()
+            .Which.RetryAfter.Should()
+            .Be(TimeSpan.FromSeconds(5));
+        unitUnavailableDefault.Error.Should().BeSameAs(ServiceUnavailableError.Instance);
+        unitUnavailable
+            .Error.Should()
+            .BeOfType<ServiceUnavailableError>()
+            .Which.RetryAfter.Should()
+            .Be(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
