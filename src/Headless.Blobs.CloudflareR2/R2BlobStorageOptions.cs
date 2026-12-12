@@ -108,30 +108,7 @@ internal sealed class R2BlobStorageOptionsValidator : AbstractValidator<R2BlobSt
         RuleFor(x => x.AccountId).NotEmpty();
         RuleFor(x => x.AccessKeyId).NotEmpty();
         RuleFor(x => x.SecretAccessKey).NotEmpty();
-        RuleFor(x => x.HealthCheckContainerName)
-            .NotEmpty()
-            .Must(_IsValidContainerName)
-            .WithMessage("HealthCheckContainerName must be a valid container name.")
-            .When(x => x.HealthCheckContainerName is not null);
+        RuleFor(x => x.HealthCheckContainerName).MustBeValidOptionalContainerName(_Normalizer);
         RuleFor(x => x.PublicContainerBaseUrls).MustBeValidPublicContainerBaseUrls(_Normalizer);
-    }
-
-    private static bool _IsValidContainerName(string? containerName)
-    {
-        if (string.IsNullOrWhiteSpace(containerName))
-        {
-            return false;
-        }
-
-        try
-        {
-            _ = BlobLocationResolver.ResolveContainer(containerName, _Normalizer);
-
-            return true;
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
     }
 }

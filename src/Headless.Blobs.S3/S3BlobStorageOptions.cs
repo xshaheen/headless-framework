@@ -49,6 +49,14 @@ public sealed class S3BlobStorageOptions
     /// unmapped containers return <see langword="null"/> from <see cref="IPublicUrlBlobStorage.GetPublicUrl"/>.
     /// </summary>
     public Dictionary<string, string> PublicContainerBaseUrls { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// A bucket the readiness check lists one key of (<c>ListObjectsV2</c>, needs <c>s3:ListBucket</c> on it), instead
+    /// of listing the account's buckets (<c>ListBuckets</c>, needs <c>s3:ListAllMyBuckets</c>). Set it when the
+    /// credentials are scoped to one bucket, or to prove that bucket exists. Default: <see langword="null"/>, list one
+    /// page of buckets.
+    /// </summary>
+    public string? HealthCheckContainerName { get; set; }
 }
 
 internal sealed class S3BlobStorageOptionsValidator : AbstractValidator<S3BlobStorageOptions>
@@ -57,5 +65,6 @@ internal sealed class S3BlobStorageOptionsValidator : AbstractValidator<S3BlobSt
     {
         RuleFor(x => x.MaxBulkParallelism).GreaterThan(0);
         RuleFor(x => x.PublicContainerBaseUrls).MustBeValidPublicContainerBaseUrls(new S3BlobNamingNormalizer());
+        RuleFor(x => x.HealthCheckContainerName).MustBeValidOptionalContainerName(new S3BlobNamingNormalizer());
     }
 }
