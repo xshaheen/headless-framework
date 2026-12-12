@@ -4,7 +4,6 @@ using System.Runtime.CompilerServices;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Headless.Blobs.CloudflareR2;
-using Headless.Blobs.CloudflareR2.Internal;
 using Headless.Blobs.S3;
 using Headless.Checks;
 using Headless.Hosting;
@@ -77,13 +76,13 @@ public static class SetupCloudflareR2Blob
         // installing the package standalone (no ServiceDefaults, no sibling that happens to register it) throws
         // 'No service for type TimeProvider' at resolve time.
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton<R2ClientHolder>(serviceProvider => new R2ClientHolder(
+        services.TryAddSingleton<S3ClientHolder>(serviceProvider => new S3ClientHolder(
             R2ClientFactory.Create(serviceProvider.GetRequiredService<IOptions<R2BlobStorageOptions>>().Value)
         ));
         services.AddSingleton<IBlobStorage>(serviceProvider =>
             _CreateR2Storage(
                 serviceProvider,
-                serviceProvider.GetRequiredService<R2ClientHolder>().Client,
+                serviceProvider.GetRequiredService<S3ClientHolder>().Client,
                 serviceProvider.GetRequiredService<IOptions<R2BlobStorageOptions>>().Value
             )
         );
@@ -111,10 +110,10 @@ public static class SetupCloudflareR2Blob
         // never affected by R2's forced defaults.
         services.Configure<S3BlobStorageOptions>(name, _ApplyR2ForcedDefaults);
 
-        services.TryAddKeyedSingleton<R2ClientHolder>(
+        services.TryAddKeyedSingleton<S3ClientHolder>(
             name,
             (serviceProvider, _) =>
-                new R2ClientHolder(
+                new S3ClientHolder(
                     R2ClientFactory.Create(
                         serviceProvider.GetRequiredService<IOptionsMonitor<R2BlobStorageOptions>>().Get(name)
                     )
@@ -126,7 +125,7 @@ public static class SetupCloudflareR2Blob
             (serviceProvider, _) =>
                 _CreateR2Storage(
                     serviceProvider,
-                    serviceProvider.GetRequiredKeyedService<R2ClientHolder>(name).Client,
+                    serviceProvider.GetRequiredKeyedService<S3ClientHolder>(name).Client,
                     serviceProvider.GetRequiredService<IOptionsMonitor<R2BlobStorageOptions>>().Get(name)
                 )
         );
@@ -262,8 +261,8 @@ public static class SetupCloudflareR2Blob
 
         var bucket = BlobLocationResolver.ResolveContainer(containerName, _Normalizer);
         var holder = storeKey is null
-            ? services.GetRequiredService<R2ClientHolder>()
-            : services.GetRequiredKeyedService<R2ClientHolder>(storeKey);
+            ? services.GetRequiredService<S3ClientHolder>()
+            : services.GetRequiredKeyedService<S3ClientHolder>(storeKey);
 
         await holder
             .Client.ListObjectsV2Async(new ListObjectsV2Request { BucketName = bucket, MaxKeys = 1 }, cancellationToken)
