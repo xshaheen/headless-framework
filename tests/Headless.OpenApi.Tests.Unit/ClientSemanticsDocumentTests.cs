@@ -100,16 +100,17 @@ public sealed class ClientSemanticsDocumentTests : TestBase
         // Each gap a client has to close by itself. A parent or sibling read is never guessed.
         string[] gaps = [.. _IfMatchOperationsWithoutTagSource(document)];
 
-        gaps.Should().Equal("POST /notes/{id}/archive");
+        gaps.Should().Equal("POST /notes/{id}/archive", "PUT /drafts/{id}");
     }
 
     [Fact]
-    public async Task should_name_a_read_whose_untyped_result_documents_no_entity_tag()
+    public async Task should_omit_the_tag_source_when_the_read_documents_no_entity_tag()
     {
         var document = await _GetDocumentAsync();
 
-        // Results.Ok(...) hides the body type the ETag header is documented from; the filter still writes the tag.
-        document.Operation("/drafts/{id}", "put")["x-headless-entity-tag-source"].ShouldBeJson("\"getDraft\"");
+        var tagHeader = document.Operation("/drafts/{id}", "get")["responses"]!["200"]?["headers"]?["ETag"];
+        tagHeader.Should().BeNull();
+        document.Operation("/drafts/{id}", "put")["x-headless-entity-tag-source"].Should().BeNull();
     }
 
     [Fact]
@@ -282,7 +283,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                   "POST /notes/{id}/archive": ["x-headless-problem-codes"],
                   "POST /notes": ["x-headless-idempotency", "x-headless-problem-codes"],
                   "POST /notes/import": ["x-headless-idempotency", "x-headless-problem-codes"],
-                  "PUT /drafts/{id}": ["x-headless-entity-tag-source", "x-headless-problem-codes"]
+                  "PUT /drafts/{id}": ["x-headless-problem-codes"]
                 }
                 """
             );

@@ -105,6 +105,8 @@ public sealed record TokenResponse(string AccessToken, string TokenType, int Exp
 /// <summary>A resource with an entity tag and a write that requires <c>If-Match</c>: 428 without it, 412 when stale.</summary>
 public static class NoteEndpoints
 {
+    private const string _GetNoteOperationId = "GetNotesById";
+
     public static void MapNoteEndpoints(this IEndpointRouteBuilder app)
     {
         var notes = app.MapGroup("/notes").RequireAuthorization().RequireCors(HeadlessCorsConstants.RestrictedCors);
@@ -126,6 +128,7 @@ public static class NoteEndpoints
                 "/{id:guid}",
                 (Guid id, NoteStore store) => store.Find(id) is { } note ? Results.Ok(note) : Results.NotFound()
             )
+            .WithOperationId(_GetNoteOperationId)
             .WithEntityTag();
 
         notes
@@ -137,6 +140,7 @@ public static class NoteEndpoints
                         : Results.NotFound()
             )
             .RequireIfMatch()
+            .WithEntityTagSource(_GetNoteOperationId)
             .WithEntityTag();
     }
 }
