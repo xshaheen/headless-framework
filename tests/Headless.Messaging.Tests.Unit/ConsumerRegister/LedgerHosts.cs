@@ -135,10 +135,19 @@ internal sealed class ControlledClientFactory(SimulatedBroker broker) : IConsume
     private readonly Lock _lock = new();
     private readonly Dictionary<string, int> _created = new(StringComparer.Ordinal);
     private readonly List<(string Subscription, int Ordinal, Func<CancellationToken, Task> Action)> _scripted = [];
-    private Func<IConsumerClient, IConsumerClient>? _wrap;
+    private Func<ConsumerClientRequest, IConsumerClient, IConsumerClient>? _wrap;
+
+    /// <summary>Optional hook invoked before each client is created.</summary>
+    public Func<ConsumerClientRequest, CancellationToken, Task>? OnCreateAsync { get; set; }
 
     /// <summary>Wraps every client created from now on, to give it a transport's threading behavior.</summary>
     public void WrapClients(Func<IConsumerClient, IConsumerClient> wrap)
+    {
+        Volatile.Write(ref _wrap, (_, client) => wrap(client));
+    }
+
+    /// <summary>Wraps every client created from now on with access to its creation request.</summary>
+    public void WrapClients(Func<ConsumerClientRequest, IConsumerClient, IConsumerClient> wrap)
     {
         Volatile.Write(ref _wrap, wrap);
     }
@@ -208,13 +217,18 @@ internal sealed class ControlledClientFactory(SimulatedBroker broker) : IConsume
             }
         }
 
+        if (OnCreateAsync is { } onCreateAsync)
+        {
+            await onCreateAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+
         if (action is not null)
         {
             await action(cancellationToken).ConfigureAwait(false);
         }
 
         var client = broker.CreateConsumerClient(request);
-        return Volatile.Read(ref _wrap) is { } wrap ? wrap(client) : client;
+        return Volatile.Read(ref _wrap) is { } wrap ? wrap(request, client) : client;
     }
 
     private void _Script(string subscription, int skip, Func<CancellationToken, Task> action)
