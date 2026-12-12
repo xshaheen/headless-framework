@@ -632,10 +632,24 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             ct
         );
 
-        (await host.Persistence.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(ownedId, 1), owner, ct)).Should().Be(1);
-        (await host.Persistence.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(foreignId, 1), owner, ct))
+        (
+            await host.Persistence.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(ownedId, 1),
+                owner,
+                cancellationToken: ct
+            )
+        )
             .Should()
-            .Be(0); // lease lost -> cancel-on-loss
+            .Be(JobLeaseRenewalResult.Active);
+        (
+            await host.Persistence.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(foreignId, 1),
+                owner,
+                cancellationToken: ct
+            )
+        )
+            .Should()
+            .Be(JobLeaseRenewalResult.Lost); // lease lost -> cancel-on-loss
 
         var (ownedStatus, ownedLease, _, _) = await fixture.ReadTimeJobDetailAsync(ownedId, ct);
         ownedStatus.Should().Be((int)JobStatus.InProgress);
@@ -678,9 +692,15 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             ct
         );
 
-        (await host.Persistence.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(timeJobId, 1), claimOwner, ct))
+        (
+            await host.Persistence.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(timeJobId, 1),
+                claimOwner,
+                cancellationToken: ct
+            )
+        )
             .Should()
-            .Be(0);
+            .Be(JobLeaseRenewalResult.Lost);
         (
             await host.Persistence.RenewCronJobOccurrenceLeaseAsync(
                 JobsLeaseTables.CronOccurrence(occurrenceId, 1),
@@ -689,7 +709,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             )
         )
             .Should()
-            .Be(0);
+            .Be(JobLeaseRenewalResult.Lost);
 
         var (status, timeJobLease, _, _) = await fixture.ReadTimeJobDetailAsync(timeJobId, ct);
         status.Should().Be((int)JobStatus.InProgress);
@@ -718,7 +738,15 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         var lease = DateTime.UtcNow.AddMinutes(5);
         await fixture.SeedTimeJobAsync(id, "Job", (int)JobStatus.InProgress, staleOwner, ct, lockedUntil: lease);
 
-        (await host.Persistence.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(id, 1), staleOwner, ct)).Should().Be(0);
+        (
+            await host.Persistence.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(id, 1),
+                staleOwner,
+                cancellationToken: ct
+            )
+        )
+            .Should()
+            .Be(JobLeaseRenewalResult.Lost);
 
         var (status, rowLease, _, _) = await fixture.ReadTimeJobDetailAsync(id, ct);
         status.Should().Be((int)JobStatus.InProgress);
@@ -1184,13 +1212,13 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         var persistence = host.Persistence;
         (await persistence.RenewCronJobOccurrenceLeaseAsync(JobsLeaseTables.CronOccurrence(runningId, 1), owner, ct))
             .Should()
-            .Be(1);
+            .Be(JobLeaseRenewalResult.Active);
         (await persistence.RenewCronJobOccurrenceLeaseAsync(JobsLeaseTables.CronOccurrence(queuedId, 1), owner, ct))
             .Should()
-            .Be(0); // not running -> InProgress fence
+            .Be(JobLeaseRenewalResult.Lost); // not running -> InProgress fence
         (await persistence.RenewCronJobOccurrenceLeaseAsync(JobsLeaseTables.CronOccurrence(foreignId, 1), owner, ct))
             .Should()
-            .Be(0); // not ours -> cancel-on-loss
+            .Be(JobLeaseRenewalResult.Lost); // not ours -> cancel-on-loss
     }
 
     /// <summary>

@@ -46,33 +46,43 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
             var store = _Store(host);
 
             // Warm the context model and the pool so the measured call counts only its own statements.
-            (await store.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(id, 1), owner, ct))
+            (await store.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(id, 1), owner, slideDescendants: false, ct))
                 .Should()
-                .Be(1);
+                .Be(JobLeaseRenewalResult.Active);
 
-            var cost = await meter.MeasureAsync(() =>
-                store.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(id, 1), owner, ct)
+            // A tick of a running leaf time job renews the lease and reads durable cancellation in one statement.
+            var leafTick = await meter.MeasureAsync(() =>
+                store.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(id, 1), owner, slideDescendants: false, ct)
             );
 
-            // A tick of a running time job renews the lease and reads its durable cancellation request.
-            var tick = await meter.MeasureAsync(async () =>
-            {
-                var renewed = await store.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(id, 1), owner, ct);
-                (await store.IsTimeJobCancellationRequestedAsync(id, ct)).Should().BeFalse();
+            // A chain parent also slides waiting continuations under its claim.
+            var chainTick = await meter.MeasureAsync(() =>
+                store.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(id, 1), owner, slideDescendants: true, ct)
+            );
 
-                return renewed;
-            });
-
-            _Report("time job", cost);
-            _Report("time job tick", tick);
-            cost.Result.Should().Be(1);
-            // The renewal itself, then the slide of the continuations waiting under the run's claim.
-            cost.Commands.Should().Be(2);
-            // No transaction of its own: each statement is one round trip, with no BEGIN or COMMIT around it.
-            (cost.RoundTrips ?? cost.Commands)
+            // Durable cancellation surfaces in the renewal result itself without a separate poll.
+            (await store.RequestTimeJobCancellationAsync(id, ct))
                 .Should()
-                .Be(cost.Commands);
-            tick.Result.Should().Be(1);
+                .BeTrue();
+            var cancelledTick = await meter.MeasureAsync(() =>
+                store.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(id, 1), owner, slideDescendants: false, ct)
+            );
+
+            _Report("leaf time job tick", leafTick);
+            _Report("chain time job tick", chainTick);
+            _Report("cancelled leaf time job tick", cancelledTick);
+            leafTick.Result.Should().Be(JobLeaseRenewalResult.Active);
+            leafTick.Commands.Should().Be(1);
+            // No transaction of its own: each statement is one round trip, with no BEGIN or COMMIT around it.
+            (leafTick.RoundTrips ?? leafTick.Commands)
+                .Should()
+                .Be(1);
+            chainTick.Result.Should().Be(JobLeaseRenewalResult.Active);
+            chainTick.Commands.Should().Be(2);
+            (chainTick.RoundTrips ?? chainTick.Commands).Should().Be(2);
+            cancelledTick.Result.Should().Be(JobLeaseRenewalResult.Cancelled);
+            cancelledTick.Commands.Should().Be(1);
+            (cancelledTick.RoundTrips ?? cancelledTick.Commands).Should().Be(1);
         }
         finally
         {
@@ -110,12 +120,12 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
             var store = _Store(host);
             var row = JobsLeaseTables.CronOccurrence(occurrenceId, 1);
 
-            (await store.RenewCronJobOccurrenceLeaseAsync(row, owner, ct)).Should().Be(1);
+            (await store.RenewCronJobOccurrenceLeaseAsync(row, owner, ct)).Should().Be(JobLeaseRenewalResult.Active);
 
             var cost = await meter.MeasureAsync(() => store.RenewCronJobOccurrenceLeaseAsync(row, owner, ct));
 
             _Report("cron occurrence", cost);
-            cost.Result.Should().Be(1);
+            cost.Result.Should().Be(JobLeaseRenewalResult.Active);
             cost.Commands.Should().Be(1);
             // No transaction of its own: each statement is one round trip, with no BEGIN or COMMIT around it.
             (cost.RoundTrips ?? cost.Commands)
@@ -143,7 +153,7 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
 /// <param name="Result">What the measured call returned.</param>
 /// <param name="Commands">Statements (batches) the client sent.</param>
 /// <param name="RoundTrips">Server round trips, where the client counts them; otherwise <see langword="null"/>.</param>
-public sealed record JobsStoreCost(int Result, long Commands, long? RoundTrips);
+public sealed record JobsStoreCost(JobLeaseRenewalResult Result, long Commands, long? RoundTrips);
 
 /// <summary>
 /// Counts what a call costs on the connections the Jobs context creates. Jobs' lease transitions run raw commands off
@@ -152,7 +162,7 @@ public sealed record JobsStoreCost(int Result, long Commands, long? RoundTrips);
 public abstract class JobsRoundTripMeter : DbConnectionInterceptor, IDisposable
 {
     /// <summary>Runs <paramref name="call"/> and reports what it cost.</summary>
-    public abstract Task<JobsStoreCost> MeasureAsync(Func<Task<int>> call);
+    public abstract Task<JobsStoreCost> MeasureAsync(Func<Task<JobLeaseRenewalResult>> call);
 
     public void Dispose()
     {
