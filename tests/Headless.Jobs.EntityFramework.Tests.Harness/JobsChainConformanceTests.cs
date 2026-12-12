@@ -1022,7 +1022,9 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
         var claimTimeDeadline = (await _ReadNodeAsync(child.Id, ct)).Lease.ExpiresAt;
 
-        (await persistence.RenewTimeJobLeaseAsync(rootRow, owner, ct)).Should().Be(1);
+        (await persistence.RenewTimeJobLeaseAsync(rootRow, owner, cancellationToken: ct))
+            .Should()
+            .Be(JobLeaseRenewalResult.Active);
 
         var renewedRoot = await _ReadNodeAsync(root.Id, ct);
         renewedRoot.Lease.ExpiresAt.Should().BeAfter(claimTimeDeadline!.Value);

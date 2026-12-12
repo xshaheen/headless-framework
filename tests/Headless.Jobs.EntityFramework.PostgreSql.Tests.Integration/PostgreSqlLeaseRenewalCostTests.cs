@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
+using Headless.Jobs;
 
 namespace Tests;
 
@@ -40,7 +41,7 @@ public sealed class PostgreSqlLeaseRenewalCostTests(PostgreSqlJobsCoordinationFi
             ActivitySource.AddActivityListener(_listener);
         }
 
-        public override async Task<JobsStoreCost> MeasureAsync(Func<Task<int>> call)
+        public override async Task<JobsStoreCost> MeasureAsync(Func<Task<JobLeaseRenewalResult>> call)
         {
             Interlocked.Exchange(ref _commands, 0);
             _Measuring.Value = this;

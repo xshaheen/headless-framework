@@ -163,7 +163,7 @@ builder.Services.AddHeadlessJobs(options =>
 | Setting | Where it is described |
 | --- | --- |
 | `MaxConcurrency`, `MaxLongRunningConcurrency`, priorities | [execution.md](jobs/execution.md#concurrency-and-priority-on-one-node) |
-| `LeaseDuration`, `LeaseRenewalInterval`, `FallbackIntervalChecker` | [execution.md](jobs/execution.md#leases) |
+| `LeaseDuration`, `LeaseRenewalInterval`, `CancellationObservationInterval`, `FallbackIntervalChecker` | [execution.md](jobs/execution.md#leases) |
 | `ShutdownTimeout` | [execution.md](jobs/execution.md#shutdown-and-drain) |
 | `SchedulerTimeZone`, `DefaultMissedRunPolicy`, `DefaultMissedRunGraceSeconds`, `DefaultOverlapPolicy`, `FingerprintSweepInterval`, `FingerprintSweepBatchSize` | [recurring.md](jobs/recurring.md) |
 | `MaxChainDepth` | [scheduling.md](jobs/scheduling.md#typed-job-chains) |

@@ -114,9 +114,9 @@ public sealed class SlidingLeaseProviderTests : TestBase
         await provider.AddTimeJobsAsync([job], AbortToken);
 
         time.Advance(TimeSpan.FromMinutes(2)); // job runs past part of its lease
-        var affected = await provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, AbortToken);
+        var affected = await provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, cancellationToken: AbortToken);
 
-        affected.Should().Be(1);
+        affected.Should().Be(JobLeaseRenewalResult.Active);
         var renewed = await provider.GetTimeJobByIdAsync(job.Id, AbortToken);
         renewed!.Lease.ExpiresAt.Should().Be(_Now.AddMinutes(2).Add(_Lease)); // now (T+2m) + LeaseDuration
     }
@@ -134,7 +134,9 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var job = _TimeJob(status, owner, _Now.UtcDateTime.AddMinutes(1));
         await provider.AddTimeJobsAsync([job], AbortToken);
 
-        (await provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, AbortToken)).Should().Be(0);
+        (await provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, cancellationToken: AbortToken))
+            .Should()
+            .Be(JobLeaseRenewalResult.Lost);
     }
 
     [Fact]
@@ -147,7 +149,9 @@ public sealed class SlidingLeaseProviderTests : TestBase
         await provider.AddTimeJobsAsync([job], AbortToken);
 
         (await provider.ReclaimStalledTimeJobsAsync(AbortToken)).Total.Should().Be(1);
-        (await provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, AbortToken)).Should().Be(0);
+        (await provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, cancellationToken: AbortToken))
+            .Should()
+            .Be(JobLeaseRenewalResult.Lost);
     }
 
     [Fact]
@@ -208,7 +212,9 @@ public sealed class SlidingLeaseProviderTests : TestBase
         for (var minute = 0; minute < 6; minute++)
         {
             time.Advance(TimeSpan.FromMinutes(1));
-            (await provider.RenewTimeJobLeaseAsync(rootRow, _NodeA, AbortToken)).Should().Be(1);
+            (await provider.RenewTimeJobLeaseAsync(rootRow, _NodeA, cancellationToken: AbortToken))
+                .Should()
+                .Be(JobLeaseRenewalResult.Active);
         }
 
         var renewedRoot = await provider.GetTimeJobByIdAsync(root.Id, AbortToken);
@@ -233,7 +239,9 @@ public sealed class SlidingLeaseProviderTests : TestBase
         (await provider.UpdateTimeJobAsync(childStart, AbortToken))
             .Should()
             .Be(1, "the child's start write must find its lease still current");
-        (await provider.RenewTimeJobLeaseAsync(childStart.ClaimedRow!, _NodeA, AbortToken)).Should().Be(1);
+        (await provider.RenewTimeJobLeaseAsync(childStart.ClaimedRow!, _NodeA, cancellationToken: AbortToken))
+            .Should()
+            .Be(JobLeaseRenewalResult.Active);
 
         var onFailureLease = (await provider.GetTimeJobByIdAsync(onFailure.Id, AbortToken))!.Lease;
         (
@@ -497,7 +505,9 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var job = _TimeJob(JobStatus.InProgress, claimOwner, lease);
         await provider.AddTimeJobsAsync([job], AbortToken);
 
-        (await provider.RenewTimeJobLeaseAsync(_Claimed(job), claimOwner, AbortToken)).Should().Be(0);
+        (await provider.RenewTimeJobLeaseAsync(_Claimed(job), claimOwner, cancellationToken: AbortToken))
+            .Should()
+            .Be(JobLeaseRenewalResult.Lost);
 
         var row = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         row.Lease.ExpiresAt.Should().Be(new DateTimeOffset(lease));
@@ -575,7 +585,74 @@ public sealed class SlidingLeaseProviderTests : TestBase
         var (provider, _) = _Create();
         var id = await _SeedCronOccurrence(provider, status, owner, _Now.UtcDateTime.AddMinutes(1));
 
-        (await provider.RenewCronJobOccurrenceLeaseAsync(_ClaimedOccurrence(id), _NodeA, AbortToken)).Should().Be(0);
+        (await provider.RenewCronJobOccurrenceLeaseAsync(_ClaimedOccurrence(id), _NodeA, AbortToken))
+            .Should()
+            .Be(JobLeaseRenewalResult.Lost);
+    }
+
+    [Fact]
+    public async Task renew_time_job_lease_reports_durable_cancellation_in_the_same_call()
+    {
+        var (provider, time) = _Create();
+        var job = _TimeJob(JobStatus.InProgress, _NodeA, _Now.UtcDateTime.AddMinutes(5));
+        await provider.AddTimeJobsAsync([job], AbortToken);
+
+        time.Advance(TimeSpan.FromMinutes(1));
+        (await provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, slideDescendants: false, AbortToken))
+            .Should()
+            .Be(JobLeaseRenewalResult.Active);
+
+        (await provider.RequestTimeJobCancellationAsync(job.Id, AbortToken)).Should().BeTrue();
+
+        time.Advance(TimeSpan.FromMinutes(1));
+        (await provider.RenewTimeJobLeaseAsync(_Claimed(job), _NodeA, slideDescendants: false, AbortToken))
+            .Should()
+            .Be(JobLeaseRenewalResult.Cancelled);
+    }
+
+    [Fact]
+    public async Task renew_time_job_lease_skips_descendant_slide_when_slide_descendants_is_false()
+    {
+        var (provider, time) = _Create();
+        var child = new FakeTimeJob
+        {
+            Id = Guid.NewGuid(),
+            Function = "Child",
+            Status = JobStatus.Idle,
+            RunCondition = RunCondition.OnSuccess,
+        };
+        var root = new FakeTimeJob
+        {
+            Id = Guid.NewGuid(),
+            Function = "Root",
+            Status = JobStatus.Idle,
+            ExecutionTime = _Now.UtcDateTime.AddSeconds(-1),
+            Children = [child],
+        };
+        child.ParentId = root.Id;
+        await provider.AddTimeJobsAsync([root], AbortToken);
+
+        var claimed = (await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken))
+            .Should()
+            .ContainSingle()
+            .Subject;
+        var rootRow = JobsLeaseTables.TimeJob(root.Id, claimed.Lease.Generation);
+        var startState = _State(JobStatus.InProgress);
+        (await provider.UpdateTimeJobsWithUnifiedContextAsync([rootRow], startState, AbortToken))
+            .Should()
+            .Equal(root.Id);
+
+        var originalChildDeadline = (await provider.GetTimeJobByIdAsync(child.Id, AbortToken))!.Lease.ExpiresAt;
+
+        time.Advance(TimeSpan.FromMinutes(2));
+        (await provider.RenewTimeJobLeaseAsync(rootRow, _NodeA, slideDescendants: false, AbortToken))
+            .Should()
+            .Be(JobLeaseRenewalResult.Active);
+
+        var rootDeadline = (await provider.GetTimeJobByIdAsync(root.Id, AbortToken))!.Lease.ExpiresAt;
+        var childDeadline = (await provider.GetTimeJobByIdAsync(child.Id, AbortToken))!.Lease.ExpiresAt;
+        rootDeadline.Should().BeAfter(originalChildDeadline!.Value);
+        childDeadline.Should().Be(originalChildDeadline, "slideDescendants=false must skip sliding children");
     }
 
     [Theory]
