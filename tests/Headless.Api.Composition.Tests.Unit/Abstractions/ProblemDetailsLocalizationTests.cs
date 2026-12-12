@@ -37,13 +37,23 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         ["forbidden"] = (c => c.Forbidden(), "problem:forbidden"),
         ["unauthorized"] = (c => c.Unauthorized(), "problem:unauthorized"),
         ["request-timeout"] = (c => c.RequestTimeout(), "problem:request_timeout"),
+        ["precondition-failed"] = (c => c.PreconditionFailed(), "problem:precondition_failed"),
+        ["precondition-required"] = (c => c.PreconditionRequired(), "problem:precondition_required"),
         ["not-implemented"] = (c => c.NotImplemented(), "problem:not_implemented"),
         ["too-many-requests"] = (c => c.TooManyRequests(retryAfterSeconds: 30), "problem:too_many_requests"),
         ["service-unavailable"] = (c => c.ServiceUnavailable(), "problem:service_unavailable"),
         ["normalize-500"] = (c => _Normalized(c, StatusCodes.Status500InternalServerError), "problem:internal_error"),
         ["normalize-404"] = (c => _Normalized(c, StatusCodes.Status404NotFound), "problem:endpoint_not_found"),
         ["normalize-408"] = (c => _Normalized(c, StatusCodes.Status408RequestTimeout), "problem:request_timeout"),
+        ["normalize-412"] = (
+            c => _Normalized(c, StatusCodes.Status412PreconditionFailed),
+            "problem:precondition_failed"
+        ),
         ["normalize-413"] = (c => _Normalized(c, StatusCodes.Status413PayloadTooLarge), "problem:payload_too_large"),
+        ["normalize-428"] = (
+            c => _Normalized(c, StatusCodes.Status428PreconditionRequired),
+            "problem:precondition_required"
+        ),
         ["normalize-501"] = (c => _Normalized(c, StatusCodes.Status501NotImplemented), "problem:not_implemented"),
     };
 
@@ -59,6 +69,8 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
             ["forbidden"] = (c, d) => c.Forbidden(d),
             ["unauthorized"] = (c, d) => c.Unauthorized(d),
             ["request-timeout"] = (c, d) => c.RequestTimeout(d),
+            ["precondition-failed"] = (c, d) => c.PreconditionFailed(d),
+            ["precondition-required"] = (c, d) => c.PreconditionRequired(d),
             ["not-implemented"] = (c, d) => c.NotImplemented(d),
             ["too-many-requests"] = (c, d) => c.TooManyRequests(30, d),
             ["service-unavailable"] = (c, d) => c.ServiceUnavailable(detail: d),
@@ -213,6 +225,7 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         localized.Params.Should().ContainKey("sku").WhoseValue.Should().Be("A-1");
 
         single.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Description.Should().Be("نفدت الكمية");
+        single.Detail.Should().Be("نفدت الكمية");
 
         // the caller's descriptor is copied, never mutated
         error.Description.Should().Be("Out of stock.");

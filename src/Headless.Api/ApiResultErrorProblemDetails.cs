@@ -65,11 +65,11 @@ internal static class ApiResultErrorProblemDetails
 
     /// <summary>The 401 body; a carried reason becomes the <c>detail</c>.</summary>
     public static ProblemDetails Unauthorized(IProblemDetailsCreator creator, ErrorDescriptor? error) =>
-        _UseErrorAsDetail(creator.Unauthorized(error: error));
+        creator.Unauthorized(error: error);
 
     /// <summary>The 403 body; the reason becomes the <c>detail</c>.</summary>
     public static ProblemDetails Forbidden(IProblemDetailsCreator creator, ErrorDescriptor error) =>
-        _UseErrorAsDetail(creator.Forbidden(error: error));
+        creator.Forbidden(error: error);
 
     /// <summary>
     /// The body of a failure the application mapped to <paramref name="statusCode"/>: the standard fields, plus the
@@ -86,7 +86,7 @@ internal static class ApiResultErrorProblemDetails
 
         creator.Normalize(problemDetails);
 
-        return _UseErrorAsDetail(problemDetails);
+        return problemDetails;
     }
 
     /// <summary>The 409 body listing every conflicting condition.</summary>
@@ -124,18 +124,5 @@ internal static class ApiResultErrorProblemDetails
             _ when mappings.TryGetStatusCode(error, out var statusCode) => statusCode,
             _ => StatusCodes.Status409Conflict,
         };
-    }
-
-    // A denial that names its reason should say it in `detail`, the field clients show, instead of the generic
-    // "forbidden" text. The descriptor is read back from the extension after Normalize so the detail carries the
-    // localized description, not the one the handler wrote.
-    private static ProblemDetails _UseErrorAsDetail(ProblemDetails problemDetails)
-    {
-        if (problemDetails.Extensions.TryGetValue("error", out var value) && value is ErrorDescriptor descriptor)
-        {
-            problemDetails.Detail = descriptor.Description;
-        }
-
-        return problemDetails;
     }
 }

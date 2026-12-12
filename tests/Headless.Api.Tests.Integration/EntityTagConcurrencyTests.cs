@@ -76,7 +76,10 @@ public sealed class EntityTagConcurrencyTests : TestBase
         using var response = await client.PutAsync($"{prefix}/versioned/42", content: null, AbortToken);
 
         response.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
-        (await _ErrorCodeAsync(response)).Should().Be(GeneralErrorCodes.IfMatchRequired);
+        var body = await _JsonAsync(response);
+        body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionRequired);
+        body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionRequired);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.IfMatchRequired);
     }
 
     [Theory]
@@ -121,7 +124,10 @@ public sealed class EntityTagConcurrencyTests : TestBase
         using var response = await client.SendAsync(request, AbortToken);
 
         response.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
-        (await _ErrorCodeAsync(response)).Should().Be(GeneralErrorCodes.PreconditionFailed);
+        var body = await _JsonAsync(response);
+        body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
+        body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.PreconditionFailed);
     }
 
     [Theory]
@@ -137,7 +143,10 @@ public sealed class EntityTagConcurrencyTests : TestBase
         using var response = await client.SendAsync(request, AbortToken);
 
         response.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
-        (await _ErrorCodeAsync(response)).Should().Be(GeneralErrorCodes.PreconditionFailed);
+        var body = await _JsonAsync(response);
+        body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
+        body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.PreconditionFailed);
     }
 
     // An error handler path with CreateScopeForErrors runs the exception handler in a fresh service scope, whose
@@ -155,7 +164,10 @@ public sealed class EntityTagConcurrencyTests : TestBase
         using var response = await client.SendAsync(request, AbortToken);
 
         response.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
-        (await _ErrorCodeAsync(response)).Should().Be(GeneralErrorCodes.PreconditionFailed);
+        var body = await _JsonAsync(response);
+        body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
+        body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.PreconditionFailed);
     }
 
     // Only a tag the If-Match check accepted makes the failure a precondition; a header the endpoint never required

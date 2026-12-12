@@ -69,7 +69,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     [InlineData(
         "if-match-required",
         StatusCodes.Status428PreconditionRequired,
-        "Precondition Required",
+        HeadlessProblemDetailsConstants.Titles.PreconditionRequired,
         "error",
         GeneralErrorCodes.IfMatchRequired,
         null
@@ -77,7 +77,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     [InlineData(
         "precondition-failed",
         StatusCodes.Status412PreconditionFailed,
-        "Precondition Failed",
+        HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
         "error",
         GeneralErrorCodes.PreconditionFailed,
         null
@@ -321,6 +321,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .Be(expectedSeconds.ToString(CultureInfo.InvariantCulture));
         problem.Extensions["retryAfter"].Should().Be(expectedSeconds);
         problem.Extensions["error"].Should().Be(error);
+        problem.Detail.Should().Be(error.Description);
     }
 
     [Fact]
@@ -583,6 +584,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         httpContext.Response.Headers.CacheControl.ToString().Should().Be("no-store");
         httpContext.Response.Headers.RetryAfter.Should().BeEmpty();
         written.Extensions["error"].Should().BeSameAs(error);
+        written.Detail.Should().Be(error.Description);
         written.Detail.Should().NotContain("redis-prod-01");
         harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5016 && e.Level == LogLevel.Warning);
     }

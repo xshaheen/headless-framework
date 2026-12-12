@@ -59,8 +59,14 @@ public static class HeadlessProblemDetailsConstants
         /// <summary>RFC 9110 §15.6.2 — 501 Not Implemented.</summary>
         public const string NotImplemented = "https://tools.ietf.org/html/rfc9110#section-15.6.2";
 
+        /// <summary>RFC 9110 §15.5.13 — 412 Precondition Failed.</summary>
+        public const string PreconditionFailed = "https://tools.ietf.org/html/rfc9110#section-15.5.13";
+
         /// <summary>RFC 9110 §15.5.14 — 413 Content Too Large.</summary>
         public const string PayloadTooLarge = "https://tools.ietf.org/html/rfc9110#section-15.5.14";
+
+        /// <summary>RFC 6585 §3 — 428 Precondition Required.</summary>
+        public const string PreconditionRequired = "https://datatracker.ietf.org/doc/html/rfc6585#section-3";
 
         /// <summary>RFC 9110 §15.6.4 — 503 Service Unavailable.</summary>
         public const string ServiceUnavailable = "https://tools.ietf.org/html/rfc9110#section-15.6.4";
@@ -103,8 +109,14 @@ public static class HeadlessProblemDetailsConstants
         /// <summary>Title for 501 Not Implemented responses.</summary>
         public const string NotImplemented = "not-implemented";
 
+        /// <summary>Title for 412 Precondition Failed responses.</summary>
+        public const string PreconditionFailed = "precondition-failed";
+
         /// <summary>Title for 413 Payload Too Large responses.</summary>
         public const string PayloadTooLarge = "payload-too-large";
+
+        /// <summary>Title for 428 Precondition Required responses.</summary>
+        public const string PreconditionRequired = "precondition-required";
 
         /// <summary>Title for 503 Service Unavailable responses.</summary>
         public const string ServiceUnavailable = "service-unavailable";

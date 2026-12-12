@@ -3,7 +3,6 @@
 using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.CompilerServices;
 using FluentValidation;
 using Headless.Api.Resources;
 using Headless.Http;
@@ -51,46 +50,8 @@ internal sealed partial class HeadlessApiExceptionHandler(
     // A path that carries a credential, such as a signed URL's token, is logged with the credential replaced.
     private readonly ILogPathRedactor[] _pathRedactors = [.. pathRedactors];
 
-    private const string _DbUpdateConcurrencyExceptionFullName =
-        "Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException";
-
-    private const string _DbUpdateExceptionFullName = "Microsoft.EntityFrameworkCore.DbUpdateException";
-
-    // Sealed, so an exact name match is complete; matched by name so this package references no lock package.
-    private const string _LockAcquisitionTimeoutExceptionFullName =
-        "Headless.DistributedLocks.LockAcquisitionTimeoutException";
-
     // Bounds the walk from the EF exception to the provider exception; the provider error sits one or two levels down.
     private const int _MaxProviderExceptionDepth = 5;
-
-    // Cached per concrete exception type to avoid re-walking the inheritance chain on every hit.
-    // ConditionalWeakTable lets entries (and their owning AssemblyLoadContext) unload when the
-    // exception type is no longer referenced elsewhere.
-    private static readonly ConditionalWeakTable<Type, StrongBox<bool>> _DbUpdateConcurrencyTypeCache = [];
-
-    private static readonly ConditionalWeakTable<
-        Type,
-        StrongBox<bool>
-    >.CreateValueCallback _DbUpdateConcurrencyFactory = static type =>
-        _MatchesExceptionFullName(type, _DbUpdateConcurrencyExceptionFullName);
-
-    private static readonly ConditionalWeakTable<Type, StrongBox<bool>> _DbUpdateTypeCache = [];
-
-    private static readonly ConditionalWeakTable<Type, StrongBox<bool>>.CreateValueCallback _DbUpdateFactory =
-        static type => _MatchesExceptionFullName(type, _DbUpdateExceptionFullName);
-
-    private static StrongBox<bool> _MatchesExceptionFullName(Type type, string fullName)
-    {
-        for (var t = type; t is not null && t != typeof(Exception); t = t.BaseType)
-        {
-            if (string.Equals(t.FullName, fullName, StringComparison.Ordinal))
-            {
-                return new StrongBox<bool>(value: true);
-            }
-        }
-
-        return new StrongBox<bool>(value: false);
-    }
 
     public async ValueTask<bool> TryHandleAsync(
         HttpContext httpContext,
@@ -473,12 +434,12 @@ internal sealed partial class HeadlessApiExceptionHandler(
 
     private static bool _IsLockAcquisitionTimeout(Exception ex)
     {
-        return string.Equals(ex.GetType().FullName, _LockAcquisitionTimeoutExceptionFullName, StringComparison.Ordinal);
+        return FrameworkMappedExceptions.IsLockAcquisitionTimeout(ex);
     }
 
     private static bool _IsDbUpdateConcurrencyException(Exception ex)
     {
-        return _DbUpdateConcurrencyTypeCache.GetValue(ex.GetType(), _DbUpdateConcurrencyFactory).Value;
+        return FrameworkMappedExceptions.IsDbUpdateConcurrencyException(ex);
     }
 
     // The If-Match check marks the request only after accepting the tag, and only on an endpoint that requires it. It
@@ -498,7 +459,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
     {
         dbException = null;
 
-        if (!_DbUpdateTypeCache.GetValue(ex.GetType(), _DbUpdateFactory).Value)
+        if (!FrameworkMappedExceptions.IsDbUpdateException(ex))
         {
             return false;
         }

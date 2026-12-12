@@ -276,7 +276,20 @@ public sealed class RequireIfMatchAttributeTests : TestBase
     )
     {
         var creator = Substitute.For<IProblemDetailsCreator>();
-        creator.BadRequest(Arg.Any<string>(), Arg.Any<ErrorDescriptor>()).Returns(new ProblemDetails { Status = 400 });
+        creator
+            .BadRequest(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .Returns(call => new ProblemDetails
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Extensions = { ["error"] = call.ArgAt<ErrorDescriptor?>(1) },
+            });
+        creator
+            .PreconditionRequired(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .Returns(call => new ProblemDetails
+            {
+                Status = StatusCodes.Status428PreconditionRequired,
+                Extensions = { ["error"] = call.ArgAt<ErrorDescriptor?>(1) },
+            });
         var services = new ServiceCollection().AddSingleton(creator);
         _ = configure is null
             ? services.AddHeadlessMvcEntityTagConcurrency()
