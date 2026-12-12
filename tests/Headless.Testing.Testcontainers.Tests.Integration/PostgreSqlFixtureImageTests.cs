@@ -12,7 +12,7 @@ public sealed class PostgreSqlCustomImageFixture
     : HeadlessPostgreSqlFixture,
         ICollectionFixture<PostgreSqlCustomImageFixture>
 {
-    public const string CustomImage = "postgres:18.1-alpine3.23";
+    public const string CustomImage = "postgres:18.7";
 
     protected override string Image => CustomImage;
 }
@@ -23,7 +23,7 @@ public sealed class PostgreSqlFixtureImageTests(PostgreSqlCustomImageFixture fix
     [Fact]
     public async Task should_run_the_image_a_subclass_names()
     {
-        fixture.Container.Image.FullName.Should().StartWith("postgres:18.1-alpine3.23");
+        fixture.Container.Image.FullName.Should().StartWith("postgres:18.7");
 
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
