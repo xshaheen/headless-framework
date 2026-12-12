@@ -665,15 +665,8 @@ The SQL Server, PostgreSQL, and RabbitMQ fixtures (and subclasses of the five pr
 - Override `ShareContainer => false` for a fixture that stops, pauses, or restarts its server, changes server-wide settings, creates logins or roles, or asserts on server-wide views (`pg_stat_activity`, `sys.dm_exec_sessions`).
 - Do not use Testcontainers' `WithReuse`: a reused container keeps one run's schema and rows for the next. The shared fixtures already reuse the server with isolation around it.
 - Every test process that uses a shared container holds a lease on it while it runs: a Docker volume labelled `org.headless.testing.shared.lease=<container name>` (`SharedTestContainers.LeaseLabel`). Ryuk removes the lease a few seconds after the process ends, even after a crash. With Ryuk disabled, the process removes its leases on a normal exit, and a killed process leaves them behind, which keeps the container.
-- Ryuk never removes a shared container. Remove one yourself only when no lease names it. Never remove shared containers by the `org.headless.testing.shared` label alone: that kills the server under every run attached to it, in this checkout or another, and its tests fail with refused or reset connections. A CI runner discarded after the job needs nothing.
-
-```bash
-docker ps -a --filter label=org.headless.testing.shared=true --format '{{.Names}}' | while read -r name; do
-  if [ -z "$(docker volume ls -q --filter "label=org.headless.testing.shared.lease=$name")" ]; then
-    docker rm -f -v "$name"
-  fi
-done
-```
+- Ryuk leaves shared servers running. For automated local cleanup on macOS or Linux, set `HEADLESS_TESTCONTAINERS_LEASE_DIR` to a stable absolute directory shared by the test processes and cleanup job on one host. This selects a separate server namespace. Leave it unset for the original Docker-only leases. Use a local filesystem with .NET file locking enabled.
+- The container's `org.headless.testing.shared.protocol` is `v2-` followed by the lowercase SHA-256 hex digest of the UTF-8 machine name, LF and directory path. A local cleanup job must match that value, hold an exclusive flock on `<directory>/<container name>/gate` throughout inspection and removal, and skip any live or uncertain Docker lease. Each process creates a session subdirectory (32 hex digits) under that lock before attachment and removes it on exit. The parent directory's modification time starts the idle interval. When no leases remain, remove orphaned empty session directories and start a fresh interval. Keep the gate inode stable. Remove only the inspected container ID after the interval expires.
 
 **Verify:** while a suite runs, `docker volume ls --filter label=org.headless.testing.shared.lease` lists one volume per test process and shared container, and the list empties within seconds of the run's end.
 
