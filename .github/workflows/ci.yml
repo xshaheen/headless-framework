@@ -770,8 +770,10 @@ jobs:
     name: "Release · Publish to GitHub Packages"
     needs: ci-status
     runs-on: ubuntu-latest
-    # Publishing a GitHub Release is the explicit package-release gate.
-    if: github.event_name == 'release'
+    # Publishing a GitHub Release is the explicit package-release gate. Without a status function GitHub adds
+    # an implicit success(), which skips this job whenever any upstream job was skipped, even though ci-status
+    # (if: always()) passed; on a release some validation jobs skip by design. Gate on ci-status's result alone.
+    if: always() && github.event_name == 'release' && needs.ci-status.result == 'success'
 
     permissions:
       contents: read
@@ -838,7 +840,9 @@ jobs:
     # Set the repository variable PUBLISH_NUGET_ORG to "false" to release to GitHub Packages only. The
     # "NuGet Release" environment forbids self-review, so the person who published the release cannot
     # reject this gate; a skipped job is the only clean way to stop at GitHub Packages.
-    if: github.event_name == 'release' && vars.PUBLISH_NUGET_ORG != 'false'
+    # always() for the same implicit-success() reason as the GitHub Packages job; it still runs only after that
+    # job pushed successfully.
+    if: always() && github.event_name == 'release' && vars.PUBLISH_NUGET_ORG != 'false' && needs.publish-github-packages.result == 'success'
 
     permissions:
       contents: read
