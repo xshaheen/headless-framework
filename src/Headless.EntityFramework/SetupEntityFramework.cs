@@ -360,6 +360,7 @@ public static class SetupEntityFramework
                 remedy: "Register ICurrentTenant as a singleton. The framework's CurrentTenant reads the ambient tenant from an AsyncLocal; scope a tenant with ICurrentTenant.Change(tenantId), not with a scoped registration."
             );
             services.TryAddSingleton<ICurrentUser, NullCurrentUser>();
+            services.TryAddSingleton<ICurrentStampActor, CurrentStampActor>();
             services.TryAddSingleton<ICorrelationIdProvider, ActivityCorrelationIdProvider>();
 
             return new HeadlessDbContextBuilder(services);

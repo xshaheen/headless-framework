@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using Headless.Checks;
+using Headless.Threading;
 
 namespace Headless.Context;
 
@@ -12,8 +13,9 @@ namespace Headless.Context;
 /// </summary>
 /// <remarks>
 /// The scope flows with the async flow like any <see cref="AsyncLocal{T}"/>: a task started inside it sees it, and
-/// framework loops started at host start run outside every scope. An explicit id on a publish or a schedule always
-/// wins over the scope.
+/// framework loops started at host start run outside every scope. Disposing a scope ends it in every task it started,
+/// so a task that outlives the scope joins the enclosing scope's operation instead. An explicit id on a publish or a
+/// schedule always wins over the scope.
 /// </remarks>
 [PublicAPI]
 public static class CausalScope
@@ -24,10 +26,10 @@ public static class CausalScope
     /// </summary>
     public const int IdMaxLength = 200;
 
-    private static readonly AsyncLocal<Scope?> _Current = new();
+    private static readonly AmbientValue<Scope> _Current = new();
 
     /// <summary>Gets the innermost open scope, or <see langword="null"/> outside every scope.</summary>
-    public static CausalContext? Current => _Current.Value?.Context;
+    public static CausalContext? Current => _Current.Current?.Context;
 
     /// <summary>
     /// Gets the 32-character lowercase hex trace id of the span that caused the innermost open scope's work (the span
@@ -39,10 +41,11 @@ public static class CausalScope
     /// scheduler, and an in-process delivery runs under the consumer loop's activity. Log enrichment writes this value
     /// so the cause's entries and the work's entries can be found by one trace id.
     /// </remarks>
-    public static string? CausationTraceId => _Current.Value?.CausationTraceId;
+    public static string? CausationTraceId => _Current.Current?.CausationTraceId;
 
     /// <summary>
-    /// Opens a scope for the work of one object. Disposing it restores the scope that was current before.
+    /// Opens a scope for the work of one object. Disposing it makes the nearest enclosing scope that is still open
+    /// current again.
     /// </summary>
     /// <param name="correlationId">
     /// The business correlation of the work. A blank id, or one longer than <see cref="IdMaxLength"/>, opens a scope
@@ -54,7 +57,10 @@ public static class CausalScope
     /// The trace id of the span that caused the work, read from the trace context the work stored. The default value
     /// means the work stored none; an inner scope never inherits an outer scope's value.
     /// </param>
-    /// <returns>A handle that closes the scope. Dispose handles in the reverse order they were opened.</returns>
+    /// <returns>
+    /// A handle that closes the scope. Handles may be disposed in any order: closing an outer scope first leaves an
+    /// inner one current.
+    /// </returns>
     /// <exception cref="ArgumentException"><paramref name="causationId"/> is blank.</exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="causationId"/> is longer than <see cref="IdMaxLength"/>.
@@ -75,37 +81,8 @@ public static class CausalScope
 
         // Formatted once per scope, not once per log entry that reads it.
         var traceId = causationTraceId == default ? null : causationTraceId.ToHexString();
-        var scope = new Scope(context, traceId, _Current.Value);
-        _Current.Value = scope;
-        return scope;
+        return _Current.Push(new Scope(context, traceId));
     }
 
-    private sealed class Scope(CausalContext? context, string? causationTraceId, Scope? parent) : IDisposable
-    {
-        private bool _disposed;
-
-        public CausalContext? Context { get; } = context;
-
-        public string? CausationTraceId { get; } = causationTraceId;
-
-#pragma warning disable CA1065 // Strict LIFO rejection prevents silently restoring the wrong business lineage.
-        public void Dispose()
-        {
-            if (_disposed)
-            {
-                return;
-            }
-
-            if (!ReferenceEquals(_Current.Value, this))
-            {
-                throw new InvalidOperationException(
-                    "Causal scopes must be disposed in reverse order of opening, in the async flow that opened them."
-                );
-            }
-
-            _disposed = true;
-            _Current.Value = parent;
-        }
-#pragma warning restore CA1065
-    }
+    private sealed record Scope(CausalContext? Context, string? CausationTraceId);
 }
