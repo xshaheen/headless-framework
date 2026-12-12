@@ -94,7 +94,7 @@ public sealed class ClientRestartTests : TestBase
         var order = host.OrderSubscription();
         var refund = host.RefundSubscription();
         _OnlyClient(host, order).CloseChannel();
-        var hold = host.ClientFactory().Hold(order, skip: 1);
+        var hold = host.ClientFactory().Hold(order, skip: 0);
         var restart = host.Register().ReStartAsync(cancellationToken: AbortToken).AsTask();
         await host.WithinBoundAsync(hold.Entered, AbortToken);
 
@@ -116,7 +116,7 @@ public sealed class ClientRestartTests : TestBase
         await using var host = await LedgerHosts.StartAsync(new PipelineProbe(), AbortToken);
         var order = host.OrderSubscription();
         _OnlyClient(host, order).CloseChannel();
-        var hold = host.ClientFactory().Hold(order, skip: 1);
+        var hold = host.ClientFactory().Hold(order, skip: 0);
         var restart = host.Register().ReStartAsync(cancellationToken: AbortToken).AsTask();
         await host.WithinBoundAsync(hold.Entered, AbortToken);
 
@@ -136,7 +136,7 @@ public sealed class ClientRestartTests : TestBase
         await using var host = await LedgerHosts.StartAsync(new PipelineProbe(), AbortToken);
         var order = host.OrderSubscription();
         _OnlyClient(host, order).CloseChannel();
-        var hold = host.ClientFactory().Hold(order, skip: 1);
+        var hold = host.ClientFactory().Hold(order, skip: 0);
         var restart = host.Register().ReStartAsync(cancellationToken: AbortToken).AsTask();
         await host.WithinBoundAsync(hold.Entered, AbortToken);
 
@@ -160,7 +160,7 @@ public sealed class ClientRestartTests : TestBase
         await using var host = await LedgerHosts.StartAsync(probe, AbortToken);
         var order = host.OrderSubscription();
         _OnlyClient(host, order).CloseChannel();
-        var hold = host.ClientFactory().Hold(order, skip: 1);
+        var hold = host.ClientFactory().Hold(order, skip: 0);
         var restart = host.Register().ReStartAsync(cancellationToken: AbortToken).AsTask();
         await host.WithinBoundAsync(hold.Entered, AbortToken);
 
@@ -242,10 +242,18 @@ public sealed class ClientRestartTests : TestBase
             AbortToken
         );
 
-        // and: the order subscription lost its channel, and its replacement client will fail after the probe client
-        // read its message names, which is after starting it aborted the circuit's half-open probe
+        // and: the order subscription lost its channel, and its replacement client will fail when subscribing,
+        // which is after starting it aborted the circuit's half-open probe
         _OnlyClient(host, order).CloseChannel();
-        host.ClientFactory().Fail(order, skip: 1, new InvalidOperationException("The client factory failed."));
+        var failNextSubscribe = 1;
+        host.ClientFactory()
+            .WrapClients(inner => new FailOnSubscribeClient(
+                inner,
+                () =>
+                    Interlocked.Exchange(ref failNextSubscribe, 0) == 1
+                        ? new InvalidOperationException("The client subscribe failed.")
+                        : null
+            ));
 
         // when
         var failed = async () => await host.Register().ReStartAsync(cancellationToken: AbortToken);
@@ -359,8 +367,15 @@ public sealed class ClientRestartTests : TestBase
         var probe = new PipelineProbe();
         await using var host = await LedgerHosts.StartAsync(probe, AbortToken);
         var order = host.OrderSubscription();
+        var failNextSubscribe = 1;
         host.ClientFactory()
-            .Fail(order, skip: 1, new BrokerConnectionException(new InvalidOperationException("The broker is down.")));
+            .WrapClients(inner => new FailOnSubscribeClient(
+                inner,
+                () =>
+                    Interlocked.Exchange(ref failNextSubscribe, 0) == 1
+                        ? new BrokerConnectionException(new InvalidOperationException("The broker is down."))
+                        : null
+            ));
 
         var failed = async () => await host.Register().ReStartAsync(force: true, AbortToken);
         await failed.Should().ThrowAsync<BrokerConnectionException>();
@@ -428,4 +443,57 @@ public sealed class ClientRestartTests : TestBase
         string.Equals(id, "order-1", StringComparison.Ordinal) && attempt == 1
             ? throw new TimeoutException("The dependency timed out.")
             : ValueTask.CompletedTask;
+
+    private sealed class FailOnSubscribeClient(IConsumerClient inner, Func<Exception?> nextFailure) : IConsumerClient
+    {
+        public BrokerAddress BrokerAddress => inner.BrokerAddress;
+        public Func<TransportMessage, object?, Task>? OnMessageCallback => inner.OnMessageCallback;
+        public Action<LogMessageEventArgs>? OnLogCallback => inner.OnLogCallback;
+
+        public void AttachCallbacks(
+            Func<TransportMessage, object?, Task>? onMessage,
+            Action<LogMessageEventArgs>? onLog
+        ) => inner.AttachCallbacks(onMessage, onLog);
+
+        public void AttachReestablishedCallback(Func<CancellationToken, Task>? onReestablished) =>
+            inner.AttachReestablishedCallback(onReestablished);
+
+        public ValueTask<ICollection<string>> FetchMessageNamesAsync(
+            IEnumerable<string> messageNames,
+            CancellationToken cancellationToken = default
+        ) => inner.FetchMessageNamesAsync(messageNames, cancellationToken);
+
+        public ValueTask SubscribeAsync(IEnumerable<string> messageNames, CancellationToken cancellationToken = default)
+        {
+            if (nextFailure() is { } failure)
+            {
+                throw failure;
+            }
+
+            return inner.SubscribeAsync(messageNames, cancellationToken);
+        }
+
+        public ValueTask ListeningAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+            inner.ListeningAsync(timeout, cancellationToken);
+
+        public ValueTask WaitUntilReadyAsync(CancellationToken cancellationToken = default) =>
+            inner.WaitUntilReadyAsync(cancellationToken);
+
+        public ValueTask CommitAsync(object? sender, CancellationToken cancellationToken = default) =>
+            inner.CommitAsync(sender, cancellationToken);
+
+        public ValueTask RejectAsync(object? sender, CancellationToken cancellationToken = default) =>
+            inner.RejectAsync(sender, cancellationToken);
+
+        public ValueTask PauseAsync(CancellationToken cancellationToken = default) =>
+            inner.PauseAsync(cancellationToken);
+
+        public ValueTask ResumeAsync(CancellationToken cancellationToken = default) =>
+            inner.ResumeAsync(cancellationToken);
+
+        public ValueTask ShutdownAsync(TimeSpan timeout, CancellationToken cancellationToken = default) =>
+            inner.ShutdownAsync(timeout, cancellationToken);
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
 }

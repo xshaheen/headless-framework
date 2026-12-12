@@ -183,23 +183,10 @@ public sealed class ConsumerRegisterTests : TestBase
         ConsumerRegisterReflection.SetSelector(register, _CreateSingleGroupCache(groupName));
 
         await using var readyClient = new ReadyListeningConsumerClient();
-        var callCount = 0;
         var factorySub = Substitute.For<IConsumerClientFactory>();
         factorySub
             .CreateAsync(default!, AbortToken)
-            .ReturnsForAnyArgs(_ =>
-            {
-                if (Interlocked.Increment(ref callCount) == 1)
-                {
-                    var client = Substitute.For<IConsumerClient>();
-                    client
-                        .FetchMessageNamesAsync(default!, AbortToken)
-                        .ReturnsForAnyArgs(ValueTask.FromResult<ICollection<string>>(["fake-messageName"]));
-                    return Task.FromResult(client);
-                }
-
-                return Task.FromResult<IConsumerClient>(readyClient);
-            });
+            .ReturnsForAnyArgs(_ => Task.FromResult<IConsumerClient>(readyClient));
         ConsumerRegisterReflection.SetConsumerClientFactory(register, factorySub);
 
         await ConsumerRegisterReflection.StartSubscriptionsAsync(register);
@@ -269,7 +256,7 @@ public sealed class ConsumerRegisterTests : TestBase
     public async Task should_not_complete_startup_until_consumer_listener_is_ready()
     {
         var startupClient = new StartupControlledConsumerClient();
-        var factory = new SequencedConsumerClientFactory(new MetadataConsumerClient(), startupClient);
+        var factory = new SequencedConsumerClientFactory(startupClient);
         await using var provider = _CreateReadyConsumerProvider(factory: factory);
         var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
         using var hostCts = new CancellationTokenSource();
@@ -287,7 +274,7 @@ public sealed class ConsumerRegisterTests : TestBase
     public async Task should_finish_consumer_client_teardown_before_synchronous_dispose_returns()
     {
         var startupClient = new StartupControlledConsumerClient();
-        var factory = new SequencedConsumerClientFactory(new MetadataConsumerClient(), startupClient);
+        var factory = new SequencedConsumerClientFactory(startupClient);
         await using var provider = _CreateReadyConsumerProvider(factory: factory);
         var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
         using var hostCts = new CancellationTokenSource();
@@ -308,7 +295,7 @@ public sealed class ConsumerRegisterTests : TestBase
     public async Task should_listen_with_the_configured_consumer_poll_timeout()
     {
         var startupClient = new StartupControlledConsumerClient();
-        var factory = new SequencedConsumerClientFactory(new MetadataConsumerClient(), startupClient);
+        var factory = new SequencedConsumerClientFactory(startupClient);
         await using var provider = _CreateReadyConsumerProvider(
             factory: factory,
             configureMessaging: setup => setup.Options.ConsumerPollTimeout = TimeSpan.FromMilliseconds(250)
@@ -442,7 +429,7 @@ public sealed class ConsumerRegisterTests : TestBase
     public async Task should_mark_register_unhealthy_when_consumer_loop_fails_after_startup()
     {
         var failingClient = new PostStartupFailingConsumerClient();
-        var factory = new SequencedConsumerClientFactory(new MetadataConsumerClient(), failingClient);
+        var factory = new SequencedConsumerClientFactory(failingClient);
         await using var provider = _CreateReadyConsumerProvider(factory: factory);
         var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
         using var hostCts = new CancellationTokenSource();
@@ -2561,23 +2548,22 @@ public sealed class ConsumerRegisterTests : TestBase
     private sealed class BlockingStartupConsumerClientFactory(StartupBoundary boundary) : IConsumerClientFactory
     {
         private readonly TaskCompletionSource _blocked = _Signal();
-        private int _createCount;
 
         public async Task<IConsumerClient> CreateAsync(
             ConsumerClientRequest request,
             CancellationToken cancellationToken = default
         )
         {
-            var createCount = Interlocked.Increment(ref _createCount);
             if (boundary == StartupBoundary.FactoryCreation)
             {
                 _blocked.TrySetResult();
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             }
 
-            return createCount == 1
-                ? new BoundaryConsumerClient(boundary == StartupBoundary.FetchMessageNames ? _BlockAsync : null, null)
-                : new BoundaryConsumerClient(null, boundary == StartupBoundary.Subscribe ? _BlockAsync : null);
+            return new BoundaryConsumerClient(
+                boundary == StartupBoundary.FetchMessageNames ? _BlockAsync : null,
+                boundary == StartupBoundary.Subscribe ? _BlockAsync : null
+            );
         }
 
         public Task WaitUntilBlockedAsync(CancellationToken cancellationToken) =>
@@ -2665,8 +2651,6 @@ public sealed class ConsumerRegisterTests : TestBase
 
         protected virtual ValueTask OnDisposeAsync() => ValueTask.CompletedTask;
     }
-
-    private sealed class MetadataConsumerClient() : StubConsumerClient("metadata");
 
     private sealed class BoundaryConsumerClient(
         Func<CancellationToken, ValueTask>? fetch,
