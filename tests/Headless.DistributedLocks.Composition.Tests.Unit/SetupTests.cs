@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.DistributedLocks;
+using Headless.DistributedLocks.InMemory;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -198,6 +199,117 @@ public sealed class SetupTests : TestBase
     public void should_default_the_storage_schema_to_the_shared_headless_schema()
     {
         new DistributedLocksStorageOptions().Schema.Should().Be("headless");
+    }
+
+    [Fact]
+    public async Task should_register_and_resolve_all_three_lock_primitives_for_custom_storage_provider()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDistributedLocks(setup => setup.RegisterExtension(new CustomTypeStorageExtension()));
+
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var mutex = provider.GetRequiredService<IDistributedLock>();
+        var rwLock = provider.GetRequiredService<IDistributedReadWriteLock>();
+        var semaphore = provider.GetRequiredService<IDistributedSemaphoreProvider>();
+        var listeners = provider.GetServices<IDistributedLockReleaseListener>().ToList();
+
+        // then
+        mutex.Should().NotBeNull();
+        rwLock.Should().NotBeNull();
+        semaphore.Should().NotBeNull();
+        listeners.Should().HaveCount(3);
+
+        await using var mutexHandle = await mutex.TryAcquireAsync("custom-mutex", cancellationToken: AbortToken);
+        mutexHandle.Should().NotBeNull();
+
+        await using var readHandle = await rwLock.TryAcquireReadLockAsync("custom-rw", cancellationToken: AbortToken);
+        readHandle.Should().NotBeNull();
+
+        await using var semHandle = await semaphore
+            .CreateSemaphore("custom-sem", 2)
+            .TryAcquireAsync(cancellationToken: AbortToken);
+        semHandle.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_register_and_resolve_all_three_lock_primitives_using_storage_factories()
+    {
+        // given
+        var lockStorage = new InMemoryDistributedLockStorage(TimeProvider.System);
+        var rwStorage = new InMemoryDistributedReadWriteLockStorage(TimeProvider.System);
+        var semaphoreStorage = new InMemoryDistributedSemaphoreStorage(TimeProvider.System);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDistributedLocks(setup =>
+            setup.RegisterExtension(new CustomFactoryStorageExtension(lockStorage, rwStorage, semaphoreStorage))
+        );
+
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var mutex = provider.GetRequiredService<IDistributedLock>();
+        var rwLock = provider.GetRequiredService<IDistributedReadWriteLock>();
+        var semaphore = provider.GetRequiredService<IDistributedSemaphoreProvider>();
+
+        // then
+        await using var mutexHandle = await mutex.TryAcquireAsync("factory-mutex", cancellationToken: AbortToken);
+        mutexHandle.Should().NotBeNull();
+
+        await using var writeHandle = await rwLock.TryAcquireWriteLockAsync(
+            "factory-rw",
+            cancellationToken: AbortToken
+        );
+        writeHandle.Should().NotBeNull();
+
+        await using var semHandle = await semaphore
+            .CreateSemaphore("factory-sem", 1)
+            .TryAcquireAsync(cancellationToken: AbortToken);
+        semHandle.Should().NotBeNull();
+    }
+
+    [Fact]
+    public void should_expose_storage_core_registration_helpers_as_public_api()
+    {
+        var type = typeof(DistributedLockCoreServiceCollectionExtensions);
+
+        type.IsPublic.Should().BeTrue();
+        type.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Select(m => m.Name)
+            .Should()
+            .Contain([
+                nameof(DistributedLockCoreServiceCollectionExtensions.AddDistributedLockCore),
+                nameof(DistributedLockCoreServiceCollectionExtensions.AddDistributedReadWriteLockCore),
+                nameof(DistributedLockCoreServiceCollectionExtensions.AddDistributedSemaphoreCore),
+            ]);
+    }
+
+    private sealed class CustomTypeStorageExtension : IDistributedLocksOptionsExtension
+    {
+        public void AddServices(IServiceCollection services)
+        {
+            services.AddDistributedLockCore<InMemoryDistributedLockStorage>();
+            services.AddDistributedReadWriteLockCore<InMemoryDistributedReadWriteLockStorage>();
+            services.AddDistributedSemaphoreCore<InMemoryDistributedSemaphoreStorage>();
+        }
+    }
+
+    private sealed class CustomFactoryStorageExtension(
+        IDistributedLockStorage lockStorage,
+        IDistributedReadWriteLockStorage rwStorage,
+        IDistributedSemaphoreStorage semaphoreStorage
+    ) : IDistributedLocksOptionsExtension
+    {
+        public void AddServices(IServiceCollection services)
+        {
+            services.AddDistributedLockCore(_ => lockStorage);
+            services.AddDistributedReadWriteLockCore(_ => rwStorage);
+            services.AddDistributedSemaphoreCore(_ => semaphoreStorage);
+        }
     }
 
     /// <summary>Completes <see cref="Logged"/> the first time any logger writes the named event.</summary>
