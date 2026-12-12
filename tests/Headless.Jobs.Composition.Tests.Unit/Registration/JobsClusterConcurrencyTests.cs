@@ -278,7 +278,9 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         (await store.UpdateTimeJobAsync(start, AbortToken)).Should().Be(1);
 
         clock.Advance(TimeSpan.FromMinutes(4));
-        (await store.RenewTimeJobLeaseAsync(start.ClaimedRow!, start.ClaimOwner!, AbortToken)).Should().Be(1);
+        (await store.RenewTimeJobLeaseAsync(start.ClaimedRow!, start.ClaimOwner!, cancellationToken: AbortToken))
+            .Should()
+            .Be(JobLeaseRenewalResult.Active);
         clock.Advance(TimeSpan.FromMinutes(2));
         (await store.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken)).Should().ContainSingle();
         (await _LiveLeasesAsync(store, clock)).Should().Be(_Limit);

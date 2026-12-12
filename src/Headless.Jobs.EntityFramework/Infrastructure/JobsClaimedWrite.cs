@@ -163,22 +163,24 @@ internal static class JobsClaimedWrite
 
     /// <summary>
     /// Slides the lease of a running row forward by <paramref name="duration"/> from the database clock, in one
-    /// statement that commits on its own.
+    /// statement that commits on its own, and optionally reads <see cref="TimeJobEntity{TTicker}.CancelRequested"/>
+    /// from the updated row.
     /// </summary>
     /// <remarks>
     /// Every running job renews on each cadence, so the renewal is a single fenced <c>UPDATE</c> rather than a probe
     /// plus <see cref="FencedRows.RenewAsync{TKey}"/>'s transaction around a locking read: its <c>WHERE</c> carries the
     /// whole fence (the claim's generation, an active lease not yet expired by the database clock, and the row still
     /// <see cref="JobStatus.InProgress"/>), so the check and the write are one decision under the row's lock. A refused
-    /// renewal reports no reason, which a renewal caller never needs: any refusal is a lost lease. Success is read from
-    /// the row the statement returns, not an affected count that a dialect's clock prelude could inflate.
+    /// renewal reports no reason, which a renewal caller never needs: any refusal is a lost lease. Success and durable
+    /// cancellation are read from the row the statement returns, not an affected count that a dialect's clock prelude
+    /// could inflate.
     /// </remarks>
-    /// <returns>1 when the lease was renewed, else 0.</returns>
-    public static async Task<int> RenewRunningAsync<TEntity>(
+    public static async Task<JobLeaseRenewalResult> RenewRunningAsync<TEntity>(
         ISqlDialect dialect,
         DbContext context,
         FencedRow<Guid> row,
         TimeSpan duration,
+        bool readCancellation,
         CancellationToken cancellationToken
     )
         where TEntity : class
@@ -191,14 +193,15 @@ internal static class JobsClaimedWrite
         var generation = set.LeaseParameter(nameof(RowLeaseSnapshot.Generation), row.Generation);
         var running = set.Parameter(nameof(TimeJobEntity.Status), JobStatus.InProgress);
         var deadline = dialect.ShiftByDuration(SqlDialectTokens.Now, _RenewDurationParameter);
+        var projected = readCancellation ? set.Column(nameof(TimeJobEntity.CancelRequested)) : columns.Id;
         var where =
             $"{columns.Id} = {id} AND {columns.Generation} = {generation}"
             + $" AND {columns.State} = {_ActiveLiteral} AND {columns.ExpiresAt} > {SqlDialectTokens.Now}"
             + $" AND {set.Column(nameof(TimeJobEntity.Status))} = {running}";
         var sql =
             dialect is PostgreSqlDialect || JobsSqlDialects.IsSqlite(dialect)
-                ? $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {columns.Id};"
-                : $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{columns.Id} WHERE {where};";
+                ? $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {projected};"
+                : $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{projected} WHERE {where};";
 
         var connection = JobsLeaseRows.Connection(context);
         var openedHere = connection.State != ConnectionState.Open;
@@ -222,7 +225,17 @@ internal static class JobsClaimedWrite
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
-            return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? 1 : 0;
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return JobLeaseRenewalResult.Lost;
+            }
+
+            if (!readCancellation)
+            {
+                return JobLeaseRenewalResult.Active;
+            }
+
+            return reader.GetBoolean(0) ? JobLeaseRenewalResult.Cancelled : JobLeaseRenewalResult.Active;
         }
         finally
         {

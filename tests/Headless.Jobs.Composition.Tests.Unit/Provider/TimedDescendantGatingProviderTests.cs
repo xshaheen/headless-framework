@@ -304,8 +304,13 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
         var renewed = await provider.RenewTimeJobLeaseAsync(
             JobsLeaseTables.TimeJob(child.Id, storedChild.Lease.Generation),
             _NodeA,
-            AbortToken
+            cancellationToken: AbortToken
         );
-        renewed.Should().Be(0, "renewal only slides a RUNNING lease; this asserts the child is not silently running");
+        renewed
+            .Should()
+            .Be(
+                JobLeaseRenewalResult.Lost,
+                "renewal only slides a RUNNING lease; this asserts the child is not silently running"
+            );
     }
 }

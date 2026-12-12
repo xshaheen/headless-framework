@@ -291,12 +291,11 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 )
             )
         ),
-        // The runtime 412 and 428 (PreconditionProblems) have no type or title constant, so these mirror its literals.
         [OpenApiStatusCodes.PreconditionFailed] = (
             typeof(PreconditionFailedProblemDetails),
             _Example(
-                "about:blank",
-                "Precondition Failed",
+                Constants.Types.PreconditionFailed,
+                Constants.Titles.PreconditionFailed,
                 StatusCodes.Status412PreconditionFailed,
                 "The resource no longer matches the precondition the request sent. Read it again, then retry.",
                 (
@@ -311,8 +310,8 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
         [OpenApiStatusCodes.PreconditionRequired] = (
             typeof(PreconditionRequiredProblemDetails),
             _Example(
-                "about:blank",
-                "Precondition Required",
+                Constants.Types.PreconditionRequired,
+                Constants.Titles.PreconditionRequired,
                 StatusCodes.Status428PreconditionRequired,
                 "A strong If-Match entity tag is required.",
                 ("error", Error(GeneralErrorCodes.IfMatchRequired, "A strong If-Match entity tag is required."))

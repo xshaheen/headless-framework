@@ -3,6 +3,7 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Data.Common;
+using Headless.Jobs;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
@@ -35,7 +36,7 @@ public sealed class SqlServerLeaseRenewalCostTests(SqlServerJobsCoordinationFixt
             return result;
         }
 
-        public override async Task<JobsStoreCost> MeasureAsync(Func<Task<int>> call)
+        public override async Task<JobsStoreCost> MeasureAsync(Func<Task<JobLeaseRenewalResult>> call)
         {
             var (executionsBefore, roundTripsBefore) = _Totals();
             var result = await call();

@@ -129,11 +129,11 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
             await persistence.RenewTimeJobLeaseAsync(
                 JobsLeaseTables.TimeJob(timeJob.Id, acquired.Lease.Generation),
                 acquired.Lease.Holder!,
-                ct
+                cancellationToken: ct
             )
         )
             .Should()
-            .Be(1);
+            .Be(JobLeaseRenewalResult.Active);
         (
             await persistence.RenewCronJobOccurrenceLeaseAsync(
                 JobsLeaseTables.CronOccurrence(occurrenceId, acquiredOccurrence.Lease.Generation),
@@ -142,7 +142,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
             )
         )
             .Should()
-            .Be(1);
+            .Be(JobLeaseRenewalResult.Active);
         var storeAfter = await fixture.ReadStoreUtcNowAsync(ct);
 
         _AssertExpiresFromTheStoreClock(

@@ -112,6 +112,18 @@ public sealed class ProblemDetailsCreatorTests : TestBase
                 Messages.problem_request_timeout
             },
             {
+                nameof(IProblemDetailsCreator.PreconditionFailed),
+                StatusCodes.Status412PreconditionFailed,
+                HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
+                Messages.problem_precondition_failed
+            },
+            {
+                nameof(IProblemDetailsCreator.PreconditionRequired),
+                StatusCodes.Status428PreconditionRequired,
+                HeadlessProblemDetailsConstants.Titles.PreconditionRequired,
+                Messages.problem_precondition_required
+            },
+            {
                 nameof(IProblemDetailsCreator.NotImplemented),
                 StatusCodes.Status501NotImplemented,
                 HeadlessProblemDetailsConstants.Titles.NotImplemented,
@@ -152,6 +164,8 @@ public sealed class ProblemDetailsCreatorTests : TestBase
             nameof(IProblemDetailsCreator.Forbidden) => creator.Forbidden(),
             nameof(IProblemDetailsCreator.Unauthorized) => creator.Unauthorized(),
             nameof(IProblemDetailsCreator.RequestTimeout) => creator.RequestTimeout(),
+            nameof(IProblemDetailsCreator.PreconditionFailed) => creator.PreconditionFailed(),
+            nameof(IProblemDetailsCreator.PreconditionRequired) => creator.PreconditionRequired(),
             nameof(IProblemDetailsCreator.NotImplemented) => creator.NotImplemented(),
             nameof(IProblemDetailsCreator.TooManyRequests) => creator.TooManyRequests(60),
             nameof(IProblemDetailsCreator.ServiceUnavailable) => creator.ServiceUnavailable(),
@@ -321,6 +335,16 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         HeadlessProblemDetailsConstants.Titles.RequestTimeout
     )]
     [InlineData(
+        nameof(IProblemDetailsCreator.PreconditionFailed),
+        StatusCodes.Status412PreconditionFailed,
+        HeadlessProblemDetailsConstants.Titles.PreconditionFailed
+    )]
+    [InlineData(
+        nameof(IProblemDetailsCreator.PreconditionRequired),
+        StatusCodes.Status428PreconditionRequired,
+        HeadlessProblemDetailsConstants.Titles.PreconditionRequired
+    )]
+    [InlineData(
         nameof(IProblemDetailsCreator.NotImplemented),
         StatusCodes.Status501NotImplemented,
         HeadlessProblemDetailsConstants.Titles.NotImplemented
@@ -355,6 +379,8 @@ public sealed class ProblemDetailsCreatorTests : TestBase
             nameof(IProblemDetailsCreator.Forbidden) => creator.Forbidden(detail, error),
             nameof(IProblemDetailsCreator.Unauthorized) => creator.Unauthorized(detail, error),
             nameof(IProblemDetailsCreator.RequestTimeout) => creator.RequestTimeout(detail, error),
+            nameof(IProblemDetailsCreator.PreconditionFailed) => creator.PreconditionFailed(detail, error),
+            nameof(IProblemDetailsCreator.PreconditionRequired) => creator.PreconditionRequired(detail, error),
             nameof(IProblemDetailsCreator.NotImplemented) => creator.NotImplemented(detail, error),
             nameof(IProblemDetailsCreator.TooManyRequests) => creator.TooManyRequests(60, detail, error),
             nameof(IProblemDetailsCreator.ServiceUnavailable) => creator.ServiceUnavailable(30, detail, error),
@@ -367,6 +393,44 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         result.Detail.Should().Be(detail);
         result.Extensions.Should().ContainKey("error").WhoseValue.Should().Be(error);
         result.Extensions.Should().NotContainKey("errors");
+        _AssertNormalized(result);
+    }
+
+    [Theory]
+    [MemberData(nameof(DefaultSingleErrorFactories))]
+    public void should_promote_error_description_into_detail_when_detail_is_omitted(
+        string factory,
+        int expectedStatus,
+        string expectedTitle,
+        string? _
+    )
+    {
+        // given
+        var creator = _CreateCreator();
+        var error = new ErrorDescriptor("app:reason", "Specific failure reason.");
+
+        // when
+        var result = factory switch
+        {
+            nameof(IProblemDetailsCreator.EndpointNotFound) => creator.EndpointNotFound(error: error),
+            nameof(IProblemDetailsCreator.EntityNotFound) => creator.EntityNotFound(error: error),
+            nameof(IProblemDetailsCreator.BadRequest) => creator.BadRequest(error: error),
+            nameof(IProblemDetailsCreator.Forbidden) => creator.Forbidden(error: error),
+            nameof(IProblemDetailsCreator.Unauthorized) => creator.Unauthorized(error: error),
+            nameof(IProblemDetailsCreator.RequestTimeout) => creator.RequestTimeout(error: error),
+            nameof(IProblemDetailsCreator.PreconditionFailed) => creator.PreconditionFailed(error: error),
+            nameof(IProblemDetailsCreator.PreconditionRequired) => creator.PreconditionRequired(error: error),
+            nameof(IProblemDetailsCreator.NotImplemented) => creator.NotImplemented(error: error),
+            nameof(IProblemDetailsCreator.TooManyRequests) => creator.TooManyRequests(60, error: error),
+            nameof(IProblemDetailsCreator.ServiceUnavailable) => creator.ServiceUnavailable(30, error: error),
+            _ => throw new ArgumentOutOfRangeException(nameof(factory), factory, message: null),
+        };
+
+        // then
+        result.Status.Should().Be(expectedStatus);
+        result.Title.Should().Be(expectedTitle);
+        result.Detail.Should().Be(error.Description);
+        result.Extensions.Should().ContainKey("error").WhoseValue.Should().Be(error);
         _AssertNormalized(result);
     }
 
@@ -471,10 +535,22 @@ public sealed class ProblemDetailsCreatorTests : TestBase
                 Messages.problem_request_timeout
             },
             {
+                StatusCodes.Status412PreconditionFailed,
+                HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
+                HeadlessProblemDetailsConstants.Types.PreconditionFailed,
+                Messages.problem_precondition_failed
+            },
+            {
                 StatusCodes.Status413PayloadTooLarge,
                 HeadlessProblemDetailsConstants.Titles.PayloadTooLarge,
                 HeadlessProblemDetailsConstants.Types.PayloadTooLarge,
                 Messages.problem_payload_too_large
+            },
+            {
+                StatusCodes.Status428PreconditionRequired,
+                HeadlessProblemDetailsConstants.Titles.PreconditionRequired,
+                HeadlessProblemDetailsConstants.Types.PreconditionRequired,
+                Messages.problem_precondition_required
             },
             {
                 StatusCodes.Status501NotImplemented,
@@ -531,7 +607,9 @@ public sealed class ProblemDetailsCreatorTests : TestBase
 
     [Theory]
     [InlineData(StatusCodes.Status408RequestTimeout)]
+    [InlineData(StatusCodes.Status412PreconditionFailed)]
     [InlineData(StatusCodes.Status413PayloadTooLarge)]
+    [InlineData(StatusCodes.Status428PreconditionRequired)]
     [InlineData(StatusCodes.Status501NotImplemented)]
     public void should_preserve_existing_title_type_and_detail_for_backfilled_statuses(int status)
     {

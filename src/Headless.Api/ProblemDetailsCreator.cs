@@ -21,47 +21,35 @@ internal sealed class ProblemDetailsCreator(
 {
     public ProblemDetails EndpointNotFound(string? detail = null, ErrorDescriptor? error = null)
     {
-        var problemDetails = new ProblemDetails
-        {
-            Status = StatusCodes.Status404NotFound,
-            Title = HeadlessProblemDetailsConstants.Titles.EndpointNotFound,
-            Detail = detail ?? _EndpointNotFoundDetail(),
-        };
-
-        _SetError(problemDetails, error);
-        _Normalize(problemDetails);
-
-        return problemDetails;
+        return _CreateSingleError(
+            StatusCodes.Status404NotFound,
+            HeadlessProblemDetailsConstants.Titles.EndpointNotFound,
+            detail,
+            _EndpointNotFoundDetail,
+            error
+        );
     }
 
     public ProblemDetails EntityNotFound(string? detail = null, ErrorDescriptor? error = null)
     {
-        var problemDetails = new ProblemDetails
-        {
-            Status = StatusCodes.Status404NotFound,
-            Title = HeadlessProblemDetailsConstants.Titles.EntityNotFound,
-            Detail = detail ?? Messages.problem_entity_not_found,
-        };
-
-        _SetError(problemDetails, error);
-        _Normalize(problemDetails);
-
-        return problemDetails;
+        return _CreateSingleError(
+            StatusCodes.Status404NotFound,
+            HeadlessProblemDetailsConstants.Titles.EntityNotFound,
+            detail,
+            static () => Messages.problem_entity_not_found,
+            error
+        );
     }
 
     public ProblemDetails BadRequest(string? detail = null, ErrorDescriptor? error = null)
     {
-        var problemDetails = new ProblemDetails
-        {
-            Status = StatusCodes.Status400BadRequest,
-            Title = HeadlessProblemDetailsConstants.Titles.BadRequest,
-            Detail = detail ?? Messages.problem_bad_request,
-        };
-
-        _SetError(problemDetails, error);
-        _Normalize(problemDetails);
-
-        return problemDetails;
+        return _CreateSingleError(
+            StatusCodes.Status400BadRequest,
+            HeadlessProblemDetailsConstants.Titles.BadRequest,
+            detail,
+            static () => Messages.problem_bad_request,
+            error
+        );
     }
 
     public ProblemDetails UnprocessableEntity(IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> errors)
@@ -96,62 +84,68 @@ internal sealed class ProblemDetailsCreator(
 
     public ProblemDetails Forbidden(string? detail = null, ErrorDescriptor? error = null)
     {
-        var problemDetails = new ProblemDetails
-        {
-            Status = StatusCodes.Status403Forbidden,
-            Title = HeadlessProblemDetailsConstants.Titles.Forbidden,
-            Detail = detail ?? Messages.problem_forbidden,
-        };
-
-        _SetError(problemDetails, error);
-        _Normalize(problemDetails);
-
-        return problemDetails;
+        return _CreateSingleError(
+            StatusCodes.Status403Forbidden,
+            HeadlessProblemDetailsConstants.Titles.Forbidden,
+            detail,
+            static () => Messages.problem_forbidden,
+            error
+        );
     }
 
     public ProblemDetails Unauthorized(string? detail = null, ErrorDescriptor? error = null)
     {
-        var problemDetails = new ProblemDetails
-        {
-            Status = StatusCodes.Status401Unauthorized,
-            Title = HeadlessProblemDetailsConstants.Titles.Unauthorized,
-            Detail = detail ?? Messages.problem_unauthorized,
-        };
-
-        _SetError(problemDetails, error);
-        _Normalize(problemDetails);
-
-        return problemDetails;
+        return _CreateSingleError(
+            StatusCodes.Status401Unauthorized,
+            HeadlessProblemDetailsConstants.Titles.Unauthorized,
+            detail,
+            static () => Messages.problem_unauthorized,
+            error
+        );
     }
 
     public ProblemDetails RequestTimeout(string? detail = null, ErrorDescriptor? error = null)
     {
-        var problemDetails = new ProblemDetails
-        {
-            Status = StatusCodes.Status408RequestTimeout,
-            Title = HeadlessProblemDetailsConstants.Titles.RequestTimeout,
-            Detail = detail ?? Messages.problem_request_timeout,
-        };
+        return _CreateSingleError(
+            StatusCodes.Status408RequestTimeout,
+            HeadlessProblemDetailsConstants.Titles.RequestTimeout,
+            detail,
+            static () => Messages.problem_request_timeout,
+            error
+        );
+    }
 
-        _SetError(problemDetails, error);
-        _Normalize(problemDetails);
+    public ProblemDetails PreconditionFailed(string? detail = null, ErrorDescriptor? error = null)
+    {
+        return _CreateSingleError(
+            StatusCodes.Status412PreconditionFailed,
+            HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
+            detail,
+            static () => Messages.problem_precondition_failed,
+            error
+        );
+    }
 
-        return problemDetails;
+    public ProblemDetails PreconditionRequired(string? detail = null, ErrorDescriptor? error = null)
+    {
+        return _CreateSingleError(
+            StatusCodes.Status428PreconditionRequired,
+            HeadlessProblemDetailsConstants.Titles.PreconditionRequired,
+            detail,
+            static () => Messages.problem_precondition_required,
+            error
+        );
     }
 
     public ProblemDetails NotImplemented(string? detail = null, ErrorDescriptor? error = null)
     {
-        var problemDetails = new ProblemDetails
-        {
-            Status = StatusCodes.Status501NotImplemented,
-            Title = HeadlessProblemDetailsConstants.Titles.NotImplemented,
-            Detail = detail ?? Messages.problem_not_implemented,
-        };
-
-        _SetError(problemDetails, error);
-        _Normalize(problemDetails);
-
-        return problemDetails;
+        return _CreateSingleError(
+            StatusCodes.Status501NotImplemented,
+            HeadlessProblemDetailsConstants.Titles.NotImplemented,
+            detail,
+            static () => Messages.problem_not_implemented,
+            error
+        );
     }
 
     public ProblemDetails TooManyRequests(
@@ -169,7 +163,7 @@ internal sealed class ProblemDetailsCreator(
         {
             Status = StatusCodes.Status429TooManyRequests,
             Title = HeadlessProblemDetailsConstants.Titles.TooManyRequests,
-            Detail = detail ?? Messages.problem_too_many_requests,
+            Detail = detail,
             Extensions = { ["retryAfter"] = retryAfterSeconds },
         };
 
@@ -183,10 +177,7 @@ internal sealed class ProblemDetailsCreator(
             problemDetails.Extensions["windowSeconds"] = windowSeconds.Value;
         }
 
-        _SetError(problemDetails, error);
-        _Normalize(problemDetails);
-
-        return problemDetails;
+        return _FinishSingleError(problemDetails, error, static () => Messages.problem_too_many_requests);
     }
 
     public ProblemDetails ServiceUnavailable(
@@ -199,7 +190,7 @@ internal sealed class ProblemDetailsCreator(
         {
             Status = StatusCodes.Status503ServiceUnavailable,
             Title = HeadlessProblemDetailsConstants.Titles.ServiceUnavailable,
-            Detail = detail ?? Messages.problem_service_unavailable,
+            Detail = detail,
         };
 
         // Only stamped when the caller knows a duration. An invented retryAfter would have clients
@@ -209,15 +200,25 @@ internal sealed class ProblemDetailsCreator(
             problemDetails.Extensions["retryAfter"] = retryAfterSeconds.Value;
         }
 
-        _SetError(problemDetails, error);
-        _Normalize(problemDetails);
-
-        return problemDetails;
+        return _FinishSingleError(problemDetails, error, static () => Messages.problem_service_unavailable);
     }
 
     public void Normalize(ProblemDetails problemDetails)
     {
         Argument.IsNotNull(problemDetails);
+
+        _LocalizeErrors(problemDetails);
+
+        // When a single error descriptor is carried and the caller left Detail unset, promote the localized
+        // descriptor description into Detail before falling back to the status's generic text.
+        if (
+            problemDetails.Detail is null
+            && problemDetails.Extensions.TryGetValue("error", out var carriedError)
+            && carriedError is ErrorDescriptor descriptor
+        )
+        {
+            problemDetails.Detail = descriptor.Description;
+        }
 
         switch (problemDetails.Status)
         {
@@ -237,20 +238,32 @@ internal sealed class ProblemDetailsCreator(
 
                 break;
             // Backfilled from the framework's own constants before the ClientErrorMapping lookup below, so
-            // empty-body responses written by RequestTimeoutsMiddleware (408), a body over a size limit (413),
-            // or any middleware that just sets the status code (501) have the same shape with MVC registered
-            // as without it: MVC's mapping also names 408 and 413, in ASP.NET Core's wording. Detail is also
-            // filled, which ClientErrorMapping cannot carry.
+            // empty-body responses written by RequestTimeoutsMiddleware (408), precondition checks (412/428),
+            // a body over a size limit (413), or any middleware that just sets the status code (501) have the
+            // same shape with MVC registered as without it: MVC's mapping also names 408, 412, and 413, in
+            // ASP.NET Core's wording. Detail is also filled, which ClientErrorMapping cannot carry.
             case 408:
                 problemDetails.Title ??= HeadlessProblemDetailsConstants.Titles.RequestTimeout;
                 problemDetails.Type ??= HeadlessProblemDetailsConstants.Types.RequestTimeout;
                 problemDetails.Detail ??= Messages.problem_request_timeout;
 
                 break;
+            case 412:
+                problemDetails.Title ??= HeadlessProblemDetailsConstants.Titles.PreconditionFailed;
+                problemDetails.Type ??= HeadlessProblemDetailsConstants.Types.PreconditionFailed;
+                problemDetails.Detail ??= Messages.problem_precondition_failed;
+
+                break;
             case 413:
                 problemDetails.Title ??= HeadlessProblemDetailsConstants.Titles.PayloadTooLarge;
                 problemDetails.Type ??= HeadlessProblemDetailsConstants.Types.PayloadTooLarge;
                 problemDetails.Detail ??= Messages.problem_payload_too_large;
+
+                break;
+            case 428:
+                problemDetails.Title ??= HeadlessProblemDetailsConstants.Titles.PreconditionRequired;
+                problemDetails.Type ??= HeadlessProblemDetailsConstants.Types.PreconditionRequired;
+                problemDetails.Detail ??= Messages.problem_precondition_required;
 
                 break;
             case 501:
@@ -273,8 +286,6 @@ internal sealed class ProblemDetailsCreator(
             problemDetails.Title ??= clientErrorData.Title;
             problemDetails.Type ??= clientErrorData.Link;
         }
-
-        _LocalizeErrors(problemDetails);
 
         if (!problemDetails.Extensions.ContainsKey("traceId"))
         {
@@ -301,6 +312,37 @@ internal sealed class ProblemDetailsCreator(
         {
             problemDetails.Instance = httpContextAccessor.HttpContext.Request.Path.Value ?? "";
         }
+    }
+
+    private ProblemDetails _CreateSingleError(
+        int status,
+        string title,
+        string? detail,
+        Func<string> defaultDetail,
+        ErrorDescriptor? error
+    )
+    {
+        var problemDetails = new ProblemDetails
+        {
+            Status = status,
+            Title = title,
+            Detail = detail,
+        };
+
+        return _FinishSingleError(problemDetails, error, defaultDetail);
+    }
+
+    private ProblemDetails _FinishSingleError(
+        ProblemDetails problemDetails,
+        ErrorDescriptor? error,
+        Func<string> defaultDetail
+    )
+    {
+        _SetError(problemDetails, error);
+        _Normalize(problemDetails);
+        problemDetails.Detail ??= defaultDetail();
+
+        return problemDetails;
     }
 
     private void _Normalize(ProblemDetails problemDetails)

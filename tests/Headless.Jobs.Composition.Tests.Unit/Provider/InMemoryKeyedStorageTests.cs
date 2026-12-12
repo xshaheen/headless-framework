@@ -197,11 +197,11 @@ public sealed class InMemoryKeyedStorageTests : TestBase
                         await store.RenewTimeJobLeaseAsync(
                             JobsLeaseTables.TimeJob(job.Id, claimed.Lease.Generation),
                             claimed.Lease.Holder!,
-                            AbortToken
+                            cancellationToken: AbortToken
                         )
                     )
                         .Should()
-                        .Be(1);
+                        .Be(JobLeaseRenewalResult.Active);
                 },
                 AbortToken
             );

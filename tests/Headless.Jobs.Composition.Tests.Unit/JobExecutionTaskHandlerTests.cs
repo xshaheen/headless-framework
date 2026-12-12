@@ -401,7 +401,9 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         var manager = h.Manager;
         if (string.Equals(scenario, "lease-lost", StringComparison.Ordinal))
         {
-            manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(0));
+            manager
+                .RenewLeaseAsync(default!, AbortToken)
+                .ReturnsForAnyArgs(Task.FromResult(JobLeaseRenewalResult.Lost));
         }
         else
         {
@@ -568,7 +570,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
     private static IInternalJobManager _HealthyManager()
     {
         var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1));
+        manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(JobLeaseRenewalResult.Active));
         manager.UpdateTickerAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1));
         manager
             .IsTimeJobCancellationRequestedAsync(default, AbortToken)

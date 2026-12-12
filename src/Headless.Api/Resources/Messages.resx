@@ -115,6 +115,12 @@
   <data name="problem:payload_too_large" xml:space="preserve">
     <value>The request payload is too large to process.</value>
   </data>
+  <data name="problem:precondition_failed" xml:space="preserve">
+    <value>A precondition the request sent evaluated to false.</value>
+  </data>
+  <data name="problem:precondition_required" xml:space="preserve">
+    <value>This request requires a precondition header.</value>
+  </data>
   <data name="problem:service_unavailable" xml:space="preserve">
     <value>The service is temporarily unavailable. Try again later.</value>
   </data>

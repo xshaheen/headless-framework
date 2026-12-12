@@ -21,7 +21,9 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
         // budget. It must be RELEASED (Idle, owner and lease cleared, RetryCount untouched) so a node that HAS
         // the registration can run it — a local registry gap must not poison the job.
         var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager
+            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
         manager
             .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(1));
@@ -72,7 +74,9 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
     {
         var updates = new ConcurrentQueue<(Guid JobId, JobStatus Status, bool ReleaseLock, CancellationToken Token)>();
         var manager = Substitute.For<IInternalJobManager>();
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager
+            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
         manager
             .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
             .Returns(call =>

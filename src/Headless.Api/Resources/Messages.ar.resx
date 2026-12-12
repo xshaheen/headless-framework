@@ -112,6 +112,12 @@
   <data name="problem:payload_too_large" xml:space="preserve">
     <value>حجم بيانات الطلب كبير جداً ولا يمكن معالجته.</value>
   </data>
+  <data name="problem:precondition_failed" xml:space="preserve">
+    <value>لم يتحقق الشرط المسبق الذي أرسله الطلب.</value>
+  </data>
+  <data name="problem:precondition_required" xml:space="preserve">
+    <value>يتطلب هذا الطلب إرسال ترويسة شرط مسبق.</value>
+  </data>
   <data name="problem:service_unavailable" xml:space="preserve">
     <value>الخدمة غير متاحة مؤقتاً. حاول مرة أخرى لاحقاً.</value>
   </data>
