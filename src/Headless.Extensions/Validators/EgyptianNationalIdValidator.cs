@@ -142,7 +142,7 @@ public static class EgyptianNationalIdValidator
         var map = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["01"] = "القاهرة",
-            ["02"] = "آلإسكندرية",
+            ["02"] = "الإسكندرية",
             ["03"] = "بور سعيد",
             ["04"] = "السويس",
             ["11"] = "دمياط",
