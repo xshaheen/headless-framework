@@ -180,7 +180,7 @@ public static class FeatureManagerExtensions
                 return;
             }
 
-            var error = MessageDescriber
+            var error = FeatureMessageDescriber
                 .FeatureCurrentlyUnavailable()
                 .WithParam("Type", "Single")
                 .WithParam("FeatureNames", new[] { featureName });
@@ -233,7 +233,7 @@ public static class FeatureManagerExtensions
                 {
                     if (!isEnabled)
                     {
-                        var error = MessageDescriber
+                        var error = FeatureMessageDescriber
                             .FeatureCurrentlyUnavailable()
                             .WithParam("Type", "And")
                             .WithParam("FeatureNames", featureNames);
@@ -252,7 +252,7 @@ public static class FeatureManagerExtensions
                 return;
             }
 
-            var orError = MessageDescriber
+            var orError = FeatureMessageDescriber
                 .FeatureCurrentlyUnavailable()
                 .WithParam("Type", "Or")
                 .WithParam("FeatureNames", featureNames);

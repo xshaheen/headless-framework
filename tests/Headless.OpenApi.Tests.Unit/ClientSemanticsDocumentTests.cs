@@ -312,9 +312,9 @@ public sealed class ClientSemanticsDocumentTests : TestBase
         // The framework's codes are there too, field codes marked.
         table
             .Single(entry =>
-                string.Equals((string?)entry!["code"], GeneralErrorCodes.NotAuthorized, StringComparison.Ordinal)
+                string.Equals((string?)entry!["code"], HttpIdempotencyErrorCodes.KeyReused, StringComparison.Ordinal)
             )!["statuses"]
-            .ShouldBeJson("[401, 403]");
+            .ShouldBeJson("[409, 422]");
         (
             (bool?)
                 table.Single(entry =>

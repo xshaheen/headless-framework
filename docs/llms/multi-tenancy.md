@@ -216,7 +216,7 @@ The root tenancy registration, its startup validation, tenant-scoped caches, ten
 - `AddTenantScopedCache<T>()`: registers `ICache<T>` keyed by the ambient tenant. See [Application caches](multi-tenancy/blobs-and-caches.md#application-caches).
 - `.Telemetry(Action<TenantTelemetryOptions>)` and `TenantTelemetry.TagActivity(activity, options, tenantId)`: see [Observability](multi-tenancy/observability.md).
 - `.Catalog(Action<HeadlessTenancyCatalogSetupBuilder>)`, `ICurrentTenantInfo`, `ITenantCatalogCacheInvalidator`, `TenantCatalogOptions`, and the in-memory and configuration stores: see [Tenant catalog](multi-tenancy/catalog.md).
-- `TenancyErrorCodes` and `TenancyMessageDescriber`: the catalog rejection codes `g:tenant_resolution_failed`, `g:tenant_unknown`, `g:tenant_disabled`, `g:tenant_identifier_mismatch`, and `g:tenant_identifier_invalid`.
+- `TenancyErrorCodes` (`Headless.MultiTenancy.Abstractions`) and `TenancyMessageDescriber` (`Headless.MultiTenancy`): the tenancy codes `g:tenant_resolution_failed`, `g:tenant_unknown`, `g:tenant_disabled`, `g:tenant_identifier_mismatch`, `g:tenant_identifier_invalid`, `g:tenant_required`, `g:cross_tenant_write`, and `g:tenant_mismatch`.
 
 ### Install
 

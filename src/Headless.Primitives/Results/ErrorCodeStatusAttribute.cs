@@ -12,7 +12,7 @@ namespace Headless.Primitives;
 /// <para>
 /// The framework publishes its wire contract, every error code with its statuses and every header name, from these
 /// attributes, so a client generated from that contract can branch on a code without copying the string. List every
-/// status the framework can answer with the code: <c>g:not_authorized</c> answers 401 or 403. A status an application
+/// status the framework can answer with the code: <c>g:idempotency_key_reused</c> answers 409 or 422. A status an application
 /// chooses itself, through <c>HeadlessProblemDetailsOptions.MapError</c> or its own exception, is not listed.
 /// </para>
 /// <para>

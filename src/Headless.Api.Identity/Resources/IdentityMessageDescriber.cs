@@ -193,11 +193,11 @@ public static class IdentityMessageDescriber
             );
         }
 
-        /// <summary>Returns a descriptor for a duplicate username (<c>auth:duplicate_username</c>).</summary>
+        /// <summary>Returns a descriptor for a duplicate username (<c>user:duplicate_username</c>).</summary>
         /// <param name="userName">The conflicting username embedded in the description.</param>
         public static ErrorDescriptor DuplicateUserName(string userName)
         {
-            var desc = string.Format(CultureInfo.CurrentCulture, Messages.auth_duplicate_username, userName);
+            var desc = string.Format(CultureInfo.CurrentCulture, Messages.user_duplicate_username, userName);
 
             return new ErrorDescriptor(code: IdentityErrorCodes.Users.DuplicateUserName, description: desc).WithParam(
                 "UserName",
@@ -205,11 +205,11 @@ public static class IdentityMessageDescriber
             );
         }
 
-        /// <summary>Returns a descriptor for a duplicate email address (<c>auth:duplicate_email</c>).</summary>
+        /// <summary>Returns a descriptor for a duplicate email address (<c>user:duplicate_email</c>).</summary>
         /// <param name="email">The conflicting email address embedded in the description.</param>
         public static ErrorDescriptor DuplicateEmail(string email)
         {
-            var desc = string.Format(CultureInfo.CurrentCulture, Messages.auth_duplicate_email, email);
+            var desc = string.Format(CultureInfo.CurrentCulture, Messages.user_duplicate_email, email);
 
             return new ErrorDescriptor(code: IdentityErrorCodes.Users.DuplicateEmail, description: desc).WithParam(
                 "Email",
@@ -319,7 +319,7 @@ public static class IdentityMessageDescriber
             );
         }
 
-        /// <summary>Returns a descriptor for exceeded forgot-password request attempts within a rolling period (<c>user:request_forget_password_attempts_exceeded</c>).</summary>
+        /// <summary>Returns a descriptor for exceeded forgot-password request attempts within a rolling period (<c>auth:request_forget_password_attempts_exceeded</c>).</summary>
         /// <remarks>Throw it in a <see cref="TooManyRequestsException"/> with the time left as <c>retryAfter</c>, so the response is the 429 its code declares.</remarks>
         /// <param name="period">The rolling window during which attempts are counted; embedded in the description.</param>
         /// <param name="maxAttempts">The maximum allowed attempts within <paramref name="period"/>; attached as a named param.</param>
@@ -327,7 +327,7 @@ public static class IdentityMessageDescriber
         {
             var description = string.Format(
                 CultureInfo.InvariantCulture,
-                Messages.user_request_forget_password_attempts_exceeded,
+                Messages.auth_request_forget_password_attempts_exceeded,
                 period.Humanize()
             );
 
@@ -336,7 +336,7 @@ public static class IdentityMessageDescriber
                 .WithParam("MaxAttempts", maxAttempts.ToString(CultureInfo.InvariantCulture));
         }
 
-        /// <summary>Returns a descriptor for a forgot-password request that is still within the cooldown window (<c>user:request_forget_password_cooldown</c>).</summary>
+        /// <summary>Returns a descriptor for a forgot-password request that is still within the cooldown window (<c>auth:request_forget_password_cooldown</c>).</summary>
         /// <remarks>Throw it in a <see cref="TooManyRequestsException"/> with the time left as <c>retryAfter</c>, so the response is the 429 its code declares.</remarks>
         /// <param name="timeUntilNextRequest">Remaining cooldown time until the user may try again; embedded in the description.</param>
         /// <param name="timeToCooldown">Total cooldown duration; attached as a named param.</param>
@@ -344,7 +344,7 @@ public static class IdentityMessageDescriber
         {
             var description = string.Format(
                 CultureInfo.InvariantCulture,
-                Messages.user_request_forget_password_cooldown,
+                Messages.auth_request_forget_password_cooldown,
                 timeToCooldown.Humanize(),
                 timeUntilNextRequest.Humanize()
             );
@@ -385,7 +385,7 @@ public static class IdentityMessageDescriber
             );
         }
 
-        /// <summary>Returns a descriptor for an email verification request that is still within the cooldown window (<c>user:request_verify_email_cooldown</c>).</summary>
+        /// <summary>Returns a descriptor for an email verification request that is still within the cooldown window (<c>auth:request_verify_email_cooldown</c>).</summary>
         /// <remarks>Throw it in a <see cref="TooManyRequestsException"/> with the time left as <c>retryAfter</c>, so the response is the 429 its code declares.</remarks>
         /// <param name="timeUntilNextRequest">Remaining cooldown time; embedded in the description.</param>
         /// <param name="timeToCooldown">Total cooldown duration; attached as a named param.</param>
@@ -393,7 +393,7 @@ public static class IdentityMessageDescriber
         {
             var description = string.Format(
                 CultureInfo.InvariantCulture,
-                Messages.user_request_verify_email_cooldown,
+                Messages.auth_request_verify_email_cooldown,
                 timeToCooldown.Humanize(),
                 timeUntilNextRequest.Humanize()
             );
@@ -403,7 +403,7 @@ public static class IdentityMessageDescriber
                 .WithParam("TimeToCooldown", timeToCooldown.ToString("c", CultureInfo.InvariantCulture));
         }
 
-        /// <summary>Returns a descriptor for exceeded email verification request attempts within a rolling period (<c>user:request_verify_email_attempts_exceeded</c>).</summary>
+        /// <summary>Returns a descriptor for exceeded email verification request attempts within a rolling period (<c>auth:request_verify_email_attempts_exceeded</c>).</summary>
         /// <remarks>Throw it in a <see cref="TooManyRequestsException"/> with the time left as <c>retryAfter</c>, so the response is the 429 its code declares.</remarks>
         /// <param name="period">The rolling window during which attempts are counted; embedded in the description.</param>
         /// <param name="maxAttempts">The maximum allowed attempts within <paramref name="period"/>; attached as a named param.</param>
@@ -411,7 +411,7 @@ public static class IdentityMessageDescriber
         {
             var description = string.Format(
                 CultureInfo.InvariantCulture,
-                Messages.user_request_verify_email_attempts_exceeded,
+                Messages.auth_request_verify_email_attempts_exceeded,
                 maxAttempts.ToString(CultureInfo.InvariantCulture),
                 period.Humanize()
             );
@@ -421,13 +421,13 @@ public static class IdentityMessageDescriber
                 .WithParam("MaxAttempts", maxAttempts);
         }
 
-        /// <summary>Returns a descriptor for an email address that is already linked to a different user (<c>user:email_already_linked_to_other_user</c>).</summary>
+        /// <summary>Returns a descriptor for an email address that is already linked to a different user (<c>auth:email_already_linked_to_other_user</c>).</summary>
         /// <param name="newEmail">The email address that is already taken; embedded in the description.</param>
         public static ErrorDescriptor AlreadyLinkedToOtherUser(string newEmail)
         {
             var description = string.Format(
                 CultureInfo.InvariantCulture,
-                Messages.user_email_already_linked_to_other_user,
+                Messages.auth_email_already_linked_to_other_user,
                 newEmail
             );
 
@@ -525,10 +525,10 @@ public static class IdentityMessageDescriber
             );
         }
 
-        /// <summary>Returns a descriptor for an attempt to unlock a user who is not currently locked out (<c>user:already_unlocked</c>).</summary>
+        /// <summary>Returns a descriptor for an attempt to unlock a user who is not currently locked out (<c>auth:already_unlocked</c>).</summary>
         public static ErrorDescriptor AlreadyUnlocked()
         {
-            return new ErrorDescriptor(IdentityErrorCodes.Lockouts.AlreadyUnlocked, Messages.user_already_unlocked);
+            return new ErrorDescriptor(IdentityErrorCodes.Lockouts.AlreadyUnlocked, Messages.auth_already_unlocked);
         }
     }
 }

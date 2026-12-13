@@ -10,6 +10,7 @@ using Headless.Context;
 using Headless.DistributedLocks;
 using Headless.Logging;
 using Headless.MultiTenancy;
+using Headless.MultiTenancy.Resources;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
@@ -23,6 +24,8 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using HeadlessApiExceptionHandler = Headless.Api.HeadlessApiExceptionHandler;
 using JsonOptions = Microsoft.AspNetCore.Http.Json.JsonOptions;
+using Messages = Headless.Api.Resources.Messages;
+using TenancyMessages = Headless.MultiTenancy.Resources.Messages;
 
 namespace Tests;
 
@@ -58,7 +61,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         StatusCodes.Status403Forbidden,
         HeadlessProblemDetailsConstants.Titles.Forbidden,
         "error",
-        GeneralErrorCodes.TenantRequired,
+        TenancyErrorCodes.TenantRequired,
         null
     )]
     [InlineData("conflict", StatusCodes.Status409Conflict, null, "errors", null, null)]
@@ -306,8 +309,8 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
 
         // then
         harness.Written.Should().HaveCount(2);
-        var arabicDescription = Messages.ResourceManager.GetString(
-            GeneralErrorCodes.TenantRequired,
+        var arabicDescription = TenancyMessages.ResourceManager.GetString(
+            TenancyErrorCodes.TenantRequired,
             CultureInfo.GetCultureInfo("ar")
         );
         harness.Written[1].Detail.Should().Be(arabicDescription);
@@ -339,7 +342,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         await harness.Handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
 
         // then
-        var arabicDescription = Messages.ResourceManager.GetString(GeneralErrorCodes.TenantRequired, arabic);
+        var arabicDescription = TenancyMessages.ResourceManager.GetString(TenancyErrorCodes.TenantRequired, arabic);
         var written = harness.Written.Should().ContainSingle().Subject;
         written.Detail.Should().Be(arabicDescription);
         written
@@ -700,7 +703,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .Should()
             .BeOfType<ErrorDescriptor>()
             .Which.Code.Should()
-            .Be(GeneralErrorCodes.TenantMismatch);
+            .Be(TenancyErrorCodes.TenantMismatch);
         written.Detail.Should().NotContain("charity-a").And.NotContain("charity-b");
     }
 
@@ -972,7 +975,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(GeneralErrorCodes.TenantRequired);
+            .Be(TenancyErrorCodes.TenantRequired);
     }
 
     [Fact]
@@ -1001,7 +1004,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         body.Should().NotContain("CUSTOM_OUTER_MESSAGE");
         body.Should().NotContain("SENSITIVE_LAYER_TAG");
         body.Should().NotContain("Sensitive.Layer.Tag");
-        body.Should().Contain(GeneralErrorCodes.TenantRequired);
+        body.Should().Contain(TenancyErrorCodes.TenantRequired);
     }
 
     [Theory]
@@ -1097,7 +1100,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         creator
             .Forbidden(
                 detail: Arg.Any<string?>(),
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == GeneralErrorCodes.TenantRequired)
+                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrorCodes.TenantRequired)
             )
             .Returns(_ => throw new InvalidOperationException("creator failure"));
         var harness = _CreateHarness(creator: creator);

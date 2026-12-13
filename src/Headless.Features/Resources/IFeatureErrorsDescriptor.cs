@@ -50,8 +50,15 @@ public sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
     /// <inheritdoc/>
     public ErrorDescriptor FeatureIsNotDefined(string featureName)
     {
-        var description = string.Format(CultureInfo.InvariantCulture, "The feature '{0}' is undefined.", featureName);
-        var error = new ErrorDescriptor("features:undefined", description).WithParam("featureName", featureName);
+        var description = string.Format(
+            CultureInfo.InvariantCulture,
+            FeatureMessages.features_not_defined,
+            featureName
+        );
+        var error = new ErrorDescriptor(FeatureErrorCodes.NotDefined, description).WithParam(
+            "featureName",
+            featureName
+        );
 
         return error;
     }
@@ -65,7 +72,7 @@ public sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
             providerName
         );
 
-        var error = new ErrorDescriptor("features:provider-not-found", description).WithParam(
+        var error = new ErrorDescriptor(FeatureErrorCodes.ProviderNotFound, description).WithParam(
             "providerName",
             providerName
         );
@@ -82,7 +89,7 @@ public sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
             providerKey
         );
 
-        var error = new ErrorDescriptor("features:provider-readonly", description).WithParam(
+        var error = new ErrorDescriptor(FeatureErrorCodes.ProviderReadOnly, description).WithParam(
             "providerKey",
             providerKey
         );
@@ -114,7 +121,7 @@ public sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
             providerName
         );
 
-        return new ErrorDescriptor("features:provider-not-allowed", description)
+        return new ErrorDescriptor(FeatureErrorCodes.ProviderNotAllowed, description)
             .WithParam("featureName", featureName)
             .WithParam("providerName", providerName);
     }

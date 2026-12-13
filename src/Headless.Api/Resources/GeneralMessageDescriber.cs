@@ -50,12 +50,6 @@ public static class GeneralMessageDescriber
     public static ErrorDescriptor PreconditionFailed() =>
         new(GeneralErrorCodes.PreconditionFailed, Messages.g_precondition_failed);
 
-    /// <summary>Returns a descriptor for a duplicate or already-processed request (<c>g:duplicated_request</c>).</summary>
-    public static ErrorDescriptor DuplicatedRequest()
-    {
-        return new(code: GeneralErrorCodes.DuplicatedRequest, description: Messages.g_duplicated_request);
-    }
-
     /// <summary>
     /// Returns a descriptor for an unclassified failure (<c>g:unknown_error</c>), which the Identity error describer
     /// reports for an error it does not recognize.
@@ -65,16 +59,10 @@ public static class GeneralMessageDescriber
         return new(code: GeneralErrorCodes.UnknownError, description: Messages.g_unknown_error);
     }
 
-    /// <summary>Returns a descriptor for a call to a deprecated endpoint (<c>g:obsolete_api</c>).</summary>
-    public static ErrorDescriptor ObsoleteApi()
+    /// <summary>Returns a descriptor for an unauthenticated caller (<c>g:unauthorized</c>).</summary>
+    public static ErrorDescriptor Unauthorized()
     {
-        return new(code: GeneralErrorCodes.ObsoleteApi, description: Messages.g_obsolete_api);
-    }
-
-    /// <summary>Returns a descriptor for an unauthenticated or unauthorized caller (<c>g:not_authorized</c>).</summary>
-    public static ErrorDescriptor NotAuthorized()
-    {
-        return new ErrorDescriptor(code: GeneralErrorCodes.NotAuthorized, description: Messages.g_not_authorized);
+        return new(code: GeneralErrorCodes.Unauthorized, description: Messages.g_unauthorized);
     }
 
     /// <summary>Returns a descriptor for a request rejected by an HTTP rate limiter (<c>g:rate_limit_exceeded</c>).</summary>
@@ -84,27 +72,6 @@ public static class GeneralMessageDescriber
             code: GeneralErrorCodes.RateLimitExceeded,
             description: Messages.g_rate_limit_exceeded
         );
-    }
-
-    /// <summary>Returns a descriptor for a temporarily unavailable feature (<c>g:feature_currently_not_available</c>).</summary>
-    public static ErrorDescriptor FeatureCurrentlyUnavailable()
-    {
-        return new(
-            code: GeneralErrorCodes.FeatureCurrentlyNotAvailable,
-            description: Messages.g_feature_currently_unavailable
-        );
-    }
-
-    /// <summary>Returns a descriptor indicating the referenced user does not exist (<c>g:user_not_found</c>).</summary>
-    public static ErrorDescriptor UserNotFound()
-    {
-        return new ErrorDescriptor(code: GeneralErrorCodes.UserNotFound, description: Messages.g_user_not_found);
-    }
-
-    /// <summary>Returns a descriptor for a failed or missing reCAPTCHA token (<c>g:invalid_recaptcha</c>).</summary>
-    public static ErrorDescriptor InvalidRecaptcha()
-    {
-        return new ErrorDescriptor(code: GeneralErrorCodes.InvalidRecaptcha, description: Messages.g_invalid_recaptcha);
     }
 
     /// <summary>
@@ -130,32 +97,5 @@ public static class GeneralMessageDescriber
     public static ErrorDescriptor InvalidRequestType()
     {
         return new(code: GeneralErrorCodes.InvalidRequestType, description: Messages.g_invalid_request_type);
-    }
-
-    /// <summary>
-    /// Returns a descriptor for an operation that required an ambient tenant context when none was set
-    /// (<c>g:tenant_required</c>).
-    /// </summary>
-    public static ErrorDescriptor TenantRequired()
-    {
-        return new(code: GeneralErrorCodes.TenantRequired, description: Messages.g_tenant_required);
-    }
-
-    /// <summary>
-    /// Returns a descriptor for a tenant-owned write that does not match the current tenant context
-    /// (<c>g:cross_tenant_write</c>).
-    /// </summary>
-    public static ErrorDescriptor CrossTenantWrite()
-    {
-        return new(code: GeneralErrorCodes.CrossTenantWrite, description: Messages.g_cross_tenant_write);
-    }
-
-    /// <summary>
-    /// Returns a descriptor for an operation that named a tenant other than the current tenant context
-    /// (<c>g:tenant_mismatch</c>).
-    /// </summary>
-    public static ErrorDescriptor TenantMismatch()
-    {
-        return new(code: GeneralErrorCodes.TenantMismatch, description: Messages.g_tenant_mismatch);
     }
 }

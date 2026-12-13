@@ -9,6 +9,7 @@ using Headless.Api.Resources;
 using Headless.Context;
 using Headless.DistributedLocks;
 using Headless.MultiTenancy;
+using Headless.MultiTenancy.Resources;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -18,6 +19,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Messages = Headless.Api.Resources.Messages;
+using TenancyMessages = Headless.MultiTenancy.Resources.Messages;
 
 #pragma warning disable MA0025 // Implement the functionality instead of throwing NotImplementedException
 namespace Tests;
@@ -49,8 +52,8 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
 
         root.GetProperty("status").GetInt32().Should().Be(403);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.Forbidden);
-        root.GetProperty("detail").GetString().Should().Be(Messages.g_tenant_required);
-        root.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.TenantRequired);
+        root.GetProperty("detail").GetString().Should().Be(TenancyMessages.g_tenant_required);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrorCodes.TenantRequired);
         root.GetProperty("traceId").GetString().Should().NotBeNullOrWhiteSpace();
         root.GetProperty("instance").GetString().Should().Be("/throw");
     }
@@ -75,7 +78,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         body.Should().NotContain("CUSTOM_OUTER_MESSAGE");
         body.Should().NotContain("SENSITIVE_LAYER_TAG");
         body.Should().NotContain("Sensitive.Layer.Tag");
-        body.Should().Contain(GeneralErrorCodes.TenantRequired);
+        body.Should().Contain(TenancyErrorCodes.TenantRequired);
     }
 
     // A client tells a 401, a 403, and a 409 apart by code alone, so each exception created from a message alone must
@@ -259,7 +262,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         root.GetProperty("status").GetInt32().Should().Be(403);
-        root.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.TenantMismatch);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrorCodes.TenantMismatch);
     }
 
     [Fact]
@@ -292,7 +295,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         root.GetProperty("errors")
             .EnumerateArray()
             .Should()
-            .Contain(error => error.GetProperty("code").GetString() == GeneralErrorCodes.CrossTenantWrite);
+            .Contain(error => error.GetProperty("code").GetString() == TenancyErrorCodes.CrossTenantWrite);
     }
 
     [Fact]
@@ -344,7 +347,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         // Negative assertion: response is not the tenancy 403 shape — the unique tenancy code
         // is the identifier; title is shared `forbidden` so it can't be used to distinguish.
         var body = await response.Content.ReadAsStringAsync(AbortToken);
-        body.Should().NotContain(GeneralErrorCodes.TenantRequired);
+        body.Should().NotContain(TenancyErrorCodes.TenantRequired);
     }
 
     [Theory]
@@ -429,7 +432,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         root.GetProperty("status").GetInt32().Should().Be(403);
-        root.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.TenantRequired);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrorCodes.TenantRequired);
     }
 
     [Fact]

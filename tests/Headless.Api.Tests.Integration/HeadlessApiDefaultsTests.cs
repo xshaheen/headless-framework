@@ -879,7 +879,7 @@ public sealed class HeadlessApiDefaultsTests : TestBase
             return builder =>
             {
                 builder.Use(
-                    async (HttpContext context, RequestDelegate inner) =>
+                    async (context, inner) =>
                     {
                         var before = CultureInfo.CurrentUICulture.Name;
 

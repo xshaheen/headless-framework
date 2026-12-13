@@ -55,4 +55,31 @@ public static class TenancyMessageDescriber
     {
         return new(code: TenancyErrorCodes.IdentifierInvalid, description: Messages.g_tenant_identifier_invalid);
     }
+
+    /// <summary>
+    /// Returns a descriptor for an operation that required an ambient tenant context when none was set
+    /// (<c>g:tenant_required</c>).
+    /// </summary>
+    public static ErrorDescriptor TenantRequired()
+    {
+        return new(code: TenancyErrorCodes.TenantRequired, description: Messages.g_tenant_required);
+    }
+
+    /// <summary>
+    /// Returns a descriptor for a tenant-owned write that does not match the current tenant context
+    /// (<c>g:cross_tenant_write</c>).
+    /// </summary>
+    public static ErrorDescriptor CrossTenantWrite()
+    {
+        return new(code: TenancyErrorCodes.CrossTenantWrite, description: Messages.g_cross_tenant_write);
+    }
+
+    /// <summary>
+    /// Returns a descriptor for an operation that named a tenant other than the current tenant context
+    /// (<c>g:tenant_mismatch</c>).
+    /// </summary>
+    public static ErrorDescriptor TenantMismatch()
+    {
+        return new(code: TenancyErrorCodes.TenantMismatch, description: Messages.g_tenant_mismatch);
+    }
 }

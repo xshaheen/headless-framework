@@ -37,38 +37,14 @@
   <data name="g:precondition_failed" xml:space="preserve">
     <value>لم يعد المورد مطابقًا للشرط المسبق الذي أرسله الطلب. اقرأ المورد مرة أخرى، ثم أعد المحاولة.</value>
   </data>
-  <data name="g:feature_currently_unavailable" xml:space="preserve">
-    <value>هذه الميزة غير متاحة حالياً.</value>
-  </data>
   <data name="g:unknown_error" xml:space="preserve">
     <value>حدث خطأ غير معروف.</value>
   </data>
-  <data name="g:obsolete_api" xml:space="preserve">
-    <value>هذه الواجهة البرمجية قديمة وغير متاحة لهذا الحساب.</value>
-  </data>
-  <data name="g:user_not_found" xml:space="preserve">
-    <value>حدث خطأ. سجّل الدخول مرة أخرى.</value>
-  </data>
-  <data name="g:invalid_recaptcha" xml:space="preserve">
-    <value>فشل التحقق الآلي (reCAPTCHA) أو انتهت مدته. حاول مرة أخرى.</value>
-  </data>
-  <data name="g:not_authorized" xml:space="preserve">
+  <data name="g:unauthorized" xml:space="preserve">
     <value>يجب تسجيل الدخول لتنفيذ هذا الطلب.</value>
   </data>
   <data name="g:rate_limit_exceeded" xml:space="preserve">
     <value>عدد الطلبات كبير جداً. حاول مرة أخرى بعد قليل.</value>
-  </data>
-  <data name="g:duplicated_request" xml:space="preserve">
-    <value>هذا الطلب مكرر.</value>
-  </data>
-  <data name="g:tenant_required" xml:space="preserve">
-    <value>تتطلب هذه العملية تحديد الجهة، ولم تُحدَّد أي جهة.</value>
-  </data>
-  <data name="g:cross_tenant_write" xml:space="preserve">
-    <value>عملية الكتابة لا تطابق الجهة الحالية.</value>
-  </data>
-  <data name="g:tenant_mismatch" xml:space="preserve">
-    <value>هذه العملية تخص جهة غير الجهة الحالية.</value>
   </data>
   <data name="g:invalid_parameter_value" xml:space="preserve">
     <value>تعذّرت قراءة قيمة '{0}': صيغتها غير صحيحة أو ليست من القيم المقبولة.</value>

@@ -36,7 +36,7 @@ Define settings in an `ISettingDefinitionProvider`. Read with `ISettingManager.G
 - Install all three packages. `Headless.Settings.Abstractions` alone runs nothing, and `Headless.Settings` needs a storage provider.
 - Register a caching provider (`AddHeadlessCaching`), an `IDistributedLock` provider, and a `TimeProvider` before the host starts. A missing cache fails the start with `MissingRequiredServiceException`.
 - Call `AddHeadlessSettings(...)` with exactly one storage provider. A second storage provider throws at startup. Calling `AddHeadlessSettings` again registers the core only once.
-- Read with `GetAsync(name)`. It returns a non-null `SettingValue(Name, Value, Provider)`. On a miss, `Value` and `Provider` are both `null`. On a hit, `Provider` is a `SettingValueProvider(Name, Key)` naming the provider that resolved the value. `GetAsync` throws `ConflictException` (`setting:not_defined`) for an undefined setting.
+- Read with `GetAsync(name)`. It returns a non-null `SettingValue(Name, Value, Provider)`. On a miss, `Value` and `Provider` are both `null`. On a hit, `Provider` is a `SettingValueProvider(Name, Key)` naming the provider that resolved the value. `GetAsync` throws `ConflictException` (`g:setting_not_defined`, `SettingErrorCodes.NotDefined`) for an undefined setting.
 - Write with `SetAsync(name, value, providerName, providerKey)`, or a scoped helper such as `SetForTenantAsync`. To write several values that form one policy (a limit and its window), call the dictionary `SetAsync` or `SetAllGlobalAsync` once, not one `SetGlobalAsync` per value. See [Writing values](#writing-values).
 - Name providers with the `SettingValueProviderNames` constants: `DefaultValue`, `Configuration`, `Global`, `Tenant`, `User`. The default-value constant is `DefaultValue`, not `Default`.
 - To read application-wide policy, use `GetAllGlobalAsync(settingNames, fallback)` or `GetAllAsync(settingNames, providerName, providerKey, fallback)`. The name-only `GetAllAsync(settingNames)` walks the whole chain, so a Tenant or User value shadows the Global one and the caller gets its own value instead of the platform's.
@@ -59,7 +59,7 @@ Define settings in an `ISettingDefinitionProvider`. Read with `ISettingManager.G
 A setting definition holds a setting's metadata: `Name`, `DefaultValue`, `DisplayName`, `Description`, `IsEncrypted`, `IsInherited` (default `true`), `IsVisibleToClients` (default `false`), `Providers`, and `ExtraProperties`. An `ISettingDefinitionProvider` adds definitions at startup. A setting value is the stored value for one provider and key, such as one tenant or one user.
 
 - `IsInherited = false` stops fallback below a provider the caller names. When that provider holds no value, `GetAsync(name, providerName, …)` returns a `null` `Value`, whatever lower providers hold. `GetAsync(name)` with no provider named still resolves the whole chain, as `GetAllAsync(names)` does.
-- `Providers` restricts which providers may hold a value. An empty list allows every provider. A write through another provider throws `ConflictException` with `setting:provider_not_allowed`, and every read skips a value another provider holds.
+- `Providers` restricts which providers may hold a value. An empty list allows every provider. A write through another provider throws `ConflictException` with `g:setting_provider_not_allowed` (`SettingErrorCodes.ProviderNotAllowed`), and every read skips a value another provider holds.
 - Tenancy is a provider key, not a column. A tenant value is a value stored under provider `Tenant` with the tenant id as its key.
 
 ### Resolution order
@@ -98,7 +98,7 @@ Without a resolver, a host-scope read for a named user falls back through the ho
 ### Writing values
 
 - `SetAsync(values, providerName, providerKey)` takes an `IReadOnlyDictionary<string, string?>` keyed by setting name. A `null` value clears that setting. The single-name `SetAsync` is the one-entry case. `SetAllGlobalAsync(values)` is the same call with the Global provider filled in.
-- The batch checks every name, the provider, and its writability before writing. An undefined name (`setting:not_defined`), an unknown provider (`setting:provider_not_found`), or a read-only provider (`setting:provider_is_readonly`) rejects the whole batch with `ConflictException` and changes nothing.
+- The batch checks every name, the provider, and its writability before writing. An undefined name (`g:setting_not_defined`), an unknown provider (`g:setting_provider_not_found`), or a read-only provider (`g:setting_provider_readonly`) rejects the whole batch with `ConflictException` and changes nothing.
 - The built-in stores write the batch in one transaction. A failed write leaves every value as it was. A successful write publishes one `SettingChangedMessage` listing every name. An empty dictionary writes and announces nothing.
 - Atomicity holds per provider. When several registered providers share `providerName`, each writes the batch in its own transaction.
 - A value written through `SetGlobalAsync<T>` or `SetAsync<T>` is JSON. To put a typed value in a batch, serialize it with `JsonSerializer.Serialize(value, JsonConstants.DefaultStorageJsonOptions)`.
@@ -294,7 +294,7 @@ A definition with `IsEncrypted = true` stores its value through `IFieldEncryptor
 
 - **Purpose.** Each value is bound to `settings:{name}`, so a value copied to another setting's row fails to decrypt.
 - **Key scope.** A value stored by the `Tenant` provider uses that tenant's key: the tenant id passed to `SetForTenantAsync` or `GetForTenantAsync`, else the current tenant. `Global`, `User`, and custom providers use the host key. With no tenant id and no current tenant, a Tenant value throws `MissingTenantContextException`.
-- **Shredding.** `IDataKeyManager.ShredAsync(tenantId)` also destroys the tenant's encrypted settings. Reading one afterwards throws `ConflictException` with `setting:decryption_failed`, the same error a corrupt or foreign value gets. Writing one throws `DataKeyScopeShreddedException` until `IDataKeyManager.EnsureAsync(tenantId)` reopens the scope.
+- **Shredding.** `IDataKeyManager.ShredAsync(tenantId)` also destroys the tenant's encrypted settings. Reading one afterwards throws `ConflictException` with `g:setting_decryption_failed` (`SettingErrorCodes.DecryptionFailed`), the same error a corrupt or foreign value gets. Writing one throws `DataKeyScopeShreddedException` until `IDataKeyManager.EnsureAsync(tenantId)` reopens the scope.
 - **Stored size.** The value column holds the frame as base64url text: 46 bytes plus the UTF-8 value, before encoding. An encrypted value fits the default 2,000-character value column only up to 1,454 UTF-8 bytes. Each write draws a fresh nonce, so the stored text changes on every write of the same value.
 - **Only stored values decrypt.** A plaintext `DefaultValue` or `IConfiguration` value resolved through fallback is returned as it is, on every read path.
 - **Fallback clearing.** For an encrypted setting, the inherited-value comparison runs on the plaintext.

@@ -14,6 +14,9 @@ public sealed class TenancyMessageDescriberTests
         (TenancyMessageDescriber.Disabled, TenancyErrorCodes.Disabled),
         (TenancyMessageDescriber.IdentifierMismatch, TenancyErrorCodes.IdentifierMismatch),
         (TenancyMessageDescriber.IdentifierInvalid, TenancyErrorCodes.IdentifierInvalid),
+        (TenancyMessageDescriber.TenantRequired, TenancyErrorCodes.TenantRequired),
+        (TenancyMessageDescriber.CrossTenantWrite, TenancyErrorCodes.CrossTenantWrite),
+        (TenancyMessageDescriber.TenantMismatch, TenancyErrorCodes.TenantMismatch),
     ];
 
     [Fact]
