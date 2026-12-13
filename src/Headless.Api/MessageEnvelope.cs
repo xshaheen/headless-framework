@@ -18,29 +18,6 @@ public sealed record MessageEnvelope(MessageDescriptor Message) : IMessageEnvelo
 
     /// <summary>Implicitly wraps a <see cref="MessageDescriptor"/> in a <see cref="MessageEnvelope"/>.</summary>
     public static implicit operator MessageEnvelope(MessageDescriptor operand) => new(operand);
-
-    /// <summary>
-    /// Wraps a plain string message. The string is converted to a
-    /// <see cref="MessageDescriptor"/> using the same value for code and description.
-    /// </summary>
-    [Obsolete(
-        "Pass a MessageDescriptor with an explicit machine-readable code or use a generated *Messages catalog method.",
-        DiagnosticId = "HEADLESS0001"
-    )]
-    public static MessageEnvelope FromString(string operand)
-    {
-        return new(new MessageDescriptor(operand, operand));
-    }
-
-    /// <summary>
-    /// Implicitly wraps a plain string message. The string is converted to a
-    /// <see cref="MessageDescriptor"/> using the same value for code and description.
-    /// </summary>
-    [Obsolete(
-        "Pass a MessageDescriptor with an explicit machine-readable code or use a generated *Messages catalog method.",
-        DiagnosticId = "HEADLESS0001"
-    )]
-    public static implicit operator MessageEnvelope(string operand) => new(new MessageDescriptor(operand, operand));
 }
 
 /// <summary>Marker contract for response envelopes that carry a human-readable status message.</summary>
