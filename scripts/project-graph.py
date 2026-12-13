@@ -133,6 +133,7 @@ def load_graph() -> dict[str, Project]:
                 projects[target_key].dependents.add(key)
                 if _is_private_analyzer_reference(element):
                     project.private_analyzer_references.add(target_key)
+    _add_implicit_resources_generator_references(projects)
     # The repository-root npm workspace files sit outside every project directory, yet they decide what a member
     # dashboard's SPA build installs, so they select that project and enter its proof's input key.
     for key in NPM_WORKSPACE_PROJECTS:
@@ -145,6 +146,26 @@ LINKED_ITEM_TAGS = {"None", "Content", "Compile", "EmbeddedResource", "Additiona
 # In a project file both properties name the project's own directory, with a trailing separator, so an import written
 # against either resolves like a relative path. Any other property stays unresolved and the import is skipped.
 PROJECT_DIRECTORY_PROPERTIES = ("$(MSBuildThisFileDirectory)", "$(MSBuildProjectDirectory)/", "$(MSBuildProjectDirectory)\\")
+
+
+RESOURCES_GENERATOR = "src/Headless.Generator.Resources/Headless.Generator.Resources.csproj"
+
+
+def _add_implicit_resources_generator_references(projects: dict[str, Project]) -> None:
+    """Mirror src/Directory.Build.targets, which references the resources generator from every src project that
+    has Resources/*.res.json catalogs. No project file names that reference, so without this a generator change
+    would select none of the packages it compiles."""
+    if RESOURCES_GENERATOR not in projects:
+        return
+    patterns = ["src/*/Resources/*.res.json"]
+    catalogs = git_lines("ls-files", "--", *patterns) + git_lines("ls-files", "--others", "--exclude-standard", "--", *patterns)
+    catalog_dirs = {PurePosixPath(path).parent.parent for path in catalogs}
+    for key, project in projects.items():
+        if key == RESOURCES_GENERATOR or project.kind != "src" or project.directory not in catalog_dirs:
+            continue
+        project.references.add(RESOURCES_GENERATOR)
+        project.private_analyzer_references.add(RESOURCES_GENERATOR)
+        projects[RESOURCES_GENERATOR].dependents.add(key)
 
 
 def _is_private_analyzer_reference(element: ET.Element) -> bool:
