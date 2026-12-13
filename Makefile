@@ -393,6 +393,21 @@ AFFECTED_TEST_DISCIPLINE_STAGE = $(PROOF) run --dir "$$run" --name test-discipli
 # A change under a dashboard's wwwroot/ is a change to its Dashboard project, so the build stage already runs
 # `npm run build` through eng/DashboardSpa.targets, but nothing else lints or unit-tests the SPA. This stage runs
 # dashboard-<name>-test for each SPA changed_dashboards selects.
+# Public API check (scripts/api-check.py): packs the changed packable projects from the build the gate just ran and
+# from git history (the merge base and the last release tag), and compares each pair in strict mode, so an added,
+# changed, or removed public member, a new package, or a removed package is a finding. It needs the build's outputs, so
+# a failed build or analyzer stage skips it. API_CHECK_GATE=warn (the default) lists the findings and keeps the proof
+# passing, since most feature branches add public API on purpose; API_CHECK_GATE=fail fails the proof, as `make
+# api-check` always does.
+API_CHECK_GATE ?= warn
+API_CHECK_TAG ?=
+API_CHECK_TAG_ARGS = $(if $(API_CHECK_TAG),--tag "$(API_CHECK_TAG)",)
+AFFECTED_API_CHECK_STAGE = if [ "$$built" -ne 0 ]; then \
+		$(PROOF) skip --dir "$$run" --name api-check --reason "an earlier stage (build or analyzers) failed, and the check packs the build's outputs"; \
+	else \
+		$(PROOF) run --dir "$$run" --name api-check -- $(PYTHON) -I scripts/api-check.py --base "$(AFFECTED_BASE)" $(API_CHECK_TAG_ARGS) \
+			--release-scope branch --head-built --configuration "$(CONFIGURATION)" --mode "$(API_CHECK_GATE)" --out-dir "$$run/api-check" || status=1; \
+	fi;
 AFFECTED_DASHBOARD_STAGE = $(DASHBOARD_CHECK_FN); $(CHANGED_DASHBOARDS_FN); \
 	while read -r name dir; do \
 		[ -n "$$name" ] || continue; \
@@ -407,8 +422,8 @@ PROOF_REUSE ?= true
 # The gate's own code (this file, scripts/) is not in the key, so a tooling change that only speeds a gate up or rewords
 # its output leaves every open branch's proof valid. Bump this when a tooling change can turn a verdict: a new or
 # stricter stage, or a fix to a stage that passed what it should have failed. The bump reruns every gate once.
-PROOF_GATE_VERSION = 1
-PROOF_KEY_SETTINGS = $(subst ",,$(subst ',,gate-v$(PROOF_GATE_VERSION) $(CONFIGURATION) $(TEST_ARGS) $(TEST_FILTER) $(TEST_TIMEOUT) $(MSBUILD_ARGS) $(COVERAGE_FLOOR_ARGS) $(VERIFY_COVERAGE) $(INTEGRATION_COVERAGE) $(QUALITY_SEVERITY) $(QUALITY_DIAGNOSTICS) $(AFFECTED_SCOPE_ARGS)))
+PROOF_GATE_VERSION = 2
+PROOF_KEY_SETTINGS = $(subst ",,$(subst ',,gate-v$(PROOF_GATE_VERSION) $(CONFIGURATION) $(TEST_ARGS) $(TEST_FILTER) $(TEST_TIMEOUT) $(MSBUILD_ARGS) $(COVERAGE_FLOOR_ARGS) $(VERIFY_COVERAGE) $(INTEGRATION_COVERAGE) $(QUALITY_SEVERITY) $(QUALITY_DIAGNOSTICS) $(AFFECTED_SCOPE_ARGS) $(API_CHECK_GATE) $(API_CHECK_TAG)))
 # Sets `key` for the bundle in `run`, then exits the recipe with the reused bundle's report when one matches.
 PROOF_REUSE_STAGE = key="$$($(GRAPH) input-key --dir "$$run" --salt "$${run\#\#*-} $(PROOF_KEY_SETTINGS)")" || key=""; \
 	if [ "$(PROOF_REUSE)" = true ] && $(PROOF) reuse --dir "$$run" --root "$${run%/*}" --key "$$key"; then $(PROOF_REPORT) "$$run"; exit 0; fi;
@@ -442,6 +457,7 @@ help: ## Show available commands.
 	@printf "  make mutation PROJECT=src/Headless.Checks/Headless.Checks.csproj   # Stryker.NET mutation score; reported, never gated\n"
 	@printf "  make test-failed                # after a narrow fix: only the modules the last proof failed; then verify-affected once\n"
 	@printf "  make prove TEST='*SlugTests' TEST_PROJECT=tests/Headless.Slugs.Tests.Unit/Headless.Slugs.Tests.Unit.csproj   # a fix's tests fail on origin/main, pass here\n"
+	@printf "  make api-check                  # any public API change or new package fails: vs the merge base and vs the last release tag\n"
 	@printf "  make check                      # the CI gate over the affected scope: check-layering, test-discipline, verify-affected\n"
 	@printf "  make quality-analyzers-affected\n"
 	@printf "  make bench-compare BENCH_AREA=Caching BENCH_FILTER='*Memory*' BASE=origin/main\n"
@@ -1438,7 +1454,7 @@ test-affected-integration: ## Build the affected set, run its integration tests,
 	$(PROOF_REPORT) "$$run"; exit $$status
 
 .PHONY: verify-affected
-verify-affected: ## Format-check the changed files, then build and analyze the affected set, unit-test it (with coverage) and gate unit coverage, plus dashboard-<name>-test for a changed SPA; one proof bundle for the PR body.
+verify-affected: ## Format-check the changed files, then build and analyze the affected set, unit-test it (with coverage) and gate unit coverage, check its public API (API_CHECK_GATE=warn|fail), plus dashboard-<name>-test for a changed SPA; one proof bundle for the PR body.
 	@$(AFFECTED_PREPARE) "$(PROOF_RUN)-verify"; \
 	run="$(PROOF_RUN)-verify"; status=0; coverage="$(VERIFY_COVERAGE)"; \
 	$(PROOF_REUSE_STAGE) \
@@ -1449,9 +1465,11 @@ verify-affected: ## Format-check the changed files, then build and analyze the a
 	$(AFFECTED_BUILD_STAGES) \
 	wait "$$fmt_pid" || true; wait "$$disc_pid" || true; \
 	$(AFFECTED_FAIL_FAST_ANALYZER_STAGE) \
+	built=$$status; \
 	$(AFFECTED_UNIT_STAGE) \
 	$(AFFECTED_COVERAGE_MERGE_STAGE) \
 	$(AFFECTED_COVERAGE_UNCOLLECTED_NOTE) \
+	$(AFFECTED_API_CHECK_STAGE) \
 	$(AFFECTED_DASHBOARD_STAGE) \
 	$(PROOF) summarize --dir "$$run" --input-key "$$key" $(if $(filter true,$(VERIFY_COVERAGE)),--coverage-gate unit $(COVERAGE_FLOOR_ARGS),) > /dev/null || status=1; \
 	$(PROOF_REPORT) "$$run"; exit $$status
@@ -1473,6 +1491,16 @@ check: ## CI gate over the affected scope: check-layering, test-discipline over 
 	@failed=""; for gate in $(CHECK_GATES); do $(MAKE) $$gate || failed="$$failed $$gate"; done; \
 	if [ -n "$$failed" ]; then printf '[check] failed:%s\n' "$$failed" >&2; exit 1; fi; \
 	printf '[check] passed: %s\n' "$(CHECK_GATES)"
+
+# The strict form of verify-affected's api-check stage, and the check an unattended upstream fix must pass before it
+# merges: it fails on any finding, and its release comparison covers every packable project changed since the last
+# release tag, not only this branch's, because a release ships all of them. It packs the working tree itself, so it
+# needs no earlier build. API_CHECK_RELEASE_SCOPE=branch narrows the release comparison to this branch's projects.
+API_CHECK_RELEASE_SCOPE ?= all
+
+.PHONY: api-check
+api-check: ## Fail on any public API change, new package, or removed package: this branch vs its merge base (trusted class) and vs the last release tag (release precondition), packed locally from git.
+	@$(PYTHON) -I scripts/api-check.py --base "$(AFFECTED_BASE)" $(API_CHECK_TAG_ARGS) --release-scope "$(API_CHECK_RELEASE_SCOPE)" --configuration "$(CONFIGURATION)"
 
 .PHONY: check-layering
 check-layering: ## Check package dependency direction under src/ (Abstractions and Core packages).

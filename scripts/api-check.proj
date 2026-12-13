@@ -1,0 +1,38 @@
+<!-- Copyright (c) Mahmoud Shaheen. All rights reserved. -->
+<!--
+  Compares one package with its baseline through the SDK's own package-validation task, for scripts/api-check.py.
+
+  This file imports no SDK and no Directory.Build.* file on purpose: the comparison takes its inputs from this
+  file and the command line alone, so nothing a branch commits beside a project (CompatibilitySuppressions.xml,
+  an ApiCompat or NoWarn property, a package-validation switch) can suppress a finding. Strict baseline mode makes
+  an added member fail as well as a removed or changed one.
+
+  Inputs: Package and BaselinePackage (.nupkg paths). The task logs each difference as an error.
+-->
+<Project DefaultTargets="Compare" TreatAsLocalProperty="_ApiCheckIgnoredRules">
+  <!-- The SDK's own file, read for the framework folder its task assembly ships under (tools/net10.0). -->
+  <Import Project="$(MSBuildExtensionsPath)/Microsoft.NETCoreSdk.BundledVersions.props" />
+  <UsingTask TaskName="Microsoft.DotNet.ApiCompat.Task.ValidatePackageTask"
+             AssemblyFile="$(MSBuildSDKsPath)/Microsoft.NET.Sdk/tools/net$(BundledNETCoreAppTargetFrameworkVersion)/Microsoft.DotNet.ApiCompat.Task.dll" />
+
+  <PropertyGroup>
+    <!-- CP0003 compares assembly versions, which differ between any two builds MinVer stamps; a version is not
+         public API surface. Every other rule stays on, and no caller can add to this list. -->
+    <_ApiCheckIgnoredRules>CP0003</_ApiCheckIgnoredRules>
+  </PropertyGroup>
+
+  <Target Name="Compare">
+    <Error Condition="'$(Package)' == '' or '$(BaselinePackage)' == ''" Text="Pass -p:Package=&lt;nupkg&gt; and -p:BaselinePackage=&lt;nupkg&gt;." />
+    <Microsoft.DotNet.ApiCompat.Task.ValidatePackageTask
+      PackageTargetPath="$(Package)"
+      BaselinePackageTargetPath="$(BaselinePackage)"
+      RoslynAssembliesPath="$(RoslynTargetsPath)/bincore"
+      EnableStrictModeForBaselineValidation="true"
+      EnableRuleAttributesMustMatch="false"
+      EnableRuleCannotChangeParameterName="true"
+      RunApiCompat="true"
+      GenerateSuppressionFile="false"
+      NoWarn="$(_ApiCheckIgnoredRules)"
+      SuppressionFiles="" />
+  </Target>
+</Project>
