@@ -402,7 +402,7 @@ AFFECTED_TEST_DISCIPLINE_STAGE = $(PROOF) run --dir "$$run" --name test-discipli
 API_CHECK_GATE ?= warn
 API_CHECK_TAG ?=
 API_CHECK_TAG_ARGS = $(if $(API_CHECK_TAG),--tag "$(API_CHECK_TAG)",)
-AFFECTED_API_CHECK_STAGE = if [ "$$built" -ne 0 ]; then \
+AFFECTED_API_CHECK_STAGE = if [ "$$build_status" -ne 0 ]; then \
 		$(PROOF) skip --dir "$$run" --name api-check --reason "an earlier stage (build or analyzers) failed, and the check packs the build's outputs"; \
 	else \
 		$(PROOF) run --dir "$$run" --name api-check -- $(PYTHON) -I scripts/api-check.py --base "$(AFFECTED_BASE)" $(API_CHECK_TAG_ARGS) \
@@ -1465,7 +1465,7 @@ verify-affected: ## Format-check the changed files, then build and analyze the a
 	$(AFFECTED_BUILD_STAGES) \
 	wait "$$fmt_pid" || true; wait "$$disc_pid" || true; \
 	$(AFFECTED_FAIL_FAST_ANALYZER_STAGE) \
-	built=$$status; \
+	build_status=$$status; \
 	$(AFFECTED_UNIT_STAGE) \
 	$(AFFECTED_COVERAGE_MERGE_STAGE) \
 	$(AFFECTED_COVERAGE_UNCOLLECTED_NOTE) \
