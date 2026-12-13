@@ -1,21 +1,23 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Reflection;
+using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Xml.Linq;
 using FluentValidation;
-using Headless.Api.Identity.Resources;
+using Headless.Api;
+using Headless.Api.Identity;
 using Headless.Api.Resources;
 using Headless.Api.ServiceDefaults;
+using Headless.FluentValidation;
+using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 using Humanizer;
 
 namespace Tests.Localization;
 
 /// <summary>
-/// Every package that ships formal Arabic (<c>ar</c>) also ships Egyptian Arabic (<c>ar-EG</c>) with the same keys and
-/// placeholders, so an Egyptian request never mixes registers or prints a raw placeholder; every other Arabic region
-/// reads <c>ar</c>.
+/// Every package that ships formal Arabic (<c>ar</c>) also ships Egyptian Arabic (<c>ar-EG</c>) overrides with valid
+/// keys and matching placeholders, so an Egyptian request never mixes registers or prints a raw placeholder; every
+/// other Arabic region reads <c>ar</c>.
 /// </summary>
 public sealed partial class ArabicRegionalResourcesTests : TestBase
 {
@@ -36,18 +38,6 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     public static TheoryData<string, string> RegionalResourceFiles =>
         [.. _ArabicResourceFiles().SelectMany(file => _RegionalCultures.Select(culture => (file, culture)))];
 
-    // The packages this project references that ship Arabic resources; each must deploy every regional satellite.
-    public static TheoryData<string, string> ReferencedLocalizedAssemblies =>
-        [
-            .. new[]
-            {
-                "Headless.Api",
-                "Headless.Api.Identity",
-                "Headless.FluentValidation",
-                "Headless.MultiTenancy",
-            }.SelectMany(assembly => _RegionalCultures.Select(culture => (assembly, culture))),
-        ];
-
     [Fact]
     public void should_find_the_arabic_resources()
     {
@@ -56,27 +46,27 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
 
     [Theory]
     [MemberData(nameof(RegionalResourceFiles))]
-    public void should_ship_a_regional_variant_with_the_same_keys_and_placeholders(string arabicFile, string culture)
+    public void should_ship_a_regional_variant_with_matching_keys_and_placeholders(string arabicFile, string culture)
     {
         // given
         var arabicPath = Path.Combine(_RepositoryRoot(), arabicFile);
-        var regionalPath = arabicPath[..^".ar.resx".Length] + $".{culture}.resx";
+        var regionalPath = arabicPath[..^".ar.res.json".Length] + $".{culture}.res.json";
 
         // when
         File.Exists(regionalPath).Should().BeTrue($"{arabicFile} needs an {culture} sibling");
         var arabic = _ReadValues(arabicPath);
         var regional = _ReadValues(regionalPath);
 
-        // then
-        regional.Keys.Should().BeEquivalentTo(arabic.Keys);
+        // then: regional catalogs are sparse overrides — every overridden key must exist in ar with matching placeholders
+        regional.Should().NotBeEmpty($"{regionalPath} should override at least one key");
 
-        foreach (var (key, arabicValue) in arabic)
+        foreach (var (key, regionalValue) in regional)
         {
-            var regionalValue = regional[key];
+            arabic.Should().ContainKey(key, $"{key} in {culture} must exist in formal Arabic");
             regionalValue.Should().NotBeNullOrWhiteSpace($"{key} needs {culture} text");
             _Placeholders(regionalValue)
                 .Should()
-                .BeEquivalentTo(_Placeholders(arabicValue), $"{key} must fill the same placeholders as formal Arabic");
+                .BeEquivalentTo(_Placeholders(arabic[key]), $"{key} must fill the same placeholders as formal Arabic");
         }
     }
 
@@ -86,7 +76,7 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     {
         // given
         var arabicPath = Path.Combine(_RepositoryRoot(), arabicFile);
-        var regionalPath = arabicPath[..^".ar.resx".Length] + $".{culture}.resx";
+        var regionalPath = arabicPath[..^".ar.res.json".Length] + $".{culture}.res.json";
 
         // when
         var values = _ReadValues(arabicPath).Concat(_ReadValues(regionalPath));
@@ -101,25 +91,33 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
         }
     }
 
-    [Theory]
-    [MemberData(nameof(ReferencedLocalizedAssemblies))]
-    public void should_deploy_a_regional_satellite_assembly(string assemblyName, string culture)
+    [Fact]
+    public void should_resolve_compiled_regional_variant_without_satellite_assemblies()
     {
-        // when
-        var satellite = Assembly.Load(assemblyName).GetSatelliteAssembly(CultureInfo.GetCultureInfo(culture));
+        // when: compiled catalogs resolve ar-EG directly from each assembly with no satellite DLL lookup
+        var apiEg = _InCulture(_EgyptianArabic, GeneralErrors.RateLimitExceeded).Description;
+        var apiAr = _InCulture(_Arabic, GeneralErrors.RateLimitExceeded).Description;
+        var identityEg = _InCulture(_EgyptianArabic, () => IdentityErrors.Auth.InvalidToken()).Description;
+        var identityAr = _InCulture(_Arabic, () => IdentityErrors.Auth.InvalidToken()).Description;
+        var validationEg = _InCulture(_EgyptianArabic, () => FluentValidatorErrors.InvalidSlug()).Description;
+        var validationAr = _InCulture(_Arabic, () => FluentValidatorErrors.InvalidSlug()).Description;
+        var tenancyEg = _InCulture(_EgyptianArabic, () => TenancyErrors.TenantRequired()).Description;
+        var tenancyAr = _InCulture(_Arabic, () => TenancyErrors.TenantRequired()).Description;
 
         // then
-        satellite.GetName().CultureName.Should().Be(culture);
-        satellite.GetManifestResourceNames().Should().NotBeEmpty();
+        apiEg.Should().NotBe(apiAr);
+        identityEg.Should().NotBe(identityAr);
+        validationEg.Should().NotBe(validationAr);
+        tenancyEg.Should().NotBe(tenancyAr);
     }
 
     [Fact]
     public void should_resolve_each_register_under_its_own_culture()
     {
         // when
-        var egyptian = _InCulture(_EgyptianArabic, GeneralMessageDescriber.RateLimitExceeded);
-        var arabic = _InCulture(_Arabic, GeneralMessageDescriber.RateLimitExceeded);
-        var saudi = _InCulture(CultureInfo.GetCultureInfo("ar-SA"), GeneralMessageDescriber.RateLimitExceeded);
+        var egyptian = _InCulture(_EgyptianArabic, GeneralErrors.RateLimitExceeded);
+        var arabic = _InCulture(_Arabic, GeneralErrors.RateLimitExceeded);
+        var saudi = _InCulture(CultureInfo.GetCultureInfo("ar-SA"), GeneralErrors.RateLimitExceeded);
 
         // then
         egyptian.Code.Should().Be(arabic.Code);
@@ -140,7 +138,7 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
         // when
         var descriptor = _InCulture(
             CultureInfo.GetCultureInfo(culture),
-            () => IdentityMessageDescriber.Passwords.RequestForgetCooldown(remaining, cooldown)
+            () => IdentityErrors.Auth.RequestForgetPasswordCooldown(remaining, cooldown)
         );
 
         // then: Humanizer falls back from the region to the Arabic resources the package ships
@@ -168,7 +166,7 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     private static IEnumerable<string> _ArabicResourceFiles()
     {
         return Directory
-            .EnumerateFiles(Path.Combine(_RepositoryRoot(), "src"), "*.ar.resx", SearchOption.AllDirectories)
+            .EnumerateFiles(Path.Combine(_RepositoryRoot(), "src"), "*.ar.res.json", SearchOption.AllDirectories)
             .Where(path => !_IsBuildOutput(path))
             .Select(path => Path.GetRelativePath(_RepositoryRoot(), path).Replace('\\', '/'))
             .Order(StringComparer.Ordinal);
@@ -176,14 +174,30 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
 
     private static Dictionary<string, string> _ReadValues(string path)
     {
-        return XDocument
-            .Load(path)
-            .Root!.Elements("data")
-            .ToDictionary(
-                data => (string)data.Attribute("name")!,
-                data => (string?)data.Element("value") ?? "",
-                StringComparer.Ordinal
-            );
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        _Flatten(document.RootElement, prefix: "", values);
+
+        return values;
+    }
+
+    private static void _Flatten(JsonElement element, string prefix, Dictionary<string, string> values)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                var nextPrefix = prefix.Length == 0 ? property.Name : $"{prefix}.{property.Name}";
+                _Flatten(property.Value, nextPrefix, values);
+            }
+
+            return;
+        }
+
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            values[prefix] = element.GetString() ?? "";
+        }
     }
 
     private static List<string> _Placeholders(string value)

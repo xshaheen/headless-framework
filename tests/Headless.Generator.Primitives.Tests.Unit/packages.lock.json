@@ -93,12 +93,6 @@
           "Microsoft.CodeAnalysis.Common": "[5.0.0]"
         }
       },
-      "Microsoft.CodeAnalysis.ResxSourceGenerator": {
-        "type": "Direct",
-        "requested": "[5.0.0-1.25277.114, )",
-        "resolved": "5.0.0-1.25277.114",
-        "contentHash": "tgmnwUv1iqiQFVp1hVRDR9mUy9/i6BS75l9FkFD/T76aAlU1XEjVYsS0Jkz/nbQg+vVvyxgglDhiOXwAvoIvMg=="
-      },
       "Microsoft.EntityFrameworkCore": {
         "type": "Direct",
         "requested": "[10.0.15, )",

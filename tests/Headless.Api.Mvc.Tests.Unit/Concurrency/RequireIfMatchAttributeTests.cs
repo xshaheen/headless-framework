@@ -32,7 +32,7 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             .Should()
             .BeOfType<ErrorDescriptor>()
             .Which.Code.Should()
-            .Be(GeneralErrorCodes.IfMatchRequired);
+            .Be(GeneralErrors.Codes.IfMatchRequired);
     }
 
     [Fact]
@@ -84,7 +84,7 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string>(),
-                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrorCodes.IfMatchInvalid)
+                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
             );
     }
 
@@ -122,7 +122,7 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string>(),
-                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrorCodes.IfMatchInvalid)
+                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
             );
     }
 
@@ -232,7 +232,7 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string>(),
-                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrorCodes.IfNoneMatchInvalid)
+                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrors.Codes.IfNoneMatchInvalid)
             );
     }
 

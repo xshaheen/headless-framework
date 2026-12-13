@@ -44,13 +44,13 @@ public sealed class CaptchaAspNetCoreOptions
 
     /// <summary>
     /// The largest <c>application/x-www-form-urlencoded</c> body, in bytes, the filters read to find the token.
-    /// Defaults to 64 KiB. A larger body is refused with <c>400</c> <see cref="CaptchaErrorCodes.InvalidCaptcha"/>.
+    /// Defaults to 64 KiB. A larger body is refused with <c>400</c> <see cref="CaptchaErrors.Codes.InvalidCaptcha"/>.
     /// </summary>
     public int MaxFormBodyBytes { get; set; } = 64 * 1024;
 
     /// <summary>
     /// The longest token, in characters, the filters send to the provider. Defaults to 4096. A longer token is refused
-    /// with <c>400</c> <see cref="CaptchaErrorCodes.InvalidCaptcha"/> without calling the provider.
+    /// with <c>400</c> <see cref="CaptchaErrors.Codes.InvalidCaptcha"/> without calling the provider.
     /// </summary>
     public int MaxTokenLength { get; set; } = 4096;
 

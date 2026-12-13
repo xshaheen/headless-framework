@@ -1,0 +1,11 @@
+{
+  "errors": {
+    "permission_version_mismatch": "الصلاحيات اتغيّرت بعد ما اتقرت. اقراها تاني وجرّب مرة كمان.",
+    "permission_not_defined": "الصلاحية '{@permissionName}' مش متعرّفة.",
+    "permission_some_not_defined": "فيه صلاحيات مش متعرّفة.",
+    "permission_some_disabled": "فيه صلاحيات معطّلة.",
+    "permission_provider_not_found": "مقدم الصلاحيات ده مش معروف: {@providerName}.",
+    "permission_provider_not_allowed": "الصلاحية '{@permissionName}' مش بتدعم مقدم الصلاحيات '{@providerName}'.",
+    "permission_provider_not_allowed_for_some": "مقدم الصلاحيات '{providerName}' مش متعرّف لبعض الصلاحيات."
+  }
+}

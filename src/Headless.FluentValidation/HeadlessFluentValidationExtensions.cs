@@ -25,7 +25,7 @@ public static class HeadlessFluentValidationExtensions
     /// <param name="rule">The rule builder options to configure.</param>
     /// <param name="errorDescriptorFactory">
     /// Creates the descriptor whose code, description, and severity are applied to the rule, for example a describer
-    /// method group such as <c>FluentValidatorErrorDescriber.Strings.InvalidSlug</c>.
+    /// method group such as <c>FluentValidatorErrors.InvalidSlug</c>.
     /// </param>
     /// <returns>The same rule builder options for chaining.</returns>
     public static IRuleBuilderOptions<T, TProperty> WithErrorDescriptor<T, TProperty>(
@@ -54,7 +54,7 @@ public static class HeadlessFluentValidationExtensions
     /// <see cref="ValidationFailure.FormattedMessagePlaceholderValues"/> is <see langword="null"/>.
     /// <para>
     /// The description becomes the failure's message as it is: no FluentValidation message formatting runs on a failure
-    /// added by hand. Format a templated description, such as a <c>FluentValidatorErrorDescriber</c> text with a
+    /// added by hand. Format a templated description, such as a <see cref="Headless.FluentValidation.FluentValidatorErrors"/> text with a
     /// <c>{PropertyValue}</c> placeholder, before you call this method, or attach that descriptor to a rule with
     /// <see cref="WithErrorDescriptor{T,TProperty}"/> instead.
     /// </para>

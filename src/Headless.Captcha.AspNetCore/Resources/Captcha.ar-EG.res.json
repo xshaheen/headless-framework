@@ -1,0 +1,7 @@
+{
+  "errors": {
+    "captcha_required": "الطلب ده محتاج رمز تحقق CAPTCHA. كمّل التحقق وجرّب تاني.",
+    "invalid_captcha": "التحقق (CAPTCHA) فشل أو مدته خلصت. كمّل التحقق تاني.",
+    "captcha_unavailable": "خدمة التحقق (CAPTCHA) مش متاحة دلوقتي. جرّب تاني بعد شوية."
+  }
+}

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Features;
 using Headless.Features.Resources;
 using Headless.Testing.Tests;
 
@@ -12,12 +13,12 @@ public sealed class FeatureErrorsDescriptorTests : TestBase
     [Fact]
     public void should_emit_unified_g_error_codes_from_feature_error_codes()
     {
-        _sut.FeatureIsNotDefined("Reports").Code.Should().Be(FeatureErrorCodes.NotDefined);
-        _sut.ProviderNotFound("Custom").Code.Should().Be(FeatureErrorCodes.ProviderNotFound);
-        _sut.ProviderIsReadonly("Default").Code.Should().Be(FeatureErrorCodes.ProviderReadOnly);
-        _sut.ProviderNotAllowed("Reports", "Tenant").Code.Should().Be(FeatureErrorCodes.ProviderNotAllowed);
-        _sut.VersionMismatch("Tenant").Code.Should().Be(FeatureErrorCodes.VersionMismatch);
-        FeatureMessageDescriber.FeatureCurrentlyUnavailable().Code.Should().Be(FeatureErrorCodes.CurrentlyNotAvailable);
+        _sut.FeatureIsNotDefined("Reports").Code.Should().Be(FeatureErrors.Codes.FeatureNotDefined);
+        _sut.ProviderNotFound("Custom").Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotFound);
+        _sut.ProviderIsReadonly("Default").Code.Should().Be(FeatureErrors.Codes.FeatureProviderReadonly);
+        _sut.ProviderNotAllowed("Reports", "Tenant").Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotAllowed);
+        _sut.VersionMismatch("Tenant").Code.Should().Be(FeatureErrors.Codes.FeatureVersionMismatch);
+        FeatureErrors.FeatureCurrentlyNotAvailable().Code.Should().Be(FeatureErrors.Codes.FeatureCurrentlyNotAvailable);
     }
 
     [Fact]

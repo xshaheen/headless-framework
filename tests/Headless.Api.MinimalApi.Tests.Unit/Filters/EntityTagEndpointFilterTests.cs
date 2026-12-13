@@ -64,7 +64,7 @@ public sealed class EntityTagEndpointFilterTests : TestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string>(),
-                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrorCodes.IfMatchInvalid)
+                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
             );
     }
 

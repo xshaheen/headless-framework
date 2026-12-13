@@ -24,7 +24,7 @@ internal static class IfMatchRequestValidator
             // representation the framework never sees, and If-Match beside it contradicts the create-only intent.
             if (value.Count != 0 || ifNoneMatch.Count != 1 || ifNoneMatch[0].AsSpan().Trim() is not "*")
             {
-                var invalidNoneMatch = GeneralMessageDescriber.IfNoneMatchInvalid();
+                var invalidNoneMatch = GeneralErrors.IfNoneMatchInvalid();
 
                 return context
                     .RequestServices.GetRequiredService<IProblemDetailsCreator>()
@@ -42,7 +42,7 @@ internal static class IfMatchRequestValidator
 
         if (value.Count != 1 || !EntityTag.TryParse(value[0], out var entityTag) || entityTag.IsWeak)
         {
-            var invalid = GeneralMessageDescriber.IfMatchInvalid();
+            var invalid = GeneralErrors.IfMatchInvalid();
 
             return context
                 .RequestServices.GetRequiredService<IProblemDetailsCreator>()
@@ -54,7 +54,7 @@ internal static class IfMatchRequestValidator
         {
             return context
                 .RequestServices.GetRequiredService<IProblemDetailsCreator>()
-                .BadRequest(Messages.problem_if_match_unsupported, GeneralMessageDescriber.IfMatchInvalid());
+                .BadRequest(ApiMessagesText.Problem.IfMatchUnsupported(), GeneralErrors.IfMatchInvalid());
         }
 
         context.RequestServices.GetRequiredService<IfMatchContext>().EntityTag = entityTag;

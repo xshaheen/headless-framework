@@ -123,7 +123,7 @@ internal static class ApiResultErrorProblemDetails
 
     /// <summary>The 412 body; defaults to <c>g:precondition_failed</c> when no descriptor was supplied.</summary>
     public static ProblemDetails PreconditionFailed(IProblemDetailsCreator creator, ErrorDescriptor? error = null) =>
-        creator.PreconditionFailed(error: error ?? GeneralMessageDescriber.PreconditionFailed());
+        creator.PreconditionFailed(error: error ?? GeneralErrors.PreconditionFailed());
 
     /// <summary>The 429 body with <c>retryAfter</c> and optional descriptor/quota metadata.</summary>
     public static ProblemDetails TooManyRequests(

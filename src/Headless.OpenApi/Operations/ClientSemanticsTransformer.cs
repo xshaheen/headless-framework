@@ -3,6 +3,7 @@
 using System.Text.Json.Nodes;
 using Headless.Api;
 using Headless.Api.Resources;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.AspNetCore.WebUtilities;
@@ -28,22 +29,22 @@ internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
 {
     private static readonly ProblemCode _IfMatchInvalid = new(
         StatusCodes.Status400BadRequest,
-        GeneralErrorCodes.IfMatchInvalid
+        GeneralErrors.Codes.IfMatchInvalid
     );
 
     private static readonly ProblemCode _IfNoneMatchInvalid = new(
         StatusCodes.Status400BadRequest,
-        GeneralErrorCodes.IfNoneMatchInvalid
+        GeneralErrors.Codes.IfNoneMatchInvalid
     );
 
     private static readonly ProblemCode _IfMatchRequired = new(
         StatusCodes.Status428PreconditionRequired,
-        GeneralErrorCodes.IfMatchRequired
+        GeneralErrors.Codes.IfMatchRequired
     );
 
     private static readonly ProblemCode _PreconditionFailed = new(
         StatusCodes.Status412PreconditionFailed,
-        GeneralErrorCodes.PreconditionFailed
+        ApiResultErrorCodes.PreconditionFailed
     );
 
     public Task TransformAsync(

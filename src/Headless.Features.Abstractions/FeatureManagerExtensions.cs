@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
-using Headless.Features.Resources;
 using Headless.Serializer;
 
 namespace Headless.Features;
@@ -180,8 +179,8 @@ public static class FeatureManagerExtensions
                 return;
             }
 
-            var error = FeatureMessageDescriber
-                .FeatureCurrentlyUnavailable()
+            var error = FeatureErrors
+                .FeatureCurrentlyNotAvailable()
                 .WithParam("Type", "Single")
                 .WithParam("FeatureNames", new[] { featureName });
 
@@ -233,8 +232,8 @@ public static class FeatureManagerExtensions
                 {
                     if (!isEnabled)
                     {
-                        var error = FeatureMessageDescriber
-                            .FeatureCurrentlyUnavailable()
+                        var error = FeatureErrors
+                            .FeatureCurrentlyNotAvailable()
                             .WithParam("Type", "And")
                             .WithParam("FeatureNames", featureNames);
 
@@ -252,8 +251,8 @@ public static class FeatureManagerExtensions
                 return;
             }
 
-            var orError = FeatureMessageDescriber
-                .FeatureCurrentlyUnavailable()
+            var orError = FeatureErrors
+                .FeatureCurrentlyNotAvailable()
                 .WithParam("Type", "Or")
                 .WithParam("FeatureNames", featureNames);
 

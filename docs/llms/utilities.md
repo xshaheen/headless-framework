@@ -31,7 +31,7 @@ CAPTCHA verification is its own domain: see [captcha.md](captcha.md).
 - To declare a strongly-typed primitive, install both `Headless.Generator.Primitives` and `Headless.Generator.Primitives.Abstractions`, and declare a `partial` type directly in a namespace that implements `IPrimitive<T>` with a static `Validate` method. Do not hand-write equality, conversions, or converters.
 - Define application errors, success messages, and localized text in paired `*.res.json` files with `Headless.Generator.Resources` instead of `.resx` files plus hand-written `*ErrorCodes`/`*ErrorDescriber` classes. Never pass raw error-code string literals to `new ErrorDescriptor(...)` or `ApiResult.Conflict(...)` (`HRESX100`).
 - Set the `Primitive*` MSBuild properties to `true` for every converter kind you need. Each one defaults to `false`, so a primitive without them serializes to JSON as an empty object and has no EF Core converter.
-- Use the `Headless.FluentValidation` rules (`UniqueElements()`, `Latitude()`, `PageSize()`, `Id()`, ...) instead of writing custom predicates for the same checks. Branch on the error code (`FluentValidatorErrorCodes`), never on the localized message. In a 422 response, FluentValidation's built-in rules report Headless codes too (`NotEmpty()` reports `FluentValidatorErrorCodes.MustBeNotEmpty`, `g:must_be_not_empty`), through `HeadlessFluentValidationErrorCodeMapper`.
+- Use the `Headless.FluentValidation` rules (`UniqueElements()`, `Latitude()`, `PageSize()`, `Id()`, ...) instead of writing custom predicates for the same checks. Branch on the error code (`FluentValidatorErrors.Codes` for the Headless rules, `FluentValidatorErrorCodes` for FluentValidation's built-in rules), never on the localized message. In a 422 response, FluentValidation's built-in rules report Headless codes too (`NotEmpty()` reports `FluentValidatorErrorCodes.MustBeNotEmpty`, `g:must_be_not_empty`), through `HeadlessFluentValidationErrorCodeMapper`.
 - Pass `WithErrorDescriptor` a factory, such as a describer method group, not a descriptor captured in the validator's constructor. A captured description answers every request in the language of the first one.
 - To add a failure from an `ErrorDescriptor` by hand, such as `context.AddFailure(...)` inside `Custom`, pass `descriptor.ToValidationFailure(context.PropertyPath)`, not `new ValidationFailure(...)`. A hand-built failure has no params, so the 422 error loses them.
 - Use `Headless.PhoneNumbers` for phone validation and formatting. `PhoneNumber.ToString()` returns the raw `+{CountryCode} {Number}`. Call `GetInternationalFormat()` for display.
@@ -75,7 +75,7 @@ public sealed class UserValidator : AbstractValidator<User>
 }
 ```
 
-**Verify:** no startup signal. In a unit test, validate a model with duplicate roles and assert that `result.Errors` contains an error whose `ErrorCode` is `FluentValidatorErrorCodes.UniqueElements` (`g:unique_elements`, namespace `Headless.FluentValidation.Resources`).
+**Verify:** no startup signal. In a unit test, validate a model with duplicate roles and assert that `result.Errors` contains an error whose `ErrorCode` is `FluentValidatorErrors.Codes.UniqueElements` (`g:unique_elements`, namespace `Headless.FluentValidation`).
 
 ### Validators
 
@@ -94,8 +94,8 @@ public sealed class UserValidator : AbstractValidator<User>
 | Storage identifier | `IsValidIdentifierFor(StorageProvider)` for a known dialect, `IsValidCrossProviderIdentifier` when the dialect is known only at run time |
 | ID | `Id` (non-empty `Guid`, positive `int` or `long`) |
 
-- The phone rules ship in [`Headless.PhoneNumbers`](#headlessphonenumbers). Their error codes (`g:invalid_phone_number`, `g:invalid_country_code`, `g:local_phone_number`, `g:invalid_mobile_number`) are in `FluentValidatorErrorCodes` and `FluentValidatorErrorDescriber.PhoneNumbers`.
-- The `IFormFile` rules (`FileNotEmpty`, `GreaterThanOrEqualTo`, `LessThanOrEqualTo`, `ContentTypes`, `HaveSignatures`) ship in `Headless.Api.FluentValidation`. Their codes and messages live here (`FluentValidatorErrorCodes.File*`, `FluentValidatorErrorDescriber.Files`). A content-type failure reports `g:file_unexpected_content_type` with the accepted types in `{ContentTypes}`. A signature failure reports `g:file_unexpected_signature`. A null file passes every file rule. The size and content-type rules implement `IFileSizeValidator` and `IFileContentTypeValidator`, which Headless.OpenApi reads to document the limits (see [api.md](api.md#headlessapifluentvalidation)).
+- The phone rules ship in [`Headless.PhoneNumbers`](#headlessphonenumbers). Their error codes (`g:invalid_phone_number`, `g:invalid_country_code`, `g:local_phone_number`, `g:invalid_mobile_number`) are in `FluentValidatorErrors`.
+- The `IFormFile` rules (`FileNotEmpty`, `GreaterThanOrEqualTo`, `LessThanOrEqualTo`, `ContentTypes`, `HaveSignatures`) ship in `Headless.Api.FluentValidation`. Their codes and messages live here (`FluentValidatorErrors.File*` and `FluentValidatorErrors.Codes.File*`). A content-type failure reports `g:file_unexpected_content_type` with the accepted types in `{ContentTypes}`. A signature failure reports `g:file_unexpected_signature`. A null file passes every file rule. The size and content-type rules implement `IFileSizeValidator` and `IFileContentTypeValidator`, which Headless.OpenApi reads to document the limits (see [api.md](api.md#headlessapifluentvalidation)).
 - Property paths in the results are camelCase.
 
 ### Error descriptors
@@ -139,7 +139,7 @@ RuleFor(x => x.Items)
 
 - `ToValidationFailure` copies the descriptor's code, description, severity, and params onto the failure. The params go in `FormattedMessagePlaceholderValues`, which `ToErrorDescriptors()` and the framework's 422 responses read, so the error for `items` carries `"params": { "max": 5 }` when `MaxItems` is 5.
 - A descriptor without params produces a failure without params, and the 422 error has no `params` member.
-- The description becomes the failure's message as it is, because FluentValidation formats no message for a failure added by hand. Format a templated description first, such as a `FluentValidatorErrorDescriber` text with `{PropertyValue}`, or attach that descriptor to a rule with `WithErrorDescriptor` instead.
+- The description becomes the failure's message as it is, because FluentValidation formats no message for a failure added by hand. Format a templated description first, such as a `FluentValidatorErrors` description with `{PropertyValue}`, or attach that descriptor to a rule with `WithErrorDescriptor` instead.
 - `WithErrorDescriptor` keeps the descriptor's code, description, and severity, not its params. The 422 params of a rule-built failure are the placeholder values FluentValidation formatted the message with. When the response must carry the descriptor's own params, add the failure in `Custom` with `ToValidationFailure`.
 - The optional `attemptedValue` argument sets `ValidationFailure.AttemptedValue`. It does not appear in the 422 response.
 
@@ -173,7 +173,7 @@ if (ValidatorOptions.Global.LanguageManager is LanguageManager languageManager)
 - Each call overwrites the text for its culture and key. Add your own `ar` or `ar-EG` translations after `AddHeadless()` or after the calls above. A translation added before is replaced.
 - An application that assigns its own `ILanguageManager` that does not derive from `LanguageManager` gets no Headless built-in translations.
 - List `ar-EG` in the request localization's `SupportedUICultures`. With only `ar` listed, an `ar-EG` request resolves to `ar` and reads formal Arabic.
-- If the application sets `SatelliteResourceLanguages`, list `ar-EG` there too. Otherwise the build drops the `ar-EG` satellite assemblies.
+- Framework error and validation messages compile directly into each assembly via `Headless.Generator.Resources`, so no satellite assemblies or `SatelliteResourceLanguages` entries are required for `ar` or `ar-EG`.
 
 ---
 
@@ -387,7 +387,7 @@ Add one pair of `.res.json` files per slice (for example `Orders/Resources/Order
 - **Sections:** `errors` emits `<Name>Errors` (methods returning `ErrorDescriptor` + `Codes` constants), `messages` emits `<Name>Messages` (methods returning `MessageDescriptor` + `Codes` constants), and `text` emits `<Name>Text` (methods returning `string`). A `text`-only project needs no reference to `Headless.Primitives`.
 - **Placeholders:** Use named placeholders (`{wait}`, `{amount:N2}`, `{value,10}`). Positional placeholders (`{0}`) are rejected (`HRESX006`). In `errors`, prefix `{@name}` to both format the value into the description and capture `("name", value)` in `ErrorDescriptor.Params`. Escape literal braces as `{{` and `}}`.
 - **CLDR plurals:** Define an object with `"$plural": "count"` (or `"$plural": "@count"` in `errors`) and CLDR categories (`zero`, `one`, `two`, `few`, `many`, `other`; `other` is required). Arabic (`ar`), English, French, Russian/Ukrainian, Polish, Czech/Slovak, and East Asian cardinal rules compile inline with zero allocations.
-- **Culture fallback:** Every method has a convenience overload using `CultureInfo.CurrentUICulture` (and `CultureInfo.CurrentCulture` when parameterized) plus an explicit `CultureInfo` overload. Regional overrides (`ar-EG`) may omit keys that match their parent language (`ar`) and fall back along `CultureInfo.Parent` (`ar-EG` -> `ar` -> neutral).
+- **Culture fallback:** Every generated method takes optional trailing `CultureInfo? uiCulture = null` (defaulting to `CultureInfo.CurrentUICulture`) and, when parameterized, `CultureInfo? formatCulture = null` (defaulting to `CultureInfo.CurrentCulture`). Regional overrides (`ar-EG`) may omit keys that match their parent language (`ar`) and fall back along `CultureInfo.Parent` (`ar-EG` -> `ar` -> neutral).
 - **Partial override hook:** To add typed wrappers, Humanizer formatting, `BidiText.IsolateLtrIfRtl`, or extra `.WithParam(...)` entries, write a `public static` method with the same name in a `partial class` beside the JSON files. The generator automatically renames the generated overloads to `private static _<MethodName>` so call sites see only your typed wrapper.
 - **Opt-in `IErrorDescriptionLocalizer`:** For secondary edge localization (such as overriding external error codes in HTTP `ProblemDetails`), mark a top-level `partial class` with `[GenerateErrorLocalizer]` (or `[GenerateErrorLocalizer(typeof(OrderErrors))]`) from `Headless.Primitives`. Requires `Headless.Api.Abstractions`.
 

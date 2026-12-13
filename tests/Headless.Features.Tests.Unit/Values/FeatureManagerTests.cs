@@ -643,7 +643,7 @@ public sealed class FeatureManagerTests : TestBase
 
         // then the error is about the provider, not whichever feature happened to come first
         var error = (await act.Should().ThrowAsync<ConflictException>()).Which.Errors.Should().ContainSingle().Which;
-        error.Code.Should().Be(FeatureErrorCodes.ProviderNotFound);
+        error.Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotFound);
         error.Params.Should().NotBeNull();
         error.Params!.Should().ContainKey("providerName").WhoseValue.Should().Be("Unregistered");
         error.Params.Should().NotContainKey("featureName");
@@ -808,7 +808,7 @@ public sealed class FeatureManagerTests : TestBase
             .Which.Errors.Should()
             .ContainSingle()
             .Which;
-        error.Code.Should().Be(FeatureErrorCodes.ProviderNotAllowed);
+        error.Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotAllowed);
         await tenant.DidNotReceiveWithAnyArgs().SetAsync(default!, default!, default, AbortToken);
     }
 

@@ -458,7 +458,7 @@ options.DefaultProviderName = null; // default: the default provider; set to ver
   | `400` | `g:invalid_captcha` | The provider rejected the token, its action differs from the expected action, the token is longer than `MaxTokenLength`, or the body is unreadable or larger than `MaxFormBodyBytes`. |
   | `503` | `g:captcha_unavailable` | The verifier threw, for example `HttpRequestException` on an outage. A warning is logged. |
 
-  `CaptchaErrorCodes` holds the three codes.
+  `CaptchaErrors.Codes` holds the three codes (namespace `Headless.Captcha`).
 - **Fail closed.** A missing `AddHeadlessCaptcha` registration or an unknown provider name throws `InvalidOperationException` on every protected request, before the token is read. A verifier exception after the client disconnected propagates instead of answering `503`.
 - **Provider.** `RequireCaptcha(providerName: "name")` and `[RequireCaptcha(ProviderName = "name")]` verify through `ICaptchaProvider.GetVerifier(name)`. Without a name, `DefaultProviderName` applies, then the default `ICaptchaVerifier`. reCAPTCHA v2 reports no `action`, so setting `action` or `ExpectedAction` on an endpoint verified by a v2 provider refuses every token.
 - **Combined requirements.** Every requirement on an endpoint applies: a group's and its endpoint's, a controller's and its action's, or a `MapControllers().RequireCaptcha()` convention's and an attribute's. Each provider sees the token once per request, because tokens are single-use, and each requirement adds its own action check. A group requiring `"login"` and an endpoint requiring `"signup"` refuse every token.

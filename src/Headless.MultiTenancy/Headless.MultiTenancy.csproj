@@ -21,7 +21,4 @@
     <InternalsVisibleTo Include="Headless.MultiTenancy.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Tests.Integration" />
   </ItemGroup>
-  <ItemGroup Label="Resources">
-    <EmbeddedResource Update="Resources\Messages.resx" />
-  </ItemGroup>
 </Project>

@@ -36,7 +36,7 @@ internal sealed class ProblemDetailsCreator(
             StatusCodes.Status404NotFound,
             HeadlessProblemDetailsConstants.Titles.EntityNotFound,
             detail,
-            static () => Messages.problem_entity_not_found,
+            static () => ApiMessagesText.Problem.EntityNotFound(),
             error
         );
     }
@@ -47,7 +47,7 @@ internal sealed class ProblemDetailsCreator(
             StatusCodes.Status400BadRequest,
             HeadlessProblemDetailsConstants.Titles.BadRequest,
             detail,
-            static () => Messages.problem_bad_request,
+            static () => ApiMessagesText.Problem.BadRequest(),
             error
         );
     }
@@ -58,7 +58,7 @@ internal sealed class ProblemDetailsCreator(
         {
             Title = HeadlessProblemDetailsConstants.Titles.UnprocessableEntity,
             Status = StatusCodes.Status422UnprocessableEntity,
-            Detail = Messages.problem_unprocessable_entity,
+            Detail = ApiMessagesText.Problem.UnprocessableEntity(),
             Extensions = { ["errors"] = errors },
         };
 
@@ -73,7 +73,7 @@ internal sealed class ProblemDetailsCreator(
         {
             Status = StatusCodes.Status409Conflict,
             Title = HeadlessProblemDetailsConstants.Titles.Conflict,
-            Detail = Messages.problem_conflict,
+            Detail = ApiMessagesText.Problem.Conflict(),
             Extensions = { ["errors"] = errors },
         };
 
@@ -88,7 +88,7 @@ internal sealed class ProblemDetailsCreator(
             StatusCodes.Status403Forbidden,
             HeadlessProblemDetailsConstants.Titles.Forbidden,
             detail,
-            static () => Messages.problem_forbidden,
+            static () => ApiMessagesText.Problem.Forbidden(),
             error
         );
     }
@@ -99,7 +99,7 @@ internal sealed class ProblemDetailsCreator(
             StatusCodes.Status401Unauthorized,
             HeadlessProblemDetailsConstants.Titles.Unauthorized,
             detail,
-            static () => Messages.problem_unauthorized,
+            static () => ApiMessagesText.Problem.Unauthorized(),
             error
         );
     }
@@ -110,7 +110,7 @@ internal sealed class ProblemDetailsCreator(
             StatusCodes.Status408RequestTimeout,
             HeadlessProblemDetailsConstants.Titles.RequestTimeout,
             detail,
-            static () => Messages.problem_request_timeout,
+            static () => ApiMessagesText.Problem.RequestTimeout(),
             error
         );
     }
@@ -121,7 +121,7 @@ internal sealed class ProblemDetailsCreator(
             StatusCodes.Status412PreconditionFailed,
             HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
             detail,
-            static () => Messages.problem_precondition_failed,
+            static () => ApiMessagesText.Problem.PreconditionFailed(),
             error
         );
     }
@@ -132,7 +132,7 @@ internal sealed class ProblemDetailsCreator(
             StatusCodes.Status428PreconditionRequired,
             HeadlessProblemDetailsConstants.Titles.PreconditionRequired,
             detail,
-            static () => Messages.problem_precondition_required,
+            static () => ApiMessagesText.Problem.PreconditionRequired(),
             error
         );
     }
@@ -143,7 +143,7 @@ internal sealed class ProblemDetailsCreator(
             StatusCodes.Status501NotImplemented,
             HeadlessProblemDetailsConstants.Titles.NotImplemented,
             detail,
-            static () => Messages.problem_not_implemented,
+            static () => ApiMessagesText.Problem.NotImplemented(),
             error
         );
     }
@@ -177,7 +177,7 @@ internal sealed class ProblemDetailsCreator(
             problemDetails.Extensions["windowSeconds"] = windowSeconds.Value;
         }
 
-        return _FinishSingleError(problemDetails, error, static () => Messages.problem_too_many_requests);
+        return _FinishSingleError(problemDetails, error, static () => ApiMessagesText.Problem.TooManyRequests());
     }
 
     public ProblemDetails ServiceUnavailable(
@@ -200,7 +200,7 @@ internal sealed class ProblemDetailsCreator(
             problemDetails.Extensions["retryAfter"] = retryAfterSeconds.Value;
         }
 
-        return _FinishSingleError(problemDetails, error, static () => Messages.problem_service_unavailable);
+        return _FinishSingleError(problemDetails, error, static () => ApiMessagesText.Problem.ServiceUnavailable());
     }
 
     public void Normalize(ProblemDetails problemDetails)
@@ -224,7 +224,7 @@ internal sealed class ProblemDetailsCreator(
         {
             case 500:
                 problemDetails.Title = HeadlessProblemDetailsConstants.Titles.InternalError;
-                problemDetails.Detail ??= Messages.problem_internal_error;
+                problemDetails.Detail ??= ApiMessagesText.Problem.InternalError();
 
                 break;
             case 404
@@ -245,31 +245,31 @@ internal sealed class ProblemDetailsCreator(
             case 408:
                 problemDetails.Title ??= HeadlessProblemDetailsConstants.Titles.RequestTimeout;
                 problemDetails.Type ??= HeadlessProblemDetailsConstants.Types.RequestTimeout;
-                problemDetails.Detail ??= Messages.problem_request_timeout;
+                problemDetails.Detail ??= ApiMessagesText.Problem.RequestTimeout();
 
                 break;
             case 412:
                 problemDetails.Title ??= HeadlessProblemDetailsConstants.Titles.PreconditionFailed;
                 problemDetails.Type ??= HeadlessProblemDetailsConstants.Types.PreconditionFailed;
-                problemDetails.Detail ??= Messages.problem_precondition_failed;
+                problemDetails.Detail ??= ApiMessagesText.Problem.PreconditionFailed();
 
                 break;
             case 413:
                 problemDetails.Title ??= HeadlessProblemDetailsConstants.Titles.PayloadTooLarge;
                 problemDetails.Type ??= HeadlessProblemDetailsConstants.Types.PayloadTooLarge;
-                problemDetails.Detail ??= Messages.problem_payload_too_large;
+                problemDetails.Detail ??= ApiMessagesText.Problem.PayloadTooLarge();
 
                 break;
             case 428:
                 problemDetails.Title ??= HeadlessProblemDetailsConstants.Titles.PreconditionRequired;
                 problemDetails.Type ??= HeadlessProblemDetailsConstants.Types.PreconditionRequired;
-                problemDetails.Detail ??= Messages.problem_precondition_required;
+                problemDetails.Detail ??= ApiMessagesText.Problem.PreconditionRequired();
 
                 break;
             case 501:
                 problemDetails.Title ??= HeadlessProblemDetailsConstants.Titles.NotImplemented;
                 problemDetails.Type ??= HeadlessProblemDetailsConstants.Types.NotImplemented;
-                problemDetails.Detail ??= Messages.problem_not_implemented;
+                problemDetails.Detail ??= ApiMessagesText.Problem.NotImplemented();
 
                 break;
         }
@@ -350,16 +350,10 @@ internal sealed class ProblemDetailsCreator(
         Normalize(problemDetails);
     }
 
-#pragma warning disable CA1863 // Use 'CompositeFormat': the format is a resource that changes with the UI culture, so a cached CompositeFormat would pin one language.
     private string _EndpointNotFoundDetail()
     {
-        return string.Format(
-            CultureInfo.CurrentCulture,
-            Messages.problem_endpoint_not_found,
-            httpContextAccessor.HttpContext?.Request.Path.Value ?? ""
-        );
+        return ApiMessagesText.Problem.EndpointNotFound(httpContextAccessor.HttpContext?.Request.Path.Value ?? "");
     }
-#pragma warning restore CA1863
 
     // Runs in Normalize, not in each factory, so descriptors a caller stamps on its own ProblemDetails
     // before normalizing (middleware, filters) are localized the same way as the factories' output.

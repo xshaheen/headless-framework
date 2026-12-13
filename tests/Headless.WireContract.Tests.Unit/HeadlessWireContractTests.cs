@@ -3,7 +3,7 @@
 using System.Text.RegularExpressions;
 using Headless;
 using Headless.Api;
-using Headless.Api.Identity.Resources;
+using Headless.Api.Identity;
 using Headless.Api.Resources;
 using Headless.Testing.Tests;
 
@@ -30,58 +30,40 @@ public sealed partial class HeadlessWireContractTests : TestBase
     [Fact]
     public void should_assign_each_error_code_to_one_owner()
     {
-        // GeneralErrorCodes intentionally re-exports the five cross-cutting defaults declared in ApiResultErrorCodes
-        // so Headless.Api consumers have one lookup class without duplicating string literals. Every other wire code
-        // must belong to a single *ErrorCodes class.
-        var allowedSharedOwners = new HashSet<string>(StringComparer.Ordinal)
-        {
-            Headless.Primitives.ApiResultErrorCodes.Unauthorized,
-            Headless.Primitives.ApiResultErrorCodes.Forbidden,
-            Headless.Primitives.ApiResultErrorCodes.Conflict,
-            Headless.Primitives.ApiResultErrorCodes.PreconditionFailed,
-            Headless.Primitives.ApiResultErrorCodes.RateLimitExceeded,
-        };
-
         var duplicates = FrameworkErrorCodes.Read().Where(entry => entry.Constants.Count > 1).ToList();
 
-        foreach (var entry in duplicates)
-        {
-            allowedSharedOwners
-                .Should()
-                .Contain(
-                    entry.Code,
-                    $"error code '{entry.Code}' is declared in multiple places: {string.Join(", ", entry.Constants.Select(c => c.QualifiedName))}"
-                );
-
-            entry
-                .Constants.Select(c => c.TypeName)
-                .Should()
-                .BeEquivalentTo(
-                    [typeof(Headless.Primitives.ApiResultErrorCodes).FullName!, typeof(GeneralErrorCodes).FullName!],
-                    $"shared code '{entry.Code}' may only be re-exported between ApiResultErrorCodes and GeneralErrorCodes"
-                );
-        }
-
-        duplicates.Select(entry => entry.Code).Should().BeEquivalentTo(allowedSharedOwners);
+        duplicates
+            .Should()
+            .BeEmpty(
+                "every wire code has one owner; found {0}",
+                string.Join(
+                    "; ",
+                    duplicates.Select(entry =>
+                        $"{entry.Code}: {string.Join(", ", entry.Constants.Select(c => c.QualifiedName))}"
+                    )
+                )
+            );
     }
 
     [Fact]
     public void should_read_a_repeated_assembly_once()
     {
-        var once = HeadlessWireContract.FindErrorCodeClasses([typeof(GeneralErrorCodes).Assembly]);
+        var once = HeadlessWireContract.FindErrorCodeClasses([
+            typeof(Headless.Primitives.ApiResultErrorCodes).Assembly,
+        ]);
         var twice = HeadlessWireContract.FindErrorCodeClasses([
-            typeof(GeneralErrorCodes).Assembly,
-            typeof(GeneralErrorCodes).Assembly,
+            typeof(Headless.Primitives.ApiResultErrorCodes).Assembly,
+            typeof(Headless.Primitives.ApiResultErrorCodes).Assembly,
         ]);
 
-        once.Should().Contain(typeof(GeneralErrorCodes));
+        once.Should().Contain(typeof(Headless.Primitives.ApiResultErrorCodes));
         twice.Should().Equal(once);
     }
 
     [Fact]
     public void should_read_a_constant_added_to_an_error_codes_class()
     {
-        var codes = FrameworkErrorCodes.Read();
+        var codes = HeadlessWireContract.ReadErrorCodes(FrameworkErrorCodes.WireClasses());
         var withExtra = HeadlessWireContract.ReadErrorCodes([
             .. FrameworkErrorCodes.WireClasses(),
             typeof(ExtraErrorCodes),
@@ -142,10 +124,10 @@ public sealed partial class HeadlessWireContractTests : TestBase
     }
 
     [Theory]
-    [InlineData(IdentityErrorCodes.Passwords.RequestForgetPasswordAttemptsExceeded)]
-    [InlineData(IdentityErrorCodes.Passwords.RequestForgetPasswordCooldown)]
-    [InlineData(IdentityErrorCodes.Emails.RequestVerifyEmailAttemptsExceeded)]
-    [InlineData(IdentityErrorCodes.Emails.RequestVerifyEmailCooldown)]
+    [InlineData(IdentityErrors.Codes.Auth.RequestForgetPasswordAttemptsExceeded)]
+    [InlineData(IdentityErrors.Codes.Auth.RequestForgetPasswordCooldown)]
+    [InlineData(IdentityErrors.Codes.Auth.RequestVerifyEmailAttemptsExceeded)]
+    [InlineData(IdentityErrors.Codes.Auth.RequestVerifyEmailCooldown)]
     public void should_include_identity_request_limit_codes_in_the_wire_contract(string code)
     {
         FrameworkErrorCodes

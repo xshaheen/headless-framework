@@ -100,7 +100,7 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
             .MakeGenericMethod(typeof(int), typeof(string));
 
         var retryArEg = (ErrorDescriptor)
-            retry.Invoke(null, [CultureInfo.GetCultureInfo("ar-EG"), CultureInfo.InvariantCulture, 5, "30s"])!;
+            retry.Invoke(null, [5, "30s", CultureInfo.GetCultureInfo("ar-EG"), CultureInfo.InvariantCulture])!;
         retryArEg.Code.Should().Be("order:payment:retry_limit_exceeded");
         // ar-EG did not override retry_limit_exceeded, so it falls back to ar!
         retryArEg.Description.Should().Be("تجاوزت الحد المسموح (5). حاول بعد 30s.");
@@ -124,7 +124,7 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
             .Single(m => string.Equals(m.Name, "ReceiptSms", StringComparison.Ordinal) && m.GetParameters().Length == 4)
             .MakeGenericMethod(typeof(string), typeof(decimal));
         var sms = (string)
-            receipt.Invoke(null, [CultureInfo.GetCultureInfo("en"), CultureInfo.InvariantCulture, "ORD-1", 1234.5m])!;
+            receipt.Invoke(null, ["ORD-1", 1234.5m, CultureInfo.GetCultureInfo("en"), CultureInfo.InvariantCulture])!;
         sms.Should().Be("Order ORD-1 confirmed for 1,234.50.");
 
         // Zero-reflection HeadlessWireContract discovery
@@ -193,26 +193,26 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
         );
 
         var cartText = loaded.Assembly.GetType("PluralDemo.CartText", throwOnError: true)!;
-        var summary = cartText.GetMethod("Summary", [typeof(CultureInfo), typeof(CultureInfo), typeof(long)])!;
+        var summary = cartText.GetMethod("Summary", [typeof(long), typeof(CultureInfo), typeof(CultureInfo)])!;
 
         var en = CultureInfo.GetCultureInfo("en");
         var ar = CultureInfo.GetCultureInfo("ar");
 
-        summary.Invoke(null, [en, CultureInfo.InvariantCulture, 0L]).Should().Be("No items.");
-        summary.Invoke(null, [en, CultureInfo.InvariantCulture, 1L]).Should().Be("1 item.");
-        summary.Invoke(null, [en, CultureInfo.InvariantCulture, 5L]).Should().Be("5 items.");
+        summary.Invoke(null, [0L, en, CultureInfo.InvariantCulture]).Should().Be("No items.");
+        summary.Invoke(null, [1L, en, CultureInfo.InvariantCulture]).Should().Be("1 item.");
+        summary.Invoke(null, [5L, en, CultureInfo.InvariantCulture]).Should().Be("5 items.");
 
         // Arabic 6 CLDR cardinal forms: 0 (zero), 1 (one), 2 (two), 3..10 (few), 11..99 (many), 100 (other)
-        summary.Invoke(null, [ar, CultureInfo.InvariantCulture, 0L]).Should().Be("لا عناصر.");
-        summary.Invoke(null, [ar, CultureInfo.InvariantCulture, 1L]).Should().Be("عنصر واحد.");
-        summary.Invoke(null, [ar, CultureInfo.InvariantCulture, 2L]).Should().Be("عنصران.");
-        summary.Invoke(null, [ar, CultureInfo.InvariantCulture, 5L]).Should().Be("5 عناصر.");
-        summary.Invoke(null, [ar, CultureInfo.InvariantCulture, 15L]).Should().Be("15 عنصراً.");
-        summary.Invoke(null, [ar, CultureInfo.InvariantCulture, 100L]).Should().Be("100 عنصر.");
+        summary.Invoke(null, [0L, ar, CultureInfo.InvariantCulture]).Should().Be("لا عناصر.");
+        summary.Invoke(null, [1L, ar, CultureInfo.InvariantCulture]).Should().Be("عنصر واحد.");
+        summary.Invoke(null, [2L, ar, CultureInfo.InvariantCulture]).Should().Be("عنصران.");
+        summary.Invoke(null, [5L, ar, CultureInfo.InvariantCulture]).Should().Be("5 عناصر.");
+        summary.Invoke(null, [15L, ar, CultureInfo.InvariantCulture]).Should().Be("15 عنصراً.");
+        summary.Invoke(null, [100L, ar, CultureInfo.InvariantCulture]).Should().Be("100 عنصر.");
 
         var cartErrors = loaded.Assembly.GetType("PluralDemo.CartErrors", throwOnError: true)!;
-        var itemsLimit = cartErrors.GetMethod("ItemsLimit", [typeof(CultureInfo), typeof(CultureInfo), typeof(long)])!;
-        var err = (ErrorDescriptor)itemsLimit.Invoke(null, [ar, CultureInfo.InvariantCulture, 7L])!;
+        var itemsLimit = cartErrors.GetMethod("ItemsLimit", [typeof(long), typeof(CultureInfo), typeof(CultureInfo)])!;
+        var err = (ErrorDescriptor)itemsLimit.Invoke(null, [7L, ar, CultureInfo.InvariantCulture])!;
         err.Code.Should().Be("cart:items_limit");
         err.Description.Should().Be("الحد الأقصى 7 عناصر.");
         err.Params.Should().ContainKey("count").WhoseValue.Should().Be(7L);
@@ -330,5 +330,55 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
         err.Description.Should().Be("Too many tries (3) in 5m.");
         err.Params.Should().ContainKey("maxAttempts").WhoseValue.Should().Be(3);
         err.Params.Should().ContainKey("window").WhoseValue.Should().Be("00:05:00");
+    }
+
+    [Fact]
+    public void should_unescape_literal_braces_in_parameterless_errors_and_text_entries()
+    {
+        const string enJson = """
+            {
+              "name": "Validation",
+              "namespace": "BracesDemo",
+              "prefix": "g",
+              "errors": {
+                "file_size": "The size of '{{PropertyName}}' must be at least {{MinSize}} MB."
+              },
+              "text": {
+                "template": "Value '{{PropertyName}}' must be unique."
+              }
+            }
+            """;
+
+        const string arJson = """
+            {
+              "errors": {
+                "file_size": "حجم '{{PropertyName}}' يجب ألا يقل عن {{MinSize}} MB."
+              },
+              "text": {
+                "template": "قيمة '{{PropertyName}}' يجب أن تكون فريدة."
+              }
+            }
+            """;
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+            additionalFiles: [("/proj/Validation.en.res.json", enJson), ("/proj/Validation.ar.res.json", arJson)]
+        );
+
+        var errorsType = loaded.Assembly.GetType("BracesDemo.ValidationErrors", throwOnError: true)!;
+        var textType = loaded.Assembly.GetType("BracesDemo.ValidationText", throwOnError: true)!;
+
+        var enErr = (ErrorDescriptor)
+            errorsType.GetMethod("FileSize", [typeof(CultureInfo)])!.Invoke(null, [CultureInfo.GetCultureInfo("en")])!;
+        var arErr = (ErrorDescriptor)
+            errorsType.GetMethod("FileSize", [typeof(CultureInfo)])!.Invoke(null, [CultureInfo.GetCultureInfo("ar")])!;
+        var enText = (string)
+            textType.GetMethod("Template", [typeof(CultureInfo)])!.Invoke(null, [CultureInfo.GetCultureInfo("en")])!;
+        var arText = (string)
+            textType.GetMethod("Template", [typeof(CultureInfo)])!.Invoke(null, [CultureInfo.GetCultureInfo("ar")])!;
+
+        enErr.Description.Should().Be("The size of '{PropertyName}' must be at least {MinSize} MB.");
+        arErr.Description.Should().Be("حجم '{PropertyName}' يجب ألا يقل عن {MinSize} MB.");
+        enText.Should().Be("Value '{PropertyName}' must be unique.");
+        arText.Should().Be("قيمة '{PropertyName}' يجب أن تكون فريدة.");
     }
 }

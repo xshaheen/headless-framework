@@ -7,7 +7,6 @@ using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Api.ServiceDefaults;
 using Headless.MultiTenancy;
-using Headless.MultiTenancy.Resources;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
@@ -17,7 +16,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Helpers;
-using TenancyMessages = Headless.MultiTenancy.Resources.Messages;
 
 namespace Tests;
 
@@ -150,7 +148,7 @@ public sealed class TenantRequirementTests : TestBase
 
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         var body = await response.Content.ReadAsStringAsync(AbortToken);
-        body.Should().NotContain(TenancyErrorCodes.TenantRequired);
+        body.Should().NotContain(TenancyErrors.Codes.TenantRequired);
 
         // The other handler's failure reason is shown to the caller as the 403 detail.
         using var doc = JsonDocument.Parse(body);
@@ -173,7 +171,7 @@ public sealed class TenantRequirementTests : TestBase
         var body = await response.Content.ReadAsStringAsync(AbortToken);
         body.Should().NotContain(_TenantRequirementFailureReason).And.NotContain("AlwaysFail");
         using var doc = JsonDocument.Parse(body);
-        doc.RootElement.GetProperty("detail").GetString().Should().Be(TenancyMessages.g_tenant_required);
+        doc.RootElement.GetProperty("detail").GetString().Should().Be(TenancyErrors.TenantRequired().Description);
     }
 
     [Fact]
@@ -217,7 +215,7 @@ public sealed class TenantRequirementTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.TenantRequired);
+            .Be(TenancyErrors.Codes.TenantRequired);
     }
 
     [Fact]
@@ -239,7 +237,7 @@ public sealed class TenantRequirementTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.TenantRequired);
+            .Be(TenancyErrors.Codes.TenantRequired);
     }
 
     [Theory]
@@ -379,8 +377,8 @@ public sealed class TenantRequirementTests : TestBase
 
         root.GetProperty("status").GetInt32().Should().Be(StatusCodes.Status403Forbidden);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.Forbidden);
-        root.GetProperty("detail").GetString().Should().Be(TenancyMessages.g_tenant_required);
-        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrorCodes.TenantRequired);
+        root.GetProperty("detail").GetString().Should().Be(TenancyErrors.TenantRequired().Description);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrors.Codes.TenantRequired);
     }
 
     private const string _TenantRequirementFailureReason = "TenantContextRequired";

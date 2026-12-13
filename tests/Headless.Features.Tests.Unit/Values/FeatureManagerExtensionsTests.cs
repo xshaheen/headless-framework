@@ -109,7 +109,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
             .GetAsync("Missing", Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(
                 new ConflictException(
-                    new ErrorDescriptor(FeatureErrorCodes.NotDefined, "The feature 'Missing' is undefined.")
+                    new ErrorDescriptor(FeatureErrors.Codes.FeatureNotDefined, "The feature 'Missing' is undefined.")
                 )
             );
 
@@ -172,7 +172,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
 
         // then
         var error = (await act.Should().ThrowAsync<ConflictException>()).Which.Errors.Should().ContainSingle().Which;
-        error.Code.Should().Be(FeatureErrorCodes.CurrentlyNotAvailable);
+        error.Code.Should().Be(FeatureErrors.Codes.FeatureCurrentlyNotAvailable);
         error.Params!.Should().ContainKey("Type").WhoseValue.Should().Be("Single");
         error.Params!.Should().ContainKey("FeatureNames").WhoseValue.Should().BeEquivalentTo(new[] { "A" });
     }

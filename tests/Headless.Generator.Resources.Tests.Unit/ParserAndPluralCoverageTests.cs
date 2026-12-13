@@ -83,7 +83,7 @@ public sealed class ParserAndPluralCoverageTests : TestBase
             .MakeGenericMethod(typeof(decimal), typeof(string));
 
         var msg = (MessageDescriptor)
-            formattedMsg.Invoke(null, [CultureInfo.InvariantCulture, CultureInfo.InvariantCulture, 3.5m, "evt"])!;
+            formattedMsg.Invoke(null, [3.5m, "evt", CultureInfo.InvariantCulture, CultureInfo.InvariantCulture])!;
         msg.Code.Should().Be("formatted_msg");
         msg.Description.Should().Contain("{literal}");
         msg.Description.Should().Contain("  3.5");
@@ -199,10 +199,10 @@ public sealed class ParserAndPluralCoverageTests : TestBase
         );
 
         var type = loaded.Assembly.GetType("MultiPluralDemo.MultiPluralText", throwOnError: true)!;
-        var files = type.GetMethod("Files", [typeof(CultureInfo), typeof(CultureInfo), typeof(long)])!;
+        var files = type.GetMethod("Files", [typeof(long), typeof(CultureInfo), typeof(CultureInfo)])!;
 
         string Call(string lang, long count) =>
-            (string)files.Invoke(null, [CultureInfo.GetCultureInfo(lang), CultureInfo.InvariantCulture, count])!;
+            (string)files.Invoke(null, [count, CultureInfo.GetCultureInfo(lang), CultureInfo.InvariantCulture])!;
 
         Call("fr", 0).Should().Be("aucun fichier");
         Call("fr", 1).Should().Be("1 fichier");

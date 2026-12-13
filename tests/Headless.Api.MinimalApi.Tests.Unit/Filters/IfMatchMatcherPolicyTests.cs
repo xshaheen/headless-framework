@@ -34,7 +34,7 @@ public sealed class IfMatchMatcherPolicyTests : TestBase
 
         context.Response.StatusCode.Should().Be(StatusCodes.Status428PreconditionRequired);
         var body = await MinimalApiTestHost.ReadJsonAsync(context, AbortToken);
-        body.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.IfMatchRequired);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrors.Codes.IfMatchRequired);
     }
 
     [Fact]

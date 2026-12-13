@@ -8,8 +8,8 @@ namespace Headless.Captcha;
 /// <summary>
 /// Verifies a CAPTCHA token before the decorated MVC controller or action binds its model, and refuses the request
 /// with a localized <c>ProblemDetails</c> when the token is missing (<c>400</c>
-/// <see cref="CaptchaErrorCodes.CaptchaRequired"/>), fails (<c>400</c> <see cref="CaptchaErrorCodes.InvalidCaptcha"/>),
-/// or cannot be checked because the provider is down (<c>503</c> <see cref="CaptchaErrorCodes.CaptchaUnavailable"/>).
+/// <see cref="CaptchaErrors.Codes.CaptchaRequired"/>), fails (<c>400</c> <see cref="CaptchaErrors.Codes.InvalidCaptcha"/>),
+/// or cannot be checked because the provider is down (<c>503</c> <see cref="CaptchaErrors.Codes.CaptchaUnavailable"/>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -30,7 +30,7 @@ public sealed class RequireCaptchaAttribute : Attribute, IFilterFactory
 {
     /// <summary>
     /// The action the token must carry, compared with <see cref="CaptchaVerifyResult.Action"/> case-sensitively. A token
-    /// for another action is refused with <see cref="CaptchaErrorCodes.InvalidCaptcha"/>. Defaults to
+    /// for another action is refused with <see cref="CaptchaErrors.Codes.InvalidCaptcha"/>. Defaults to
     /// <see langword="null"/>: the action is not checked here.
     /// </summary>
     public string? ExpectedAction { get; set; }

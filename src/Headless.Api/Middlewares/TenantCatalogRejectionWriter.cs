@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.MultiTenancy;
-using Headless.MultiTenancy.Resources;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -71,22 +70,22 @@ internal static class TenantCatalogRejectionWriter
             // of the diagnostics option.
             TenantResolutionKind.Invalid => (
                 StatusCodes.Status400BadRequest,
-                _BadRequest(problemDetailsCreator, TenancyMessageDescriber.IdentifierInvalid())
+                _BadRequest(problemDetailsCreator, TenancyErrors.TenantIdentifierInvalid())
             ),
             TenantResolutionKind.Unknown when detailed => (
                 StatusCodes.Status404NotFound,
-                problemDetailsCreator.EntityNotFound(error: TenancyMessageDescriber.Unknown())
+                problemDetailsCreator.EntityNotFound(error: TenancyErrors.TenantUnknown())
             ),
             TenantResolutionKind.Disabled when detailed => (
                 StatusCodes.Status403Forbidden,
-                problemDetailsCreator.Forbidden(error: TenancyMessageDescriber.Disabled())
+                problemDetailsCreator.Forbidden(error: TenancyErrors.TenantDisabled())
             ),
             // Secure-by-default collapse: unknown and disabled are byte-identical to each other (and to
             // the identifier/claim mismatch rejection built by BuildMismatch) so a caller cannot enumerate tenants or
             // their status from response differences.
             TenantResolutionKind.Unknown or TenantResolutionKind.Disabled => (
                 StatusCodes.Status404NotFound,
-                problemDetailsCreator.EntityNotFound(error: TenancyMessageDescriber.ResolutionFailed())
+                problemDetailsCreator.EntityNotFound(error: TenancyErrors.TenantResolutionFailed())
             ),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not a rejection outcome."),
         };
@@ -101,11 +100,11 @@ internal static class TenantCatalogRejectionWriter
         return detailed
             ? (
                 StatusCodes.Status403Forbidden,
-                problemDetailsCreator.Forbidden(error: TenancyMessageDescriber.IdentifierMismatch())
+                problemDetailsCreator.Forbidden(error: TenancyErrors.TenantIdentifierMismatch())
             )
             : (
                 StatusCodes.Status404NotFound,
-                problemDetailsCreator.EntityNotFound(error: TenancyMessageDescriber.ResolutionFailed())
+                problemDetailsCreator.EntityNotFound(error: TenancyErrors.TenantResolutionFailed())
             );
     }
 

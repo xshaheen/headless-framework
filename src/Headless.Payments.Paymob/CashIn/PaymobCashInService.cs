@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
-using Headless.Payments.Paymob.Resources;
 using Headless.Primitives;
 using Microsoft.Extensions.Logging;
 
@@ -86,7 +85,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
             // Paymob accepted the payment, so it exists in some state even though the customer has no page to
             // finish it on. The caller must look the order up, not start another payment for it.
             return CashInResult.Unknown<PaymobWalletCashInResponse>(
-                PaymobMessageDescriptor.CashIn.OutcomeUnknown(),
+                PaymobErrors.CashIn.OutcomeUnknown(),
                 orderId.ToString(CultureInfo.InvariantCulture)
             );
         }
@@ -140,7 +139,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
             // Paymob accepted the payment and may have issued a bill the customer can pay, so it is not safe to
             // issue another one for the same order.
             return CashInResult.Unknown<PaymobKioskCashInResponse>(
-                PaymobMessageDescriptor.CashIn.OutcomeUnknown(),
+                PaymobErrors.CashIn.OutcomeUnknown(),
                 orderId.ToString(CultureInfo.InvariantCulture)
             );
         }
@@ -214,9 +213,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
         // an unused intention behind.
         return result.IsSucceeded
             ? CashInResult.Success(result.Value)
-            : CashInResult.Rejected<CashInCreateIntentionResponse>(
-                PaymobMessageDescriptor.CashIn.ProviderConnectionFailed()
-            );
+            : CashInResult.Rejected<CashInCreateIntentionResponse>(PaymobErrors.CashIn.ProviderConnectionFailed());
     }
 
     public async Task<CashInResult<CashInCallbackTransaction>> VoidAsync(
@@ -284,7 +281,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
         {
             logger.LogCannotCreateOrder(order.Error.Exception, order.Outcome, order.Error.StatusCode, amountCents);
 
-            return CashInResult.Rejected<(long, string)>(PaymobMessageDescriptor.CashIn.ProviderConnectionFailed());
+            return CashInResult.Rejected<(long, string)>(PaymobErrors.CashIn.ProviderConnectionFailed());
         }
 
         var billingData = new CashInBillingData(
@@ -316,14 +313,14 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
                 keyRequest.AmountCents
             );
 
-            return CashInResult.Rejected<(long, string)>(PaymobMessageDescriptor.CashIn.ProviderConnectionFailed());
+            return CashInResult.Rejected<(long, string)>(PaymobErrors.CashIn.ProviderConnectionFailed());
         }
 
         if (string.IsNullOrWhiteSpace(key.Value.PaymentKey))
         {
             logger.LogEmptyPaymentKeyReceived();
 
-            return CashInResult.Rejected<(long, string)>(PaymobMessageDescriptor.CashIn.ProviderConnectionFailed());
+            return CashInResult.Rejected<(long, string)>(PaymobErrors.CashIn.ProviderConnectionFailed());
         }
 
         return CashInResult.Success((order.Value.Id, key.Value.PaymentKey));
@@ -346,13 +343,11 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
 
         if (outcome is PaymobCashInOutcome.Unknown)
         {
-            return CashInResult.Unknown<T>(PaymobMessageDescriptor.CashIn.OutcomeUnknown(), order);
+            return CashInResult.Unknown<T>(PaymobErrors.CashIn.OutcomeUnknown(), order);
         }
 
         return CashInResult.Rejected<T>(
-            declined
-                ? PaymobMessageDescriptor.CashIn.Declined()
-                : PaymobMessageDescriptor.CashIn.ProviderConnectionFailed(),
+            declined ? PaymobErrors.CashIn.Declined() : PaymobErrors.CashIn.ProviderConnectionFailed(),
             order
         );
     }

@@ -33,11 +33,7 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
     /// Files that construct an <c>ErrorDescriptor</c> from an inline string literal instead of a <c>*ErrorCodes</c>
     /// constant, with the reason.
     /// </summary>
-    private static readonly Dictionary<string, string> _AllowedInlineDescriptors = new(StringComparer.Ordinal)
-    {
-        ["src/Headless.Payments.Paymob/Resources/PaymobMessageDescriptor.cs"] =
-            "service-layer payment-gateway outcome codes on CashInResult/CashOutResult, not mapped to an HTTP status by the framework",
-    };
+    private static readonly Dictionary<string, string> _AllowedInlineDescriptors = new(StringComparer.Ordinal);
 
     [Fact]
     public void should_keep_g_codes_inside_error_codes_classes()

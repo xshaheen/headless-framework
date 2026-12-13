@@ -26,15 +26,14 @@ public static partial class OrderErrors
     public static partial class Payment
     {
         /// <summary>Looks up localized descriptor for <c>order:payment:retry_limit_exceeded</c> (similar to "Too many attempts ({@maxAttempts}). Try again in {wait}.").</summary>
-        private static global::Headless.Primitives.ErrorDescriptor _RetryLimitExceeded<TMaxAttempts, TWait>(TMaxAttempts maxAttempts, TWait wait) => _RetryLimitExceeded(global::System.Globalization.CultureInfo.CurrentUICulture, global::System.Globalization.CultureInfo.CurrentCulture, maxAttempts, wait);
-
-        /// <summary>Looks up localized descriptor for <c>order:payment:retry_limit_exceeded</c> (similar to "Too many attempts ({@maxAttempts}). Try again in {wait}.").</summary>
-        private static global::Headless.Primitives.ErrorDescriptor _RetryLimitExceeded<TMaxAttempts, TWait>(global::System.Globalization.CultureInfo uiCulture, global::System.Globalization.CultureInfo formatCulture, TMaxAttempts maxAttempts, TWait wait)
+        private static global::Headless.Primitives.ErrorDescriptor _RetryLimitExceeded<TMaxAttempts, TWait>(TMaxAttempts maxAttempts, TWait wait, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
         {
-            var description = uiCulture.TwoLetterISOLanguageName switch
+            var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
+            var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
+            var description = __ui.TwoLetterISOLanguageName switch
             {
-                "ar" => string.Create(formatCulture, $"تجاوزت الحد المسموح ({maxAttempts}). حاول مرة أخرى بعد {wait}."),
-                _ => string.Create(formatCulture, $"Too many attempts ({maxAttempts}). Try again in {wait}."),
+                "ar" => string.Create(__fmt, $"تجاوزت الحد المسموح ({maxAttempts}). حاول مرة أخرى بعد {wait}."),
+                _ => string.Create(__fmt, $"Too many attempts ({maxAttempts}). Try again in {wait}."),
             };
 
             return new global::Headless.Primitives.ErrorDescriptor(Codes.Payment.RetryLimitExceeded, description, ("maxAttempts", (object?)maxAttempts));

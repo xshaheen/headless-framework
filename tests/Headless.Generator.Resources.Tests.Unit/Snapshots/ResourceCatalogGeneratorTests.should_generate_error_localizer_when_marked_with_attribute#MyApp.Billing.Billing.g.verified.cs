@@ -27,12 +27,10 @@ public static partial class BillingErrors
     private static readonly global::Headless.Primitives.ErrorDescriptor _CardExpired_Neutral = new(Codes.CardExpired, "Card is expired.");
 
     /// <summary>Looks up localized descriptor for <c>billing:card_expired</c> (similar to "Card is expired.").</summary>
-    public static global::Headless.Primitives.ErrorDescriptor CardExpired() => CardExpired(global::System.Globalization.CultureInfo.CurrentUICulture);
-
-    /// <summary>Looks up localized descriptor for <c>billing:card_expired</c> (similar to "Card is expired.").</summary>
-    public static global::Headless.Primitives.ErrorDescriptor CardExpired(global::System.Globalization.CultureInfo uiCulture)
+    public static global::Headless.Primitives.ErrorDescriptor CardExpired(global::System.Globalization.CultureInfo? uiCulture = null)
     {
-        return uiCulture.TwoLetterISOLanguageName switch
+        var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
+        return __ui.TwoLetterISOLanguageName switch
         {
             "ar" => _CardExpired_Ar,
             _ => _CardExpired_Neutral,
@@ -40,15 +38,14 @@ public static partial class BillingErrors
     }
 
     /// <summary>Looks up localized descriptor for <c>billing:limit_exceeded</c> (similar to "Limit {@limit} exceeded.").</summary>
-    public static global::Headless.Primitives.ErrorDescriptor LimitExceeded<TLimit>(TLimit limit) => LimitExceeded(global::System.Globalization.CultureInfo.CurrentUICulture, global::System.Globalization.CultureInfo.CurrentCulture, limit);
-
-    /// <summary>Looks up localized descriptor for <c>billing:limit_exceeded</c> (similar to "Limit {@limit} exceeded.").</summary>
-    public static global::Headless.Primitives.ErrorDescriptor LimitExceeded<TLimit>(global::System.Globalization.CultureInfo uiCulture, global::System.Globalization.CultureInfo formatCulture, TLimit limit)
+    public static global::Headless.Primitives.ErrorDescriptor LimitExceeded<TLimit>(TLimit limit, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
     {
-        var description = uiCulture.TwoLetterISOLanguageName switch
+        var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
+        var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
+        var description = __ui.TwoLetterISOLanguageName switch
         {
-            "ar" => string.Create(formatCulture, $"تم تجاوز الحد {limit}."),
-            _ => string.Create(formatCulture, $"Limit {limit} exceeded."),
+            "ar" => string.Create(__fmt, $"تم تجاوز الحد {limit}."),
+            _ => string.Create(__fmt, $"Limit {limit} exceeded."),
         };
 
         return new global::Headless.Primitives.ErrorDescriptor(Codes.LimitExceeded, description, ("limit", (object?)limit));

@@ -3,7 +3,7 @@
 using System.Text.Json.Nodes;
 using Headless.Api;
 using Headless.Http;
-using Headless.MultiTenancy.Resources;
+using Headless.MultiTenancy;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 
@@ -53,7 +53,7 @@ internal sealed class TenantRequiredExampleTransformer : IOpenApiOperationTransf
         var tenantRequired = (JsonObject)permissionDenied.DeepClone();
         tenantRequired["detail"] = _TenantRequiredDescription;
         tenantRequired["error"] = ProblemDetailsTransformer.Error(
-            TenancyErrorCodes.TenantRequired,
+            TenancyErrors.Codes.TenantRequired,
             _TenantRequiredDescription
         );
 

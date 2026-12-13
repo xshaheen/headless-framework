@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless;
-using Headless.FluentValidation.Resources;
+using Headless.FluentValidation;
 
 namespace FluentValidation;
 
@@ -27,7 +27,7 @@ public static class HeadlessSafeTextValidators
         public IRuleBuilderOptions<T, string> NoScripts()
         {
             return rule.Must(static value => value is null || !RegexPatterns.HtmlScripts.IsMatch(value))
-                .WithErrorDescriptor(FluentValidatorErrorDescriber.Strings.ContainsScripts);
+                .WithErrorDescriptor(() => FluentValidatorErrors.ContainsScripts());
         }
     }
 }
