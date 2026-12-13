@@ -95,6 +95,8 @@ INTEGRATION_TEST_MODULES ?= tests/**/bin/$(CONFIGURATION)/**/*.Tests.Integration
 CHAOS_TEST_SUFFIX ?= .Tests.Chaos
 NO_CHAOS_SOLUTION ?= $(ARTIFACTS_DIR)/solution-filters/headless-framework.no-chaos.slnf
 WRITE_NO_CHAOS_SOLUTION = $(GRAPH) solution-filter --exclude-suffix "$(CHAOS_TEST_SUFFIX)" --out "$(NO_CHAOS_SOLUTION)" --solution "$(SOLUTION)"
+SRC_SOLUTION ?= $(ARTIFACTS_DIR)/solution-filters/headless-framework.src.slnf
+WRITE_SRC_SOLUTION = $(GRAPH) solution-filter --include-prefix src/ --out "$(SRC_SOLUTION)" --solution "$(SOLUTION)"
 MESSAGING_CHAOS_PROJECT ?= tests/Headless.Messaging.Tests.Chaos/Headless.Messaging.Tests.Chaos.csproj
 MESSAGING_CHAOS_RESULTS_DIR ?= $(TEST_RESULTS_DIR)/messaging-chaos
 JOBS_CHAOS_PROJECTS ?= tests/Headless.Jobs.Tests.Chaos/Headless.Jobs.Tests.Chaos.csproj tests/Headless.DistributedLocks.Tests.Chaos/Headless.DistributedLocks.Tests.Chaos.csproj
@@ -793,6 +795,11 @@ build: ## Build the solution; asserts restore (run `make restore` after a packag
 .PHONY: rebuild
 rebuild: restore ## Build the solution without incremental compilation.
 	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
+
+.PHONY: rebuild-src
+rebuild-src: ## Clean-build only the src/ projects without incremental compilation; used before packing.
+	@$(WRITE_SRC_SOLUTION)
+	@$(MAKE) --no-print-directory rebuild SOLUTION="$(SRC_SOLUTION)" MSBUILD_ARGS="-p:GenerateSBOM=false $(MSBUILD_ARGS)"
 
 .PHONY: rebuild-no-restore
 rebuild-no-restore: ## Build without restore or incremental compilation; use after an explicit restore.
@@ -1608,37 +1615,45 @@ coverage-open: coverage-html ## Generate report and open in browser.
 
 .PHONY: _pack-projects
 _pack-projects:
+	@case "$(PACK_PARALLELISM)" in ''|*[!0-9]*|0) echo "PACK_PARALLELISM must be a positive whole number." >&2; exit 2;; esac
 	@mkdir -p "$(PACKAGES_DIR)"
 	@rm -rf "$(PACK_LOG_DIR)"; mkdir -p "$(PACK_LOG_DIR)"
-	@find src -mindepth 2 -maxdepth 2 -type f -name '*.csproj' -print0 | \
-	xargs -0 -P "$(PACK_PARALLELISM)" -n1 bash -c 'project="$$1"; log="$(PACK_LOG_DIR)/$$(basename "$$project" .csproj).log"; \
-		echo "Packing $$project"; \
-		if ! $(DOTNET) pack "$$project" -m:1 \
+	@$(GRAPH) pack-batches --batches "$(PACK_PARALLELISM)" --out-dir "$(PACK_LOG_DIR)"
+	@version="$(PACKAGE_VERSION)"; \
+	find "$(PACK_LOG_DIR)" -maxdepth 1 -type f -name 'batch-*.proj' -print0 | sort -z | \
+	xargs -0 -P "$(PACK_PARALLELISM)" -n1 bash -c 'version="$$1"; batch="$$2"; log="$${batch%.proj}.log"; \
+		count=$$(grep -c "<PackProject " "$$batch"); \
+		echo "Packing $$(basename "$$batch" .proj) ($$count projects)"; \
+		if ! $(DOTNET) pack "$$batch" -m:1 \
 			--configuration "$(CONFIGURATION)" \
 			--output "$(PACKAGES_DIR)" \
 			/p:GenerateSBOM=true \
-			/p:SbomGenerationPackageVersion="$(PACKAGE_VERSION)" \
+			/p:SbomGenerationPackageVersion="$$version" \
 			$(PACK_BUILD_ARGS) \
 			$(MSBUILD_ARGS) > "$$log" 2>&1; then \
-			echo "FAILED: $$project"; cat "$$log"; exit 1; \
-		fi' bash
-	@printf '%s\n' "$(PACKAGE_VERSION)" > "$(PACKAGES_DIR)/package-version.txt"
+			echo "FAILED: $$batch"; cat "$$log"; exit 1; \
+		fi' _ "$$version"; \
+	printf '%s\n' "$$version" > "$(PACKAGES_DIR)/package-version.txt"
 
-# One `dotnet pack` process per project with a bounded number of concurrent processes. Packing all src
-# projects through a single parallel MSBuild traversal (eng/pack.proj) produced 143 of 171 packages in 2m23s
-# and then deadlocked: every node went idle with no error while Headless.Core — the project nearly everything
-# references — was still unpacked, and the 0.14.0 release job died at its 45-minute timeout. Separate
-# processes keep each pack off a shared MSBuild scheduler. Pack runs only on releases, so this does not affect
-# the pull-request path.
+# Bounded parallel single-node (-m:1) MSBuild traversal batches. Packing all src projects through one
+# multi-node traversal (eng/pack.proj with BuildInParallel=true) produced 143 of 171 packages in 2m23s
+# and then deadlocked on 0.14.0 when MSBuild's cross-node scheduler stalled on shared ProjectReference
+# queries. Spawning one dotnet pack process per project avoided the scheduler deadlock but paid cold
+# runtime startup, repeated ProjectReference evaluation, MinVer exec, and cold Microsoft.Sbom.Targets
+# load/JIT on every package. Splitting src projects round-robin across PACK_PARALLELISM independent
+# single-node (-m:1, BuildInParallel=false) batches stays completely off MSBuild's multi-node scheduler
+# while keeping each worker warm across its batch.
 .PHONY: pack
-pack: restore verify-package-manifest ## Pack NuGet packages in bounded parallel processes.
+pack: restore verify-package-manifest ## Build src/ once and pack NuGet packages in bounded parallel single-node batches.
+	@$(WRITE_SRC_SOLUTION)
+	$(DOTNET) build "$(SRC_SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly -p:GenerateSBOM=false $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 	@mkdir -p "$(PACKAGES_DIR)"
-	@$(MAKE) _pack-projects PACK_BUILD_ARGS=--no-restore
+	@$(MAKE) _pack-projects PACK_BUILD_ARGS='--no-restore --no-build'
 
 # No verify-package-manifest prerequisite: CI always follows with verify-packages, which compares the produced
 # package IDs exactly against the manifest, so a pre-pack evaluation of every project would only fail earlier.
 .PHONY: pack-built
-pack-built: ## Pack already-built src projects in bounded parallel processes; used by CI.
+pack-built: ## Pack already-built src projects in bounded parallel single-node batches; used by CI.
 	@mkdir -p "$(PACKAGES_DIR)"
 	@$(MAKE) _pack-projects PACK_BUILD_ARGS='--no-restore --no-build'
 
