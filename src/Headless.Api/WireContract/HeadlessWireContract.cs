@@ -52,7 +52,8 @@ public static class HeadlessWireContract
 
     /// <summary>
     /// Every public, non-nested static class whose name ends in <c>ErrorCodes</c> in <paramref name="assemblies"/>,
-    /// ordered by full name. Dynamic assemblies, and assemblies whose types cannot be listed, are skipped.
+    /// excluding non-wire driver code classes such as <see cref="SqlErrorCodes"/>, ordered by full name. Dynamic
+    /// assemblies, and assemblies whose types cannot be listed, are skipped.
     /// </summary>
     /// <param name="assemblies">The assemblies to search. A repeated assembly is read once.</param>
     /// <returns>The discovered <c>*ErrorCodes</c> classes.</returns>
@@ -70,6 +71,7 @@ public static class HeadlessWireContract
                 .Where(type =>
                     type is { IsAbstract: true, IsSealed: true, IsNested: false }
                     && type.Name.EndsWith("ErrorCodes", StringComparison.Ordinal)
+                    && type != typeof(SqlErrorCodes)
                 )
                 .OrderBy(type => type.FullName, StringComparer.Ordinal),
         ];
@@ -87,9 +89,25 @@ public static class HeadlessWireContract
         Argument.IsNotNull(assemblies);
 
         var assemblyList = assemblies.Distinct().ToList();
+
+        return ReadErrorCodes(assemblyList, assemblyList);
+    }
+
+    /// <summary>
+    /// Reads generated resource catalogs from <paramref name="catalogAssemblies"/> and public <c>*ErrorCodes</c>
+    /// classes from <paramref name="errorCodeClassAssemblies"/>, ordered by code.
+    /// </summary>
+    internal static IReadOnlyList<WireErrorCode> ReadErrorCodes(
+        IEnumerable<Assembly> catalogAssemblies,
+        IEnumerable<Assembly> errorCodeClassAssemblies
+    )
+    {
+        Argument.IsNotNull(catalogAssemblies);
+        Argument.IsNotNull(errorCodeClassAssemblies);
+
         var constants = new List<WireCodeConstant>();
 
-        foreach (var entry in ReadResourceCatalogs(assemblyList))
+        foreach (var entry in ReadResourceCatalogs(catalogAssemblies))
         {
             if (entry.Kind == ResourceCatalogKind.Error)
             {
@@ -97,7 +115,7 @@ public static class HeadlessWireContract
             }
         }
 
-        foreach (var type in FindErrorCodeClasses(assemblyList))
+        foreach (var type in FindErrorCodeClasses(errorCodeClassAssemblies))
         {
             _ReadConstants(type, constants);
         }

@@ -51,43 +51,18 @@ internal static class FrameworkErrorCodes
             "database driver codes used to classify a caught exception, never sent to a client",
     };
 
-    /// <summary>Every public <c>*ErrorCodes</c> class the anchors' assemblies hold, wire or not, nested ones excluded.</summary>
+    /// <summary>Every public wire <c>*ErrorCodes</c> class the anchors' assemblies hold, nested ones excluded.</summary>
     public static IReadOnlyList<Type> FindClasses()
     {
         return HeadlessWireContract.FindErrorCodeClasses(AssemblyAnchors.Select(anchor => anchor.Assembly));
     }
 
-    /// <summary>The classes whose codes reach a client: <see cref="FindClasses"/> without <see cref="NonWireClasses"/>.</summary>
-    public static IEnumerable<Type> WireClasses()
-    {
-        return FindClasses().Where(type => !NonWireClasses.ContainsKey(type.FullName!));
-    }
+    /// <summary>The classes whose codes reach a client.</summary>
+    public static IEnumerable<Type> WireClasses() => FindClasses();
 
-    /// <summary>
-    /// Reads every wire error code of the anchors' assemblies, catalogs included, without the constants of
-    /// <see cref="NonWireClasses"/>.
-    /// </summary>
+    /// <summary>Reads every wire error code of the anchors' assemblies, catalogs included.</summary>
     public static IReadOnlyList<WireErrorCode> Read()
     {
-        return HeadlessWireContract
-            .ReadErrorCodes(AssemblyAnchors.Select(anchor => anchor.Assembly))
-            .Select(code =>
-                code with
-                {
-                    Constants = [.. code.Constants.Where(constant => !_IsNonWire(constant.TypeName))],
-                }
-            )
-            .Where(code => code.Constants.Count > 0)
-            .ToList();
-    }
-
-    // A nested class such as Headless.SqlErrorCodes.PostgreSql belongs to its listed outer class.
-    private static bool _IsNonWire(string typeName)
-    {
-        return NonWireClasses.Keys.Any(name =>
-            string.Equals(typeName, name, StringComparison.Ordinal)
-            || typeName.StartsWith(name + ".", StringComparison.Ordinal)
-            || typeName.StartsWith(name + "+", StringComparison.Ordinal)
-        );
+        return HeadlessWireContract.ReadErrorCodes(AssemblyAnchors.Select(anchor => anchor.Assembly));
     }
 }

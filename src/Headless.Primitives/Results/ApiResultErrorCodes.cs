@@ -1,5 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
+[assembly: ResourceCatalog(typeof(ApiResultErrorCodesCatalog))]
+
 namespace Headless.Primitives;
 
 /// <summary>Stable general error codes emitted by the built-in <see cref="ApiResultError"/> types.</summary>
@@ -42,4 +46,71 @@ public static class ApiResultErrorCodes
 
     /// <summary>A dependency the request needs is temporarily unavailable. Maps to 503.</summary>
     public const string ServiceUnavailable = "g:service_unavailable";
+}
+
+internal sealed class ApiResultErrorCodesCatalog : IResourceCatalog
+{
+    private const string _Package = "Headless.Primitives";
+    private const string _TypeName = "Headless.Primitives.ApiResultErrorCodes";
+    private const string _Group = nameof(ApiResultErrorCodes);
+
+    public IReadOnlyList<ResourceCatalogEntry> Entries { get; } =
+    [
+        new(
+            ApiResultErrorCodes.Unauthorized,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(ApiResultErrorCodes.Unauthorized),
+            _Group
+        ),
+        new(
+            ApiResultErrorCodes.Forbidden,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(ApiResultErrorCodes.Forbidden),
+            _Group
+        ),
+        new(
+            ApiResultErrorCodes.Conflict,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(ApiResultErrorCodes.Conflict),
+            _Group
+        ),
+        new(
+            ApiResultErrorCodes.PreconditionFailed,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(ApiResultErrorCodes.PreconditionFailed),
+            _Group
+        ),
+        new(
+            ApiResultErrorCodes.ValidationFailed,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(ApiResultErrorCodes.ValidationFailed),
+            _Group
+        ),
+        new(
+            ApiResultErrorCodes.RateLimitExceeded,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(ApiResultErrorCodes.RateLimitExceeded),
+            _Group
+        ),
+        new(
+            ApiResultErrorCodes.ServiceUnavailable,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(ApiResultErrorCodes.ServiceUnavailable),
+            _Group
+        ),
+    ];
 }

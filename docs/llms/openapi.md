@@ -94,7 +94,7 @@ app.MapScalarOpenApi();
 | Document | Duplicate operation ids numbered (`Orders_Find`, `Orders_Find2`) |
 | Document | `x-headless-entity-tag-source` on an `If-Match` write with a declared GET or a matching GET that documents `ETag` |
 | Document | `x-headless-managed-headers` at the root under header API versioning, with that header removed from every operation |
-| Document | `x-headless-error-codes` and `x-headless-headers` at the root: every error code the loaded `*ErrorCodes` classes declare, and the header names |
+| Document | `x-headless-error-codes`, `x-headless-message-codes` (when message catalogs exist), and `x-headless-headers` at the root: error and message codes from the application's assemblies, referenced Headless packages, `ErrorCodeAssemblies`, and endpoint `ProducesErrorCode` declarations, plus the header names |
 | Document | A generic component removed when every use moved to its nullable variant |
 | Document | The `null` alternative of every `oneOf` or `anyOf` listed last, so a nullable object reads as the object first in generated clients |
 | Document | Native `ProblemDetails`, `HttpValidationProblemDetails`, and `ValidationProblemDetails` components removed once no response references them |
@@ -229,7 +229,7 @@ builder.Services.ConfigureHeadlessOpenApi(options =>
 | `SecuritySchemeSelector` | `null` | Per-operation accepted scheme names. `null` accepts every registered scheme |
 | `FluentValidationRules` | empty | Rules that add to or replace `FluentValidationRule.DefaultRules` by `RuleName` |
 | `ThrowOnSchemaProcessingError` | `false` | Fail generation when a FluentValidation rule throws, instead of logging and skipping it |
-| `ErrorCodeAssemblies` | empty | Extra assemblies whose public `*ErrorCodes` classes join the root `x-headless-error-codes` table, for an assembly the app may not have loaded when the document is built |
+| `ErrorCodeAssemblies` | empty | Additional assemblies whose generated resource catalogs and public `*ErrorCodes` classes join the root `x-headless-error-codes` and `x-headless-message-codes` tables, for an external package or unloaded assembly outside the application's dependency graph |
 
 Startup validation fails the host on an empty `ApiKeyHeaderName` while the API-key scheme is on, on an empty or `null` scheme entry, on a `null` `ErrorCodeAssemblies` entry, and on a custom scheme named `Bearer` or `ApiKey` while the matching built-in scheme is on.
 
@@ -396,7 +396,7 @@ What the extensions leave out:
 - An operation with no such metadata gets no `x-headless-problem-codes`. A code is never guessed: the 404, 409, and 422 that [standard problem responses](#headlessopenapi) add to every operation carry no listed code, and validation field codes depend on the validator, so they are not listed per operation.
 - An application that reads the version from the query string, the URL, or the media type gets no `x-headless-managed-headers`.
 
-**Add your own codes to the table.** Define catalogs with `Headless.Generator.Resources` (recommended; zero-reflection `[assembly: ResourceCatalogAttribute]` registration for both error and message codes) or keep constants in a public static `*ErrorCodes` class. The tables read every loaded assembly when the document is generated, so codes in your API project appear with no other step. When a catalog lives in an assembly nothing may have loaded yet, such as a contracts library, add that assembly:
+**Add your own codes to the table.** Define catalogs with `Headless.Generator.Resources` (recommended; zero-reflection `[assembly: ResourceCatalogAttribute]` registration for both error and message codes) or keep constants in a public static `*ErrorCodes` class. The tables discover your application's project assemblies, MVC application parts, endpoint assemblies, and referenced Headless packages from the host's dependency graph, independent of runtime assembly load order, and exclude third-party packages. When codes live in an assembly outside that set, such as a shared NuGet contracts package with hand-written `*ErrorCodes` classes or a dynamically loaded plugin, add that assembly:
 
 ```csharp
 builder.Services.ConfigureHeadlessOpenApi(options =>
