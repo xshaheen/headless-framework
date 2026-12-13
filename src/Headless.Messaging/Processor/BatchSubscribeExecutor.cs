@@ -68,6 +68,8 @@ internal sealed class BatchSubscribeExecutor(
     private readonly IMiddlewareDescriptorRegistry? _middlewareRegistry =
         provider.GetService<IMiddlewareDescriptorRegistry>();
 
+    private readonly IMessageClaimCheck? _claimCheck = provider.GetService<IMessageClaimCheck>();
+
     private readonly IConsumeBatchMiddlewarePipeline _pipeline =
         provider.GetService<IConsumeBatchMiddlewarePipeline>() ?? new ConsumeBatchMiddlewarePipeline(provider);
 
@@ -167,13 +169,11 @@ internal sealed class BatchSubscribeExecutor(
             await _AcquirePermitsAsync(descriptor, live, cancellationToken).ConfigureAwait(false);
             live = await _ReserveAsync(run, live).ConfigureAwait(false);
             live = await _EndExpiredAsync(run, live).ConfigureAwait(false);
-            var members = await _DeserializeAsync(run, live).ConfigureAwait(false);
-            if (members.Count == 0)
-            {
-                return;
-            }
-
-            live = await _AttemptAsync(run, members).ConfigureAwait(false);
+            var (members, retryNow) = await _DeserializeAsync(run, live).ConfigureAwait(false);
+            live =
+                members.Count == 0
+                    ? retryNow
+                    : [.. await _AttemptAsync(run, members).ConfigureAwait(false), .. retryNow];
         }
     }
 
@@ -396,10 +396,16 @@ internal sealed class BatchSubscribeExecutor(
     }
 
     /// <summary>
-    /// Reads each row's body as the consumer's message type. A row whose body cannot be read ends exhausted on its own,
-    /// since no retry can fix it, and the rest of the batch runs without it.
+    /// Reads each row's body as the consumer's message type, reading a claimed body back through the claim check first.
+    /// A row whose body can never be read (a payload defect, or a claimed body that is missing or does not match its
+    /// header) ends exhausted on its own. A row whose claimed body cannot be read now (a store error, or no claim check on
+    /// this host) is settled through the failure policy on its own. Either way the rest of the batch runs without it.
     /// </summary>
-    private async Task<List<BatchMember>> _DeserializeAsync(BatchRun run, List<MediumMessage> rows)
+    /// <returns>The rows to run, and the failed rows whose policy retries them at once as the next attempt.</returns>
+    private async Task<(List<BatchMember> Members, List<MediumMessage> RetryNow)> _DeserializeAsync(
+        BatchRun run,
+        List<MediumMessage> rows
+    )
     {
         var messageType =
             run.Descriptor.MessageType
@@ -409,24 +415,25 @@ internal sealed class BatchSubscribeExecutor(
             );
 
         var members = new List<BatchMember>(rows.Count);
-        List<FailureWrite>? poisoned = null;
+        List<FailureWrite>? failed = null;
         foreach (var row in rows)
         {
             try
             {
-                members.Add(
-                    new BatchMember(
-                        row,
-                        SubscribeInvoker.DeserializeMessage(
-                            serializer,
-                            _options.JsonSerializerOptions,
-                            row.Origin,
-                            messageType
-                        )
+                var instance = await SubscribeInvoker
+                    .ResolveMessageAsync(
+                        serializer,
+                        _options.JsonSerializerOptions,
+                        _claimCheck,
+                        row.Origin,
+                        messageType,
+                        run.CancellationToken
                     )
-                );
+                    .ConfigureAwait(false);
+                members.Add(new BatchMember(row, instance));
             }
-            catch (MessageDeserializationException exception)
+            catch (Exception exception)
+                when (exception is MessageDeserializationException or MessageClaimCheckException)
             {
                 logger.ConsumerExecuteFailed(
                     exception,
@@ -434,7 +441,7 @@ internal sealed class BatchSubscribeExecutor(
                     row.StorageId,
                     row.Origin.GetExecutionInstanceId()
                 );
-                (poisoned ??= []).Add(
+                (failed ??= []).Add(
                     _outcomes.PrepareFailure(
                         row,
                         exception,
@@ -444,15 +451,46 @@ internal sealed class BatchSubscribeExecutor(
                     )
                 );
             }
+            catch (Exception exception)
+            {
+                // Only claimed rows do I/O here, so this is a claimed body that cannot be read now. Leaving it uncaught
+                // would end the whole dispatch with every row still leased and no failure written.
+                logger.ConsumerExecuteFailed(
+                    exception,
+                    LogSanitizer.Sanitize(row.Origin.Name),
+                    row.StorageId,
+                    row.Origin.GetExecutionInstanceId()
+                );
+                var retryable =
+                    RetryHelper.IsCancellation(exception, run.CancellationToken)
+                    || _outcomes.IsRetryable(exception, run.Budget.Policy, row.StorageId, run.CancellationToken);
+                var decision = retryable
+                    ? run.Budget.Decide(row.Retries, ConsumeOutcomes.InlineRetriesCompleted(row))
+                    : MessagingRetryDecision.Exhausted;
+                (failed ??= []).Add(
+                    _outcomes.PrepareFailure(row, exception, run.Budget, decision, budgetSpent: retryable)
+                );
+            }
         }
 
-        if (poisoned is not null)
+        if (failed is null)
         {
-            await _WriteFailuresAsync(run, poisoned).ConfigureAwait(false);
-            _ReleaseProbes(poisoned.Select(static write => write.Message));
+            return (members, []);
         }
 
-        return members;
+        var results = await _WriteFailuresAsync(run, failed).ConfigureAwait(false);
+        _ReleaseProbes(failed.Select(static write => write.Message));
+
+        var retryNow = new List<MediumMessage>();
+        for (var i = 0; i < failed.Count; i++)
+        {
+            if (results[i].IsApplied && failed[i].State.IsInlineRetryInFlight)
+            {
+                retryNow.Add(failed[i].Message);
+            }
+        }
+
+        return (members, retryNow);
     }
 
     /// <summary>

@@ -125,6 +125,7 @@ internal sealed class MessagePublishRequestFactory(
         Headers.InReplyTo,
         Headers.ReplyStatus,
         Headers.TransportAddress,
+        Headers.ClaimCheck,
     };
 
     private static readonly HashSet<string> _ProviderReservedHeaders = new(_ReservedHeaders, StringComparer.Ordinal)
@@ -285,6 +286,7 @@ internal sealed class MessagePublishRequestFactory(
             Lane = lane,
             DeclaredMessageType = declaredMessageType,
             ConcreteMessageType = contentObj?.GetType() ?? declaredMessageType,
+            ClaimCheckThreshold = _ResolveClaimCheckThreshold(metadata),
         };
     }
 
@@ -479,6 +481,24 @@ internal sealed class MessagePublishRequestFactory(
                 ex
             );
         }
+    }
+
+    private static int? _ResolveClaimCheckThreshold(MessageMetadata? metadata)
+    {
+        if (metadata is null)
+        {
+            return null;
+        }
+
+        foreach (var config in metadata.ProviderConfigs.Values)
+        {
+            if (config is IMessageClaimCheckContract claimCheck)
+            {
+                return claimCheck.ThresholdBytes;
+            }
+        }
+
+        return null;
     }
 
     private static void _ApplyProviderHeaderContributions<T>(
@@ -865,4 +885,10 @@ internal sealed class PreparedPublishMessage
     public required Type DeclaredMessageType { get; init; }
 
     public required Type ConcreteMessageType { get; init; }
+
+    /// <summary>
+    /// The longest body the lane sends inline when its contract opted into the claim check; <see langword="null"/>
+    /// when it did not.
+    /// </summary>
+    public int? ClaimCheckThreshold { get; init; }
 }

@@ -1,0 +1,166 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Messaging;
+using Headless.Messaging.Processor;
+using Headless.Messaging.Transport;
+using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
+using Tests.Consume;
+using Tests.Guarantees;
+using Tests.Simulation;
+
+namespace Tests.ClaimCheck;
+
+/// <summary>
+/// A batch consumer on a route that opts into the claim check, run by the real batch executor against the simulated
+/// broker and store: each claimed row reaches the handler whole, and a row whose body cannot be read settles on its own
+/// without holding back the rest of the batch.
+/// </summary>
+public sealed class ClaimCheckBatchTests : TestBase
+{
+    private static readonly TimeSpan _MaxWait = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan _RetryDelay = TimeSpan.FromSeconds(5);
+
+    private readonly FakeMessageClaimCheck _claimCheck = new();
+    private readonly BatchExecutionProbe _probe = new();
+
+    [Fact]
+    [Guarantee("MSG-PUB-12")]
+    public async Task should_hand_the_handler_every_claimed_row_whole()
+    {
+        // given
+        await using var host = await _StartAsync(maxSize: 3);
+
+        // when
+        await _EnqueueAndRunAsync(host, "m-1", "m-2", "m-3");
+
+        // then
+        _claimCheck.Stores.Should().HaveCount(3);
+        _probe.Calls.Should().ContainSingle().Which.Ids.Should().Equal("m-1", "m-2", "m-3");
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(static row => row.StatusName == StatusName.Succeeded);
+    }
+
+    [Fact]
+    [Guarantee("MSG-CONSUME-11")]
+    public async Task should_end_only_the_row_whose_claimed_body_is_missing()
+    {
+        // given: the second body never reaches the store
+        var stores = 0;
+        _claimCheck.Tamper = body => Interlocked.Increment(ref stores) == 2 ? null : body;
+        await using var host = await _StartAsync(maxSize: 3);
+
+        // when
+        await _EnqueueAndRunAsync(host, "m-1", "m-2", "m-3");
+
+        // then: the handler ran once on the other two, and the damaged row ended without a retry
+        _probe.Calls.Should().ContainSingle().Which.Ids.Should().Equal("m-1", "m-3");
+        var rows = await _RowsAsync(host);
+        var failed = rows.Single(static row => string.Equals(row.MessageId, "m-2", StringComparison.Ordinal));
+        failed.StatusName.Should().Be(StatusName.Failed);
+        var stored = await host.Storage.GetMonitoringApi().GetReceivedMessageAsync(failed.StorageId, AbortToken);
+        stored!.FailureFingerprint.Should().Be(MessagingFailureFingerprints.ClaimCheckMissing);
+        failed.Retries.Should().Be(0);
+        rows.Where(static row => !string.Equals(row.MessageId, "m-2", StringComparison.Ordinal))
+            .Should()
+            .OnlyContain(static row => row.StatusName == StatusName.Succeeded);
+        _probe.Terminal.Should().ContainSingle().Which.StorageId.Should().Be(failed.StorageId);
+    }
+
+    [Fact]
+    [Guarantee("MSG-CONSUME-11")]
+    public async Task should_retry_only_the_row_whose_claimed_body_read_failed()
+    {
+        // given: the second read times out
+        _claimCheck.ReadFault = static read => read == 2 ? new TimeoutException("The blob store timed out.") : null;
+        await using var host = await _StartAsync(maxSize: 3);
+
+        // when
+        await _EnqueueAndRunAsync(host, "m-1", "m-2", "m-3");
+
+        // then: the other two ran, and the failed read waits for its own retry
+        _probe.Calls.Should().ContainSingle().Which.Ids.Should().HaveCount(2);
+        var waiting = (await _RowsAsync(host)).Should().ContainSingle(static row => row.Retries == 1).Subject;
+        waiting.NextRetryAt.Should().NotBeNull();
+        _probe.Terminal.Should().BeEmpty();
+
+        // when: the retry pickup runs it again
+        await host.RunRetryPickupsUntilAsync(_probe.WhenCalledAsync(2), polls: 20, AbortToken);
+
+        // then
+        _probe.Calls[1].Ids.Should().Equal(waiting.MessageId);
+        (await _RowsAsync(host)).Should().OnlyContain(static row => row.StatusName == StatusName.Succeeded);
+    }
+
+    private Task<SimulationHost> _StartAsync(int maxSize)
+    {
+        return SimulationHost.StartAsync(
+            setup =>
+            {
+                setup.AddModule<BatchExecutionModule>();
+                setup.Options.RetryProcessor.AdaptivePolling = false;
+                setup.Options.RetryProcessor.BaseInterval = PipelineHosts.PollInterval;
+                setup.Options.RetryPolicy.OnTerminal = _probe.RecordTerminalAsync;
+                setup.Tune(
+                    BatchExecutionConsumer.Identity,
+                    consumer =>
+                        consumer
+                            .Batch(maxSize, _MaxWait)
+                            .FailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay))
+                );
+            },
+            services =>
+            {
+                services.AddSingleton(_probe);
+                services.AddSingleton<IMessageClaimCheck>(_claimCheck);
+                services.AddSingleton<BatchSubscribeExecutor>();
+                services.AddSingleton<SettledBatchSignal>();
+                services.AddSingleton<IConsumeBatchExecutor>(static sp => sp.GetRequiredService<SettledBatchSignal>());
+                services.ConfigureMessaging(messaging =>
+                    messaging
+                        .Message<BatchExecutionOrder>(BatchExecutionOrder.Name)
+                        .OnQueue(static queue =>
+                            ((IMessageProviderConfigBuilder<BatchExecutionOrder>)queue).SetMessageProviderConfig(
+                                new TestClaimCheckLane(1)
+                            )
+                        )
+                );
+            },
+            broker: null,
+            AbortToken
+        );
+    }
+
+    private static async Task _EnqueueAndRunAsync(SimulationHost host, params string[] ids)
+    {
+        foreach (var id in ids)
+        {
+            await using var scope = host.Services.CreateAsyncScope();
+            await scope
+                .ServiceProvider.GetRequiredService<IQueue>()
+                .EnqueueAsync(new BatchExecutionOrder(id), new QueueOptions { MessageId = id }, AbortToken);
+        }
+
+        await host.WithinBoundAsync(host.GetRequiredService<SettledBatchSignal>().WhenFinishedAsync(1), AbortToken);
+    }
+
+    private static async Task<IReadOnlyList<MessageView>> _RowsAsync(SimulationHost host)
+    {
+        var page = await host
+            .Storage.GetMonitoringApi()
+            .GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Subscribe,
+                    Name = BatchExecutionOrder.Name,
+                    CurrentPage = 0,
+                    PageSize = 100,
+                },
+                AbortToken
+            );
+
+        return page.Items;
+    }
+}

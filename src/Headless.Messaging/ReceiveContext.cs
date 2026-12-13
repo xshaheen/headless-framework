@@ -130,7 +130,7 @@ public sealed class ReceiveContext
     /// <exception cref="InvalidOperationException">
     /// Thrown when <paramref name="key"/> is one of the identity headers (<see cref="Messaging.Headers.MessageId"/>,
     /// <see cref="Messaging.Headers.MessageName"/>, <see cref="Messaging.Headers.ConsumerIdentity"/>, <see cref="Messaging.Headers.Exception"/>,
-    /// <see cref="Messaging.Headers.TransportAddress"/>),
+    /// <see cref="Messaging.Headers.TransportAddress"/>, <see cref="Messaging.Headers.ClaimCheck"/>),
     /// or when called after the receive pipeline has completed.
     /// </exception>
     public void SetHeader(string key, string? value)
@@ -155,7 +155,7 @@ public sealed class ReceiveContext
     /// <exception cref="InvalidOperationException">
     /// Thrown when <paramref name="key"/> is one of the identity headers (<see cref="Messaging.Headers.MessageId"/>,
     /// <see cref="Messaging.Headers.MessageName"/>, <see cref="Messaging.Headers.ConsumerIdentity"/>, <see cref="Messaging.Headers.Exception"/>,
-    /// <see cref="Messaging.Headers.TransportAddress"/>),
+    /// <see cref="Messaging.Headers.TransportAddress"/>, <see cref="Messaging.Headers.ClaimCheck"/>),
     /// or when called after the receive pipeline has completed.
     /// </exception>
     public void RemoveHeader(string key)
@@ -262,7 +262,8 @@ public sealed class ReceiveContext
                 or Messaging.Headers.MessageName
                 or Messaging.Headers.ConsumerIdentity
                 or Messaging.Headers.Exception
-                or Messaging.Headers.TransportAddress;
+                or Messaging.Headers.TransportAddress
+                or Messaging.Headers.ClaimCheck;
     }
 }
 

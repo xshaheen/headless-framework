@@ -49,12 +49,23 @@ public static class MessagingFailureFingerprints
     public const string Poison = VersionPrefix + "poison";
 
     /// <summary>
+    /// A received message whose claimed body is missing from the claim check's store, or whose length or SHA-256 does
+    /// not match its claim-check header. It ends without a retry.
+    /// </summary>
+    public const string ClaimCheckMissing = VersionPrefix + "claim-check-missing";
+
+    /// <summary>
     /// The fingerprint of a send or consume failure: <see cref="Deserialization"/> when the failure's cause chain holds
     /// a <see cref="MessageDeserializationException"/>, else the fingerprint computed from the live exception inside
     /// the framework's send or consume wrapper, whose own type and frames every failure shares.
     /// </summary>
     internal static string Of(Exception exception)
     {
+        if (_HasCause<MessageClaimCheckException>(exception))
+        {
+            return ClaimCheckMissing;
+        }
+
         return _IsDeserialization(exception)
             ? Deserialization
             : FailureFingerprint.Compute(MessagingTelemetry.FailureOf(exception));
@@ -71,9 +82,15 @@ public static class MessagingFailureFingerprints
 
     private static bool _IsDeserialization(Exception exception)
     {
+        return _HasCause<MessageDeserializationException>(exception);
+    }
+
+    private static bool _HasCause<TException>(Exception exception)
+        where TException : Exception
+    {
         for (Exception? current = exception; current is not null; current = current.InnerException)
         {
-            if (current is MessageDeserializationException)
+            if (current is TException)
             {
                 return true;
             }

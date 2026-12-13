@@ -218,6 +218,15 @@ public static class Headers
     /// </summary>
     public const string ReplyStatus = "headless-reply-status";
 
+    /// <summary>
+    /// The claim-check reference of a message whose body was moved to blob storage because it exceeded its contract's
+    /// threshold: the body's location, byte length, and SHA-256. A message carrying it has a placeholder body, and the
+    /// consumer reads the real body from the location before deserializing it. This header is framework-owned: a
+    /// publisher cannot set it and receive middleware cannot change or remove it.
+    /// Value: "headless-claim-check"
+    /// </summary>
+    public const string ClaimCheck = "headless-claim-check";
+
     private const string _FrameworkPrefix = "headless-";
 
     // The W3C trace context and baggage headers the propagator writes beside TraceParent.

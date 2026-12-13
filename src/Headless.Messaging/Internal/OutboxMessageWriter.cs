@@ -16,7 +16,8 @@ internal sealed class OutboxMessageWriter(
     TimeProvider timeProvider,
     MessagingTelemetry? telemetry = null,
     IMessageWorkObserver? workObserver = null,
-    ILogger<OutboxMessageWriter>? logger = null
+    ILogger<OutboxMessageWriter>? logger = null,
+    IMessageClaimCheck? claimCheck = null
 )
 {
     private readonly MessagingTelemetry _telemetry = telemetry ?? MessagingTelemetry.Default;
@@ -50,14 +51,29 @@ internal sealed class OutboxMessageWriter(
             traceHandle = _TracingBefore(publishRequest.Message, publishRequest.Lane);
 
             // Serialized once: the stored row embeds the transport body, and the send that follows reuses it.
-            var transport = await serializer
+            var serialized = await serializer
                 .SerializeToTransportMessageAsync(publishRequest.Message, cancellationToken)
+                .ConfigureAwait(false);
+
+            // Claimed before the row is written, so the stored row, the send, and every replay carry only the
+            // reference. A rolled-back unit leaves the stored body behind for the claim check's age-based cleanup.
+            var (origin, transport) = await ClaimCheckEnvelope
+                .ClaimAsync(
+                    claimCheck,
+                    publishRequest.ClaimCheckThreshold,
+                    publishRequest.Message,
+                    publishRequest.MessageName,
+                    publishRequest.Lane,
+                    decision.PublishAt,
+                    serialized,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             var envelope = new MediumMessage
             {
                 StorageId = Guid.Empty,
-                Origin = publishRequest.Message,
-                Content = serializer.Serialize(publishRequest.Message, transport.Body),
+                Origin = origin,
+                Content = serializer.Serialize(origin, transport.Body),
                 Lane = publishRequest.Lane,
                 TransportName = transportName,
             };
