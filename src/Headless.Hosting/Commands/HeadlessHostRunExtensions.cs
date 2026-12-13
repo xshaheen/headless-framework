@@ -166,7 +166,7 @@ public static class HeadlessHostRunExtensions
     // Runs one command with standard output reserved for its result, then disposes the host.
     private static async Task<int> _RunCommandAsync(
         IHost host,
-        HostCommandEntry command,
+        HostCommandRegistration command,
         string[] args,
         CancellationToken cancellationToken
     )

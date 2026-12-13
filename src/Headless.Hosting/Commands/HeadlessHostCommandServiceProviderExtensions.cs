@@ -2,7 +2,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Hosting;
 
@@ -41,13 +40,7 @@ public static class HeadlessHostCommandServiceProviderExtensions
             Argument.IsNotNull(error);
 
             return HostCommandRunner.RunAsync(
-                new HostCommandEntry(
-                    TCommand.Syntax,
-                    static (context, token) =>
-                        ActivatorUtilities
-                            .GetServiceOrCreateInstance<TCommand>(context.Services)
-                            .RunAsync(context, token)
-                ),
+                HostCommandRegistration.Of<TCommand>(),
                 args,
                 services,
                 output,

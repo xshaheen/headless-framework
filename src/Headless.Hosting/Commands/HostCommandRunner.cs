@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -9,28 +10,27 @@ namespace Headless.Hosting;
 internal static class HostCommandRunner
 {
     // Answered without registration, so every Headless host has them; AddHostCommand refuses their verbs.
-    private static readonly HostCommandEntry[] _BuiltIns =
+    private static readonly HostCommandRegistration[] _BuiltIns =
     [
-        _BuiltIn<DescribeCommand>(),
-        _BuiltIn<CheckCommand>(),
-        _BuiltIn<ResourcesCommand>(),
-        _BuiltIn<SeedCommand>(),
-        _BuiltIn<DeployCommand>(),
+        HostCommandRegistration.Of<DescribeCommand>(),
+        HostCommandRegistration.Of<CheckCommand>(),
+        HostCommandRegistration.Of<ResourcesCommand>(),
+        HostCommandRegistration.Of<SeedCommand>(),
+        HostCommandRegistration.Of<DeployCommand>(),
     ];
 
-    public static HostCommandEntry? FindBuiltIn(string verb) =>
-        Array.Find(_BuiltIns, e => string.Equals(e.Syntax.Verb, verb, StringComparison.Ordinal));
+    public static HostCommandRegistration? FindBuiltIn(string verb) =>
+        Array.Find(_BuiltIns, r => string.Equals(r.Syntax.Verb, verb, StringComparison.Ordinal));
 
     // Only the registrations are read, never the commands, so a normal start constructs nothing extra.
-    public static HostCommandEntry? Find(IServiceProvider services, string verb) =>
+    public static HostCommandRegistration? Find(IServiceProvider services, string verb) =>
         FindBuiltIn(verb)
         ?? services
             .GetServices<HostCommandRegistration>()
-            .FirstOrDefault(r => string.Equals(r.Syntax.Verb, verb, StringComparison.Ordinal))
-            ?.ToEntry();
+            .FirstOrDefault(r => string.Equals(r.Syntax.Verb, verb, StringComparison.Ordinal));
 
     public static async Task<int> RunAsync(
-        HostCommandEntry entry,
+        HostCommandRegistration command,
         IReadOnlyList<string> args,
         IServiceProvider services,
         TextWriter stdout,
@@ -38,7 +38,7 @@ internal static class HostCommandRunner
         CancellationToken cancellationToken
     )
     {
-        var syntax = entry.Syntax;
+        var syntax = command.Syntax;
 
         // Before validation, so a mistyped command and --help answer even on a host whose configuration is broken.
         if (!syntax.TryParse(args, out var arguments, out var error))
@@ -63,8 +63,12 @@ internal static class HostCommandRunner
 
             await using var scope = services.CreateAsyncScope();
 
-            return await entry
-                .Run(new HostCommandContext(arguments, scope.ServiceProvider, stdout, stderr), cancellationToken)
+            // A registered command resolves from the scope; a built-in or an unregistered one is created there.
+            var instance = (IHostCommand)
+                ActivatorUtilities.GetServiceOrCreateInstance(scope.ServiceProvider, command.CommandType);
+
+            return await instance
+                .RunAsync(new HostCommandContext(arguments, scope.ServiceProvider, stdout, stderr), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -89,13 +93,6 @@ internal static class HostCommandRunner
 #pragma warning restore CA1031, EPC12
     }
 
-    private static HostCommandEntry _BuiltIn<TCommand>()
-        where TCommand : IHostCommand, new() =>
-        new(
-            TCommand.Syntax,
-            static (context, cancellationToken) => new TCommand().RunAsync(context, cancellationToken)
-        );
-
     private static async Task _ValidateStartupAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
         // The same order as a real start: the host validates ValidateOnStart options before any lifecycle service.
@@ -110,11 +107,15 @@ internal static class HostCommandRunner
     }
 }
 
-/// <summary>
-/// A verb <c>RunHeadlessAsync</c> can run: its syntax, and how to create and run the command in the scope the context
-/// carries. A delegate rather than a factory, because an interface with a static abstract member cannot be a type argument.
-/// </summary>
-internal sealed record HostCommandEntry(
-    HostCommandSyntax Syntax,
-    Func<HostCommandContext, CancellationToken, Task<int>> Run
-);
+/// <summary>A verb: the command type that answers it and its syntax, for the built-ins and registered commands alike.</summary>
+internal sealed record HostCommandRegistration(
+    [property: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type CommandType,
+    HostCommandSyntax Syntax
+)
+{
+    // The one place a command's type and syntax pair up; reading Syntax needs the concrete type, never IHostCommand.
+    public static HostCommandRegistration Of<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand
+    >()
+        where TCommand : class, IHostCommand => new(typeof(TCommand), TCommand.Syntax);
+}

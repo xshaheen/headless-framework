@@ -57,21 +57,10 @@ public static class HeadlessHostCommandServiceCollectionExtensions
                     );
             }
 
-            services.AddSingleton(new HostCommandRegistration(typeof(TCommand), TCommand.Syntax));
+            services.AddSingleton(HostCommandRegistration.Of<TCommand>());
             services.TryAddScoped<TCommand>();
 
             return services;
         }
     }
-}
-
-/// <summary>One registered verb: the command type that answers it and its syntax.</summary>
-internal sealed record HostCommandRegistration(Type CommandType, HostCommandSyntax Syntax)
-{
-    public HostCommandEntry ToEntry() =>
-        new(
-            Syntax,
-            (context, cancellationToken) =>
-                ((IHostCommand)context.Services.GetRequiredService(CommandType)).RunAsync(context, cancellationToken)
-        );
 }
