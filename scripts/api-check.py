@@ -17,7 +17,9 @@ property, or a package-validation switch in the branch changes nothing here: the
 Baseline packages are cached by commit tree under the repository's common git directory, which every worktree shares
 and no commit can write.
 
-Exit codes: 0 pass (or findings under --mode warn), 1 the check could not run, 2 usage, 3 findings, 4 missing tool.
+It is the declared check for an unattended merge, not a gate stage, and it has no warn mode or override.
+
+Exit codes: 0 pass, 1 the check could not run, 2 usage, 3 findings, 4 missing tool.
 """
 
 from __future__ import annotations
@@ -193,10 +195,9 @@ class Packer:
             raise CheckError(f"packing {project} ({label}) produced {len(packages)} packages; expected one")
         return packages[0] if packages else None
 
-    def head(self, projects: list[str], built: bool, out_root: Path) -> dict[str, Path | None]:
-        """Packs the working tree, uncommitted changes included. BUILT reuses the outputs the gate's build stage just
-        wrote, since a pack with other global properties would compile the closure again."""
-        extra = ["-p:EnablePackageValidation=false"] + (["--no-build", "--no-restore"] if built else [])
+    def head(self, projects: list[str], out_root: Path) -> dict[str, Path | None]:
+        """Packs the working tree, uncommitted changes included."""
+        extra = ["-p:EnablePackageValidation=false"]
         packages: dict[str, Path | None] = {}
         for project in projects:
             if not (REPO_ROOT / project).is_file():
@@ -289,7 +290,7 @@ def judge(comparison: Comparison, head: dict[str, Path | None], base: dict[str, 
             comparison.findings.append(Finding(project, "removed package", [f"{project} is {why} on this branch"]))
 
 
-def render(comparisons: list[Comparison], mode: str) -> list[str]:
+def render(comparisons: list[Comparison]) -> list[str]:
     lines: list[str] = []
     for comparison in comparisons:
         scope = f"{len(comparison.projects)} project(s)" if comparison.projects else "no packable project changed"
@@ -302,8 +303,7 @@ def render(comparisons: list[Comparison], mode: str) -> list[str]:
     if not any(c.findings for c in comparisons):
         lines.append("[api-check] result: PASS (no public API change, new package, or removed package)")
     else:
-        verdict = "WARN" if mode == "warn" else "FAIL"
-        lines.append(f"[api-check] result: {verdict} ({'; '.join(f'{c.name}: {c.result}' for c in comparisons)})")
+        lines.append(f"[api-check] result: FAIL ({'; '.join(f'{c.name}: {c.result}' for c in comparisons)})")
     lines.append("[api-check] the check compares assembly API and the package set only; a changed default or behavior passes it.")
     return lines
 
@@ -318,9 +318,7 @@ def main() -> int:
         default="all",
         help="branch: the release comparison covers the projects this branch changed; all: every project changed since the tag",
     )
-    parser.add_argument("--head-built", action="store_true", help="pack the working tree's existing build outputs (--no-build)")
     parser.add_argument("--configuration", default="Release")
-    parser.add_argument("--mode", choices=("fail", "warn"), default="fail", help="warn: report findings and exit 0")
     parser.add_argument(
         "--out-dir",
         type=Path,
@@ -329,8 +327,6 @@ def main() -> int:
     )
     parser.add_argument("--list-projects", action="store_true", help="print the projects each comparison would pack, then exit")
     args = parser.parse_args()
-    if args.head_built and args.release_scope == "all":
-        parser.error("--head-built packs only what the gate built, so it needs --release-scope branch")
 
     for tool in ("git", "dotnet"):
         if shutil.which(tool) is None:
@@ -365,7 +361,7 @@ def main() -> int:
 
         packer = Packer(logs, args.configuration)
         head_projects = sorted(set(trusted_projects) | set(release_projects))
-        head = packer.head(head_projects, args.head_built, out_dir / "head") if head_projects else {}
+        head = packer.head(head_projects, out_dir / "head") if head_projects else {}
         if trusted_projects:
             judge(trusted, head, packer.at(merge_base, trusted_projects, "merge-base"), logs)
         if release_projects:
@@ -384,15 +380,11 @@ def main() -> int:
         )
 
     comparisons = [trusted, release]
-    print("\n".join(render(comparisons, args.mode)))
+    print("\n".join(render(comparisons)))
     failed = any(c.findings for c in comparisons)
-    report = {
-        "result": args.mode if failed else "pass",
-        "mode": args.mode,
-        "comparisons": [asdict(c) | {"result": c.result} for c in comparisons],
-    }
+    report = {"result": "fail" if failed else "pass", "comparisons": [asdict(c) | {"result": c.result} for c in comparisons]}
     (out_dir / "api-check.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    return 3 if failed and args.mode == "fail" else 0
+    return 3 if failed else 0
 
 
 if __name__ == "__main__":

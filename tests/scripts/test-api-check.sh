@@ -16,7 +16,7 @@ trap 'rm -rf "$scratch"' EXIT
 
 # The scripts resolve the repository from their own path, so the scratch repository carries copies of them.
 mkdir -p "$scratch/scripts"
-cp "$repo_root/scripts/api-check.py" "$repo_root/scripts/api-check.proj" "$repo_root/scripts/project-graph.py" "$repo_root/scripts/proof.py" "$scratch/scripts/"
+cp "$repo_root/scripts/api-check.py" "$repo_root/scripts/api-check.proj" "$repo_root/scripts/project-graph.py" "$scratch/scripts/"
 cd "$scratch"
 git init -q -b main
 git config user.name 'CI test'
@@ -110,18 +110,6 @@ check 3
 has 'added: Member '"'"'string Proto.Greeter.Wave(int)'"'"
 echo 'PASS: an added member fails, naming it'
 
-# Warn mode reports the same finding, exits 0, and the gate summary shows it instead of a bare PASS.
-check 0 --mode warn
-has 'result: WARN'
-has 'added: Member '"'"'string Proto.Greeter.Wave(int)'"'"
-mkdir -p "$scratch/bundle/api-check"
-cp "$scratch/run/api-check.json" "$scratch/bundle/api-check/api-check.json"
-printf '{"base": "main", "changed_projects": ["src/Proto.Lib/Proto.Lib.csproj"]}\n' > "$scratch/bundle/affected.json"
-printf '{"name": "api-check", "command": [], "exit_code": 0, "seconds": 1.0, "log": "api-check.log", "note": ""}\n' > "$scratch/bundle/stages.jsonl"
-python3 scripts/proof.py summarize --dir "$scratch/bundle" > /dev/null
-grep -qF '| `api-check` | WARN: 2 public API finding(s)' "$scratch/bundle/summary.md" || { cat "$scratch/bundle/summary.md" >&2; fail 'the summary should show the warn row'; }
-grep -qF "Proto.Greeter.Wave(int)" "$scratch/bundle/summary.md" || fail 'the summary should list the added member'
-echo 'PASS: warn mode exits 0 and the summary lists the finding'
 reset
 
 # A new packable project fails as a new package; a deleted one fails as a removed package.

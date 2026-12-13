@@ -665,7 +665,6 @@ def summarize(
         "analyzer_findings": findings,
         "coverage": coverage_rows,
         "coverage_gate": gate,
-        "api_check": read_json(directory / API_CHECK_REPORT) or None,
         "target": TARGET_BY_SUFFIX.get(directory.name.rsplit("-", 1)[-1], "make verify-affected"),
         "integration_ran": any(stage.name == "integration-tests" and stage.exit_code >= 0 for stage in stages)
         or any(project in reused_modules for project in affected.get("integration_tests", [])),
@@ -706,8 +705,6 @@ def render_markdown(summary: dict) -> str:
         exit_code = stage["exit_code"]
         if stage["name"] == "coverage-gate" and gate:
             result = render_gate_result(gate)
-        elif stage["name"] == "api-check" and exit_code == 0 and (summary.get("api_check") or {}).get("result") == "warn":
-            result = render_api_check_result(summary["api_check"])
         elif exit_code < 0:
             result = f"SKIPPED: {stage.get('note', '')}"
         else:
@@ -775,33 +772,7 @@ def render_markdown(summary: dict) -> str:
             lines.append(f"- ... {len(items) - MAX_LISTED} more in summary.json")
 
     lines += render_gate(gate)
-    lines += render_api_check(summary.get("api_check"))
     return "\n".join(lines) + "\n"
-
-
-# scripts/api-check.py writes this report; under --mode warn its stage passes, so the row and the list below are the
-# only places a reader sees the public API changes the branch makes.
-API_CHECK_REPORT = "api-check/api-check.json"
-
-
-def render_api_check_result(report: dict) -> str:
-    verdicts = "; ".join(f"{c['name']}: {c['result']}" for c in report["comparisons"])
-    count = sum(len(c["findings"]) for c in report["comparisons"])
-    return f"WARN: {count} public API finding(s) ({verdicts}); listed below, strict with `make api-check`"
-
-
-def render_api_check(report: dict | None) -> list[str]:
-    if not report or report.get("result") == "pass":
-        return []
-    lines = ["", f"Public API check: {report['result'].upper()}", ""]
-    for comparison in report["comparisons"]:
-        if not comparison["findings"]:
-            continue
-        lines.append(f"- **{comparison['name']}** against {comparison['against']}: {comparison['reason']}")
-        for finding in comparison["findings"][:MAX_LISTED]:
-            details = "; ".join(finding["details"][:MAX_LISTED])
-            lines.append(f"  - {finding['kind']} `{finding['project']}`: {details}")
-    return lines
 
 
 def render_gate_summary(gate: dict | None) -> str:
@@ -875,7 +846,6 @@ def render_gate(gate: dict | None) -> list[str]:
 
 # What to run to repeat a failed non-test stage on its own; the module rerun covers only unit-tests.
 STAGE_RERUN = {
-    "api-check": "make api-check (its output names each comparison, project, and member)",
     "format": "make format-check-changed (make format writes the fix)",
     "test-discipline": "make test-discipline (its message names each file, rule, and fix)",
     "restore": "make build-affected",
