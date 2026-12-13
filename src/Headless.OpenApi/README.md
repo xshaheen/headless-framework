@@ -8,22 +8,16 @@ The native `Microsoft.AspNetCore.OpenApi` generator leaves gaps that matter to g
 
 For `If-Match` writes, `WithEntityTagSource(...)` on Minimal APIs and `[EntityTagSource(...)]` on MVC actions can name the GET that supplies the tag. See [Declare an entity tag source](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/openapi.md#declare-an-entity-tag-source).
 
-## Publish your application's error codes
+## Publish your application's error and message codes
 
-Keep each code your application answers in a public static `*ErrorCodes` class, as a `public const string` marked `[ErrorCodeStatus]`. The document's root `x-headless-error-codes` table lists it with its statuses beside the framework's codes, with no other step. For a class in an assembly nothing may have loaded yet, add it with `ConfigureHeadlessOpenApi(options => options.ErrorCodeAssemblies.Add(typeof(OrderErrorCodes).Assembly))`.
+Declare error and message codes with `Headless.Generator.Resources` (zero-reflection assembly registration) or in a public static `*ErrorCodes` class as `public const string` fields. The document's root `x-headless-error-codes` and `x-headless-message-codes` tables list them beside the framework's codes, with no other step. For an assembly nothing may have loaded yet, add it with `ConfigureHeadlessOpenApi(options => options.ErrorCodeAssemblies.Add(typeof(OrderErrors).Assembly))`.
 
-Optionally declare the code on the endpoint too. The operation's `x-headless-problem-codes` then lists it, so a generated client can branch on it per operation:
+Optionally declare an error code and its HTTP problem status on an endpoint so the operation's `x-headless-problem-codes` lists it for generated clients:
 
 ```csharp
-public static class OrderErrorCodes
-{
-    [ErrorCodeStatus(409)]
-    public const string OutOfStock = "orders:out_of_stock";
-}
+app.MapPost("/orders", CreateOrder).ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.OutOfStock);
 
-app.MapPost("/orders", CreateOrder).ProducesErrorCode(typeof(OrderErrorCodes), OrderErrorCodes.OutOfStock);
-
-[ProducesErrorCode(typeof(OrderErrorCodes), OrderErrorCodes.OutOfStock)] // on an MVC action or controller
+[ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.OutOfStock)] // on an MVC action or controller
 ```
 
 The declarations are endpoint metadata (`ProducesErrorCodeAttribute`), so a test can read an endpoint's declared set without generating the document. The [OpenAPI guide](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/openapi.md#client-semantics-extensions) documents every `x-headless-*` extension.

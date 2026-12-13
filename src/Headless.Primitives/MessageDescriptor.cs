@@ -16,6 +16,10 @@ public sealed record MessageDescriptor(string Code, [LocalizationRequired] strin
     /// <see cref="Code"/> and <see cref="Description"/>.
     /// </summary>
     /// <param name="description">The text used as both the code and the description.</param>
+    [Obsolete(
+        "Construct MessageDescriptor with an explicit machine-readable code or use a generated *Messages catalog method.",
+        DiagnosticId = "HEADLESS0001"
+    )]
     public static implicit operator MessageDescriptor(string description) => new(description, description);
 
     /// <summary>
@@ -24,8 +28,12 @@ public sealed record MessageDescriptor(string Code, [LocalizationRequired] strin
     /// </summary>
     /// <param name="description">The text used as both the code and the description.</param>
     /// <returns>A <see cref="MessageDescriptor"/> whose code and description both equal <paramref name="description"/>.</returns>
+    [Obsolete(
+        "Construct MessageDescriptor with an explicit machine-readable code or use a generated *Messages catalog method.",
+        DiagnosticId = "HEADLESS0001"
+    )]
     public static MessageDescriptor ToMessageDescriptor(string description)
     {
-        return description;
+        return new(description, description);
     }
 }

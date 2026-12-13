@@ -19,7 +19,7 @@ namespace Tests;
 
 /// <summary>
 /// The identity request-limit descriptors travel in a <see cref="TooManyRequestsException"/>, so the response that
-/// carries each code is a 429, and that is the one status the code's <see cref="ErrorCodeStatusAttribute"/> declares.
+/// carries each code is a 429 with a <c>Retry-After</c> header.
 /// </summary>
 public sealed class IdentityRequestLimitStatusTests : TestBase
 {
@@ -70,11 +70,7 @@ public sealed class IdentityRequestLimitStatusTests : TestBase
         // then
         response.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         response.Headers.RetryAfter!.Delta.Should().Be(TimeSpan.FromSeconds(30));
-        // The factory must build its descriptor from this constant, so the status the response has is the one it declares.
-        ((string?)body["error"]!["code"])
-            .Should()
-            .Be((string)field.GetRawConstantValue()!);
-        field.GetCustomAttribute<ErrorCodeStatusAttribute>()!.Statuses.Should().Equal((int)response.StatusCode);
+        ((string?)body["error"]!["code"]).Should().Be((string)field.GetRawConstantValue()!);
     }
 
     private static FieldInfo _ErrorCodeField(string constant)

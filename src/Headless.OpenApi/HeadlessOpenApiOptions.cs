@@ -112,13 +112,14 @@ public sealed class HeadlessOpenApiOptions
     public bool ThrowOnSchemaProcessingError { get; set; }
 
     /// <summary>
-    /// Assemblies whose public <c>*ErrorCodes</c> classes join the document's <c>x-headless-error-codes</c> table even
-    /// when nothing has loaded them yet. Default is empty.
+    /// Assemblies whose generated resource catalogs and public <c>*ErrorCodes</c> classes join the document's
+    /// <c>x-headless-error-codes</c> and <c>x-headless-message-codes</c> tables even when nothing has loaded them yet.
+    /// Default is empty.
     /// </summary>
     /// <remarks>
-    /// The table already reads every assembly loaded when the document is generated, which covers the framework's codes
-    /// and any assembly your endpoints use. Add an assembly that only declares codes, such as
-    /// <c>typeof(OrderErrorCodes).Assembly</c>, so its codes appear whether or not a request has touched it.
+    /// The tables already read every assembly loaded when the document is generated, which covers the framework's codes
+    /// and any assembly your endpoints use. Add an assembly that only declares catalogs or codes, such as
+    /// <c>typeof(OrderErrors).Assembly</c>, so its codes appear whether or not a request has touched it.
     /// </remarks>
     public IList<Assembly> ErrorCodeAssemblies { get; } = [];
 

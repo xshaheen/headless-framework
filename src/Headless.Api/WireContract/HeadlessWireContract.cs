@@ -8,24 +8,54 @@ using Headless.Primitives;
 namespace Headless.Api;
 
 /// <summary>
-/// Reads the wire contract a client of a Headless API branches on from the constants themselves: every
-/// <c>public const string</c> of a public static <c>*ErrorCodes</c> class with its <see cref="ErrorCodeStatusAttribute"/>,
-/// and every constant of <see cref="HttpHeaderNames"/>.
+/// Reads the wire contract a client of a Headless API branches on: generated resource catalogs registered via
+/// <see cref="ResourceCatalogAttribute"/> (zero exported-type reflection), legacy public static <c>*ErrorCodes</c>
+/// classes, and every constant of <see cref="HttpHeaderNames"/>.
 /// </summary>
 /// <remarks>
-/// The OpenAPI document's <c>x-headless-error-codes</c> and <c>x-headless-headers</c> extensions are built from it, so a
-/// client reads the codes and header names from the document the server publishes, never from a copy that can drift.
-/// An application's own <c>*ErrorCodes</c> classes are read the same way as the framework's.
+/// The OpenAPI document's <c>x-headless-error-codes</c>, <c>x-headless-message-codes</c>, and <c>x-headless-headers</c>
+/// extensions are built from it, so a client reads the codes and header names from the document the server publishes,
+/// never from a copy that can drift. Error codes are decoupled from HTTP status codes; HTTP statuses are owned by
+/// <c>ApiResult</c>, the exception handler, and per-endpoint <see cref="ProducesErrorCodeAttribute"/> metadata.
 /// </remarks>
 [PublicAPI]
 public static class HeadlessWireContract
 {
     /// <summary>
+    /// Reads every <see cref="ResourceCatalogEntry"/> registered via assembly-level
+    /// <see cref="ResourceCatalogAttribute"/> on <paramref name="assemblies"/> without scanning exported types.
+    /// </summary>
+    /// <param name="assemblies">The assemblies to inspect. A repeated assembly is read once.</param>
+    /// <returns>All catalog entries registered in those assemblies.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="assemblies"/> is <see langword="null"/>.</exception>
+    public static IReadOnlyList<ResourceCatalogEntry> ReadResourceCatalogs(IEnumerable<Assembly> assemblies)
+    {
+        Argument.IsNotNull(assemblies);
+
+        var entries = new List<ResourceCatalogEntry>();
+
+        foreach (var assembly in assemblies.Distinct())
+        {
+            if (assembly.IsDynamic)
+            {
+                continue;
+            }
+
+            foreach (var attribute in _CatalogAttributes(assembly))
+            {
+                entries.AddRange(attribute.CreateCatalog().Entries);
+            }
+        }
+
+        return entries;
+    }
+
+    /// <summary>
     /// Every public, non-nested static class whose name ends in <c>ErrorCodes</c> in <paramref name="assemblies"/>,
     /// ordered by full name. Dynamic assemblies, and assemblies whose types cannot be listed, are skipped.
     /// </summary>
     /// <param name="assemblies">The assemblies to search. A repeated assembly is read once.</param>
-    /// <returns>The classes, whether or not their constants carry <see cref="ErrorCodeStatusAttribute"/>.</returns>
+    /// <returns>The discovered <c>*ErrorCodes</c> classes.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="assemblies"/> is <see langword="null"/>.</exception>
     public static IReadOnlyList<Type> FindErrorCodeClasses(IEnumerable<Assembly> assemblies)
     {
@@ -46,60 +76,82 @@ public static class HeadlessWireContract
     }
 
     /// <summary>
+    /// Reads all error codes declared in <paramref name="assemblies"/> from both zero-reflection
+    /// <see cref="ResourceCatalogAttribute"/> registrations and public <c>*ErrorCodes</c> classes, ordered by code.
+    /// </summary>
+    /// <param name="assemblies">The assemblies to inspect. A repeated assembly is read once.</param>
+    /// <returns>One <see cref="WireErrorCode"/> per distinct code, ordered ordinally.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="assemblies"/> is <see langword="null"/>.</exception>
+    public static IReadOnlyList<WireErrorCode> ReadErrorCodes(IEnumerable<Assembly> assemblies)
+    {
+        Argument.IsNotNull(assemblies);
+
+        var assemblyList = assemblies.Distinct().ToList();
+        var constants = new List<WireCodeConstant>();
+
+        foreach (var entry in ReadResourceCatalogs(assemblyList))
+        {
+            if (entry.Kind == ResourceCatalogKind.Error)
+            {
+                constants.Add(new WireCodeConstant(entry.Code, entry.Package, entry.TypeName, entry.Name));
+            }
+        }
+
+        foreach (var type in FindErrorCodeClasses(assemblyList))
+        {
+            _ReadConstants(type, constants);
+        }
+
+        return _GroupErrorCodes(constants);
+    }
+
+    /// <summary>
     /// Reads the error codes of <paramref name="errorCodeClasses"/>, nested public classes included, ordered by code.
     /// </summary>
     /// <param name="errorCodeClasses">The <c>*ErrorCodes</c> classes to read.</param>
-    /// <returns>
-    /// One entry per code, and a problem for each constant without <see cref="ErrorCodeStatusAttribute"/> (left out of the
-    /// codes) and for each code two constants declare with different statuses or field-error flags (the entry then
-    /// lists every status either declares).
-    /// </returns>
+    /// <returns>One entry per distinct code, ordered ordinally.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="errorCodeClasses"/> is <see langword="null"/>.</exception>
-    public static WireErrorCodeReading ReadErrorCodes(IEnumerable<Type> errorCodeClasses)
+    public static IReadOnlyList<WireErrorCode> ReadErrorCodes(IEnumerable<Type> errorCodeClasses)
     {
         Argument.IsNotNull(errorCodeClasses);
 
-        var constants = new List<WireErrorCodeConstant>();
-        var problems = new List<string>();
+        var constants = new List<WireCodeConstant>();
 
         foreach (var type in errorCodeClasses)
         {
-            _ReadConstants(type, constants, problems);
+            _ReadConstants(type, constants);
         }
 
-        var codes = new List<WireErrorCode>();
+        return _GroupErrorCodes(constants);
+    }
 
-        foreach (var group in constants.GroupBy(constant => constant.Code, StringComparer.Ordinal))
-        {
-            var first = group.First();
+    /// <summary>
+    /// Reads all message codes registered in <paramref name="assemblies"/> via
+    /// <see cref="ResourceCatalogAttribute"/> without scanning exported types, ordered by code.
+    /// </summary>
+    /// <param name="assemblies">The assemblies to inspect. A repeated assembly is read once.</param>
+    /// <returns>One <see cref="WireMessageCode"/> per distinct message code, ordered ordinally.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="assemblies"/> is <see langword="null"/>.</exception>
+    public static IReadOnlyList<WireMessageCode> ReadMessageCodes(IEnumerable<Assembly> assemblies)
+    {
+        Argument.IsNotNull(assemblies);
 
-            // The same code declared twice (GeneralErrorCodes.Forbidden repeats ApiResultErrorCodes.Forbidden) must
-            // describe one wire behavior, or a client could not tell which status the code means.
-            foreach (var other in group.Skip(1))
-            {
-                if (!other.Statuses.SequenceEqual(first.Statuses) || other.IsFieldError != first.IsFieldError)
-                {
-                    problems.Add(
-                        $"{other.QualifiedName} declares {first.Code} with statuses [{string.Join(", ", other.Statuses)}] "
-                            + $"(field error: {other.IsFieldError}), but {first.QualifiedName} declares "
-                            + $"[{string.Join(", ", first.Statuses)}] (field error: {first.IsFieldError})."
-                    );
-                }
-            }
+        var constants = ReadResourceCatalogs(assemblies)
+            .Where(entry => entry.Kind == ResourceCatalogKind.Message)
+            .Select(entry => new WireCodeConstant(entry.Code, entry.Package, entry.TypeName, entry.Name))
+            .Distinct()
+            .ToList();
 
-            codes.Add(
-                new WireErrorCode(
-                    first.Code,
-                    [.. group.SelectMany(constant => constant.Statuses).Distinct().Order()],
-                    group.Any(constant => constant.IsFieldError),
+        return
+        [
+            .. constants
+                .GroupBy(constant => constant.Code, StringComparer.Ordinal)
+                .Select(group => new WireMessageCode(
+                    group.Key,
                     [.. group.OrderBy(constant => constant.QualifiedName, StringComparer.Ordinal)]
-                )
-            );
-        }
-
-        codes.Sort((left, right) => string.CompareOrdinal(left.Code, right.Code));
-
-        return new WireErrorCodeReading(codes, problems);
+                ))
+                .OrderBy(entry => entry.Code, StringComparer.Ordinal),
+        ];
     }
 
     /// <summary>The header names of <see cref="HttpHeaderNames"/>, ordered by wire name.</summary>
@@ -116,38 +168,33 @@ public static class HeadlessWireContract
         ];
     }
 
-    private static void _ReadConstants(Type type, List<WireErrorCodeConstant> constants, List<string> problems)
+    private static List<WireErrorCode> _GroupErrorCodes(List<WireCodeConstant> constants)
+    {
+        return
+        [
+            .. constants
+                .Distinct()
+                .GroupBy(constant => constant.Code, StringComparer.Ordinal)
+                .Select(group => new WireErrorCode(
+                    group.Key,
+                    [.. group.OrderBy(constant => constant.QualifiedName, StringComparer.Ordinal)]
+                ))
+                .OrderBy(entry => entry.Code, StringComparer.Ordinal),
+        ];
+    }
+
+    private static void _ReadConstants(Type type, List<WireCodeConstant> constants)
     {
         foreach (var field in _PublicStringConstants(type))
         {
             var code = (string)field.GetRawConstantValue()!;
-            var qualifiedName = $"{_DisplayName(type)}.{field.Name}";
-            var attribute = field.GetCustomAttribute<ErrorCodeStatusAttribute>();
 
-            if (attribute is null)
-            {
-                problems.Add(
-                    $"{qualifiedName} ({code}) has no [ErrorCodeStatus]: declare the statuses it answers with."
-                );
-
-                continue;
-            }
-
-            constants.Add(
-                new WireErrorCodeConstant(
-                    code,
-                    [.. attribute.Statuses.Order()],
-                    attribute.IsFieldError,
-                    type.Assembly.GetName().Name!,
-                    _DisplayName(type),
-                    field.Name
-                )
-            );
+            constants.Add(new WireCodeConstant(code, type.Assembly.GetName().Name!, _DisplayName(type), field.Name));
         }
 
         foreach (var nested in type.GetNestedTypes(BindingFlags.Public))
         {
-            _ReadConstants(nested, constants, problems);
+            _ReadConstants(nested, constants);
         }
     }
 
@@ -155,6 +202,19 @@ public static class HeadlessWireContract
     {
         return type.GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)
             .Where(field => field is { IsLiteral: true, IsInitOnly: false } && field.FieldType == typeof(string));
+    }
+
+    private static IEnumerable<ResourceCatalogAttribute> _CatalogAttributes(Assembly assembly)
+    {
+        try
+        {
+            return assembly.GetCustomAttributes<ResourceCatalogAttribute>();
+        }
+        catch (Exception exception)
+            when (exception is FileNotFoundException or FileLoadException or BadImageFormatException)
+        {
+            return [];
+        }
     }
 
     private static Type[] _ExportedTypes(Assembly assembly)
@@ -181,46 +241,27 @@ public static class HeadlessWireContract
 
 /// <summary>One error code of the wire contract, with every constant that declares it.</summary>
 /// <param name="Code">The code, such as <c>g:precondition_failed</c>.</param>
-/// <param name="Statuses">Every status a response carrying the code can have, ascending.</param>
-/// <param name="IsFieldError">
-/// Whether the code travels inside the <c>errors</c> map of a 422 response, keyed by field, rather than as the response's
-/// own <c>error.code</c>.
-/// </param>
 /// <param name="Constants">The constants that declare the code, ordered by qualified name.</param>
 [PublicAPI]
-public sealed record WireErrorCode(
-    string Code,
-    IReadOnlyList<int> Statuses,
-    bool IsFieldError,
-    IReadOnlyList<WireErrorCodeConstant> Constants
-);
+public sealed record WireErrorCode(string Code, IReadOnlyList<WireCodeConstant> Constants);
 
-/// <summary>One <c>public const string</c> that declares an error code.</summary>
+/// <summary>One message code of the wire contract, with every constant that declares it.</summary>
+/// <param name="Code">The code, such as <c>order:cancelled</c>.</param>
+/// <param name="Constants">The constants that declare the code, ordered by qualified name.</param>
+[PublicAPI]
+public sealed record WireMessageCode(string Code, IReadOnlyList<WireCodeConstant> Constants);
+
+/// <summary>One <c>public const string</c> that declares an error or message code.</summary>
 /// <param name="Code">The code it holds.</param>
-/// <param name="Statuses">The statuses its <see cref="ErrorCodeStatusAttribute"/> lists, ascending.</param>
-/// <param name="IsFieldError">Its <see cref="ErrorCodeStatusAttribute.IsFieldError"/>.</param>
 /// <param name="Package">The name of the assembly, and so the NuGet package, that declares it.</param>
 /// <param name="TypeName">The full name of the declaring class, nested classes joined with <c>.</c>.</param>
 /// <param name="Name">The constant's name.</param>
 [PublicAPI]
-public sealed record WireErrorCodeConstant(
-    string Code,
-    IReadOnlyList<int> Statuses,
-    bool IsFieldError,
-    string Package,
-    string TypeName,
-    string Name
-)
+public sealed record WireCodeConstant(string Code, string Package, string TypeName, string Name)
 {
     /// <summary>The declaring class and the constant, as <c>{TypeName}.{Name}</c>.</summary>
     public string QualifiedName => $"{TypeName}.{Name}";
 }
-
-/// <summary>The error codes read from a set of <c>*ErrorCodes</c> classes, and what is wrong with them.</summary>
-/// <param name="Codes">One entry per code, ordered by code.</param>
-/// <param name="Problems">A sentence per constant without a status or per code declared two ways; empty when none.</param>
-[PublicAPI]
-public sealed record WireErrorCodeReading(IReadOnlyList<WireErrorCode> Codes, IReadOnlyList<string> Problems);
 
 /// <summary>One header name of the wire contract.</summary>
 /// <param name="Name">The header's wire name, such as <c>If-Match</c>.</param>

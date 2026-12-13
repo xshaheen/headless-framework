@@ -101,6 +101,7 @@ Headless.Fencing.Sqlite
 Headless.FluentValidation
 Headless.Generator.Primitives
 Headless.Generator.Primitives.Abstractions
+Headless.Generator.Resources
 Headless.Hashing
 Headless.Hashing.Abstractions
 Headless.Hashing.Argon2

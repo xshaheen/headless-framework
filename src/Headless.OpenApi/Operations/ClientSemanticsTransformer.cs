@@ -1,10 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Reflection;
 using System.Text.Json.Nodes;
 using Headless.Api;
 using Headless.Api.Resources;
-using Headless.Primitives;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.OpenApi;
@@ -18,9 +17,7 @@ namespace Headless.OpenApi;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The precondition codes take their statuses from the <see cref="ErrorCodeStatusAttribute"/> on
-/// <see cref="GeneralErrorCodes"/>, the same attributes the published wire contract is generated from. An operation with
-/// no such metadata gets no problem codes: a code the endpoint did not declare is never guessed.
+/// An operation with no such metadata gets no problem codes: a code the endpoint did not declare is never guessed.
 /// </para>
 /// <para>
 /// A declared code whose status the operation does not document yet adds that response, so it runs before
@@ -29,10 +26,25 @@ namespace Headless.OpenApi;
 /// </remarks>
 internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
 {
-    private static readonly ProblemCode _IfMatchInvalid = _General(nameof(GeneralErrorCodes.IfMatchInvalid));
-    private static readonly ProblemCode _IfNoneMatchInvalid = _General(nameof(GeneralErrorCodes.IfNoneMatchInvalid));
-    private static readonly ProblemCode _IfMatchRequired = _General(nameof(GeneralErrorCodes.IfMatchRequired));
-    private static readonly ProblemCode _PreconditionFailed = _General(nameof(GeneralErrorCodes.PreconditionFailed));
+    private static readonly ProblemCode _IfMatchInvalid = new(
+        StatusCodes.Status400BadRequest,
+        GeneralErrorCodes.IfMatchInvalid
+    );
+
+    private static readonly ProblemCode _IfNoneMatchInvalid = new(
+        StatusCodes.Status400BadRequest,
+        GeneralErrorCodes.IfNoneMatchInvalid
+    );
+
+    private static readonly ProblemCode _IfMatchRequired = new(
+        StatusCodes.Status428PreconditionRequired,
+        GeneralErrorCodes.IfMatchRequired
+    );
+
+    private static readonly ProblemCode _PreconditionFailed = new(
+        StatusCodes.Status412PreconditionFailed,
+        GeneralErrorCodes.PreconditionFailed
+    );
 
     public Task TransformAsync(
         OpenApiOperation operation,
@@ -72,10 +84,7 @@ internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
 
         foreach (var declared in metadata.OfType<ProducesErrorCodeAttribute>())
         {
-            foreach (var status in declared.Statuses)
-            {
-                codes.Add(new ProblemCode(status, declared.Code));
-            }
+            codes.Add(new ProblemCode(declared.StatusCode, declared.Code));
         }
 
         _AddDeclaredResponses(operation, metadata);
@@ -104,13 +113,12 @@ internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
         return Task.CompletedTask;
     }
 
-    // An endpoint that declares a code answers a problem response at each of its statuses, so the document must show it.
+    // An endpoint that declares a code answers a problem response at that status, so the document must show it.
     private static void _AddDeclaredResponses(OpenApiOperation operation, IReadOnlyList<object> metadata)
     {
         var declared = metadata
             .OfType<ProducesErrorCodeAttribute>()
-            .SelectMany(attribute => attribute.Statuses.Select(status => (Status: status, attribute.Code)))
-            .GroupBy(entry => entry.Status)
+            .GroupBy(attribute => attribute.StatusCode)
             .ToList();
 
         if (declared.Count == 0)
@@ -135,14 +143,6 @@ internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
     {
         (operation.Extensions ??= new Dictionary<string, IOpenApiExtension>(StringComparer.Ordinal))[name] =
             new JsonNodeExtension(value);
-    }
-
-    private static ProblemCode _General(string constantName)
-    {
-        var field = typeof(GeneralErrorCodes).GetField(constantName, BindingFlags.Public | BindingFlags.Static)!;
-        var status = field.GetCustomAttribute<ErrorCodeStatusAttribute>()!.Status;
-
-        return new ProblemCode(status, (string)field.GetRawConstantValue()!);
     }
 
     private readonly record struct ProblemCode(int Status, string Code) : IComparable<ProblemCode>

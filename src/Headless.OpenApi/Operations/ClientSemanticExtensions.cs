@@ -24,10 +24,17 @@ internal static class ClientSemanticExtensions
     public const string ManagedHeaders = "x-headless-managed-headers";
 
     /// <summary>
-    /// Document: <c>[{ "code": string, "statuses": [int], "fieldError": bool, "constants": [{ "package", "type", "name" }] }]</c>,
+    /// Document: <c>[{ "code": string, "constants": [{ "package", "type", "name" }] }]</c>,
     /// every error code the application can answer, ordered by code, one entry per <see cref="Headless.Api.WireErrorCode"/>.
     /// </summary>
     public const string ErrorCodes = "x-headless-error-codes";
+
+    /// <summary>
+    /// Document: <c>[{ "code": string, "constants": [{ "package", "type", "name" }] }]</c>,
+    /// every generated message code the application declares, ordered by code, one entry per
+    /// <see cref="Headless.Api.WireMessageCode"/>. Omitted when no message catalogs are registered.
+    /// </summary>
+    public const string MessageCodes = "x-headless-message-codes";
 
     /// <summary>Document: <c>[{ "name": string, "package": string, "constant": string }]</c>, the header names, by name.</summary>
     public const string Headers = "x-headless-headers";

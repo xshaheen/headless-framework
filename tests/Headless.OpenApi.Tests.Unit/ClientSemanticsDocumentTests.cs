@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Reflection;
 using System.Text.Json.Nodes;
 using Asp.Versioning;
 using Headless.Api;
@@ -143,7 +142,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 .Be("#/components/schemas/ConflictProblemDetails", path);
         }
 
-        // Each status of the code's [ErrorCodeStatus] is listed, and a status the operation did not document yet is
+        // Each status declared by ProducesErrorCode is listed, and a status the operation did not document yet is
         // added, so the code has a response to travel in.
         var archive = document.Operation("/notes/{id}/archive", "post");
         _Codes(archive).Should().Contain([(409, NoteErrorCodes.Archived), (423, NoteErrorCodes.Archived)]);
@@ -151,11 +150,9 @@ public sealed class ClientSemanticsDocumentTests : TestBase
     }
 
     [Fact]
-    public async Task should_take_every_framework_status_from_the_error_code_attributes()
+    public async Task should_publish_framework_precondition_and_idempotency_codes()
     {
         var document = await _GetDocumentAsync();
-        var statuses = _AttributeStatuses(typeof(GeneralErrorCodes), typeof(HttpIdempotencyErrorCodes));
-
         var framework = document["paths"]!
             .AsObject()
             .SelectMany(path => path.Value!.AsObject().Select(method => method.Value!))
@@ -163,13 +160,10 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .Where(code => code.Code.StartsWith("g:", StringComparison.Ordinal))
             .ToList();
 
-        framework.Should().NotBeEmpty();
-
-        foreach (var (status, code) in framework)
-        {
-            statuses.Should().ContainKey(code);
-            statuses[code].Should().Contain(status, code);
-        }
+        framework.Should().Contain((400, GeneralErrorCodes.IfMatchInvalid));
+        framework.Should().Contain((412, GeneralErrorCodes.PreconditionFailed));
+        framework.Should().Contain((428, GeneralErrorCodes.IfMatchRequired));
+        framework.Should().Contain((422, HttpIdempotencyErrorCodes.KeyReused));
     }
 
     [Fact]
@@ -302,45 +296,26 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 """
                 {
                   "code": "notes:archived",
-                  "statuses": [409, 423],
-                  "fieldError": false,
                   "constants": [{ "package": "Headless.OpenApi.Tests.Unit", "type": "Tests.NoteErrorCodes", "name": "Archived" }]
                 }
                 """
             );
 
-        // The framework's codes are there too, field codes marked.
-        table
-            .Single(entry =>
-                string.Equals((string?)entry!["code"], HttpIdempotencyErrorCodes.KeyReused, StringComparison.Ordinal)
-            )!["statuses"]
-            .ShouldBeJson("[409, 422]");
-        (
-            (bool?)
-                table.Single(entry =>
-                    string.Equals(
-                        (string?)entry!["code"],
-                        ApiResultErrorCodes.ValidationFailed,
-                        StringComparison.Ordinal
-                    )
-                )!["fieldError"]
-        )
-            .Should()
-            .BeTrue();
-
-        // A message-only 401, 403, or 409 answers its own per-status code, and no catch-all code is published.
+        // The framework's codes are there too.
         table
             .Select(entry => (string?)entry!["code"])
             .Should()
-            .Contain([ApiResultErrorCodes.Unauthorized, ApiResultErrorCodes.Forbidden, ApiResultErrorCodes.Conflict])
+            .Contain([
+                HttpIdempotencyErrorCodes.KeyReused,
+                ApiResultErrorCodes.ValidationFailed,
+                ApiResultErrorCodes.Unauthorized,
+                ApiResultErrorCodes.Forbidden,
+                ApiResultErrorCodes.Conflict,
+            ])
             .And.NotContain("g:error");
 
         // A code no endpoint declares is still in the table, and in no operation's list.
-        table
-            .Single(entry => string.Equals((string?)entry!["code"], NoteErrorCodes.Retired, StringComparison.Ordinal))![
-                "statuses"
-            ]
-            .ShouldBeJson("[410]");
+        table.Select(entry => (string?)entry!["code"]).Should().Contain(NoteErrorCodes.Retired);
         document["paths"]!
             .AsObject()
             .SelectMany(path => path.Value!.AsObject().Select(method => method.Value!))
@@ -348,12 +323,8 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .Should()
             .NotContain(listed => string.Equals(listed.Code, NoteErrorCodes.Retired, StringComparison.Ordinal));
 
-        // A class discovery skips joins through the endpoint that declares from it.
-        table
-            .Single(entry => string.Equals((string?)entry!["code"], DraftFaults.Stale, StringComparison.Ordinal))![
-                "statuses"
-            ]
-            .ShouldBeJson("[409]");
+        // A code declared on an endpoint joins even when its class is not named *ErrorCodes.
+        table.Select(entry => (string?)entry!["code"]).Should().Contain(DraftFaults.Stale);
 
         document["x-headless-headers"]!
             .AsArray()
@@ -367,11 +338,8 @@ public sealed class ClientSemanticsDocumentTests : TestBase
         var document = await _GetDocumentAsync();
         var table = document["x-headless-error-codes"]!
             .AsArray()
-            .ToDictionary(
-                entry => (string)entry!["code"]!,
-                entry => entry!["statuses"]!.AsArray().Select(status => (int)status!).ToList(),
-                StringComparer.Ordinal
-            );
+            .Select(entry => (string)entry!["code"]!)
+            .ToHashSet(StringComparer.Ordinal);
 
         var listed = document["paths"]!
             .AsObject()
@@ -381,10 +349,9 @@ public sealed class ClientSemanticsDocumentTests : TestBase
 
         listed.Should().NotBeEmpty();
 
-        foreach (var (status, code) in listed)
+        foreach (var (_, code) in listed)
         {
-            table.Should().ContainKey(code, "every code an operation lists must be in the document's table");
-            table[code].Should().Contain(status, code);
+            table.Should().Contain(code, "every code an operation lists must be in the document's table");
         }
     }
 
@@ -418,7 +385,8 @@ public sealed class ClientSemanticsDocumentTests : TestBase
         builder.Services.AddRouting();
         await using var app = builder.Build();
         app.MapPost("/notes/{id:guid}/archive", (Guid id) => TypedResults.NoContent())
-            .ProducesErrorCode(typeof(NoteErrorCodes), NoteErrorCodes.Archived);
+            .ProducesErrorCode(StatusCodes.Status409Conflict, NoteErrorCodes.Archived)
+            .ProducesErrorCode(StatusCodes.Status423Locked, NoteErrorCodes.Archived);
 
         var endpoint = ((IEndpointRouteBuilder)app)
             .DataSources.SelectMany(source => source.Endpoints)
@@ -426,9 +394,8 @@ public sealed class ClientSemanticsDocumentTests : TestBase
 
         var declared = endpoint.Metadata.GetOrderedMetadata<ProducesErrorCodeAttribute>();
 
-        declared.Should().ContainSingle();
-        declared[0].Code.Should().Be("notes:archived");
-        declared[0].Statuses.Should().Equal(409, 423);
+        declared.Should().HaveCount(2);
+        declared.Select(d => (d.StatusCode, d.Code)).Should().Equal((409, "notes:archived"), (423, "notes:archived"));
     }
 
     private Task<JsonNode> _GetDocumentAsync()
@@ -459,7 +426,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 notes
                     .MapPut("/{id:guid}", (Guid id, NoteBody body) => TypedResults.Ok(new NoteView(id, body.Text)))
                     .RequireIfMatch(allowCreateOnly: false)
-                    .ProducesErrorCode(typeof(NoteErrorCodes), NoteErrorCodes.Locked);
+                    .ProducesErrorCode(StatusCodes.Status409Conflict, NoteErrorCodes.Locked);
                 notes
                     .MapGet("/{noteId:guid}/title", (Guid noteId) => TypedResults.Ok(new NoteView(noteId, "title")))
                     .WithName("getNoteTitle");
@@ -472,7 +439,8 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 notes
                     .MapPost("/{id:guid}/archive", (Guid id) => TypedResults.NoContent())
                     .RequireIfMatch()
-                    .ProducesErrorCode(typeof(NoteErrorCodes), NoteErrorCodes.Archived);
+                    .ProducesErrorCode(StatusCodes.Status409Conflict, NoteErrorCodes.Archived)
+                    .ProducesErrorCode(StatusCodes.Status423Locked, NoteErrorCodes.Archived);
                 notes
                     .MapPost("", (NoteBody body) => TypedResults.Ok(new NoteView(Guid.Empty, body.Text)))
                     .RequireIdempotencyKey();
@@ -498,7 +466,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 drafts
                     .MapPut("/{id:guid}", (Guid id) => TypedResults.NoContent())
                     .RequireIfMatch()
-                    .ProducesErrorCode(typeof(DraftFaults), DraftFaults.Stale);
+                    .ProducesErrorCode(StatusCodes.Status409Conflict, DraftFaults.Stale);
             },
             "v1",
             AbortToken
@@ -570,38 +538,22 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 .ToList()
             ?? [];
     }
-
-    private static Dictionary<string, IReadOnlyList<int>> _AttributeStatuses(params Type[] errorCodeTypes)
-    {
-        return errorCodeTypes
-            .SelectMany(type => type.GetFields(BindingFlags.Public | BindingFlags.Static))
-            .Where(field => field.IsLiteral)
-            .ToDictionary(
-                field => (string)field.GetRawConstantValue()!,
-                field => field.GetCustomAttribute<ErrorCodeStatusAttribute>()!.Statuses,
-                StringComparer.Ordinal
-            );
-    }
 }
 
 /// <summary>An application's own codes, outside the Headless namespaces, declared the way a consumer declares them.</summary>
 public static class NoteErrorCodes
 {
-    [ErrorCodeStatus(409)]
     public const string Locked = "notes:locked";
 
-    [ErrorCodeStatus(409, 423)]
     public const string Archived = "notes:archived";
 
     /// <summary>Declared on no endpoint, so only the document's table carries it.</summary>
-    [ErrorCodeStatus(410)]
     public const string Retired = "notes:retired";
 }
 
 /// <summary>A class discovery would skip (internal, not named <c>*ErrorCodes</c>) that an endpoint declares from.</summary>
 internal static class DraftFaults
 {
-    [ErrorCodeStatus(409)]
     public const string Stale = "drafts:stale";
 }
 
@@ -627,6 +579,6 @@ public sealed class MvcNotesController : ControllerBase
 
     [HttpPut("{id:guid}")]
     [RequireIfMatch]
-    [ProducesErrorCode(typeof(NoteErrorCodes), NoteErrorCodes.Locked)]
+    [ProducesErrorCode(StatusCodes.Status409Conflict, NoteErrorCodes.Locked)]
     public ActionResult<NoteView> Update(Guid id, NoteBody body) => new NoteView(id, body.Text);
 }
