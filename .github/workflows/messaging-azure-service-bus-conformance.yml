@@ -23,6 +23,7 @@ jobs:
   azure-service-bus-conformance:
     name: "Azure Service Bus conformance"
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
 
     permissions:
       contents: read
@@ -32,10 +33,17 @@ jobs:
       name: "Azure Service Bus Conformance"
 
     steps:
+      - name: "Require Azure Service Bus credential"
+        env:
+          HEADLESS_TEST_AZURE_SERVICE_BUS_CONNECTION_STRING: ${{ secrets.HEADLESS_TEST_AZURE_SERVICE_BUS_CONNECTION_STRING }}
+        run: test -n "${HEADLESS_TEST_AZURE_SERVICE_BUS_CONNECTION_STRING}"
+        shell: bash
+
       - name: "Checkout"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          lfs: false
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Setup .NET SDK"
@@ -51,17 +59,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-v2-
 
-      - name: "Require Azure Service Bus credential"
-        env:
-          HEADLESS_TEST_AZURE_SERVICE_BUS_CONNECTION_STRING: ${{ secrets.HEADLESS_TEST_AZURE_SERVICE_BUS_CONNECTION_STRING }}
-        run: test -n "${HEADLESS_TEST_AZURE_SERVICE_BUS_CONNECTION_STRING}"
-        shell: bash
-
       - name: "Restore"
         run: make restore-project PROJECT=tests/Headless.Messaging.AzureServiceBus.Tests.Integration/Headless.Messaging.AzureServiceBus.Tests.Integration.csproj
 
       - name: "Build"
-        run: make build-project-no-restore PROJECT=tests/Headless.Messaging.AzureServiceBus.Tests.Integration/Headless.Messaging.AzureServiceBus.Tests.Integration.csproj
+        run: >-
+          make build-project-no-restore
+          PROJECT=tests/Headless.Messaging.AzureServiceBus.Tests.Integration/Headless.Messaging.AzureServiceBus.Tests.Integration.csproj
+          MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false"
 
       # The preflight makes a skip-only result impossible: the fixture skips only when this credential is absent.
       # The raw-payload leaf is the manifest's evidence for consuming header-less messages, so it runs here too.

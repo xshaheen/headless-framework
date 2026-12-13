@@ -71,7 +71,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -88,8 +88,6 @@ jobs:
             ${{ runner.os }}-nuget-v2-
 
       - name: "Restore the chaos project"
-        env:
-          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           make restore-project PROJECT="${{ matrix.project }}"
@@ -100,7 +98,10 @@ jobs:
           HEADLESS_CHAOS_PROFILE: ${{ inputs.chaos_profile || 'full' }}
           HEADLESS_CHAOS_DURATION: ${{ inputs.duration }}
           HEADLESS_CHAOS_SEED: ${{ inputs.seed }}
-        run: make test-jobs-chaos JOBS_CHAOS_PROJECTS="${{ matrix.project }}"
+        run: >-
+          make test-jobs-chaos
+          JOBS_CHAOS_PROJECTS="${{ matrix.project }}"
+          MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false"
 
       - name: "Publish the chaos summary"
         if: always()

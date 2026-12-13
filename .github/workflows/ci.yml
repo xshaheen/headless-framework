@@ -90,6 +90,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: "Check package dependency direction"
@@ -696,8 +697,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          # MinVer derives the version from tags and commit height.
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -715,7 +715,7 @@ jobs:
 
       - name: "Build broker conformance suites"
         # Analyzer coverage comes from the "Lint · .NET analyzers" job.
-        run: make build-messaging-conformance-evidence MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false"
+        run: make build-messaging-conformance-evidence MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false"
 
       - name: "Run broker conformance scenarios"
         run: make ci-messaging-conformance-evidence
@@ -792,6 +792,7 @@ jobs:
         with:
           lfs: false
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -859,6 +860,7 @@ jobs:
         with:
           lfs: false
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: "Set up .NET SDK"

@@ -8,6 +8,12 @@ on:
       - '*.md'
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/*.md'
+      - 'tests/**'
+      - 'benchmarks/**'
+      - 'demo/**'
+      - 'sandboxes/**'
+      - 'test-assets/**'
+      - 'scripts/**'
   schedule:
     # Weekly rescan picks up improvements to CodeQL queries even without a push.
     - cron: "0 8 * * 4"
@@ -20,9 +26,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "true"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "true"
+  CONFIGURATION: Release
 
 jobs:
   analyze:
@@ -34,7 +46,8 @@ jobs:
       contents: read
       packages: read
       security-events: write
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
 
     strategy:
       fail-fast: false
@@ -48,7 +61,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Setup .NET SDK"
@@ -60,23 +73,56 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', 'global.json', 'dotnet-tools.json') }}
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
           restore-keys: |
-            ${{ runner.os }}-nuget-
+            ${{ runner.os }}-nuget-v2-
 
-      # Build-mode none reads the project.assets.json files a restore leaves when it resolves dependencies, so
-      # restoring with the token first lets it find the private Headless SDK packages instead of guessing.
-      - name: "Restore"
-        run: make restore
+      - name: "Restore dashboard SPA cache"
+        id: spa-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            src/Headless.Dashboard/wwwroot/dist
+            src/Headless.DevInbox.Dashboard/wwwroot/dist
+            src/Headless.Jobs.Dashboard/wwwroot/dist
+            src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.RateLimiting.Dashboard/wwwroot/dist
+            src/Headless.Cluster.Dashboard/wwwroot/dist
+            src/Headless.Idempotency.Dashboard/wwwroot/dist
+            src/Headless.Leases.Dashboard/wwwroot/dist
+            src/Headless.Sequences.Dashboard/wwwroot/dist
+          key: spa-dist-v1-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'pnpm-workspace.yaml', '.npmrc', 'eng/DashboardSpa.targets', 'src/Headless.*Dashboard/wwwroot/package.json', 'src/Headless.*Dashboard/wwwroot/index.html', 'src/Headless.*Dashboard/wwwroot/vite.config.*', 'src/Headless.*Dashboard/wwwroot/tsconfig*.json', 'src/Headless.*Dashboard/wwwroot/src/**', 'src/Headless.*Dashboard/wwwroot/public/**', 'src/Headless.Dashboard/wwwroot/packages/**') }}
 
-      # A traced build of the whole solution took 25-41 minutes, so most runs were cancelled by the next push
-      # before they finished. Build-mode none extracts the sources without compiling them. It does not see code
-      # that source generators emit, which leaves calls into generated members without a resolved target.
+      - name: "Set up pnpm"
+        if: steps.spa-cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: "Set up Node.js"
+        if: steps.spa-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: "Build dashboard SPAs"
+        if: steps.spa-cache.outputs.cache-hit != 'true'
+        run: make -j4 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
+
+      # Traced compilation of src/ only (234 projects vs 552) extracts source-generated code and avoids
+      # build-mode none's NuGet restore fallback against PackageSourceMapping and CI RestoreLockedMode.
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
-          build-mode: none
+          build-mode: manual
+
+      - name: "Build src projects"
+        env:
+          BuildDashboardSpa: "false"
+        run: >-
+          make rebuild-src
+          MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:EnableSourceLink=false -p:PublishRepositoryUrl=false"
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

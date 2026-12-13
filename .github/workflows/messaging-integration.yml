@@ -76,6 +76,7 @@ jobs:
           lfs: false
           # The affected set diffs against the base commit, which a long-lived pull request may leave far behind.
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       # A pull request diffs against its base; a push against the head main had before it.
@@ -114,8 +115,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          # MinVer derives the version from tags and commit height.
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -154,6 +154,7 @@ jobs:
           MESSAGING_INTEGRATION_PROJECTS="$PROJECTS"
           MESSAGING_INTEGRATION_RESULTS_DIR="artifacts/test-results/messaging-integration/$LEG"
           MESSAGING_INTEGRATION_REPORT=false
+          MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false"
 
       - name: "Upload test results"
         if: always()
@@ -182,7 +183,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -204,7 +205,9 @@ jobs:
       - name: "Run the chaos and soak suite"
         env:
           HEADLESS_CHAOS_PROFILE: ${{ needs.scope.outputs.chaos_profile }}
-        run: make test-messaging-chaos
+        run: >-
+          make test-messaging-chaos
+          MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false"
 
       - name: "Publish the chaos summary"
         if: always()
@@ -241,7 +244,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -263,6 +266,11 @@ jobs:
       - name: "Check that every quarantine links an open issue"
         env:
           GH_TOKEN: ${{ github.token }}
+          RunAnalyzers: "false"
+          MinVerSkip: "true"
+          GenerateSBOM: "false"
+          EnableSourceLink: "false"
+          PublishRepositoryUrl: "false"
         run: |
           set -euo pipefail
           make messaging-quarantine-check | tee -a "$GITHUB_STEP_SUMMARY"
