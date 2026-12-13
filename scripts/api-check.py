@@ -23,6 +23,7 @@ Exit codes: 0 pass (or findings under --mode warn), 1 the check could not run, 2
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -36,8 +37,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COMPARE_PROJECT = REPO_ROOT / "scripts" / "api-check.proj"
 RELEASE_TAG = re.compile(r"^\d+\.\d+\.\d+$")
-# path(line,col): error CP0002: message [project]
-DIFFERENCE = re.compile(r": error (?P<id>CP\d+): (?P<message>.*?)(?: \[[^\]]*\])?$")
+# path(line,col): error CP0002: message [project]. CP rules compare APIs; PKV rules compare the package's assets, such
+# as a target framework the package stopped shipping.
+DIFFERENCE = re.compile(r": error (?P<id>(?:CP|PKV)\d+): (?P<message>.*?)(?: \[[^\]]*\])?$")
 ADDED = re.compile(r"^(?P<what>.*?) exists on (?!\[Baseline\]).* but not on \[Baseline\] .*$")
 REMOVED = re.compile(r"^(?P<what>.*?) exists on \[Baseline\] .* but not on .*$")
 # Baseline packs differ from the branch's build only in being history: a warning a newer audit or analyzer adds since
@@ -105,30 +107,44 @@ def last_release_tag() -> str:
     return max(tags, key=version_key)
 
 
+def load_project_graph():  # noqa: ANN201 - the module is loaded from a file, so it has no importable type
+    """scripts/project-graph.py as a module, so the selection matches the gate's own affected set exactly."""
+    spec = importlib.util.spec_from_file_location("project_graph", REPO_ROOT / "scripts" / "project-graph.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # dataclasses resolve a class's module through sys.modules while the module is still executing.
+    sys.modules["project_graph"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def changed_src_projects(graph_base: str, files: list[str] | None) -> list[str]:
-    """The src/ projects project-graph.py selects as changed: the projects whose files changed, every importer of a
-    changed build file, and every project under a changed build-wide file."""
-    command = [sys.executable, "-I", str(REPO_ROOT / "scripts" / "project-graph.py"), "affected", "--base", graph_base, "--list", "changed"]
-    stdin = None
-    if files is not None:
-        command += ["--files-from", "-"]
-        stdin = "".join(f"{file}\n" for file in files)
-    result = subprocess.run(command, cwd=REPO_ROOT, input=stdin, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise CheckError(f"project-graph.py affected failed: {result.stderr.strip()}")
-    return [line for line in result.stdout.splitlines() if line.startswith("src/") and line.endswith(".csproj")]
+    """The src/ projects whose public API this change can alter: the projects project-graph.py selects as changed
+    (their own files, an imported build file, or a build-wide file changed), plus the direct consumers of a changed
+    source generator or analyzer, whose generated code can be public API of the consumer."""
+    graph = load_project_graph()
+    try:
+        projects = graph.load_graph()
+        report = graph.select_affected(graph_base, projects, files, narrow_package_versions=True)
+    except subprocess.CalledProcessError as error:
+        raise CheckError(f"project-graph.py could not select the changed projects: {(error.stderr or '').strip()}") from error
+    changed = set(report["changed_projects"])
+    generators = {key for key in changed if graph.is_analyzer_or_generator(key)}
+    consumers = {dependent for key in generators for dependent in projects[key].dependents}
+    return sorted(key for key in changed | consumers if projects[key].kind == "src")
 
 
 def files_since(commit: str) -> list[str]:
-    """Every path that differs between COMMIT and the working tree, untracked files included."""
-    changed = git("diff", "--name-only", commit).splitlines()
+    """Every path that differs between COMMIT and the working tree, untracked files included. Renames read as a
+    deletion and an addition, so a moved project counts at its old path as well as its new one."""
+    changed = git("diff", "--no-renames", "--name-only", commit).splitlines()
     untracked = git("ls-files", "--others", "--exclude-standard").splitlines()
     return sorted({line for line in changed + untracked if line})
 
 
 def deleted_src_projects(commit: str) -> list[str]:
     """src/ project files present at COMMIT and gone from the working tree; each may have been a package there."""
-    deleted = git("diff", "--name-only", "--diff-filter=D", commit, "--", "src").splitlines()
+    deleted = git("diff", "--no-renames", "--name-only", "--diff-filter=D", commit, "--", "src").splitlines()
     return [line for line in deleted if line.endswith(".csproj")]
 
 
@@ -237,6 +253,11 @@ def classify(message: str, rule: str) -> str:
     return f"changed: {message} ({rule})"
 
 
+def differences(output: str) -> list[str]:
+    """Each difference the comparison's MSBuild output names, as `added: ...`, `removed: ...` or `changed: ...`."""
+    return sorted({classify(match.group("message"), match.group("id")) for line in output.splitlines() if (match := DIFFERENCE.search(line))})
+
+
 def compare(package: Path, baseline: Path, log: Path) -> list[str]:
     """Each public API difference between the two packages, as `added: ...`, `removed: ...` or `changed: ...`."""
     command = [
@@ -247,19 +268,19 @@ def compare(package: Path, baseline: Path, log: Path) -> list[str]:
     output = result.stdout + result.stderr
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(output, encoding="utf-8")
-    differences = {classify(match.group("message"), match.group("id")) for line in output.splitlines() if (match := DIFFERENCE.search(line))}
-    if result.returncode != 0 and not differences:
+    found = differences(output)
+    if result.returncode != 0 and not found:
         raise CheckError(f"the comparison of {package.name} with {baseline.name} failed without naming a difference; log: {log}")
-    return sorted(differences)
+    return found
 
 
 def judge(comparison: Comparison, head: dict[str, Path | None], base: dict[str, Path | None], logs: Path) -> None:
     for project in comparison.projects:
         mine, theirs = head.get(project), base.get(project)
         if mine and theirs:
-            differences = compare(mine, theirs, logs / f"compare-{comparison.name.replace(' ', '-')}-{cache_name(project)}.log")
-            if differences:
-                comparison.findings.append(Finding(project, "api", differences))
+            found = compare(mine, theirs, logs / f"compare-{comparison.name.replace(' ', '-')}-{cache_name(project)}.log")
+            if found:
+                comparison.findings.append(Finding(project, "api", found))
         elif mine:
             why = "absent" if not exists_at(comparison.commit, project) else "not packable"
             comparison.findings.append(Finding(project, "new package", [f"{project} is {why} at {comparison.against}"]))
@@ -300,7 +321,13 @@ def main() -> int:
     parser.add_argument("--head-built", action="store_true", help="pack the working tree's existing build outputs (--no-build)")
     parser.add_argument("--configuration", default="Release")
     parser.add_argument("--mode", choices=("fail", "warn"), default="fail", help="warn: report findings and exit 0")
-    parser.add_argument("--out-dir", type=Path, help="write api-check.json and the pack and compare logs here")
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=REPO_ROOT / "artifacts" / "api-check",
+        help="write api-check.json, the head packages, and the pack and compare logs here, replacing an earlier run's (default: artifacts/api-check)",
+    )
+    parser.add_argument("--list-projects", action="store_true", help="print the projects each comparison would pack, then exit")
     args = parser.parse_args()
     if args.head_built and args.release_scope == "all":
         parser.error("--head-built packs only what the gate built, so it needs --release-scope branch")
@@ -310,8 +337,12 @@ def main() -> int:
             print(f"[api-check] {tool} is not on PATH", file=sys.stderr)
             return 4
 
-    out_dir: Path = args.out_dir or Path(tempfile.mkdtemp(prefix="headless-api-check."))
+    out_dir: Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Clear only what this check writes, so a mistaken --out-dir never loses anything else.
+    for stale in ("head", "logs"):
+        shutil.rmtree(out_dir / stale, ignore_errors=True)
+    (out_dir / "api-check.json").unlink(missing_ok=True)
     logs = out_dir / "logs"
     try:
         base_commit = resolve_commit(args.base)
@@ -327,6 +358,10 @@ def main() -> int:
 
         trusted = Comparison("trusted class", f"its merge base {merge_base[:12]} with {args.base}", merge_base, trusted_projects)
         release = Comparison("release precondition", f"the last release tag {tag} ({tag_commit[:12]})", tag_commit, release_projects)
+        if args.list_projects:
+            for comparison in (trusted, release):
+                print(f"{comparison.name}: " + " ".join(comparison.projects))
+            return 0
 
         packer = Packer(logs, args.configuration)
         head_projects = sorted(set(trusted_projects) | set(release_projects))

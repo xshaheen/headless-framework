@@ -139,6 +139,50 @@ has 'removed package: src/Proto.Lib/Proto.Lib.csproj'
 echo 'PASS: a deleted packable project fails as a removed package'
 git checkout -q -f main
 
+# A rename reads as the old package removed and the new one added.
+branch rename-package
+git mv src/Proto.Lib src/Proto.Renamed
+git mv src/Proto.Renamed/Proto.Lib.csproj src/Proto.Renamed/Proto.Renamed.csproj
+git commit -qm 'Rename the package'
+check 3
+has 'removed package: src/Proto.Lib/Proto.Lib.csproj'
+has 'new package: src/Proto.Renamed/Proto.Renamed.csproj'
+echo 'PASS: a renamed package fails as removed and new'
+git checkout -q -f main
+
+# A package-validation rule (PKV), such as a target framework the package stopped shipping, is a finding, not a
+# failure to compare. The parser is checked on the task's own message shape, since dropping a framework needs a
+# second targeting pack this test cannot count on.
+python3 - <<'PY_CHECK'
+import importlib.util
+spec = importlib.util.spec_from_file_location("api_check", "scripts/api-check.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+output = (
+    "/x/scripts/api-check.proj(26,5): error PKV006: The target framework 'net9.0' is no longer supported in the "
+    "latest version. [/x/scripts/api-check.proj]\n"
+    "/x/scripts/api-check.proj(26,5): error : API breaking changes found.\n"
+)
+found = module.differences(output)
+assert found == ["changed: The target framework 'net9.0' is no longer supported in the latest version. (PKV006)"], found
+PY_CHECK
+echo 'PASS: a package-validation (PKV) error reads as a finding'
+
+# A changed source generator selects the packages that consume it, since its output can be their public API.
+branch generator
+write_library Headless.Generator.Demo
+printf 'namespace Demo;\n\npublic static class Marker { }\n' > src/Headless.Generator.Demo/Marker.cs
+write_library Proto.Consumer
+printf '<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>\n  </PropertyGroup>\n  <ItemGroup>\n    <ProjectReference Include="../Headless.Generator.Demo/Headless.Generator.Demo.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />\n  </ItemGroup>\n</Project>\n' > src/Proto.Consumer/Proto.Consumer.csproj
+git add -A
+git commit -qm 'Add a generator and its consumer'
+git checkout -q -B generator-change
+printf 'namespace Demo;\n\npublic static class Marker { public const int Version = 2; }\n' > src/Headless.Generator.Demo/Marker.cs
+python3 scripts/api-check.py --base generator --release-scope branch --list-projects > "$scratch/out.txt" 2>&1 || fail 'listing the projects should succeed'
+has 'trusted class: src/Headless.Generator.Demo/Headless.Generator.Demo.csproj src/Proto.Consumer/Proto.Consumer.csproj'
+echo 'PASS: a changed generator selects its consumers'
+git checkout -q -f main
+
 # A clone without the release tag fails closed with a hint to fetch tags.
 branch no-tag
 write_greeter '    public string Hello() => "hello";

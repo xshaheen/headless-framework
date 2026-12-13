@@ -5,7 +5,9 @@
   This file imports no SDK and no Directory.Build.* file on purpose: the comparison takes its inputs from this
   file and the command line alone, so nothing a branch commits beside a project (CompatibilitySuppressions.xml,
   an ApiCompat or NoWarn property, a package-validation switch) can suppress a finding. Strict baseline mode makes
-  an added member fail as well as a removed or changed one.
+  an added member fail as well as a removed or changed one. The task gets no reference assemblies, so it cannot
+  resolve attribute types: an attribute added to or removed from a member (such as [Obsolete]) is not reported yet,
+  although the attribute rule is on.
 
   Inputs: Package and BaselinePackage (.nupkg paths). The task logs each difference as an error.
 -->
@@ -28,7 +30,7 @@
       BaselinePackageTargetPath="$(BaselinePackage)"
       RoslynAssembliesPath="$(RoslynTargetsPath)/bincore"
       EnableStrictModeForBaselineValidation="true"
-      EnableRuleAttributesMustMatch="false"
+      EnableRuleAttributesMustMatch="true"
       EnableRuleCannotChangeParameterName="true"
       RunApiCompat="true"
       GenerateSuppressionFile="false"
