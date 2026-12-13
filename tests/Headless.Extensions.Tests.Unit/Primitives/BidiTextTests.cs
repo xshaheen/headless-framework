@@ -52,6 +52,6 @@ public sealed class BidiTextTests : TestBase
     private sealed class TestCatalog : IResourceCatalog
     {
         public IReadOnlyList<ResourceCatalogEntry> Entries { get; } =
-        [new("test:a", ResourceCatalogKind.Error, "Tests", "Tests.Catalog.Codes", "A")];
+        [new("test:a", ResourceCatalogKind.Error, "Tests", "Tests.Catalog.Codes", "A", "Catalog")];
     }
 }

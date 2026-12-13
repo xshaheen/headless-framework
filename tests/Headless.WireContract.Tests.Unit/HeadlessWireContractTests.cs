@@ -137,6 +137,26 @@ public sealed partial class HeadlessWireContractTests : TestBase
     }
 
     [Fact]
+    public void should_group_each_constant_by_its_class_without_the_namespace_or_codes_class()
+    {
+        var catalogCodes = HeadlessWireContract.ReadErrorCodes([typeof(IdentityErrors).Assembly]);
+        var classCodes = HeadlessWireContract.ReadErrorCodes([typeof(ExtraErrorCodes)]);
+
+        // A generated catalog's top-level and nested groups: the client names them after the catalog, not "Codes".
+        _Constant(catalogCodes, IdentityErrors.Codes.Auth.InvalidToken)
+            .Should()
+            .Match<WireCodeConstant>(c =>
+                c.TypeName == "Headless.Api.Identity.IdentityErrors.Codes.Auth" && c.Group == "IdentityErrors.Auth"
+            );
+
+        // An *ErrorCodes class keeps its own name and nesting, without the namespace.
+        _Constant(classCodes, "g:extra_code").Group.Should().Be("HeadlessWireContractTests.ExtraErrorCodes");
+    }
+
+    private static WireCodeConstant _Constant(IReadOnlyList<WireErrorCode> codes, string code) =>
+        codes.Single(entry => string.Equals(entry.Code, code, StringComparison.Ordinal)).Constants.Single();
+
+    [Fact]
     public void should_list_the_precondition_and_challenge_headers()
     {
         var names = HeadlessWireContract.ReadHeaders().Select(header => header.Name).ToList();

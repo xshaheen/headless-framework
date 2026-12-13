@@ -296,7 +296,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 """
                 {
                   "code": "notes:archived",
-                  "constants": [{ "package": "Headless.OpenApi.Tests.Unit", "type": "Tests.NoteErrorCodes", "name": "Archived" }]
+                  "constants": [{ "package": "Headless.OpenApi.Tests.Unit", "type": "Tests.NoteErrorCodes", "group": "NoteErrorCodes", "name": "Archived" }]
                 }
                 """
             );

@@ -18,9 +18,9 @@ internal sealed class __HeadlessResourceCatalog : global::Headless.Primitives.IR
 {
     private static readonly global::Headless.Primitives.ResourceCatalogEntry[] _Entries =
     [
-        new("order:already_cancelled", global::Headless.Primitives.ResourceCatalogKind.Error, "TestApp", "MyApp.Orders.Resources.OrderErrors.Codes", "AlreadyCancelled"),
-        new("order:payment:retry_limit_exceeded", global::Headless.Primitives.ResourceCatalogKind.Error, "TestApp", "MyApp.Orders.Resources.OrderErrors.Codes.Payment", "RetryLimitExceeded"),
-        new("order:cancelled", global::Headless.Primitives.ResourceCatalogKind.Message, "TestApp", "MyApp.Orders.Resources.OrderMessages.Codes", "Cancelled"),
+        new("order:already_cancelled", global::Headless.Primitives.ResourceCatalogKind.Error, "TestApp", "MyApp.Orders.Resources.OrderErrors.Codes", "AlreadyCancelled", "OrderErrors"),
+        new("order:payment:retry_limit_exceeded", global::Headless.Primitives.ResourceCatalogKind.Error, "TestApp", "MyApp.Orders.Resources.OrderErrors.Codes.Payment", "RetryLimitExceeded", "OrderErrors.Payment"),
+        new("order:cancelled", global::Headless.Primitives.ResourceCatalogKind.Message, "TestApp", "MyApp.Orders.Resources.OrderMessages.Codes", "Cancelled", "OrderMessages"),
     ];
 
     public global::System.Collections.Generic.IReadOnlyList<global::Headless.Primitives.ResourceCatalogEntry> Entries => _Entries;

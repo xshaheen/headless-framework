@@ -98,7 +98,7 @@ internal static class CatalogEmitter
 
             sb.AppendIndentation()
                 .ContinueLine(
-                    $"new({SymbolDisplay.FormatLiteral(entry.Code, quote: true)}, {kindExpr}, {SymbolDisplay.FormatLiteral(assemblyName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.TypeFullName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.ConstantName, quote: true)}),"
+                    $"new({SymbolDisplay.FormatLiteral(entry.Code, quote: true)}, {kindExpr}, {SymbolDisplay.FormatLiteral(assemblyName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.TypeFullName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.ConstantName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.Group, quote: true)}),"
                 );
         }
 

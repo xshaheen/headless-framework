@@ -87,7 +87,11 @@ internal sealed record CatalogWireCodeRegistration(
     string TypeFullName,
     string ConstantName,
     LocationInfo? Location
-);
+)
+{
+    /// <summary>The constant's group as a client names it: the catalog class and its nested groups, without the namespace or <c>Codes</c>.</summary>
+    public string Group { get; init; } = TypeFullName;
+}
 
 internal sealed record CatalogBuildResult(
     EquatableArray<CatalogEmitModel> Catalogs,

@@ -111,6 +111,7 @@ internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
                 {
                     ["package"] = constant.Package,
                     ["type"] = constant.TypeName,
+                    ["group"] = constant.Group,
                     ["name"] = constant.Name,
                 }
             );
