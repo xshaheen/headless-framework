@@ -4,18 +4,9 @@
   "visibility": "internal",
   "text": {
     "general": {
-      "concurrency_failure": "Another operation changed this resource at the same time.",
-      "unique_violation": "A record with the same unique value already exists.",
-      "resource_busy": "Another request is updating this resource. Try again shortly.",
-      "if_match_required": "A strong If-Match entity tag is required.",
-      "if_match_invalid": "If-Match must contain exactly one strong entity tag.",
-      "if_none_match_invalid": "To create the resource only when none exists, send If-None-Match: * alone, without If-Match.",
       "precondition_failed": "The resource no longer matches the precondition the request sent. Read it again, then retry.",
-      "unknown_error": "An unknown error occurred.",
       "unauthorized": "You must be authenticated to make this request.",
-      "rate_limit_exceeded": "Too many requests. Try again later.",
-      "invalid_parameter_value": "The value of '{parameter}' could not be read: it is malformed or not one of the accepted values.",
-      "invalid_request_type": "The request type configured for this endpoint is invalid."
+      "rate_limit_exceeded": "Too many requests. Try again later."
     },
     "problem": {
       "endpoint_not_found": "The requested endpoint '{path}' was not found.",

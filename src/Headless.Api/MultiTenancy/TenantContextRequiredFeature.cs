@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.MultiTenancy.Resources;
+using Headless.MultiTenancy;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -36,7 +36,7 @@ internal sealed class TenantContextRequiredFeature : IStatusCodeRejectionFeature
         // Clear() also resets the status to 200; WriteAsync assigns the 403 again before writing.
         context.Response.Clear();
 
-        var error = TenancyMessageDescriber.TenantRequired();
+        var error = TenancyErrors.TenantRequired();
         var problemDetails = context
             .RequestServices.GetRequiredService<IProblemDetailsCreator>()
             .Forbidden(detail: error.Description, error: error);

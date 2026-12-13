@@ -59,106 +59,37 @@ public interface ISettingErrorsDescriptor
 public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
 {
     /// <inheritdoc/>
-    public ErrorDescriptor NotDefined(string settingName)
-    {
-        var description = SettingMessagesText.NotDefined(settingName, formatCulture: CultureInfo.InvariantCulture);
-        var error = new ErrorDescriptor(SettingErrorCodes.NotDefined, description).WithParam(
-            "settingName",
-            settingName
-        );
-
-        return error;
-    }
+    public ErrorDescriptor NotDefined(string settingName) =>
+        SettingErrors.SettingNotDefined(settingName, formatCulture: CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
-    public ErrorDescriptor ProviderNotFound(string providerName)
-    {
-        var description = SettingMessagesText.ProviderNotFound(
-            providerName,
-            formatCulture: CultureInfo.InvariantCulture
-        );
-
-        var error = new ErrorDescriptor(SettingErrorCodes.ProviderNotFound, description).WithParam(
-            "providerName",
-            providerName
-        );
-
-        return error;
-    }
+    public ErrorDescriptor ProviderNotFound(string providerName) =>
+        SettingErrors.SettingProviderNotFound(providerName, formatCulture: CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
-    public ErrorDescriptor ProviderIsReadonly(string providerKey)
-    {
-        var description = SettingMessagesText.ProviderIsReadonly(
-            providerKey,
-            formatCulture: CultureInfo.InvariantCulture
-        );
-
-        var error = new ErrorDescriptor(SettingErrorCodes.ProviderReadOnly, description).WithParam(
-            "providerKey",
-            providerKey
-        );
-
-        return error;
-    }
+    public ErrorDescriptor ProviderIsReadonly(string providerKey) =>
+        SettingErrors.SettingProviderReadonly(providerKey, formatCulture: CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
-    public ErrorDescriptor CurrentUserNotAvailable()
-    {
-        var error = new ErrorDescriptor(SettingErrorCodes.UserNotAvailable, SettingMessagesText.UserNotAvailable());
-
-        return error;
-    }
+    public ErrorDescriptor CurrentUserNotAvailable() => SettingErrors.SettingUserNotAvailable();
 
     /// <inheritdoc/>
-    public ErrorDescriptor CurrentTenantNotAvailable()
-    {
-        var error = new ErrorDescriptor(SettingErrorCodes.TenantNotAvailable, SettingMessagesText.TenantNotAvailable());
-
-        return error;
-    }
+    public ErrorDescriptor CurrentTenantNotAvailable() => SettingErrors.SettingTenantNotAvailable();
 
     /// <inheritdoc/>
     public ErrorDescriptor ProviderNotAllowed(string settingName, string providerName) =>
         CreateProviderNotAllowed(settingName, providerName);
 
-    internal static ErrorDescriptor CreateProviderNotAllowed(string settingName, string providerName)
-    {
-        var description = SettingMessagesText.ProviderNotAllowed(
-            settingName,
-            providerName,
-            formatCulture: CultureInfo.InvariantCulture
-        );
-
-        return new ErrorDescriptor(SettingErrorCodes.ProviderNotAllowed, description)
-            .WithParam("settingName", settingName)
-            .WithParam("providerName", providerName);
-    }
+    internal static ErrorDescriptor CreateProviderNotAllowed(string settingName, string providerName) =>
+        SettingErrors.SettingProviderNotAllowed(settingName, providerName, formatCulture: CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
     public ErrorDescriptor VersionMismatch(string providerName) => CreateVersionMismatch(providerName);
 
-    internal static ErrorDescriptor CreateVersionMismatch(string providerName)
-    {
-        return new ErrorDescriptor(SettingErrorCodes.VersionMismatch, SettingMessagesText.VersionMismatch()).WithParam(
-            "providerName",
-            providerName
-        );
-    }
+    internal static ErrorDescriptor CreateVersionMismatch(string providerName) =>
+        SettingErrors.SettingVersionMismatch().WithParam("providerName", providerName);
 
     /// <inheritdoc/>
-    public ErrorDescriptor DecryptionFailed(string settingName)
-    {
-        var description = SettingMessagesText.DecryptionFailed(
-            settingName,
-            formatCulture: CultureInfo.InvariantCulture
-        );
-
-        var error = new ErrorDescriptor(SettingErrorCodes.DecryptionFailed, description).WithParam(
-            "settingName",
-            settingName
-        );
-
-        return error;
-    }
+    public ErrorDescriptor DecryptionFailed(string settingName) =>
+        SettingErrors.SettingDecryptionFailed(settingName, formatCulture: CultureInfo.InvariantCulture);
 }

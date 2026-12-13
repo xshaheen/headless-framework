@@ -15,12 +15,12 @@ internal static class PreconditionProblems
     /// <summary>The 428 <c>g:if_match_required</c> problem.</summary>
     public static ProblemDetails Required(IProblemDetailsCreator creator)
     {
-        return creator.PreconditionRequired(error: GeneralMessageDescriber.IfMatchRequired());
+        return creator.PreconditionRequired(error: GeneralErrors.IfMatchRequired());
     }
 
     /// <summary>The 412 <c>g:precondition_failed</c> problem.</summary>
     public static ProblemDetails Failed(IProblemDetailsCreator creator)
     {
-        return creator.PreconditionFailed(error: GeneralMessageDescriber.PreconditionFailed());
+        return creator.PreconditionFailed(error: GeneralErrors.PreconditionFailed());
     }
 }

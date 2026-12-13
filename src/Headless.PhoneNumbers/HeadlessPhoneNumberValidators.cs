@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.FluentValidation.Resources;
+using Headless.FluentValidation;
 using Headless.PhoneNumbers;
 using Headless.Primitives;
 using PhoneNumbers;
@@ -21,18 +21,14 @@ public static class HeadlessPhoneNumberValidators
     /// <returns>The rule builder options for chaining.</returns>
     public static IRuleBuilderOptions<T, int?> PhoneCountryCode<T>(this IRuleBuilder<T, int?> builder)
     {
-        return builder
-            .GreaterThan(0)
-            .WithErrorDescriptor(FluentValidatorErrorDescriber.PhoneNumbers.InvalidNumberCountryCodeValidator);
+        return builder.GreaterThan(0).WithErrorDescriptor(() => FluentValidatorErrors.InvalidCountryCode());
     }
 
     /// <summary>Validates that the phone country code is greater than zero.</summary>
     /// <returns>The rule builder options for chaining.</returns>
     public static IRuleBuilderOptions<T, int> PhoneCountryCode<T>(this IRuleBuilder<T, int> builder)
     {
-        return builder
-            .GreaterThan(0)
-            .WithErrorDescriptor(FluentValidatorErrorDescriber.PhoneNumbers.InvalidNumberCountryCodeValidator);
+        return builder.GreaterThan(0).WithErrorDescriptor(() => FluentValidatorErrors.InvalidCountryCode());
     }
 
     private static void _AddPhoneFailure<TObj>(
@@ -73,8 +69,8 @@ public static class HeadlessPhoneNumberValidators
             // ErrorType) degrades to "invalid number" rather than throwing and turning input into a 500.
             var descriptor =
                 e.ErrorType == ErrorType.INVALID_COUNTRY_CODE
-                    ? FluentValidatorErrorDescriber.PhoneNumbers.InvalidNumberCountryCodeValidator()
-                    : FluentValidatorErrorDescriber.PhoneNumbers.InvalidNumber();
+                    ? FluentValidatorErrors.InvalidCountryCode()
+                    : FluentValidatorErrors.InvalidPhoneNumber();
 
             _AddPhoneFailure(context, attemptedValue, descriptor);
 
@@ -86,19 +82,11 @@ public static class HeadlessPhoneNumberValidators
             case PhoneNumberUtil.ValidationResult.IS_POSSIBLE:
                 return;
             case PhoneNumberUtil.ValidationResult.IS_POSSIBLE_LOCAL_ONLY:
-                _AddPhoneFailure(
-                    context,
-                    attemptedValue,
-                    FluentValidatorErrorDescriber.PhoneNumbers.NotLocalNumberValidator()
-                );
+                _AddPhoneFailure(context, attemptedValue, FluentValidatorErrors.LocalPhoneNumber());
 
                 return;
             case PhoneNumberUtil.ValidationResult.INVALID_COUNTRY_CODE:
-                _AddPhoneFailure(
-                    context,
-                    attemptedValue,
-                    FluentValidatorErrorDescriber.PhoneNumbers.InvalidNumberCountryCodeValidator()
-                );
+                _AddPhoneFailure(context, attemptedValue, FluentValidatorErrors.InvalidCountryCode());
 
                 return;
             case PhoneNumberUtil.ValidationResult.TOO_SHORT:
@@ -106,7 +94,7 @@ public static class HeadlessPhoneNumberValidators
             case PhoneNumberUtil.ValidationResult.TOO_LONG:
             default:
                 // Known short/long/length failures and any future/unknown result degrade to "invalid number".
-                _AddPhoneFailure(context, attemptedValue, FluentValidatorErrorDescriber.PhoneNumbers.InvalidNumber());
+                _AddPhoneFailure(context, attemptedValue, FluentValidatorErrors.InvalidPhoneNumber());
 
                 return;
         }
@@ -125,7 +113,7 @@ public static class HeadlessPhoneNumberValidators
         {
             return builder
                 .Must(_PhoneAttribute.IsValid)
-                .WithErrorDescriptor(FluentValidatorErrorDescriber.PhoneNumbers.InvalidNumber);
+                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidPhoneNumber());
         }
 
         /// <summary>
@@ -199,11 +187,7 @@ public static class HeadlessPhoneNumberValidators
 
                     if (!MobilePhoneNumberValidator.IsValid(number, countryCode))
                     {
-                        _AddPhoneFailure(
-                            context,
-                            number,
-                            FluentValidatorErrorDescriber.PhoneNumbers.InvalidMobileNumber()
-                        );
+                        _AddPhoneFailure(context, number, FluentValidatorErrors.InvalidMobileNumber());
                     }
                 }
             );
@@ -231,11 +215,7 @@ public static class HeadlessPhoneNumberValidators
 
                     if (!MobilePhoneNumberValidator.IsValid(number, regionCode))
                     {
-                        _AddPhoneFailure(
-                            context,
-                            number,
-                            FluentValidatorErrorDescriber.PhoneNumbers.InvalidMobileNumber()
-                        );
+                        _AddPhoneFailure(context, number, FluentValidatorErrors.InvalidMobileNumber());
                     }
                 }
             );
@@ -261,11 +241,7 @@ public static class HeadlessPhoneNumberValidators
                     // keep malformed input a validation failure rather than an unhandled 500.
                     if (!number.StartsWith('+') || !MobilePhoneNumberValidator.IsValid(number, out _))
                     {
-                        _AddPhoneFailure(
-                            context,
-                            number,
-                            FluentValidatorErrorDescriber.PhoneNumbers.InvalidMobileNumber()
-                        );
+                        _AddPhoneFailure(context, number, FluentValidatorErrors.InvalidMobileNumber());
                     }
                 }
             );

@@ -82,31 +82,35 @@ internal static class HttpIdempotencyContract
     public static HttpContractMetadata Create(string headerName, HttpIdempotencyOptions options)
     {
         var keyRequired = options.KeyRequired
-            ? $"The request carried no {headerName} header ({HttpIdempotencyErrorCodes.KeyRequired}), or its value was malformed ({HttpIdempotencyErrorCodes.KeyMalformed})."
-            : $"The {headerName} header was malformed ({HttpIdempotencyErrorCodes.KeyMalformed}).";
+            ? $"The request carried no {headerName} header ({HttpIdempotencyErrors.Codes.IdempotencyKeyRequired}), or its value was malformed ({HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed})."
+            : $"The {headerName} header was malformed ({HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed}).";
 
         var inFlight =
             options.InFlightStrategy == InFlightStrategy.WaitAndReplay
-                ? $"Another request with the same {headerName} is still being processed ({HttpIdempotencyErrorCodes.InFlight}), or did not finish in time ({HttpIdempotencyErrorCodes.InFlightTimeout})."
-                : $"Another request with the same {headerName} is still being processed ({HttpIdempotencyErrorCodes.InFlight}).";
+                ? $"Another request with the same {headerName} is still being processed ({HttpIdempotencyErrors.Codes.IdempotencyInFlight}), or did not finish in time ({HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout})."
+                : $"Another request with the same {headerName} is still being processed ({HttpIdempotencyErrors.Codes.IdempotencyInFlight}).";
 
         var reused =
-            $"The {headerName} was reused with a different request body ({HttpIdempotencyErrorCodes.KeyReused}).";
+            $"The {headerName} was reused with a different request body ({HttpIdempotencyErrors.Codes.IdempotencyKeyReused}).";
         var mismatchIsConflict = options.MismatchStatusCode == StatusCodes.Status409Conflict;
 
         // The 409 answers an in-flight key under either strategy: a handler whose fence finds another attempt owns the
         // key answers it even while waiting is on. It also answers a key whose first request succeeded with a response
         // too large to replay.
-        List<string> conflictCodes = [HttpIdempotencyErrorCodes.InFlight, HttpIdempotencyErrorCodes.ResponseTooLarge];
+        List<string> conflictCodes =
+        [
+            HttpIdempotencyErrors.Codes.IdempotencyInFlight,
+            HttpIdempotencyErrors.Codes.IdempotencyResponseTooLarge,
+        ];
 
         if (options.InFlightStrategy == InFlightStrategy.WaitAndReplay)
         {
-            conflictCodes.Add(HttpIdempotencyErrorCodes.InFlightTimeout);
+            conflictCodes.Add(HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout);
         }
 
         if (mismatchIsConflict)
         {
-            conflictCodes.Add(HttpIdempotencyErrorCodes.KeyReused);
+            conflictCodes.Add(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
         }
 
         List<HttpResponseDescription> responses =
@@ -114,8 +118,12 @@ internal static class HttpIdempotencyContract
             new(StatusCodes.Status400BadRequest, keyRequired)
             {
                 ErrorCodes = options.KeyRequired
-                    ? [HttpIdempotencyErrorCodes.KeyRequired, HttpIdempotencyErrorCodes.KeyMalformed]
-                    : [HttpIdempotencyErrorCodes.KeyMalformed],
+                    ?
+                    [
+                        HttpIdempotencyErrors.Codes.IdempotencyKeyRequired,
+                        HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed,
+                    ]
+                    : [HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed],
             },
             new(StatusCodes.Status409Conflict, mismatchIsConflict ? $"{inFlight} {reused}" : inFlight)
             {
@@ -126,7 +134,10 @@ internal static class HttpIdempotencyContract
         if (!mismatchIsConflict)
         {
             responses.Add(
-                new(options.MismatchStatusCode, reused) { ErrorCodes = [HttpIdempotencyErrorCodes.KeyReused] }
+                new(options.MismatchStatusCode, reused)
+                {
+                    ErrorCodes = [HttpIdempotencyErrors.Codes.IdempotencyKeyReused],
+                }
             );
         }
 
@@ -135,10 +146,10 @@ internal static class HttpIdempotencyContract
             responses.Add(
                 new(
                     StatusCodes.Status413PayloadTooLarge,
-                    $"The request body is larger than the {options.MaxBodySizeForHashing.ToString(CultureInfo.InvariantCulture)} bytes an idempotent request may carry ({HttpIdempotencyErrorCodes.BodyTooLarge})."
+                    $"The request body is larger than the {options.MaxBodySizeForHashing.ToString(CultureInfo.InvariantCulture)} bytes an idempotent request may carry ({HttpIdempotencyErrors.Codes.IdempotencyBodyTooLarge})."
                 )
                 {
-                    ErrorCodes = [HttpIdempotencyErrorCodes.BodyTooLarge],
+                    ErrorCodes = [HttpIdempotencyErrors.Codes.IdempotencyBodyTooLarge],
                 }
             );
         }

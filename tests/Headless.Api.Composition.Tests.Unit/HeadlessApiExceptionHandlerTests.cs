@@ -10,7 +10,6 @@ using Headless.Context;
 using Headless.DistributedLocks;
 using Headless.Logging;
 using Headless.MultiTenancy;
-using Headless.MultiTenancy.Resources;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
@@ -59,7 +58,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         StatusCodes.Status403Forbidden,
         HeadlessProblemDetailsConstants.Titles.Forbidden,
         "error",
-        TenancyErrorCodes.TenantRequired,
+        TenancyErrors.Codes.TenantRequired,
         null
     )]
     [InlineData("conflict", StatusCodes.Status409Conflict, null, "errors", null, null)]
@@ -72,7 +71,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         StatusCodes.Status428PreconditionRequired,
         HeadlessProblemDetailsConstants.Titles.PreconditionRequired,
         "error",
-        GeneralErrorCodes.IfMatchRequired,
+        GeneralErrors.Codes.IfMatchRequired,
         null
     )]
     [InlineData(
@@ -80,7 +79,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         StatusCodes.Status412PreconditionFailed,
         HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
         "error",
-        GeneralErrorCodes.PreconditionFailed,
+        ApiResultErrorCodes.PreconditionFailed,
         null
     )]
     public async Task should_map_known_exceptions_to_expected_status_and_problem_details(
@@ -205,7 +204,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
                 .Should()
                 .BeOfType<ErrorDescriptor>()
                 .Which.Code.Should()
-                .Be(GeneralErrorCodes.PreconditionFailed);
+                .Be(ApiResultErrorCodes.PreconditionFailed);
         }
         else
         {
@@ -214,7 +213,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
                 .Should()
                 .BeAssignableTo<IEnumerable<ErrorDescriptor>>()
                 .Which.Should()
-                .ContainSingle(error => error.Code == GeneralErrorCodes.ConcurrencyFailure);
+                .ContainSingle(error => error.Code == GeneralErrors.Codes.ConcurrencyFailure);
         }
 
         harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5003 && e.Level == LogLevel.Warning);
@@ -263,7 +262,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
                 .Should()
                 .BeOfType<ErrorDescriptor>()
                 .Which.Code.Should()
-                .Be(GeneralErrorCodes.PreconditionFailed);
+                .Be(ApiResultErrorCodes.PreconditionFailed);
         }
         else
         {
@@ -307,7 +306,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
 
         // then
         harness.Written.Should().HaveCount(2);
-        var arabicDescription = TenancyMessagesText.TenantRequired(CultureInfo.GetCultureInfo("ar"));
+        var arabicDescription = TenancyErrors.TenantRequired(CultureInfo.GetCultureInfo("ar")).Description;
         harness.Written[1].Detail.Should().Be(arabicDescription);
         harness
             .Written[1]
@@ -337,7 +336,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         await harness.Handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
 
         // then
-        var arabicDescription = TenancyMessagesText.TenantRequired(arabic);
+        var arabicDescription = TenancyErrors.TenantRequired(arabic).Description;
         var written = harness.Written.Should().ContainSingle().Subject;
         written.Detail.Should().Be(arabicDescription);
         written
@@ -640,7 +639,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .Should()
             .BeOfType<ErrorDescriptor>()
             .Which.Code.Should()
-            .Be(GeneralErrorCodes.ResourceBusy);
+            .Be(GeneralErrors.Codes.ResourceBusy);
         problem.Detail.Should().NotContain("secret-42");
         problem
             .Extensions.Values.OfType<ErrorDescriptor>()
@@ -698,7 +697,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .Should()
             .BeOfType<ErrorDescriptor>()
             .Which.Code.Should()
-            .Be(TenancyErrorCodes.TenantMismatch);
+            .Be(TenancyErrors.Codes.TenantMismatch);
         written.Detail.Should().NotContain("charity-a").And.NotContain("charity-b");
     }
 
@@ -970,7 +969,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.TenantRequired);
+            .Be(TenancyErrors.Codes.TenantRequired);
     }
 
     [Fact]
@@ -999,7 +998,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         body.Should().NotContain("CUSTOM_OUTER_MESSAGE");
         body.Should().NotContain("SENSITIVE_LAYER_TAG");
         body.Should().NotContain("Sensitive.Layer.Tag");
-        body.Should().Contain(TenancyErrorCodes.TenantRequired);
+        body.Should().Contain(TenancyErrors.Codes.TenantRequired);
     }
 
     [Theory]
@@ -1095,7 +1094,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         creator
             .Forbidden(
                 detail: Arg.Any<string?>(),
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrorCodes.TenantRequired)
+                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(_ => throw new InvalidOperationException("creator failure"));
         var harness = _CreateHarness(creator: creator);

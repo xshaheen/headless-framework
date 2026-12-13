@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Http;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.AspNetCore.WebUtilities;
@@ -301,7 +302,7 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 (
                     "error",
                     Error(
-                        GeneralErrorCodes.PreconditionFailed,
+                        ApiResultErrorCodes.PreconditionFailed,
                         "The resource no longer matches the precondition the request sent. Read it again, then retry."
                     )
                 )
@@ -314,7 +315,7 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 Constants.Titles.PreconditionRequired,
                 StatusCodes.Status428PreconditionRequired,
                 "A strong If-Match entity tag is required.",
-                ("error", Error(GeneralErrorCodes.IfMatchRequired, "A strong If-Match entity tag is required."))
+                ("error", Error(GeneralErrors.Codes.IfMatchRequired, "A strong If-Match entity tag is required."))
             )
         ),
         [OpenApiStatusCodes.TooManyRequests] = (

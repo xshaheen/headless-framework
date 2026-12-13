@@ -8,7 +8,6 @@ using Headless.Api.Resources;
 using Headless.Http;
 using Headless.Logging;
 using Headless.MultiTenancy;
-using Headless.MultiTenancy.Resources;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -110,7 +109,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                         _LogTenantResolutionMiddlewareMissing(logger, _LoggablePath(httpContext));
                     }
 
-                    var tenantRequired = TenancyMessageDescriber.TenantRequired();
+                    var tenantRequired = TenancyErrors.TenantRequired();
                     problemDetails = problemDetailsCreator.Forbidden(
                         detail: tenantRequired.Description,
                         error: tenantRequired
@@ -195,7 +194,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // An operation named a tenant other than the caller's. 403, like a missing tenant: the caller may not
                 // act here as it is; neither tenant id reaches the response.
                 case TenantMismatchException:
-                    var tenantMismatch = TenancyMessageDescriber.TenantMismatch();
+                    var tenantMismatch = TenancyErrors.TenantMismatch();
                     problemDetails = problemDetailsCreator.Forbidden(
                         detail: tenantMismatch.Description,
                         error: tenantMismatch
@@ -205,7 +204,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
 
                 case CrossTenantWriteException:
                     _LogCrossTenantWriteException(logger, exception);
-                    problemDetails = problemDetailsCreator.Conflict([TenancyMessageDescriber.CrossTenantWrite()]);
+                    problemDetails = problemDetailsCreator.Conflict([TenancyErrors.CrossTenantWrite()]);
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
@@ -228,7 +227,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                         break;
                     }
 
-                    problemDetails = problemDetailsCreator.Conflict([GeneralMessageDescriber.ConcurrencyFailure()]);
+                    problemDetails = problemDetailsCreator.Conflict([GeneralErrors.ConcurrencyFailure()]);
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
@@ -239,7 +238,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // value itself ("The duplicate key value is (...)"), which is often an email or phone number.
                 case not null when _IsUniqueConstraintViolation(exception, out var dbException):
                     _LogUniqueConstraintViolation(logger, dbException.GetType().Name, dbException.SqlState);
-                    problemDetails = problemDetailsCreator.Conflict([GeneralMessageDescriber.UniqueViolation()]);
+                    problemDetails = problemDetailsCreator.Conflict([GeneralErrors.UniqueViolation()]);
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
@@ -249,9 +248,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // synchronize their retries on it.
                 case not null when _IsLockAcquisitionTimeout(exception):
                     _LogLockAcquisitionTimeout(logger, exception);
-                    problemDetails = problemDetailsCreator.ServiceUnavailable(
-                        error: GeneralMessageDescriber.ResourceBusy()
-                    );
+                    problemDetails = problemDetailsCreator.ServiceUnavailable(error: GeneralErrors.ResourceBusy());
                     statusCode = StatusCodes.Status503ServiceUnavailable;
                     break;
 

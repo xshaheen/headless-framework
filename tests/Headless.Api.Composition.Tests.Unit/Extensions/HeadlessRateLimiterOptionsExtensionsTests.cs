@@ -63,7 +63,7 @@ public sealed class HeadlessRateLimiterOptionsExtensionsTests : TestBase
             .TooManyRequests(
                 expectedSeconds,
                 Arg.Any<string?>(),
-                Arg.Is<ErrorDescriptor>(error => error.Code == GeneralErrorCodes.RateLimitExceeded),
+                Arg.Is<ErrorDescriptor>(error => error.Code == ApiResultErrorCodes.RateLimitExceeded),
                 limit: null,
                 windowSeconds: null
             );
@@ -102,7 +102,7 @@ public sealed class HeadlessRateLimiterOptionsExtensionsTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(GeneralErrorCodes.RateLimitExceeded);
+            .Be(ApiResultErrorCodes.RateLimitExceeded);
     }
 
     [Fact]

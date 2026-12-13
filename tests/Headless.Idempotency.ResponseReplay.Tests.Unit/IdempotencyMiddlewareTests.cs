@@ -352,7 +352,10 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(1);
         var snapshot = IdempotencyResponseSnapshot.Decode(stored);
         snapshot.StatusCode.Should().Be(409);
-        Encoding.UTF8.GetString(snapshot.Body.Span).Should().Contain(HttpIdempotencyErrorCodes.ResponseTooLarge);
+        Encoding
+            .UTF8.GetString(snapshot.Body.Span)
+            .Should()
+            .Contain(HttpIdempotencyErrors.Codes.IdempotencyResponseTooLarge);
     }
 
     [Fact]
@@ -418,7 +421,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         context.Response.Body.Should().BeSameAs(originalBody);
         context.Response.StatusCode.Should().Be(StatusCodes.Status409Conflict);
         var body = await ReadResponseAsync(context);
-        body.Should().Contain(HttpIdempotencyErrorCodes.InFlight);
+        body.Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlight);
         CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(1);
         CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(0);
     }
@@ -577,7 +580,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
 
         nextCalled.Should().BeFalse();
         context.Response.StatusCode.Should().Be(422);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.KeyReused);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
     }
 
     [Fact]
@@ -594,7 +597,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         await middleware.InvokeAsync(context, _ => Task.CompletedTask);
 
         context.Response.StatusCode.Should().Be(409);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.KeyReused);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
     }
 
     [Fact]
@@ -637,8 +640,8 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         context.Response.StatusCode.Should().Be(409);
         var body = await ReadResponseAsync(context);
         body.Should()
-            .Contain(HttpIdempotencyErrorCodes.InFlight)
-            .And.NotContain(HttpIdempotencyErrorCodes.InFlightTimeout);
+            .Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlight)
+            .And.NotContain(HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout);
         AdmittedKeys(operations).Should().ContainSingle("Reject never polls");
     }
 
@@ -709,7 +712,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         await middleware.InvokeAsync(context, _ => Task.CompletedTask);
 
         context.Response.StatusCode.Should().Be(409);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.InFlightTimeout);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout);
         AdmittedKeys(operations).Should().HaveCountGreaterThan(1, "the waiter polls before giving up");
     }
 
@@ -729,7 +732,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         await middleware.InvokeAsync(context, _ => Task.CompletedTask);
 
         context.Response.StatusCode.Should().Be(409);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.InFlightTimeout);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout);
         AdmittedKeys(operations).Should().ContainSingle("every poll tick found the peek still pending");
         CallCount(operations, nameof(IIdempotentOperations.PeekAsync))
             .Should()
@@ -869,7 +872,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
 
         nextCalled.Should().BeFalse("another attempt holds the key, so running here could execute twice");
         context.Response.StatusCode.Should().Be(409);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.InFlightTimeout);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout);
     }
 
     // ── store failure before the handler ─────────────────────────────────────
@@ -1159,7 +1162,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string?>(),
-                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrorCodes.KeyMalformed)
+                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed)
             );
         operations.ReceivedCalls().Should().BeEmpty();
     }
@@ -1177,7 +1180,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string?>(),
-                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrorCodes.KeyMalformed)
+                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed)
             );
         operations.ReceivedCalls().Should().BeEmpty();
     }
@@ -1197,7 +1200,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string?>(),
-                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrorCodes.KeyMalformed)
+                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed)
             );
         operations.ReceivedCalls().Should().BeEmpty();
     }

@@ -51,7 +51,7 @@ public sealed class CaptchaFilterTests : TestBase
         using var request = _Post("/login", content: new StringContent("{bad", Encoding.UTF8, "application/json"));
         using var response = await app.GetTestClient().SendAsync(request, AbortToken);
 
-        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrorCodes.CaptchaRequired);
+        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrors.Codes.CaptchaRequired);
         _host.DefaultRequests.Should().BeEmpty();
     }
 
@@ -78,7 +78,7 @@ public sealed class CaptchaFilterTests : TestBase
             "/auth/login",
             content: new StringContent("{bad", Encoding.UTF8, "application/json")
         );
-        await _AssertProblemAsync(missing, HttpStatusCode.BadRequest, CaptchaErrorCodes.CaptchaRequired);
+        await _AssertProblemAsync(missing, HttpStatusCode.BadRequest, CaptchaErrors.Codes.CaptchaRequired);
 
         using var valid = await _SendAsync(client, "/auth/login", token: _Token, content: _Json("{\"name\":\"a\"}"));
         valid.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -113,7 +113,7 @@ public sealed class CaptchaFilterTests : TestBase
 
         // The verifier answered for "login"; the endpoint's own action check still runs.
         using var checkout = await _SendAsync(client, "/auth/checkout", token: _Token);
-        await _AssertProblemAsync(checkout, HttpStatusCode.BadRequest, CaptchaErrorCodes.InvalidCaptcha);
+        await _AssertProblemAsync(checkout, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
         _host.DefaultRequests.Should().HaveCount(2);
     }
 
@@ -201,7 +201,7 @@ public sealed class CaptchaFilterTests : TestBase
         custom.StatusCode.Should().Be(HttpStatusCode.OK);
 
         using var defaultField = await _SendAsync(client, "/login", content: _Form("cf-turnstile-response", _Token));
-        await _AssertProblemAsync(defaultField, HttpStatusCode.BadRequest, CaptchaErrorCodes.CaptchaRequired);
+        await _AssertProblemAsync(defaultField, HttpStatusCode.BadRequest, CaptchaErrors.Codes.CaptchaRequired);
     }
 
     [Fact]
@@ -235,7 +235,7 @@ public sealed class CaptchaFilterTests : TestBase
             content: _Form("cf-turnstile-response", _Token)
         );
 
-        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrorCodes.CaptchaRequired);
+        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrors.Codes.CaptchaRequired);
     }
 
     [Fact]
@@ -247,7 +247,7 @@ public sealed class CaptchaFilterTests : TestBase
         );
 
         using var refused = await _SendAsync(off.GetTestClient(), "/login", content: _Multipart());
-        await _AssertProblemAsync(refused, HttpStatusCode.BadRequest, CaptchaErrorCodes.CaptchaRequired);
+        await _AssertProblemAsync(refused, HttpStatusCode.BadRequest, CaptchaErrors.Codes.CaptchaRequired);
 
         await using var on = await _host.StartAsync(
             a => a.MapPost("/login", () => "ok").RequireCaptcha(),
@@ -274,7 +274,7 @@ public sealed class CaptchaFilterTests : TestBase
 
         using var response = await _SendAsync(app.GetTestClient(), "/login", content: content);
 
-        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrorCodes.InvalidCaptcha);
+        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
         _host.DefaultRequests.Should().BeEmpty();
     }
 
@@ -295,14 +295,14 @@ public sealed class CaptchaFilterTests : TestBase
             "/login",
             content: new StringContent(body, Encoding.UTF8, "application/x-www-form-urlencoded")
         );
-        await _AssertProblemAsync(declared, HttpStatusCode.BadRequest, CaptchaErrorCodes.InvalidCaptcha);
+        await _AssertProblemAsync(declared, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
 
         // A chunked body declares no Content-Length; the buffered read caps it.
         var chunked = new StreamContent(new NonSeekableStream(Encoding.UTF8.GetBytes(body)));
         chunked.Headers.ContentType = new("application/x-www-form-urlencoded");
 
         using var streamed = await _SendAsync(client, "/login", content: chunked);
-        await _AssertProblemAsync(streamed, HttpStatusCode.BadRequest, CaptchaErrorCodes.InvalidCaptcha);
+        await _AssertProblemAsync(streamed, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
 
         _host.DefaultRequests.Should().BeEmpty();
     }
@@ -348,7 +348,7 @@ public sealed class CaptchaFilterTests : TestBase
             "/login",
             content: new StringContent($"{new string('k', 3000)}=v", Encoding.UTF8, "application/x-www-form-urlencoded")
         );
-        await _AssertProblemAsync(malformed, HttpStatusCode.BadRequest, CaptchaErrorCodes.InvalidCaptcha);
+        await _AssertProblemAsync(malformed, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
 
         using var duplicateField = await _SendAsync(
             client,
@@ -359,12 +359,16 @@ public sealed class CaptchaFilterTests : TestBase
                 "application/x-www-form-urlencoded"
             )
         );
-        await _AssertProblemAsync(duplicateField, HttpStatusCode.BadRequest, CaptchaErrorCodes.InvalidCaptcha);
+        await _AssertProblemAsync(duplicateField, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
 
         using var duplicateHeader = _Post("/login");
         duplicateHeader.Headers.TryAddWithoutValidation(_HeaderName, ["a", "b"]);
         using var duplicateHeaderResponse = await client.SendAsync(duplicateHeader, AbortToken);
-        await _AssertProblemAsync(duplicateHeaderResponse, HttpStatusCode.BadRequest, CaptchaErrorCodes.InvalidCaptcha);
+        await _AssertProblemAsync(
+            duplicateHeaderResponse,
+            HttpStatusCode.BadRequest,
+            CaptchaErrors.Codes.InvalidCaptcha
+        );
 
         _host.DefaultRequests.Should().BeEmpty();
     }
@@ -380,7 +384,7 @@ public sealed class CaptchaFilterTests : TestBase
 
         using var response = await _SendAsync(app.GetTestClient(), "/login", token: "123456789");
 
-        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrorCodes.InvalidCaptcha);
+        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
         _host.DefaultRequests.Should().BeEmpty();
     }
 
@@ -398,7 +402,7 @@ public sealed class CaptchaFilterTests : TestBase
 
         using var response = await _SendAsync(app.GetTestClient(), "/login", token: _Token);
 
-        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrorCodes.InvalidCaptcha);
+        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
     }
 
     [Fact]
@@ -415,7 +419,7 @@ public sealed class CaptchaFilterTests : TestBase
 
         using var response = await _SendAsync(app.GetTestClient(), "/login", token: _Token);
 
-        await _AssertProblemAsync(response, HttpStatusCode.ServiceUnavailable, CaptchaErrorCodes.CaptchaUnavailable);
+        await _AssertProblemAsync(response, HttpStatusCode.ServiceUnavailable, CaptchaErrors.Codes.CaptchaUnavailable);
     }
 
     [Fact]
@@ -531,7 +535,11 @@ public sealed class CaptchaFilterTests : TestBase
         request.Headers.AcceptLanguage.ParseAdd("ar");
         using var response = await app.GetTestClient().SendAsync(request, AbortToken);
 
-        var problem = await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrorCodes.InvalidCaptcha);
+        var problem = await _AssertProblemAsync(
+            response,
+            HttpStatusCode.BadRequest,
+            CaptchaErrors.Codes.InvalidCaptcha
+        );
         problem
             .GetProperty("detail")
             .GetString()
@@ -549,7 +557,11 @@ public sealed class CaptchaFilterTests : TestBase
 
         using var response = await _SendAsync(app.GetTestClient(), "/login");
 
-        var problem = await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrorCodes.CaptchaRequired);
+        var problem = await _AssertProblemAsync(
+            response,
+            HttpStatusCode.BadRequest,
+            CaptchaErrors.Codes.CaptchaRequired
+        );
         problem.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.BadRequest);
         problem.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.BadRequest);
         problem.GetProperty("instance").GetString().Should().Be("/login");
@@ -587,7 +599,7 @@ public sealed class CaptchaFilterTests : TestBase
         var minimalProblem = await _AssertProblemAsync(
             minimal,
             HttpStatusCode.BadRequest,
-            CaptchaErrorCodes.CaptchaRequired
+            CaptchaErrors.Codes.CaptchaRequired
         );
         minimalProblem.GetProperty("title").GetString().Should().Be("from-creator");
 
@@ -595,12 +607,12 @@ public sealed class CaptchaFilterTests : TestBase
         var unavailableProblem = await _AssertProblemAsync(
             unavailable,
             HttpStatusCode.ServiceUnavailable,
-            CaptchaErrorCodes.CaptchaUnavailable
+            CaptchaErrors.Codes.CaptchaUnavailable
         );
         unavailableProblem.GetProperty("title").GetString().Should().Be("from-creator");
 
         using var mvc = await _SendAsync(client, "/mvc-protected/plain");
-        var mvcProblem = await _AssertProblemAsync(mvc, HttpStatusCode.BadRequest, CaptchaErrorCodes.CaptchaRequired);
+        var mvcProblem = await _AssertProblemAsync(mvc, HttpStatusCode.BadRequest, CaptchaErrors.Codes.CaptchaRequired);
         mvcProblem.GetProperty("title").GetString().Should().Be("from-creator");
     }
 
@@ -619,7 +631,7 @@ public sealed class CaptchaFilterTests : TestBase
             content: new StringContent("{bad", Encoding.UTF8, "application/json")
         );
 
-        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrorCodes.CaptchaRequired);
+        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrors.Codes.CaptchaRequired);
     }
 
     [Theory]
@@ -666,7 +678,7 @@ public sealed class CaptchaFilterTests : TestBase
         login.StatusCode.Should().Be(HttpStatusCode.OK);
 
         using var checkout = await _SendAsync(client, "/mvc-protected/checkout", token: _Token);
-        await _AssertProblemAsync(checkout, HttpStatusCode.BadRequest, CaptchaErrorCodes.InvalidCaptcha);
+        await _AssertProblemAsync(checkout, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
 
         // One verification per request, though /login and /checkout carry two attributes each.
         _host.DefaultRequests.Should().HaveCount(3);
@@ -702,7 +714,7 @@ public sealed class CaptchaFilterTests : TestBase
         var client = app.GetTestClient();
 
         using var open = await _SendAsync(client, "/mvc/open");
-        await _AssertProblemAsync(open, HttpStatusCode.BadRequest, CaptchaErrorCodes.CaptchaRequired);
+        await _AssertProblemAsync(open, HttpStatusCode.BadRequest, CaptchaErrors.Codes.CaptchaRequired);
 
         using var login = await _SendAsync(client, "/mvc-protected/login", token: _Token);
         login.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -710,7 +722,7 @@ public sealed class CaptchaFilterTests : TestBase
 
         // The convention verifies first; the action's own "checkout" check still refuses a "login" token.
         using var checkout = await _SendAsync(client, "/mvc-protected/checkout", token: _Token);
-        await _AssertProblemAsync(checkout, HttpStatusCode.BadRequest, CaptchaErrorCodes.InvalidCaptcha);
+        await _AssertProblemAsync(checkout, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
         _host.DefaultRequests.Should().HaveCount(2);
 
         using var skipped = await _SendAsync(client, "/mvc-protected/skip");
@@ -763,7 +775,11 @@ public sealed class CaptchaFilterTests : TestBase
         request.Headers.AcceptLanguage.ParseAdd(culture);
         using var response = await client.SendAsync(request, AbortToken);
 
-        var problem = await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrorCodes.CaptchaRequired);
+        var problem = await _AssertProblemAsync(
+            response,
+            HttpStatusCode.BadRequest,
+            CaptchaErrors.Codes.CaptchaRequired
+        );
 
         return problem.GetProperty("detail").GetString();
     }

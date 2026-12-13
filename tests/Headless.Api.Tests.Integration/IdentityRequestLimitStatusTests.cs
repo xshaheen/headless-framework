@@ -5,7 +5,7 @@ using System.Reflection;
 using System.Text.Json.Nodes;
 using Headless;
 using Headless.Api;
-using Headless.Api.Identity.Resources;
+using Headless.Api.Identity;
 using Headless.Context;
 using Headless.Primitives;
 using Headless.Testing.Tests;
@@ -26,10 +26,10 @@ public sealed class IdentityRequestLimitStatusTests : TestBase
     public static TheoryData<string, string> Descriptors =>
         new()
         {
-            { "forget_attempts", nameof(IdentityErrorCodes.Passwords.RequestForgetPasswordAttemptsExceeded) },
-            { "forget_cooldown", nameof(IdentityErrorCodes.Passwords.RequestForgetPasswordCooldown) },
-            { "verify_attempts", nameof(IdentityErrorCodes.Emails.RequestVerifyEmailAttemptsExceeded) },
-            { "verify_cooldown", nameof(IdentityErrorCodes.Emails.RequestVerifyEmailCooldown) },
+            { "forget_attempts", nameof(IdentityErrors.Codes.Auth.RequestForgetPasswordAttemptsExceeded) },
+            { "forget_cooldown", nameof(IdentityErrors.Codes.Auth.RequestForgetPasswordCooldown) },
+            { "verify_attempts", nameof(IdentityErrors.Codes.Auth.RequestVerifyEmailAttemptsExceeded) },
+            { "verify_cooldown", nameof(IdentityErrors.Codes.Auth.RequestVerifyEmailCooldown) },
         };
 
     [Theory]
@@ -39,19 +39,13 @@ public sealed class IdentityRequestLimitStatusTests : TestBase
         // given
         var error = kind switch
         {
-            "forget_attempts" => IdentityMessageDescriber.Passwords.RequestForgetAttemptsExceeded(
-                TimeSpan.FromHours(1),
-                5
-            ),
-            "forget_cooldown" => IdentityMessageDescriber.Passwords.RequestForgetCooldown(
+            "forget_attempts" => IdentityErrors.Auth.RequestForgetPasswordAttemptsExceeded(TimeSpan.FromHours(1), 5),
+            "forget_cooldown" => IdentityErrors.Auth.RequestForgetPasswordCooldown(
                 TimeSpan.FromSeconds(30),
                 TimeSpan.FromMinutes(1)
             ),
-            "verify_attempts" => IdentityMessageDescriber.Emails.RequestVerifyAttemptsExceeded(
-                TimeSpan.FromHours(1),
-                5
-            ),
-            "verify_cooldown" => IdentityMessageDescriber.Emails.RequestVerifyCooldown(
+            "verify_attempts" => IdentityErrors.Auth.RequestVerifyEmailAttemptsExceeded(TimeSpan.FromHours(1), 5),
+            "verify_cooldown" => IdentityErrors.Auth.RequestVerifyEmailCooldown(
                 TimeSpan.FromSeconds(30),
                 TimeSpan.FromMinutes(1)
             ),
@@ -75,7 +69,7 @@ public sealed class IdentityRequestLimitStatusTests : TestBase
 
     private static FieldInfo _ErrorCodeField(string constant)
     {
-        return typeof(IdentityErrorCodes)
+        return typeof(IdentityErrors.Codes)
             .GetNestedTypes()
             .Select(type => type.GetField(constant, BindingFlags.Public | BindingFlags.Static))
             .Single(field => field is not null)!;

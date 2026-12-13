@@ -81,7 +81,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
         // write's {id}: one template, one resource.
         var titleUpdate = document.Operation("/notes/{id}/title", "patch");
         titleUpdate["x-headless-entity-tag-source"].ShouldBeJson("\"getNoteTitle\"");
-        _Codes(titleUpdate).Should().Contain((400, GeneralErrorCodes.IfNoneMatchInvalid));
+        _Codes(titleUpdate).Should().Contain((400, GeneralErrors.Codes.IfNoneMatchInvalid));
 
         // An MVC write names its controller's read the same way.
         var mvcRead = document.Operation("/mvc/notes/{id}", "get");
@@ -136,7 +136,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             var codes = _Codes(operation);
 
             codes.Should().Contain((409, NoteErrorCodes.Locked), path);
-            codes.Should().Contain((412, GeneralErrorCodes.PreconditionFailed), path);
+            codes.Should().Contain((412, ApiResultErrorCodes.PreconditionFailed), path);
             ((string?)operation["responses"]!["409"]!["content"]!["application/problem+json"]!["schema"]!["$ref"])
                 .Should()
                 .Be("#/components/schemas/ConflictProblemDetails", path);
@@ -160,10 +160,10 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .Where(code => code.Code.StartsWith("g:", StringComparison.Ordinal))
             .ToList();
 
-        framework.Should().Contain((400, GeneralErrorCodes.IfMatchInvalid));
-        framework.Should().Contain((412, GeneralErrorCodes.PreconditionFailed));
-        framework.Should().Contain((428, GeneralErrorCodes.IfMatchRequired));
-        framework.Should().Contain((422, HttpIdempotencyErrorCodes.KeyReused));
+        framework.Should().Contain((400, GeneralErrors.Codes.IfMatchInvalid));
+        framework.Should().Contain((412, ApiResultErrorCodes.PreconditionFailed));
+        framework.Should().Contain((428, GeneralErrors.Codes.IfMatchRequired));
+        framework.Should().Contain((422, HttpIdempotencyErrors.Codes.IdempotencyKeyReused));
     }
 
     [Fact]
@@ -254,7 +254,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
 
         var update = document.Operation("/mvc/notes/{id}", "put");
         update["x-headless-idempotency"].ShouldBeJson("""{ "header": "Idempotency-Key", "required": true }""");
-        _Codes(update).Should().Contain((400, HttpIdempotencyErrorCodes.KeyRequired));
+        _Codes(update).Should().Contain((400, HttpIdempotencyErrors.Codes.IdempotencyKeyRequired));
         // GET is never an idempotency method.
         document.Operation("/mvc/notes/{id}", "get")["x-headless-idempotency"].Should().BeNull();
     }
@@ -306,7 +306,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .Select(entry => (string?)entry!["code"])
             .Should()
             .Contain([
-                HttpIdempotencyErrorCodes.KeyReused,
+                HttpIdempotencyErrors.Codes.IdempotencyKeyReused,
                 ApiResultErrorCodes.ValidationFailed,
                 ApiResultErrorCodes.Unauthorized,
                 ApiResultErrorCodes.Forbidden,

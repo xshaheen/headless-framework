@@ -47,7 +47,7 @@ internal static class ModelBindingFailureResponse
 
     private static ProblemDetails _InvalidParameter(IProblemDetailsCreator problemDetailsCreator, string parameter)
     {
-        var error = GeneralMessageDescriber.InvalidParameterValue(parameter);
+        var error = GeneralErrors.InvalidParameterValue(parameter);
 
         return problemDetailsCreator.BadRequest(error.Description, error);
     }

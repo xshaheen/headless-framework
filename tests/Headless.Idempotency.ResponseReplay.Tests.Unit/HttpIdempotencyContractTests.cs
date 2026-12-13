@@ -27,19 +27,22 @@ public sealed class HttpIdempotencyContractTests : TestBase
         header.Required.Should().BeFalse();
 
         contract.Responses.Select(x => x.StatusCode).Should().Equal(400, 409, 422, 413);
-        _Description(contract, 400).Should().Contain(HttpIdempotencyErrorCodes.KeyMalformed);
-        _Description(contract, 400).Should().NotContain(HttpIdempotencyErrorCodes.KeyRequired);
-        _Description(contract, 409).Should().Contain(HttpIdempotencyErrorCodes.InFlight);
-        _Description(contract, 409).Should().NotContain(HttpIdempotencyErrorCodes.KeyReused);
-        _Description(contract, 422).Should().Contain(HttpIdempotencyErrorCodes.KeyReused);
-        _Description(contract, 413).Should().Contain(HttpIdempotencyErrorCodes.BodyTooLarge);
+        _Description(contract, 400).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed);
+        _Description(contract, 400).Should().NotContain(HttpIdempotencyErrors.Codes.IdempotencyKeyRequired);
+        _Description(contract, 409).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlight);
+        _Description(contract, 409).Should().NotContain(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
+        _Description(contract, 422).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
+        _Description(contract, 413).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyBodyTooLarge);
 
-        _Codes(contract, 400).Should().Equal(HttpIdempotencyErrorCodes.KeyMalformed);
+        _Codes(contract, 400).Should().Equal(HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed);
         _Codes(contract, 409)
             .Should()
-            .Equal(HttpIdempotencyErrorCodes.InFlight, HttpIdempotencyErrorCodes.ResponseTooLarge);
-        _Codes(contract, 422).Should().Equal(HttpIdempotencyErrorCodes.KeyReused);
-        _Codes(contract, 413).Should().Equal(HttpIdempotencyErrorCodes.BodyTooLarge);
+            .Equal(
+                HttpIdempotencyErrors.Codes.IdempotencyInFlight,
+                HttpIdempotencyErrors.Codes.IdempotencyResponseTooLarge
+            );
+        _Codes(contract, 422).Should().Equal(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
+        _Codes(contract, 413).Should().Equal(HttpIdempotencyErrors.Codes.IdempotencyBodyTooLarge);
 
         contract
             .ResponseHeaders.Select(x => (x.Name, x.MinStatusCode, x.MaxStatusCode))
@@ -66,24 +69,30 @@ public sealed class HttpIdempotencyContractTests : TestBase
         contract.RequestHeaders.Should().BeEmpty();
         contract.IdempotencyKey!.Required.Should().BeTrue();
         contract.Responses.Select(x => x.StatusCode).Should().Equal(400, 409);
-        _Description(contract, 400).Should().Contain(HttpIdempotencyErrorCodes.KeyRequired).And.Contain("X-Key");
+        _Description(contract, 400)
+            .Should()
+            .Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyRequired)
+            .And.Contain("X-Key");
         _Description(contract, 409)
             .Should()
-            .Contain(HttpIdempotencyErrorCodes.InFlightTimeout)
-            .And.Contain(HttpIdempotencyErrorCodes.KeyReused);
+            .Contain(HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout)
+            .And.Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyReused);
 
         _Codes(contract, 400)
             .Should()
-            .Equal(HttpIdempotencyErrorCodes.KeyRequired, HttpIdempotencyErrorCodes.KeyMalformed);
+            .Equal(
+                HttpIdempotencyErrors.Codes.IdempotencyKeyRequired,
+                HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed
+            );
         // A handler whose fence finds another attempt owns the key still answers g:idempotency_in_flight while waiting
         // is on, so both in-flight codes are listed.
         _Codes(contract, 409)
             .Should()
             .Equal(
-                HttpIdempotencyErrorCodes.InFlight,
-                HttpIdempotencyErrorCodes.ResponseTooLarge,
-                HttpIdempotencyErrorCodes.InFlightTimeout,
-                HttpIdempotencyErrorCodes.KeyReused
+                HttpIdempotencyErrors.Codes.IdempotencyInFlight,
+                HttpIdempotencyErrors.Codes.IdempotencyResponseTooLarge,
+                HttpIdempotencyErrors.Codes.IdempotencyInFlightTimeout,
+                HttpIdempotencyErrors.Codes.IdempotencyKeyReused
             );
     }
 

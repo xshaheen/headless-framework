@@ -211,7 +211,7 @@ internal sealed class EnumNumberGuard
     private static Task _WriteInvalidAsync(HttpContext context, string parameter)
     {
         var creator = context.RequestServices.GetRequiredService<IProblemDetailsCreator>();
-        var error = GeneralMessageDescriber.InvalidParameterValue(parameter);
+        var error = GeneralErrors.InvalidParameterValue(parameter);
 
         return TypedResults.Problem(creator.BadRequest(error.Description, error)).ExecuteAsync(context);
     }

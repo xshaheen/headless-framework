@@ -5,6 +5,7 @@ using System.Threading.RateLimiting;
 using Headless;
 using Headless.Api.Resources;
 using Headless.Api.ServiceDefaults;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -48,7 +49,7 @@ public sealed class HeadlessRateLimitingTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(GeneralErrorCodes.RateLimitExceeded);
+            .Be(ApiResultErrorCodes.RateLimitExceeded);
     }
 
     [Fact]
@@ -84,7 +85,7 @@ public sealed class HeadlessRateLimitingTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(GeneralErrorCodes.RateLimitExceeded);
+            .Be(ApiResultErrorCodes.RateLimitExceeded);
     }
 
     [Fact]

@@ -33,7 +33,7 @@ public sealed class HttpIdempotencyOptions
 
     /// <summary>
     /// Whether a request without an idempotency key is refused with <c>400</c>
-    /// (<see cref="HttpIdempotencyErrorCodes.KeyRequired" />) instead of running without idempotency. Defaults to
+    /// (<see cref="HttpIdempotencyErrors.Codes.IdempotencyKeyRequired" />) instead of running without idempotency. Defaults to
     /// <see langword="false" />.
     /// </summary>
     /// <remarks>

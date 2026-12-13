@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.FluentValidation.Resources;
+using Headless.FluentValidation;
 using Headless.Validators;
 
 namespace FluentValidation;
@@ -32,6 +32,6 @@ public static class HeadlessEnumValidators
         var names = EnumNameValidator.GetNames(enumType, ignoreCase);
 
         return rule.Must(value => value is null || names.Contains(value))
-            .WithErrorDescriptor(FluentValidatorErrorDescriber.Enums.InvalidName);
+            .WithErrorDescriptor(() => FluentValidatorErrors.InvalidEnumName());
     }
 }

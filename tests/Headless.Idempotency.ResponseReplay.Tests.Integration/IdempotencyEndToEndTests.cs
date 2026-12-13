@@ -213,7 +213,9 @@ public sealed class IdempotencyEndToEndTests(ResponseReplayPostgreSqlFixture fix
         using var keyed = await _Post(client, "/payments", key: _UniqueKey(), body: "{}");
 
         keyless.StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await keyless.Content.ReadAsStringAsync(AbortToken)).Should().Contain(HttpIdempotencyErrorCodes.KeyRequired);
+        (await keyless.Content.ReadAsStringAsync(AbortToken))
+            .Should()
+            .Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyRequired);
         keyed.StatusCode.Should().Be(HttpStatusCode.Created);
     }
 

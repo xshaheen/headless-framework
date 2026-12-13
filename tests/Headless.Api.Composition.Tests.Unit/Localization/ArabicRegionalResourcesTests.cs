@@ -3,11 +3,12 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using FluentValidation;
-using Headless.Api.Identity.Resources;
+using Headless.Api;
+using Headless.Api.Identity;
 using Headless.Api.Resources;
 using Headless.Api.ServiceDefaults;
-using Headless.FluentValidation.Resources;
-using Headless.MultiTenancy.Resources;
+using Headless.FluentValidation;
+using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 using Humanizer;
 
@@ -94,14 +95,14 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     public void should_resolve_compiled_regional_variant_without_satellite_assemblies()
     {
         // when: compiled catalogs resolve ar-EG directly from each assembly with no satellite DLL lookup
-        var apiEg = _InCulture(_EgyptianArabic, GeneralMessageDescriber.RateLimitExceeded).Description;
-        var apiAr = _InCulture(_Arabic, GeneralMessageDescriber.RateLimitExceeded).Description;
-        var identityEg = _InCulture(_EgyptianArabic, IdentityMessageDescriber.Auth.InvalidToken).Description;
-        var identityAr = _InCulture(_Arabic, IdentityMessageDescriber.Auth.InvalidToken).Description;
-        var validationEg = _InCulture(_EgyptianArabic, FluentValidatorErrorDescriber.Strings.InvalidSlug).Description;
-        var validationAr = _InCulture(_Arabic, FluentValidatorErrorDescriber.Strings.InvalidSlug).Description;
-        var tenancyEg = _InCulture(_EgyptianArabic, TenancyMessageDescriber.TenantRequired).Description;
-        var tenancyAr = _InCulture(_Arabic, TenancyMessageDescriber.TenantRequired).Description;
+        var apiEg = _InCulture(_EgyptianArabic, GeneralErrors.RateLimitExceeded).Description;
+        var apiAr = _InCulture(_Arabic, GeneralErrors.RateLimitExceeded).Description;
+        var identityEg = _InCulture(_EgyptianArabic, () => IdentityErrors.Auth.InvalidToken()).Description;
+        var identityAr = _InCulture(_Arabic, () => IdentityErrors.Auth.InvalidToken()).Description;
+        var validationEg = _InCulture(_EgyptianArabic, () => FluentValidatorErrors.InvalidSlug()).Description;
+        var validationAr = _InCulture(_Arabic, () => FluentValidatorErrors.InvalidSlug()).Description;
+        var tenancyEg = _InCulture(_EgyptianArabic, () => TenancyErrors.TenantRequired()).Description;
+        var tenancyAr = _InCulture(_Arabic, () => TenancyErrors.TenantRequired()).Description;
 
         // then
         apiEg.Should().NotBe(apiAr);
@@ -114,9 +115,9 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     public void should_resolve_each_register_under_its_own_culture()
     {
         // when
-        var egyptian = _InCulture(_EgyptianArabic, GeneralMessageDescriber.RateLimitExceeded);
-        var arabic = _InCulture(_Arabic, GeneralMessageDescriber.RateLimitExceeded);
-        var saudi = _InCulture(CultureInfo.GetCultureInfo("ar-SA"), GeneralMessageDescriber.RateLimitExceeded);
+        var egyptian = _InCulture(_EgyptianArabic, GeneralErrors.RateLimitExceeded);
+        var arabic = _InCulture(_Arabic, GeneralErrors.RateLimitExceeded);
+        var saudi = _InCulture(CultureInfo.GetCultureInfo("ar-SA"), GeneralErrors.RateLimitExceeded);
 
         // then
         egyptian.Code.Should().Be(arabic.Code);
@@ -137,7 +138,7 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
         // when
         var descriptor = _InCulture(
             CultureInfo.GetCultureInfo(culture),
-            () => IdentityMessageDescriber.Passwords.RequestForgetCooldown(remaining, cooldown)
+            () => IdentityErrors.Auth.RequestForgetPasswordCooldown(remaining, cooldown)
         );
 
         // then: Humanizer falls back from the region to the Arabic resources the package ships

@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Captcha.Resources;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -86,7 +85,7 @@ internal static class CaptchaRequestGuard
                         .CreateLogger(typeof(CaptchaRequestGuard).FullName!)
                         .LogCaptchaVerifierFailure(e);
 
-                    return new(StatusCodes.Status503ServiceUnavailable, CaptchaMessageDescriber.CaptchaUnavailable());
+                    return new(StatusCodes.Status503ServiceUnavailable, CaptchaErrors.CaptchaUnavailable());
                 }
 
                 results[verifier] = result;
@@ -94,14 +93,14 @@ internal static class CaptchaRequestGuard
 
             if (!result.Success)
             {
-                return new(StatusCodes.Status400BadRequest, CaptchaMessageDescriber.InvalidCaptcha());
+                return new(StatusCodes.Status400BadRequest, CaptchaErrors.InvalidCaptcha());
             }
 
             var expectedAction = requirements[i].ExpectedAction;
 
             if (expectedAction is not null && !string.Equals(result.Action, expectedAction, StringComparison.Ordinal))
             {
-                return new(StatusCodes.Status400BadRequest, CaptchaMessageDescriber.InvalidCaptcha());
+                return new(StatusCodes.Status400BadRequest, CaptchaErrors.InvalidCaptcha());
             }
         }
 
@@ -112,18 +111,12 @@ internal static class CaptchaRequestGuard
     {
         return token.Status switch
         {
-            CaptchaTokenStatus.Missing => new(
-                StatusCodes.Status400BadRequest,
-                CaptchaMessageDescriber.CaptchaRequired()
-            ),
-            CaptchaTokenStatus.Unreadable => new(
-                StatusCodes.Status400BadRequest,
-                CaptchaMessageDescriber.InvalidCaptcha()
-            ),
+            CaptchaTokenStatus.Missing => new(StatusCodes.Status400BadRequest, CaptchaErrors.CaptchaRequired()),
+            CaptchaTokenStatus.Unreadable => new(StatusCodes.Status400BadRequest, CaptchaErrors.InvalidCaptcha()),
             // A token past the limit is not a token any provider issued; refusing it here keeps it off the wire.
             _ when token.Value!.Length > options.MaxTokenLength => new(
                 StatusCodes.Status400BadRequest,
-                CaptchaMessageDescriber.InvalidCaptcha()
+                CaptchaErrors.InvalidCaptcha()
             ),
             _ => null,
         };

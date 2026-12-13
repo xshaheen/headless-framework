@@ -54,7 +54,7 @@ public sealed class RequestEnumTextTests : TestBase
     [Fact]
     public void should_name_the_parameter_in_the_invalid_parameter_value_error()
     {
-        var error = GeneralMessageDescriber.InvalidParameterValue("status");
+        var error = GeneralErrors.InvalidParameterValue("status");
 
         error.Code.Should().Be("g:invalid_parameter_value");
         error.Description.Should().Contain("status");

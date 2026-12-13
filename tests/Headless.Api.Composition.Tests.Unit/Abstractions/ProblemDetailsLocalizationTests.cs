@@ -3,7 +3,7 @@
 using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Context;
-using Headless.MultiTenancy.Resources;
+using Headless.MultiTenancy;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
@@ -158,14 +158,14 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         var creator = _CreateCreator();
 
         // when
-        var english = _InCulture(_English, () => creator.Forbidden(error: TenancyMessageDescriber.TenantRequired()));
-        var arabic = _InCulture(_Arabic, () => creator.Forbidden(error: TenancyMessageDescriber.TenantRequired()));
+        var english = _InCulture(_English, () => creator.Forbidden(error: TenancyErrors.TenantRequired()));
+        var arabic = _InCulture(_Arabic, () => creator.Forbidden(error: TenancyErrors.TenantRequired()));
 
         // then
         var englishError = english.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Subject;
         var arabicError = arabic.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Subject;
-        englishError.Code.Should().Be(TenancyErrorCodes.TenantRequired);
-        arabicError.Code.Should().Be(TenancyErrorCodes.TenantRequired);
+        englishError.Code.Should().Be(TenancyErrors.Codes.TenantRequired);
+        arabicError.Code.Should().Be(TenancyErrors.Codes.TenantRequired);
         arabicError.Description.Should().NotBe(englishError.Description);
     }
 
@@ -180,9 +180,9 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         // given
         Func<ErrorDescriptor> describe = descriptorName switch
         {
-            "tenant-required" => TenancyMessageDescriber.TenantRequired,
-            "cross-tenant-write" => TenancyMessageDescriber.CrossTenantWrite,
-            _ => GeneralMessageDescriber.InvalidRequestType,
+            "tenant-required" => () => TenancyErrors.TenantRequired(),
+            "cross-tenant-write" => () => TenancyErrors.CrossTenantWrite(),
+            _ => () => GeneralErrors.InvalidRequestType(),
         };
 
         // when: the first access runs under English, the second under Arabic
@@ -323,9 +323,9 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
             "problem:service_unavailable" => ApiMessagesText.Problem.ServiceUnavailable(culture),
             "problem:internal_error" => ApiMessagesText.Problem.InternalError(culture),
             "problem:payload_too_large" => ApiMessagesText.Problem.PayloadTooLarge(culture),
-            "g:tenant_required" => TenancyMessagesText.TenantRequired(culture),
-            "g:cross_tenant_write" => TenancyMessagesText.CrossTenantWrite(culture),
-            "g:invalid_request_type" => ApiMessagesText.General.InvalidRequestType(culture),
+            "g:tenant_required" => TenancyErrors.TenantRequired(culture).Description,
+            "g:cross_tenant_write" => TenancyErrors.CrossTenantWrite(culture).Description,
+            "g:invalid_request_type" => GeneralErrors.InvalidRequestType(culture).Description,
             _ => throw new ArgumentOutOfRangeException(nameof(key), key, "Unexpected test resource key."),
         };
     }

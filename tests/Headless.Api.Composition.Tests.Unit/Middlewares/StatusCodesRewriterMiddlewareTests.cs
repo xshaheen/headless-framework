@@ -4,7 +4,7 @@
 
 using Headless.Api;
 using Headless.Api.Resources;
-using Headless.MultiTenancy.Resources;
+using Headless.MultiTenancy;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
@@ -301,12 +301,12 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         // given - TenantRequirementHandler sets this rejection when it fails authorization; it replaces
         // the generic Forbidden body with the structured g:tenant_required body. This is the path that
         // decouples tenant 403s from the IAuthorizationMiddlewareResultHandler registration order.
-        var expectedDetail = TenancyMessageDescriber.TenantRequired().Description;
+        var expectedDetail = TenancyErrors.TenantRequired().Description;
         var problemCreator = Substitute.For<IProblemDetailsCreator>();
         problemCreator
             .Forbidden(
                 detail: expectedDetail,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrorCodes.TenantRequired)
+                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(
                 new ProblemDetails
@@ -314,7 +314,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
                     Status = StatusCodes.Status403Forbidden,
                     Title = HeadlessProblemDetailsConstants.Titles.Forbidden,
                     Detail = expectedDetail,
-                    Extensions = { ["error"] = new { code = TenancyErrorCodes.TenantRequired } },
+                    Extensions = { ["error"] = new { code = TenancyErrors.Codes.TenantRequired } },
                 }
             );
         var middleware = _CreateMiddleware(problemCreator);
@@ -340,12 +340,12 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
         root.GetProperty("status").GetInt32().Should().Be(StatusCodes.Status403Forbidden);
-        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrorCodes.TenantRequired);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrors.Codes.TenantRequired);
         problemCreator
             .Received(1)
             .Forbidden(
                 detail: expectedDetail,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrorCodes.TenantRequired)
+                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             );
         problemCreator.DidNotReceive().Forbidden();
     }
@@ -445,12 +445,12 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         // given - the tenant rejection runs ahead of the Content-Type/Content-Length short-circuit so that
         // a partial response written by a consumer's IAuthorizationMiddlewareResultHandler is
         // replaced with the structured g:tenant_required body.
-        var expectedDetail = TenancyMessagesText.TenantRequired();
+        var expectedDetail = TenancyErrors.TenantRequired().Description;
         var problemCreator = Substitute.For<IProblemDetailsCreator>();
         problemCreator
             .Forbidden(
                 detail: expectedDetail,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrorCodes.TenantRequired)
+                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(
                 new ProblemDetails
@@ -478,7 +478,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
             .Received(1)
             .Forbidden(
                 detail: expectedDetail,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrorCodes.TenantRequired)
+                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             );
     }
 

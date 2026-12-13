@@ -25,7 +25,7 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
         // then
         nextCalled.Should().BeFalse();
         context.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.KeyRequired);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyRequired);
         operations.ReceivedCalls().Should().BeEmpty();
     }
 
@@ -44,7 +44,7 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
         // then
         nextCalled.Should().BeFalse();
         context.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.KeyRequired);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyRequired);
         operations.ReceivedCalls().Should().BeEmpty();
     }
 
