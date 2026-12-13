@@ -80,6 +80,7 @@ public static class SetupApiServices
         /// The exception handler maps the following exception types to HTTP status codes:
         /// <list type="bullet">
         /// <item><description><see cref="Headless.UnauthorizedException"/> → 401</description></item>
+        /// <item><description><see cref="Headless.VersionMismatchException"/> → 412 with <c>g:precondition_failed</c> when the endpoint's <c>If-Match</c> check accepted the request's tag (an <see cref="IIfMatchContext"/> set by hand does not count), else 409 carrying the exception's descriptors</description></item>
         /// <item><description><see cref="Headless.ConflictException"/> → 409</description></item>
         /// <item><description><see cref="IfMatchRequiredException"/> → 428 with <c>g:if_match_required</c></description></item>
         /// <item><description><see cref="PreconditionFailedException"/> → 412 with <c>g:precondition_failed</c></description></item>

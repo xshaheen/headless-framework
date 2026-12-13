@@ -51,7 +51,7 @@ public sealed class SettingManagerVersionedTests : TestBase
         var act = () => _sut.SetVersionedAsync(_Values("dark"), "Store", "t1", "stale", cancellationToken: AbortToken);
 
         // then
-        var exception = (await act.Should().ThrowAsync<ConflictException>()).Which;
+        var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
         exception.Errors.Should().ContainSingle().Which.Code.Should().Be("g:setting_version_mismatch");
         await _bus.DidNotReceive()
             .PublishAsync(Arg.Any<SettingChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());

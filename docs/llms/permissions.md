@@ -48,7 +48,7 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an 
 - `SetAsync` throws `ConflictException` when the permission is undefined or disabled, when its `Providers` excludes `providerName`, or when no grant provider has that name. Catch it for user-facing validation.
 - To clean up after you retire a permission (remove it from your `IPermissionDefinitionProvider`), call `UnsetAsync`, `UnsetForUserAsync`, or `UnsetForRoleAsync` with the old name. Unset accepts a name that is no longer defined and removes its stored grant or prohibition; a name with no grant does nothing. It still throws `ConflictException` for an unregistered provider, or for a permission that is defined but disabled or excludes `providerName`. Do not call `SetAsync` for the old name: it throws.
 - A batch `SetAsync(IReadOnlyCollection<string>, ...)` is all-or-nothing: one invalid name rejects the whole batch.
-- For a role or user edit form that must not overwrite another admin's save, read with `GetVersionedAsync(names, providerName, providerKey)` and save with `SetVersionedAsync(grants, providerName, providerKey, version)`. A stale save throws `ConflictException` with `g:permission_version_mismatch` (`PermissionErrorCodes.VersionMismatch`, namespace `Headless.Permissions.Resources`). See [Editing grants with optimistic concurrency](#editing-grants-with-optimistic-concurrency).
+- For a role or user edit form that must not overwrite another admin's save, read with `GetVersionedAsync(names, providerName, providerKey)` and save with `SetVersionedAsync(grants, providerName, providerKey, version)`. A stale save throws `VersionMismatchException` (a subclass of `ConflictException`) with `g:permission_version_mismatch` (`PermissionErrorCodes.VersionMismatch`, namespace `Headless.Permissions.Resources`). Over HTTP, the Headless API exception handler maps it to 412 `g:precondition_failed` when the endpoint accepted an `If-Match` tag, and to 409 `g:permission_version_mismatch` otherwise. See [Editing grants with optimistic concurrency](#editing-grants-with-optimistic-concurrency).
 - Do not call `IDynamicPermissionDefinitionStore.SaveAsync`. The `PermissionDefinitions` seeder saves definitions when the deployment runs `seed`. See [Definition Seeding](#definition-seeding).
 - Write grants only through `IPermissionManager`, `unit.Permissions`, or the EF `IPermissionGrantRepository`. Raw SQL, a direct `DbContext` write, or a direct call to the PostgreSQL or SQL Server repository leaves the grant cache stale for up to `GrantCacheExpiration` (5 hours).
 - Use the hybrid cache ([`UseHybrid`](caching/hybrid.md#headlesscachinghybrid)) in production. Every authorized request reads the grant cache. See [Grant Store and Caching](#grant-store-and-caching).
@@ -161,7 +161,7 @@ public sealed class ReloadRolePermissions(MyPolicyCache cache) : IConsume<Permis
 
 ### Editing grants with optimistic concurrency
 
-An edit form reads what a group of permissions holds for one role or user, lets an admin change it, and saves it back. `GetVersionedAsync` returns each permission's state for that target and the group's version. `SetVersionedAsync` saves only while the group still has that version. Otherwise it throws `ConflictException` with the error code `g:permission_version_mismatch` and writes nothing. Over HTTP, the version is the `ETag`, and the save takes it in `If-Match`. The Headless API exception handler maps the `ConflictException` to 409.
+An edit form reads what a group of permissions holds for one role or user, lets an admin change it, and saves it back. `GetVersionedAsync` returns each permission's state for that target and the group's version. `SetVersionedAsync` saves only while the group still has that version. Otherwise it throws `VersionMismatchException` (a subclass of `ConflictException`) with the error code `g:permission_version_mismatch` and writes nothing. Over HTTP, the version is the `ETag`, and the save takes it in `If-Match` through `.RequireIfMatch()` (or `[RequireIfMatch]` on MVC). When the endpoint's `If-Match` check accepted the tag, the Headless API exception handler answers a stale save with 412 `g:precondition_failed`; without an accepted `If-Match` tag (for example when the version travels in the request body), it answers 409 with `g:permission_version_mismatch`.
 
 Each state is a `bool?`: `true` grants, `false` explicitly prohibits, and `null` means the target holds no record. Saving `null` clears the target's record for that permission.
 
@@ -171,37 +171,33 @@ string[] orders = ["Orders.View", "Orders.Edit", "Orders.Refund"];
 app.MapGet("/roles/{role}/permissions/orders", async (string role, IPermissionManager permissions, HttpResponse response, CancellationToken ct) =>
 {
     var group = await permissions.GetVersionedAsync(orders, PermissionGrantProviderNames.Role, role, ct);
-    response.Headers.ETag = $"\"{group.Version}\"";
+    response.Headers.ETag = EntityTag.CreateStrong(group.Version).HeaderValue;
 
     return Results.Ok(group.Grants);
 });
 
-app.MapPut("/roles/{role}/permissions/orders", async (string role, Dictionary<string, bool?> body, HttpRequest request, HttpResponse response, IPermissionManager permissions, CancellationToken ct) =>
+app.MapPut("/roles/{role}/permissions/orders", async (string role, Dictionary<string, bool?> body, IIfMatchContext ifMatch, HttpResponse response, IPermissionManager permissions, CancellationToken ct) =>
 {
-    var version = request.Headers.IfMatch.ToString().Trim('"');
-
-    if (version.Length == 0)
-    {
-        return Results.StatusCode(StatusCodes.Status428PreconditionRequired);
-    }
+    var version = ifMatch.GetRequiredEntityTag().OpaqueValue;
 
     // Every name of the group, so an omitted name clears its record instead of failing the version check.
     var grants = orders.ToDictionary(name => name, name => body.GetValueOrDefault(name), StringComparer.Ordinal);
     var savedVersion = await permissions.SetVersionedAsync(grants, PermissionGrantProviderNames.Role, role, version, ct);
-    response.Headers.ETag = $"\"{savedVersion}\"";
+    response.Headers.ETag = EntityTag.CreateStrong(savedVersion).HeaderValue;
 
     return Results.NoContent();
-});
+})
+.RequireIfMatch();
 ```
 
-**Verify:** in a test, call `GetVersionedAsync`, change one of the permissions with `GrantToRoleAsync` or `RevokeFromRoleAsync`, then call `SetVersionedAsync` with the version you read. It throws `ConflictException` whose `Errors[0].Code` is `g:permission_version_mismatch`, and `GetVersionedAsync` returns the other write's state.
+**Verify:** in a test, call `GetVersionedAsync`, change one of the permissions with `GrantToRoleAsync` or `RevokeFromRoleAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Errors[0].Code` is `g:permission_version_mismatch`, and `GetVersionedAsync` returns the other write's state. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:permission_version_mismatch`.
 
 - **The group.** The version covers the names you pass, for one target (`providerName` and `providerKey`) in the current tenant. Two forms over different names do not block each other. A version read in one tenant never authorizes a save in another.
 - **Same names on save.** Save exactly the names you read. Another name set has another version, so a save with fewer or more names throws `g:permission_version_mismatch`.
 - **Stored representation.** The version covers the current local rows, not write history. An unchanged save writes nothing and returns the same token. An absent → grant → cleared sequence can reuse its original token.
 - **The target's own records.** The states are what the role or user itself holds, not a user's effective result across roles.
 - **Read from storage.** `GetVersionedAsync` reads the records from the database, not the grant cache.
-- **Atomicity.** The check and the write run in one serializable transaction. Of two saves that change the same group from one version, at most one succeeds. A serialization, deadlock, or unique-violation failure, including one reported at commit, triggers a fresh storage read. A changed version produces a version conflict. An unchanged version permits another attempt, up to three attempts. When the third attempt also conflicts, the save throws the same version-mismatch `ConflictException`, so the client re-reads and retries instead of receiving a 500. A lost commit reply never triggers replay. If storage confirms the intended representation, the save returns its version. Otherwise, the original failure propagates.
+- **Atomicity.** The check and the write run in one serializable transaction. Of two saves that change the same group from one version, at most one succeeds. A serialization, deadlock, or unique-violation failure, including one reported at commit, triggers a fresh storage read. A changed version produces a version conflict. An unchanged version permits another attempt, up to three attempts. When the third attempt also conflicts, the save throws the same `VersionMismatchException`, so the client re-reads and retries instead of receiving a 500. A lost commit reply never triggers replay. If storage confirms the intended representation, the save returns its version. Otherwise, the original failure propagates.
 - **No schema change.** A grant record is never updated in place: a grant that becomes a prohibition is deleted and inserted again. The version hashes the record ids, so it needs no extra column.
 - **Returned version.** `SetVersionedAsync` returns the resulting token computed inside its transaction. Return that token as the PUT response's ETag, rather than issuing a later GET that could observe another writer. A cache-maintenance failure after a confirmed commit does not reject the save. The store removes the affected entries and logs the fault, as [Grant Store and Caching](#grant-store-and-caching) describes.
 - **After the commit.** Every write, versioned or not, refreshes the grant cache and announces the change to other hosts even when the caller's cancellation token fires after the commit. A client that disconnects mid-save therefore cannot leave hosts granting a revoked permission.

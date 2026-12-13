@@ -21,6 +21,7 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
 
         // when
         var mapConflict = () => options.MapException<ConflictException>(StatusCodes.Status400BadRequest);
+        var mapVersionMismatch = () => options.MapException<VersionMismatchException>(StatusCodes.Status400BadRequest);
         var mapDerivedTimeout = () =>
             options.MapException<SlowDependencyException>(StatusCodes.Status503ServiceUnavailable);
         var mapDbUpdate = () =>
@@ -28,6 +29,7 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
 
         // then - a derived type is refused too: the handler's own case would catch it first
         mapConflict.Should().Throw<InvalidOperationException>().WithMessage("*ConflictException*");
+        mapVersionMismatch.Should().Throw<InvalidOperationException>().WithMessage("*VersionMismatchException*");
         mapDerivedTimeout.Should().Throw<InvalidOperationException>().WithMessage("*SlowDependencyException*");
         mapDbUpdate.Should().Throw<InvalidOperationException>().WithMessage("*DbUpdateException*");
     }

@@ -191,7 +191,7 @@ public sealed class PermissionManager(
         }
         catch (DBConcurrencyException exception)
         {
-            throw new ConflictException(errorsDescriptor.VersionMismatch(providerName), exception);
+            throw new VersionMismatchException(errorsDescriptor.VersionMismatch(providerName), exception);
         }
 
         await _PublishChangedAsync([.. grants.Keys], providerName, providerKey).ConfigureAwait(false);

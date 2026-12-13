@@ -132,6 +132,24 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     statusCode = StatusCodes.Status403Forbidden;
                     break;
 
+                // A stale versioned write on an endpoint whose If-Match check accepted the request's tag failed that
+                // precondition (412, matching DbUpdateConcurrencyException). Without an accepted If-Match tag (for
+                // example when the version arrived in the body) it stays a 409 carrying the module's descriptors.
+                case VersionMismatchException versionMismatch:
+                    if (_SentIfMatchTag(httpContext))
+                    {
+                        problemDetails = PreconditionProblems.Failed(problemDetailsCreator);
+                        statusCode = StatusCodes.Status412PreconditionFailed;
+                        break;
+                    }
+
+                    problemDetails = ApiResultErrorProblemDetails.Conflict(
+                        problemDetailsCreator,
+                        versionMismatch.Errors
+                    );
+                    statusCode = StatusCodes.Status409Conflict;
+                    break;
+
                 case ConflictException conflict:
                     problemDetails = ApiResultErrorProblemDetails.Conflict(problemDetailsCreator, conflict.Errors);
                     statusCode = StatusCodes.Status409Conflict;
