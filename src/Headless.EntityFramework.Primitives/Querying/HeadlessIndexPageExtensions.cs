@@ -11,10 +11,12 @@ namespace Microsoft.EntityFrameworkCore;
 /// <c>IndexPage</c> responses.
 /// </summary>
 /// <remarks>
-/// Negative <c>index</c> values address pages from the end of the result set: index <c>-1</c>
-/// returns the last page, <c>-2</c> the second-to-last, and so on. Every overload that takes an
-/// index and size, or a page request, pages. Only the overloads without them read the full result
-/// set, so an optional page parameter can never turn into an unbounded read.
+/// Order the source query explicitly with <c>OrderBy</c> and a unique tie-breaker (<c>ThenBy</c>) before paging so
+/// boundaries stay stable when rows share a sort key. Negative <c>index</c> values address pages from the end of the
+/// result set: index <c>-1</c> returns the last page, <c>-2</c> the second-to-last, and so on. Every overload that
+/// takes an index and size, or a page request, pages; the <c>selector</c> overloads count and slice the query before
+/// projecting. Only the overloads without page arguments read the full result set, so an optional page parameter can
+/// never turn into an unbounded read.
 /// </remarks>
 [PublicAPI]
 public static class HeadlessIndexPageExtensions
@@ -89,46 +91,43 @@ public static class HeadlessIndexPageExtensions
         }
 
         /// <summary>
-        /// Materializes the full ordered result set, projected through <paramref name="selector"/>, as a single page.
+        /// Materializes the full query result, projected through <paramref name="selector"/>, as a single
+        /// <c>IndexPage</c> with no paging applied.
         /// </summary>
-        /// <param name="orderBy">Key selector for ordering.</param>
-        /// <param name="ascending">When <see langword="true"/> orders ascending; otherwise descending.</param>
-        /// <param name="selector">Projection applied after ordering.</param>
+        /// <param name="selector">Projection applied to each item.</param>
         /// <param name="cancellationToken">A token to observe while waiting for the task to complete.</param>
         /// <returns>An <c>IndexPage</c> containing all projected results.</returns>
-        public async ValueTask<IndexPage<TResult>> ToIndexPageAsync<TKey, TResult>(
-            Expression<Func<T, TKey>> orderBy,
-            bool ascending,
+        /// <exception cref="ArgumentNullException">
+        /// <paramref name="source"/> or <paramref name="selector"/> is <see langword="null"/>.
+        /// </exception>
+        public async ValueTask<IndexPage<TResult>> ToIndexPageAsync<TResult>(
             Expression<Func<T, TResult>> selector,
             CancellationToken cancellationToken = default
         )
         {
             Argument.IsNotNull(source);
-            Argument.IsNotNull(orderBy);
             Argument.IsNotNull(selector);
 
-            var orderQuery = ascending ? source.OrderBy(orderBy) : source.OrderByDescending(orderBy);
-            var projectedQuery = orderQuery.Select(selector);
-
-            var items = await projectedQuery.ToListAsync(cancellationToken).ConfigureAwait(false);
+            var items = await source.Select(selector).ToListAsync(cancellationToken).ConfigureAwait(false);
 
             return new(items, 0, items.Count, items.Count);
         }
 
         /// <summary>
-        /// Materializes a page of ordered, projected results at the given zero-based <paramref name="index"/>.
+        /// Materializes a page of projected results at the given zero-based <paramref name="index"/> with the
+        /// specified <paramref name="size"/>. Counts and slices <paramref name="source"/> before applying
+        /// <paramref name="selector"/>.
         /// </summary>
-        /// <param name="orderBy">Key selector for ordering.</param>
-        /// <param name="ascending">When <see langword="true"/> orders ascending; otherwise descending.</param>
-        /// <param name="selector">Projection applied after ordering.</param>
+        /// <param name="selector">Projection applied after slicing to the requested page.</param>
         /// <param name="index">Zero-based page index. Negative values address pages from the end.</param>
         /// <param name="size">Number of items per page. Must be positive.</param>
         /// <param name="cancellationToken">A token to observe while waiting for the task to complete.</param>
         /// <returns>An <c>IndexPage</c> containing the requested slice and the total count.</returns>
+        /// <exception cref="ArgumentNullException">
+        /// <paramref name="source"/> or <paramref name="selector"/> is <see langword="null"/>.
+        /// </exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="size"/> is not positive.</exception>
-        public async ValueTask<IndexPage<TResult>> ToIndexPageAsync<TKey, TResult>(
-            Expression<Func<T, TKey>> orderBy,
-            bool ascending,
+        public async ValueTask<IndexPage<TResult>> ToIndexPageAsync<TResult>(
             Expression<Func<T, TResult>> selector,
             int index,
             int size,
@@ -136,7 +135,6 @@ public static class HeadlessIndexPageExtensions
         )
         {
             Argument.IsNotNull(source);
-            Argument.IsNotNull(orderBy);
             Argument.IsNotNull(selector);
             Argument.IsPositive(size);
 
@@ -147,8 +145,6 @@ public static class HeadlessIndexPageExtensions
                 return new([], index, size, total);
             }
 
-            var orderQuery = ascending ? source.OrderBy(orderBy) : source.OrderByDescending(orderBy);
-
             var pageIndex = _GetPageIndex(index, size, total);
             var skip = _GetSkipCount(pageIndex, size);
 
@@ -157,29 +153,30 @@ public static class HeadlessIndexPageExtensions
                 return new([], pageIndex, size, total);
             }
 
-            var pagedQuery = orderQuery.Skip(skip.Value).Take(size);
-
-            var projectedQuery = pagedQuery.Select(selector);
-
-            var items = await projectedQuery.ToListAsync(cancellationToken).ConfigureAwait(false);
+            var items = await source
+                .Skip(skip.Value)
+                .Take(size)
+                .Select(selector)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
 
             return new(items, pageIndex, size, total);
         }
 
         /// <summary>
-        /// Materializes the page of ordered, projected results described by the <paramref name="request"/>.
+        /// Materializes the page of projected results described by <paramref name="request"/>. Counts and slices
+        /// <paramref name="source"/> before applying <paramref name="selector"/>.
         /// </summary>
-        /// <param name="orderBy">Key selector for ordering.</param>
-        /// <param name="ascending">When <see langword="true"/> orders ascending; otherwise descending.</param>
-        /// <param name="selector">Projection applied after ordering.</param>
+        /// <param name="selector">Projection applied after slicing to the requested page.</param>
         /// <param name="request">The page request carrying index and size.</param>
         /// <param name="cancellationToken">A token to observe while waiting for the task to complete.</param>
         /// <returns>An <c>IndexPage</c> containing the requested slice and the total count.</returns>
-        /// <exception cref="ArgumentNullException"><paramref name="request"/> is <see langword="null"/>.</exception>
+        /// <exception cref="ArgumentNullException">
+        /// <paramref name="source"/>, <paramref name="selector"/>, or <paramref name="request"/> is
+        /// <see langword="null"/>.
+        /// </exception>
         /// <exception cref="ArgumentOutOfRangeException">The request size is not positive.</exception>
-        public ValueTask<IndexPage<TResult>> ToIndexPageAsync<TKey, TResult>(
-            Expression<Func<T, TKey>> orderBy,
-            bool ascending,
+        public ValueTask<IndexPage<TResult>> ToIndexPageAsync<TResult>(
             Expression<Func<T, TResult>> selector,
             IIndexPageRequest request,
             CancellationToken cancellationToken = default
@@ -187,108 +184,7 @@ public static class HeadlessIndexPageExtensions
         {
             Argument.IsNotNull(request);
 
-            return source.ToIndexPageAsync(
-                orderBy,
-                ascending,
-                selector,
-                request.Index,
-                request.Size,
-                cancellationToken
-            );
-        }
-
-        /// <summary>
-        /// Materializes the full ordered result set as a single <c>IndexPage</c> with no paging applied.
-        /// </summary>
-        /// <param name="orderBy">Key selector for ordering.</param>
-        /// <param name="ascending">When <see langword="true"/> orders ascending; otherwise descending.</param>
-        /// <param name="cancellationToken">A token to observe while waiting for the task to complete.</param>
-        /// <returns>An <c>IndexPage</c> containing all ordered results.</returns>
-        public async ValueTask<IndexPage<T>> ToIndexPageAsync<TKey>(
-            Expression<Func<T, TKey>> orderBy,
-            bool ascending,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Argument.IsNotNull(source);
-            Argument.IsNotNull(orderBy);
-
-            // No paging: the materialized list is the full result, so its count is the total —
-            // a separate CountAsync round-trip would be pure waste (mirrors the no-order overload).
-            var orderQuery = ascending ? source.OrderBy(orderBy) : source.OrderByDescending(orderBy);
-
-            var items = await orderQuery.ToListAsync(cancellationToken).ConfigureAwait(false);
-
-            return new(items, 0, items.Count, items.Count);
-        }
-
-        /// <summary>
-        /// Materializes a page of ordered results at the given zero-based <paramref name="index"/>
-        /// with the specified <paramref name="size"/>.
-        /// </summary>
-        /// <param name="orderBy">Key selector for ordering.</param>
-        /// <param name="ascending">When <see langword="true"/> orders ascending; otherwise descending.</param>
-        /// <param name="index">Zero-based page index. Negative values address pages from the end.</param>
-        /// <param name="size">Number of items per page. Must be positive.</param>
-        /// <param name="cancellationToken">A token to observe while waiting for the task to complete.</param>
-        /// <returns>An <c>IndexPage</c> containing the requested slice and the total count.</returns>
-        /// <exception cref="ArgumentOutOfRangeException"><paramref name="size"/> is not positive.</exception>
-        public async ValueTask<IndexPage<T>> ToIndexPageAsync<TKey>(
-            Expression<Func<T, TKey>> orderBy,
-            bool ascending,
-            int index,
-            int size,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Argument.IsNotNull(source);
-            Argument.IsNotNull(orderBy);
-            Argument.IsPositive(size);
-
-            var total = await source.CountAsync(cancellationToken).ConfigureAwait(false);
-
-            if (total == 0)
-            {
-                return new([], index, size, total);
-            }
-
-            var orderQuery = ascending ? source.OrderBy(orderBy) : source.OrderByDescending(orderBy);
-
-            var pageIndex = _GetPageIndex(index, size, total);
-            var skip = _GetSkipCount(pageIndex, size);
-
-            if (skip is null)
-            {
-                return new([], pageIndex, size, total);
-            }
-
-            var pagedQuery = orderQuery.Skip(skip.Value).Take(size);
-
-            var items = await pagedQuery.ToListAsync(cancellationToken).ConfigureAwait(false);
-
-            return new(items, pageIndex, size, total);
-        }
-
-        /// <summary>
-        /// Materializes the page of ordered results described by the <paramref name="request"/>.
-        /// </summary>
-        /// <param name="orderBy">Key selector for ordering.</param>
-        /// <param name="ascending">When <see langword="true"/> orders ascending; otherwise descending.</param>
-        /// <param name="request">The page request carrying index and size.</param>
-        /// <param name="cancellationToken">A token to observe while waiting for the task to complete.</param>
-        /// <returns>An <c>IndexPage</c> containing the requested slice and the total count.</returns>
-        /// <exception cref="ArgumentNullException"><paramref name="request"/> is <see langword="null"/>.</exception>
-        /// <exception cref="ArgumentOutOfRangeException">The request size is not positive.</exception>
-        public ValueTask<IndexPage<T>> ToIndexPageAsync<TKey>(
-            Expression<Func<T, TKey>> orderBy,
-            bool ascending,
-            IIndexPageRequest request,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Argument.IsNotNull(request);
-
-            return source.ToIndexPageAsync(orderBy, ascending, request.Index, request.Size, cancellationToken);
+            return source.ToIndexPageAsync(selector, request.Index, request.Size, cancellationToken);
         }
     }
 
