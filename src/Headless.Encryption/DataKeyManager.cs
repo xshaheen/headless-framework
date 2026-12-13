@@ -160,25 +160,7 @@ internal sealed class DataKeyManager(
         await using (guardScope.ConfigureAwait(false))
         {
             var guards = guardScope.ServiceProvider.GetServices<ILookupKeyRetirementGuard>().ToList();
-            long blocking = 0;
-
-            foreach (var guard in guards)
-            {
-                var count = await guard.CountBlockingAsync(scope, version, cancellationToken).ConfigureAwait(false);
-
-                // A negative count would cancel out another guard's real rows and let the retirement through.
-                if (count < 0)
-                {
-                    throw new InvalidOperationException(
-                        string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"{guard.GetType().FullName} counted {count} blocking rows; a retirement guard must return zero or more."
-                        )
-                    );
-                }
-
-                blocking += count;
-            }
+            var blocking = await CountBlockingAsync(guards, scope, version, cancellationToken).ConfigureAwait(false);
 
             if (blocking > 0)
             {
@@ -203,6 +185,39 @@ internal sealed class DataKeyManager(
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Sums <see cref="ILookupKeyRetirementGuard.CountBlockingAsync" /> over <paramref name="guards" />, refusing a
+    /// negative count: it would cancel out another guard's real rows and let a retirement through.
+    /// </summary>
+    internal static async Task<long> CountBlockingAsync(
+        IReadOnlyList<ILookupKeyRetirementGuard> guards,
+        string scope,
+        int version,
+        CancellationToken cancellationToken
+    )
+    {
+        long blocking = 0;
+
+        foreach (var guard in guards)
+        {
+            var count = await guard.CountBlockingAsync(scope, version, cancellationToken).ConfigureAwait(false);
+
+            if (count < 0)
+            {
+                throw new InvalidOperationException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{guard.GetType().FullName} counted {count} blocking rows; a retirement guard must return zero or more."
+                    )
+                );
+            }
+
+            blocking += count;
+        }
+
+        return blocking;
     }
 
     // Every guard hears of the retirement even when an earlier one fails: the version is already gone, and a guard

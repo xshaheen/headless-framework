@@ -16,7 +16,7 @@ Install each package only when the task needs it. They do not depend on each oth
 | Validate request models with ready-made rules and stable error codes | `Headless.FluentValidation` | Rules on `IRuleBuilder` (`UniqueElements()`, `Latitude()`, `HttpsOrLoopbackHttpUrl()`, ...), `WithErrorDescriptor`, `ToValidationFailure`, `ToErrorDescriptors` |
 | Declare a strongly-typed ID or value type | `Headless.Generator.Primitives` + `Headless.Generator.Primitives.Abstractions` | A `partial` type that implements `IPrimitive<T>` |
 | Generate localized error, message, and text catalogs from JSON | `Headless.Generator.Resources` | `*.res.json` files (`errors`, `messages`, `text`), `[GenerateErrorLocalizer]` |
-| Run a host with deploy verbs, health checks, seeders, and warm-ups | `Headless.Hosting` | `RunHeadlessAsync(args)`, `AddSeeder<T>()`, `AddWarmup<T>()`, `AddHostCommand<T>(name)`, `AddHeadlessHealthCheck`, `IResourceProvisioner` |
+| Run a host with deploy verbs, health checks, seeders, and warm-ups | `Headless.Hosting` | `RunHeadlessAsync(args)`, `AddSeeder<T>()`, `AddWarmup<T>()`, `AddHostCommand<T>()`, `AddHeadlessHealthCheck`, `IResourceProvisioner` |
 | Give an outbound `HttpClient` a retry policy that matches its side effects | `Headless.Http.Resilience` | `AddEffectResilienceHandler(OutboundEffect)` |
 | Work with geometry for SQL Server geography | `Headless.NetTopologySuite` | `SanitizeForSqlGeography()`, `AddHeadlessNetTopologySuite()` |
 | Format, normalize, and validate phone numbers | `Headless.PhoneNumbers` | `GetInternationalFormat()`, `Normalize()`, `InternationalPhoneNumber()` |
@@ -489,25 +489,61 @@ return await app.RunHeadlessAsync(args);
 | A verb registered with `AddHostCommand` | Runs that `IHostCommand`, such as `keys` from `Headless.Encryption` ([Add a verb](#add-a-verb)) | No |
 | Anything else | Runs the host as `RunAsync` does | Yes |
 
+- **Arguments are checked first.** Every verb parses its arguments before anything else runs. An unknown subcommand or option, an option the subcommand does not take, a repeated option, or a missing value prints the error and the usage to standard error and exits `2`. A value that starts with `-` counts as missing. `describe`, `check`, and `deploy` take no arguments, so `check extra` exits `2`. `<verb> --help` prints the usage to standard output and exits `0`, even when the configuration does not validate.
 - **Every verb validates like a start.** It runs options marked `ValidateOnStart`, then every `IHeadlessStartupValidator`, in the order a real start does. A verb never starts a hosted service, so it opens no broker connection and claims no job. The resource [startup checks](#what-a-starting-host-checks) are skipped, so `resources provision` can create what a start would reject.
 - **Run verbs from the host's own entry point.** Only the entry point sees the host's real configuration sources.
 - **Console logging goes to standard error** during a verb, for hosts built with `HostApplicationBuilder` or `WebApplicationBuilder`. A host built with the legacy `Host.CreateDefaultBuilder` can still write Microsoft console logger lines to standard output. `describe` then writes a warning to standard error first. Filter the log lines out, or turn console logging off for the command.
 - **A normal run exits 1 after a background fault.** When the host runs normally, `RunHeadlessAsync` returns 0, or 1 when a `BackgroundService` had faulted by the time the host began stopping. It then writes `Host stopped: {service} failed: {message}` to standard error. A fault the stop causes, such as a disposed client during shutdown, does not count. Orchestrators see the exit code.
+- **A failure prints one line.** When validation fails or a verb throws, standard error gets `<verb> failed: <message>`, such as `check failed: …` or `resources failed: …`, without a stack trace, and the exit code is `1`.
 - The host is disposed in every mode.
 
 #### Add a verb
 
-When an operator step must run against the host's services and configuration without starting the host, add it as a verb instead of a separate console app:
+When an operator step must run against the host's services and configuration without starting the host, add it as a verb instead of a separate console app. A verb parses, validates, and reports exactly like the built-in ones:
 
-1. Implement `IHostCommand.RunAsync(HostCommandContext context, CancellationToken ct)`. `context.Arguments` holds the arguments after the verb, and `context.Services` the scope the command was resolved from.
-2. Write the result to `context.Output` and diagnostics to `context.Error`. Return 0 on success, 1 on failure, and 2 for invalid arguments.
-3. Register it with `services.AddHostCommand<TCommand>("name")`.
+```csharp
+public sealed class ReindexCommand(AppDbContext db) : IHostCommand
+{
+    public static HostCommandSyntax Syntax { get; } =
+        new("reindex", "Usage: reindex <run|status> [--table <name>]... [--timeout <seconds>]")
+        {
+            Subcommands = ["run", "status"],
+            RequiresSubcommand = true,
+            Options = [new("table", "-t", "--table") { AllowsRepeat = true }, HostCommandOption.Timeout],
+        };
 
-- **Names.** The verb matches the first argument exactly and case-sensitively. `AddHostCommand` throws `ArgumentException` for a built-in verb, an empty name, a name with white space, or one starting with `-`, and `InvalidOperationException` when another type already holds the name. Registering the same type under the same name again does nothing.
-- **Run.** The verb validates like a start, then resolves the command from a new scope, so it may take scoped services. A normal start never constructs a registered command.
-- **Failure.** An exception the command throws exits 1 and prints `<name> failed: <message>` to standard error, without a stack trace.
+    public async Task<int> RunAsync(HostCommandContext context, CancellationToken ct)
+    {
+        var tables = context.Arguments.ValuesOf("table");
 
-**Verify:** `dotnet app.dll <name>` runs your command and exits with the code it returns, and a host started with no arguments runs as before.
+        if (tables.Count == 0 && context.Arguments.Subcommand == "run")
+        {
+            return await context.UsageErrorAsync("reindex run needs at least one --table.", ct);
+        }
+
+        // ... do the work with db, then report one aligned line per row:
+        await context.WriteOutputAsync(HostCommandTable.Format([new(["orders", "Ok"])]), ct);
+
+        return HostCommandExitCodes.Success;
+    }
+}
+
+services.AddHostCommand<ReindexCommand>();
+```
+
+1. Implement `IHostCommand`. The static `Syntax` names the verb, its usage text, its subcommands, and its options. `RunAsync` receives `context.Arguments`, already parsed.
+2. Declare each option with `HostCommandOption`: `IsSwitch` for a flag with no value, `AllowsRepeat` to keep every value, `Subcommands` to limit it to some subcommands, and `Accepts` with `ValueDescription` to check its value. Use `HostCommandOption.Timeout` for `--timeout <seconds>` and read it with `context.Arguments.Timeout`.
+3. Write the result with `context.WriteOutputAsync` and diagnostics with `context.WriteErrorAsync`. For an argument error the syntax cannot express, such as two options that exclude each other, return `context.UsageErrorAsync(message, ct)`. Return a `HostCommandExitCodes` value: `Success` (0), `Failure` (1), or `Usage` (2).
+4. For an operation that deletes data, call `context.GetDestructiveRefusal(operation, remedy)`. It returns a refusal outside `ResourceProvisioningOptions.DestructiveEnvironments` (Development and Test by default). Print it and return `Usage` unless the operator passed your confirmation switch, as `resources purge --force` does.
+5. Register it with `services.AddHostCommand<TCommand>()`.
+
+- **Names.** The verb matches the first argument exactly and case-sensitively. `HostCommandSyntax` throws `ArgumentException` for an empty verb, one with white space, or one starting with `-`. `AddHostCommand` throws `InvalidOperationException` for a built-in verb or when another type already holds the verb. Registering the same type again does nothing.
+- **Run.** The arguments are parsed and `--help` is answered first. Then the verb validates like a start and resolves the command from a new scope, so it may take scoped services. A normal start never constructs a registered command.
+- **Static abstract member.** `IHostCommand` has a static abstract `Syntax`, so it cannot be a generic type argument. Resolve a command by its own type, never as `IEnumerable<IHostCommand>`.
+
+**Verify:** `dotnet app.dll <verb> --help` prints your usage and exits `0`, `dotnet app.dll <verb>` runs your command and exits with the code it returns, and a host started with no arguments runs as before.
+
+**Test:** call `serviceProvider.RunHostCommandAsync<TCommand>(args, output, error, ct)` with two `StringWriter`s. It parses, validates, scopes, and reports exactly as `RunHeadlessAsync` does, without a host, and returns the exit code.
 
 ### Isolation prefix
 
@@ -735,7 +771,7 @@ messaging-consumers  Skipped       -  Reports the state of a running host; not r
 - **Which checks run.** Every registered check, with each registration's timeout and failure status, except those tagged `host-state`. Those print as `Skipped`. A check removed with `RemoveHealthChecks` or turned off in configuration is absent.
 - **Output.** One line per check on standard output, ordered by name with skipped checks last: name, status (`Healthy`, `Degraded`, `Unhealthy`, or `Skipped`), duration in milliseconds, and description. A failed probe's line adds the exception message, which the health endpoints withhold. Treat the output as operator-only.
 - **Exit code.** `1` when any check is `Unhealthy` or startup validation fails. Otherwise `0`. `Degraded` does not fail the command, which matches readiness.
-- **Validation failure.** Standard error gets `Host check failed: {message}`, standard output stays empty, no check runs, and the exit code is `1`.
+- **Validation failure.** Standard error gets `check failed: {message}`, standard output stays empty, no check runs, and the exit code is `1`.
 - **No checks.** Standard error gets `No health checks are registered.` and the exit code is `0`.
 
 ### Host manifest
@@ -767,7 +803,7 @@ dotnet MyApp.dll describe | jq '.sections.jobs.functions[].name'
 ```
 
 - **Needs no infrastructure.** No section opens a connection, so `describe` succeeds when the broker and databases are unreachable, for example in CI. Configuration must still be valid: a missing RabbitMQ password, or two outboxes on one database, fails the command as it would fail a start.
-- **Output.** On success, standard output carries only the JSON document and the exit code is `0`. On any failure, standard output stays empty, standard error gets `Host manifest failed: {message}`, and the exit code is `1`.
+- **Output.** On success, standard output carries only the JSON document and the exit code is `0`. On any failure, standard output stays empty, standard error gets `describe failed: {message}`, and the exit code is `1`.
 - `schemaVersion` is `HostManifest.SchemaVersion`. It changes only when a change would break a reader of the old shape.
 - **`host`** is always written: the application and environment names, the entry assembly's and Headless's informational versions, and the .NET runtime, plus `prefix` when the host has an [isolation prefix](#isolation-prefix). It names no machine and no address.
 - **`healthChecks`** is always written: every registered check ordered by name, with its sorted tags, its `failureStatus` (`unhealthy` or `degraded`), and `timeoutSeconds` when it has a timeout. No probe runs.
@@ -1020,7 +1056,7 @@ internal sealed class OrdersModelValidator(IDbContextFactory<AppDbContext> facto
 services.AddStartupValidator<OrdersModelValidator>();
 ```
 
-**Verify:** with the misconfiguration in place, `dotnet MyApp.dll describe` exits `1` and prints `Host manifest failed:` followed by the validator's message.
+**Verify:** with the misconfiguration in place, `dotnet MyApp.dll describe` exits `1` and prints `describe failed:` followed by the validator's message.
 
 - **Runs before every hosted service.** Validators run before any `StartAsync`, so a misconfigured host fails before background workers or consumers start. The host verbs run them too.
 - **Reports every failure at once.** Each validator runs even after another fails. One failure surfaces as its own exception, unwrapped, so a typed exception such as `MissingRequiredServiceException` keeps its type. Two or more surface as a `StartupValidationException` (an `AggregateException`) whose inner exceptions are the originals. Cancelling startup stops the run and is not reported as a failure.

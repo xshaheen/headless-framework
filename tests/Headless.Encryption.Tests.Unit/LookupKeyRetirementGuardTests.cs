@@ -5,6 +5,7 @@ using Headless.Hosting;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -191,7 +192,10 @@ public sealed class LookupKeyRetirementGuardTests : TestBase
     [InlineData(new[] { "list" }, "Pass exactly one of --host or --scope <scope>.")]
     [InlineData(new[] { "list", "--host", "--scope", "charity-a" }, "Pass exactly one of --host or --scope <scope>.")]
     [InlineData(new[] { "rotate", "--host" }, "keys rotate needs --kind lookup or --kind data.")]
-    [InlineData(new[] { "rotate", "--host", "--kind", "signing" }, "takes lookup or data, not 'signing'")]
+    [InlineData(
+        new[] { "rotate", "--host", "--kind", "signing" },
+        "The keys option '--kind' needs lookup or data, not 'signing'."
+    )]
     [InlineData(new[] { "retire", "--host" }, "keys retire needs --version <version>.")]
     [InlineData(new[] { "retire", "--host", "--version", "0" }, "needs a whole number above zero, not '0'")]
     [InlineData(new[] { "retire", "--host", "--version" }, "The keys option '--version' needs a value.")]
@@ -205,6 +209,7 @@ public sealed class LookupKeyRetirementGuardTests : TestBase
     [InlineData(new[] { "list", "--scope", "--host" }, "The keys option '--scope' needs a value.")]
     [InlineData(new[] { "retire", "--scope", "-h" }, "The keys option '--scope' needs a value.")]
     [InlineData(new[] { "list", "--scope", " " }, "use --host for the host scope")]
+    [InlineData(new[] { "list", "--scope", "charity-a " }, "The keys option '--scope' is invalid")]
     public async Task should_exit_2_with_the_usage_for_invalid_keys_arguments(string[] args, string error)
     {
         // given
@@ -303,16 +308,110 @@ public sealed class LookupKeyRetirementGuardTests : TestBase
         _store.Snapshot().Should().Contain(k => k.Kind == DataKeyKind.Lookup && k.Version == 1);
     }
 
-    private EncryptionTestHost _Host(Action<IServiceCollection>? configure = null) =>
+    [Fact]
+    public async Task should_refuse_to_retire_without_a_guard_in_production_and_keep_the_version()
+    {
+        // given
+        using var host = _Host(services => _UseEnvironment(services, "Production"), withGuards: false);
+        await _RotateLookupAsync(host);
+
+        // when
+        var run = await _RunKeysAsync(host, "retire", "--scope", _Scope, "--version", "1");
+
+        // then
+        run.ExitCode.Should().Be(2);
+        run.Output.Should().BeEmpty();
+        run.Error.Should().Contain("Refusing to run 'keys retire'").And.Contain("pass --force");
+        _store.Snapshot().Should().Contain(k => k.Kind == DataKeyKind.Lookup && k.Version == 1);
+    }
+
+    [Fact]
+    public async Task should_retire_without_a_guard_in_production_when_the_operator_passes_force()
+    {
+        // given
+        using var host = _Host(services => _UseEnvironment(services, "Production"), withGuards: false);
+        await _RotateLookupAsync(host);
+
+        // when
+        var run = await _RunKeysAsync(host, "retire", "--scope", _Scope, "--version", "1", "--force");
+
+        // then
+        run.ExitCode.Should().Be(0);
+        _store.Snapshot().Should().NotContain(k => k.Kind == DataKeyKind.Lookup && k.Version == 1);
+    }
+
+    [Fact]
+    public async Task should_retire_with_a_guard_in_production_without_force()
+    {
+        // given
+        using var host = _Host(services => _UseEnvironment(services, "Production"));
+        await _RotateLookupAsync(host);
+
+        // when
+        var run = await _RunKeysAsync(host, "retire", "--scope", _Scope, "--version", "1");
+
+        // then
+        run.ExitCode.Should().Be(0);
+        _first.Retired.Should().Equal((_Scope, 1));
+    }
+
+    [Fact]
+    public async Task should_exit_1_and_name_each_failure_when_a_guard_cleanup_fails_from_the_keys_verb()
+    {
+        // given
+        using var host = _Host();
+        await _RotateLookupAsync(host);
+        _first.CleanupFailure = new InvalidOperationException("index table locked");
+
+        // when
+        var run = await _RunKeysAsync(host, "retire", "--scope", _Scope, "--version", "1");
+
+        // then
+        run.ExitCode.Should().Be(1);
+        run.Error.Should()
+            .StartWith("keys failed: Lookup key version 1 of scope 'charity-a' was retired")
+            .And.Contain("index table locked");
+    }
+
+    [Fact]
+    public async Task should_fail_the_listing_when_a_guard_returns_a_negative_count()
+    {
+        // given
+        using var host = _Host();
+        await _RotateLookupAsync(host);
+        _first.Blocking = -5;
+        _second.Blocking = 3;
+
+        // when
+        var run = await _RunKeysAsync(host, "list", "--scope", _Scope);
+
+        // then
+        run.ExitCode.Should().Be(1);
+        run.Output.Should().BeEmpty();
+        run.Error.Should().Contain("counted -5 blocking rows");
+    }
+
+    private EncryptionTestHost _Host(Action<IServiceCollection>? configure = null, bool withGuards = true) =>
         new(
             _store,
             configureServices: services =>
             {
-                services.AddScoped<ILookupKeyRetirementGuard>(_ => _first);
-                services.AddScoped<ILookupKeyRetirementGuard>(_ => _second);
+                if (withGuards)
+                {
+                    services.AddScoped<ILookupKeyRetirementGuard>(_ => _first);
+                    services.AddScoped<ILookupKeyRetirementGuard>(_ => _second);
+                }
+
                 configure?.Invoke(services);
             }
         );
+
+    private static void _UseEnvironment(IServiceCollection services, string name)
+    {
+        var environment = Substitute.For<IHostEnvironment>();
+        environment.EnvironmentName.Returns(name);
+        services.AddSingleton(environment);
+    }
 
     private static async Task _RotateLookupAsync(EncryptionTestHost host)
     {
@@ -324,13 +423,7 @@ public sealed class LookupKeyRetirementGuardTests : TestBase
     {
         await using var output = new StringWriter();
         await using var error = new StringWriter();
-        await using var scope = host.Services.CreateAsyncScope();
-        var command = scope.ServiceProvider.GetRequiredService<EncryptionKeysCommand>();
-
-        var exitCode = await command.RunAsync(
-            new HostCommandContext(args, scope.ServiceProvider, output, error),
-            AbortToken
-        );
+        var exitCode = await host.Services.RunHostCommandAsync<EncryptionKeysCommand>(args, output, error, AbortToken);
 
         return new KeysRun(exitCode, output.ToString(), error.ToString());
     }

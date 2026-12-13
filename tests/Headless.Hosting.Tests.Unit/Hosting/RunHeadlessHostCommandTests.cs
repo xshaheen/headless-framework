@@ -11,7 +11,7 @@ namespace Tests.Hosting;
 public sealed class RunHeadlessHostCommandTests : TestBase
 {
     [Fact]
-    public async Task should_run_a_registered_verb_with_the_arguments_after_it_instead_of_the_host()
+    public async Task should_run_a_registered_verb_with_its_parsed_arguments_instead_of_the_host()
     {
         // given
         var hosted = new RecordingHostedService();
@@ -22,15 +22,15 @@ public sealed class RunHeadlessHostCommandTests : TestBase
             {
                 builder.Services.AddHostedService(_ => hosted);
                 builder.Services.AddScoped<ScopedCounter>();
-                builder.Services.AddHostCommand<EchoCommand>("echo");
+                builder.Services.AddHostCommand<EchoCommand>();
             },
-            ["echo", "one", "--two", "3"],
+            ["echo", "loud", "--word", "one", "--word", "two"],
             AbortToken
         );
 
         // then
         run.ExitCode.Should().Be(7);
-        run.StandardOutput.Should().Be("one --two 3\n");
+        run.StandardOutput.Should().Be("loud one two\n");
         hosted.Started.Should().BeFalse();
     }
 
@@ -38,15 +38,15 @@ public sealed class RunHeadlessHostCommandTests : TestBase
     public async Task should_fail_before_the_verb_runs_when_a_startup_validator_fails()
     {
         // given
-        EchoCommand.Runs = 0;
+        var validator = new FailingValidator("The key store is missing.");
 
         // when
         var run = await HostConsoleRun.RunAsync(
             builder =>
             {
                 builder.Services.AddScoped<ScopedCounter>();
-                builder.Services.AddHostCommand<EchoCommand>("echo");
-                builder.Services.AddStartupValidator(_ => new FailingValidator("The key store is missing."));
+                builder.Services.AddHostCommand<EchoCommand>();
+                builder.Services.AddStartupValidator(_ => validator);
             },
             ["echo"],
             AbortToken
@@ -56,7 +56,59 @@ public sealed class RunHeadlessHostCommandTests : TestBase
         run.ExitCode.Should().Be(1);
         run.StandardOutput.Should().BeEmpty();
         run.StandardError.Should().Contain("echo failed: The key store is missing.");
-        EchoCommand.Runs.Should().Be(0);
+        validator.Runs.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(new[] { "echo", "--shout" }, "Unknown echo option '--shout'.")]
+    [InlineData(new[] { "echo", "quiet" }, "Unknown echo command 'quiet'.")]
+    [InlineData(new[] { "echo", "--word" }, "The echo option '--word' needs a value.")]
+    public async Task should_answer_a_usage_error_with_exit_2_before_startup_validation(string[] args, string error)
+    {
+        // given
+        var validator = new FailingValidator("The key store is missing.");
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddScoped<ScopedCounter>();
+                builder.Services.AddHostCommand<EchoCommand>();
+                builder.Services.AddStartupValidator(_ => validator);
+            },
+            args,
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(2);
+        run.StandardOutput.Should().BeEmpty();
+        run.StandardError.Should().Contain(error).And.Contain("Usage: echo");
+        validator.Runs.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_print_the_usage_for_help_on_a_host_whose_configuration_does_not_validate()
+    {
+        // given
+        var validator = new FailingValidator("The key store is missing.");
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddScoped<ScopedCounter>();
+                builder.Services.AddHostCommand<EchoCommand>();
+                builder.Services.AddStartupValidator(_ => validator);
+            },
+            ["echo", "--help"],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(0);
+        run.StandardOutput.Should().Be("Usage: echo [loud] [--word <word>]...\n");
+        validator.Runs.Should().Be(0);
     }
 
     [Fact]
@@ -64,7 +116,7 @@ public sealed class RunHeadlessHostCommandTests : TestBase
     {
         // when
         var run = await HostConsoleRun.RunAsync(
-            builder => builder.Services.AddHostCommand<ThrowingCommand>("explode"),
+            builder => builder.Services.AddHostCommand<ThrowingCommand>(),
             ["explode"],
             AbortToken
         );
@@ -87,7 +139,7 @@ public sealed class RunHeadlessHostCommandTests : TestBase
             builder =>
             {
                 builder.Services.AddHostedService(sp => hosted.Bind(sp));
-                builder.Services.AddHostCommand<ThrowingCommand>("explode");
+                builder.Services.AddHostCommand<ThrowingCommand>();
             },
             ["Explode"],
             AbortToken
@@ -101,37 +153,45 @@ public sealed class RunHeadlessHostCommandTests : TestBase
     [Theory]
     [InlineData("describe")]
     [InlineData("check")]
-    [InlineData("resources")]
-    [InlineData("seed")]
     [InlineData("deploy")]
-    [InlineData("--keys")]
-    [InlineData("two words")]
-    public void should_refuse_a_verb_name_that_could_never_run(string name)
+    public async Task should_exit_2_when_a_built_in_verb_that_takes_no_arguments_gets_one(string verb)
     {
-        // given
-        var services = new ServiceCollection();
-
         // when
-        var register = () => services.AddHostCommand<ThrowingCommand>(name);
+        var run = await HostConsoleRun.RunAsync(_ => { }, [verb, "extra"], AbortToken);
 
         // then
-        register.Should().Throw<ArgumentException>();
+        run.ExitCode.Should().Be(2);
+        run.StandardOutput.Should().BeEmpty();
+        run.StandardError.Should().Contain($"Unknown {verb} command 'extra'.").And.Contain($"Usage: {verb}");
     }
 
     [Fact]
-    public void should_refuse_a_second_command_type_under_one_name_and_accept_the_same_one_again()
+    public void should_refuse_a_command_whose_verb_is_built_in()
     {
         // given
         var services = new ServiceCollection();
-        services.AddHostCommand<ThrowingCommand>("keys");
 
         // when
-        var again = () => services.AddHostCommand<ThrowingCommand>("keys");
-        var other = () => services.AddHostCommand<EchoCommand>("keys");
+        var register = () => services.AddHostCommand<CheckClashCommand>();
+
+        // then
+        register.Should().Throw<InvalidOperationException>().WithMessage("'check' is a built-in host verb*");
+    }
+
+    [Fact]
+    public void should_refuse_a_second_command_type_under_one_verb_and_accept_the_same_one_again()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHostCommand<ThrowingCommand>();
+
+        // when
+        var again = () => services.AddHostCommand<ThrowingCommand>();
+        var other = () => services.AddHostCommand<OtherExplodeCommand>();
 
         // then
         again.Should().NotThrow();
-        other.Should().Throw<InvalidOperationException>().WithMessage("*'keys' is already registered*");
+        other.Should().Throw<InvalidOperationException>().WithMessage("*'explode' is already registered*");
         services.Count(static d => d.ServiceType == typeof(ThrowingCommand)).Should().Be(1);
     }
 
@@ -140,13 +200,18 @@ public sealed class RunHeadlessHostCommandTests : TestBase
     // Takes a scoped dependency, so the run also proves the command is resolved from a scope.
     private sealed class EchoCommand(ScopedCounter counter) : IHostCommand
     {
-        public static int Runs;
+        public static HostCommandSyntax Syntax { get; } =
+            new("echo", "Usage: echo [loud] [--word <word>]...")
+            {
+                Subcommands = ["loud"],
+                Options = [new("word", "--word") { AllowsRepeat = true }],
+            };
 
         public async Task<int> RunAsync(HostCommandContext context, CancellationToken cancellationToken)
         {
             _ = counter;
-            Interlocked.Increment(ref Runs);
-            await context.Output.WriteLineAsync(string.Join(' ', context.Arguments));
+            var words = string.Join(' ', context.Arguments.ValuesOf("word"));
+            await context.WriteOutputAsync($"{context.Arguments.Subcommand} {words}\n", cancellationToken);
 
             return 7;
         }
@@ -154,14 +219,38 @@ public sealed class RunHeadlessHostCommandTests : TestBase
 
     private sealed class ThrowingCommand : IHostCommand
     {
+        public static HostCommandSyntax Syntax { get; } = new("explode", "Usage: explode");
+
         public Task<int> RunAsync(HostCommandContext context, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("The vault is sealed.");
     }
 
+    private sealed class OtherExplodeCommand : IHostCommand
+    {
+        public static HostCommandSyntax Syntax { get; } = new("explode", "Usage: explode");
+
+        public Task<int> RunAsync(HostCommandContext context, CancellationToken cancellationToken) =>
+            Task.FromResult(HostCommandExitCodes.Success);
+    }
+
+    private sealed class CheckClashCommand : IHostCommand
+    {
+        public static HostCommandSyntax Syntax { get; } = new("check", "Usage: check");
+
+        public Task<int> RunAsync(HostCommandContext context, CancellationToken cancellationToken) =>
+            Task.FromResult(HostCommandExitCodes.Success);
+    }
+
     private sealed class FailingValidator(string message) : IHeadlessStartupValidator
     {
-        public Task ValidateAsync(CancellationToken cancellationToken) =>
-            Task.FromException(new InvalidOperationException(message));
+        public int Runs { get; private set; }
+
+        public Task ValidateAsync(CancellationToken cancellationToken)
+        {
+            Runs++;
+
+            return Task.FromException(new InvalidOperationException(message));
+        }
     }
 
     private sealed class RecordingHostedService : IHostedService

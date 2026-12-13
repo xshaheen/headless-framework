@@ -5,136 +5,93 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Hosting;
 
 /// <summary>The <c>seed</c> verb of <c>RunHeadlessAsync</c>: runs, verifies, or lists the registered seeders and prints a report.</summary>
-internal static class SeedCommand
+internal sealed class SeedCommand : IHostCommand
 {
-    public const string Name = "seed";
-
-    private const string _Usage = "Usage: seed [verify|list] [-n|--name <seeder>]... [--timeout <seconds>]";
-
     private static readonly TimeSpan _DefaultTimeout = TimeSpan.FromMinutes(5);
 
-    private static readonly string[] _Subcommands = ["verify", "list"];
+    public static HostCommandSyntax Syntax { get; } =
+        new("seed", "Usage: seed [verify|list] [-n|--name <seeder>]... [--timeout <seconds>]")
+        {
+            Subcommands = ["verify", "list"],
+            Options = [new("name", "-n", "--name") { AllowsRepeat = true }, HostCommandOption.Timeout],
+        };
 
-    private static readonly Dictionary<string, string> _Options = new(StringComparer.Ordinal)
+    public async Task<int> RunAsync(HostCommandContext context, CancellationToken cancellationToken)
     {
-        ["-n"] = "name",
-        ["--name"] = "name",
-    };
+        var arguments = context.Arguments;
+        var names = arguments.ValuesOf("name");
 
-    public static async Task<int> RunAsync(
-        IReadOnlyList<string> args,
-        IServiceProvider services,
-        TextWriter stdout,
-        TextWriter stderr,
-        Func<IServiceProvider, CancellationToken, Task> validateStartup,
-        CancellationToken cancellationToken
-    )
-    {
-        if (!HostCommandLine.TryParse(Name, args, _Subcommands, _Options, out var parsed, out var error))
+        // One scope and one resolution for the whole command: the listing and the run see the same seeders.
+        await using var scope = context.Services.CreateAsyncScope();
+        var registered = SeedRunner.Ordered(scope.ServiceProvider);
+        var unknown = names
+            .Where(n => !registered.Any(s => string.Equals(s.Name, n, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        if (unknown.Count > 0)
         {
-            return await HostCommandLine
-                .UsageErrorAsync(stderr, error, _Usage, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        if (parsed.Help)
-        {
-            await HostCommandLine.WriteAsync(stdout, _Usage + "\n", cancellationToken).ConfigureAwait(false);
-
-            return HostCommandLine.ExitSuccess;
-        }
-
-        var names = parsed.ValuesOf("name");
-        IReadOnlyList<ISeeder> seeders;
-        IReadOnlyList<SeedOutcome>? outcomes = null;
-        IReadOnlyList<SeedVerification>? verifications = null;
-
-        try
-        {
-            await validateStartup(services, cancellationToken).ConfigureAwait(false);
-
-            // One scope and one resolution for the whole command: the listing and the run see the same seeders.
-            await using var scope = services.CreateAsyncScope();
-            var registered = SeedRunner.Ordered(scope.ServiceProvider);
-            var unknown = names
-                .Where(n => !registered.Any(s => string.Equals(s.Name, n, StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-
-            if (unknown.Count > 0)
-            {
-                await HostCommandLine
-                    .WriteAsync(stderr, $"No seeder is named {string.Join(", ", unknown)}.\n", cancellationToken)
-                    .ConfigureAwait(false);
-
-                return HostCommandLine.ExitUsage;
-            }
-
-            if (registered.Count == 0)
-            {
-                await HostCommandLine
-                    .WriteAsync(stderr, "No seeders are registered.\n", cancellationToken)
-                    .ConfigureAwait(false);
-
-                return HostCommandLine.ExitSuccess;
-            }
-
-            seeders =
-            [
-                .. registered.Where(s => names.Count == 0 || names.Contains(s.Name, StringComparer.OrdinalIgnoreCase)),
-            ];
-
-            if (string.Equals(parsed.Subcommand, "verify", StringComparison.Ordinal))
-            {
-                verifications = await SeedRunner
-                    .VerifyAsync(seeders, parsed.Timeout ?? _DefaultTimeout, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            else if (parsed.Subcommand is null)
-            {
-                outcomes = await SeedRunner
-                    .RunAsync(seeders, parsed.Timeout ?? _DefaultTimeout, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-#pragma warning disable CA1031, EPC12 // False positive: the command's process boundary reports any failure as its message and an exit code, by design.
-        catch (Exception exception)
-        {
-            await HostCommandLine
-                .WriteAsync(stderr, $"Seed failed: {exception.Message}\n", cancellationToken)
+            await context
+                .WriteErrorAsync($"No seeder is named {string.Join(", ", unknown)}.\n", cancellationToken)
                 .ConfigureAwait(false);
 
-            return HostCommandLine.ExitFailure;
+            return HostCommandExitCodes.Usage;
         }
-#pragma warning restore CA1031, EPC12
 
-        if (verifications is not null)
+        if (registered.Count == 0)
         {
-            await HostCommandLine
-                .WriteAsync(
-                    stdout,
-                    HostCommandLine.FormatTable([.. verifications.Select(_Row)], rightAlignedColumn: 2),
+            await context.WriteErrorAsync("No seeders are registered.\n", cancellationToken).ConfigureAwait(false);
+
+            return HostCommandExitCodes.Success;
+        }
+
+        IReadOnlyList<ISeeder> seeders =
+        [
+            .. registered.Where(s => names.Count == 0 || names.Contains(s.Name, StringComparer.OrdinalIgnoreCase)),
+        ];
+
+        if (string.Equals(arguments.Subcommand, "verify", StringComparison.Ordinal))
+        {
+            var verifications = await SeedRunner
+                .VerifyAsync(seeders, arguments.Timeout ?? _DefaultTimeout, cancellationToken)
+                .ConfigureAwait(false);
+            await context
+                .WriteOutputAsync(
+                    HostCommandTable.Format([.. verifications.Select(_Row)], rightAlignedColumn: 2),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
 
             // Unknown is not a failure: a seeder that cannot tell must not fail a deployment that seeded correctly.
             return verifications.Any(static v => v.Error is not null || v.State == SeedState.Stale)
-                ? HostCommandLine.ExitFailure
-                : HostCommandLine.ExitSuccess;
+                ? HostCommandExitCodes.Failure
+                : HostCommandExitCodes.Success;
         }
 
-        var report = outcomes is null
-            ? HostCommandLine.FormatTable([.. seeders.Select(static s => new HostCommandRow([s.Name], "", []))])
-            : HostCommandLine.FormatTable([.. outcomes.Select(_Row)], rightAlignedColumn: 2);
-        await HostCommandLine.WriteAsync(stdout, report, cancellationToken).ConfigureAwait(false);
+        if (arguments.Subcommand is not null)
+        {
+            await context
+                .WriteOutputAsync(
+                    HostCommandTable.Format([.. seeders.Select(static s => new HostCommandRow([s.Name]))]),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
 
-        return outcomes?.Any(static o => o.Status == SeedOutcomeStatus.Failed) == true
-            ? HostCommandLine.ExitFailure
-            : HostCommandLine.ExitSuccess;
+            return HostCommandExitCodes.Success;
+        }
+
+        var outcomes = await SeedRunner
+            .RunAsync(seeders, arguments.Timeout ?? _DefaultTimeout, cancellationToken)
+            .ConfigureAwait(false);
+        await context
+            .WriteOutputAsync(
+                HostCommandTable.Format([.. outcomes.Select(_Row)], rightAlignedColumn: 2),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return outcomes.Any(static o => o.Status == SeedOutcomeStatus.Failed)
+            ? HostCommandExitCodes.Failure
+            : HostCommandExitCodes.Success;
     }
 
     private static HostCommandRow _Row(SeedVerification verification) =>
@@ -142,7 +99,7 @@ internal static class SeedCommand
             [
                 verification.Name,
                 verification.Error is null ? verification.State.ToString() : "Failed",
-                HostCommandLine.Duration(verification.Duration),
+                HostCommandTable.Duration(verification.Duration),
             ],
             verification switch
             {
@@ -150,19 +107,17 @@ internal static class SeedCommand
                 { State: SeedState.Stale } => "The store does not hold what the code declares. Run 'seed'.",
                 { State: SeedState.Unknown } => "This seeder cannot tell.",
                 _ => "",
-            },
-            []
+            }
         );
 
     private static HostCommandRow _Row(SeedOutcome outcome) =>
         new(
-            [outcome.Name, outcome.Status.ToString(), HostCommandLine.Duration(outcome.Duration)],
+            [outcome.Name, outcome.Status.ToString(), HostCommandTable.Duration(outcome.Duration)],
             outcome.Status switch
             {
                 SeedOutcomeStatus.Failed => outcome.Error?.Message ?? "",
                 SeedOutcomeStatus.Skipped => "Not run: an earlier seeder failed.",
                 _ => "",
-            },
-            []
+            }
         );
 }

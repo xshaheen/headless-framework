@@ -94,7 +94,7 @@ public static class SetupEncryption
                 sp.GetRequiredService<IDataKeyStore>()
             ));
             services.AddWarmup<KeyEncryptionKeyWarmup>();
-            services.AddHostCommand<EncryptionKeysCommand>(EncryptionKeysCommand.Name);
+            services.AddHostCommand<EncryptionKeysCommand>();
 
             setup.KeyStores[0].AddServices(services);
             setup.KeyEncryptionKeyProviders[0].AddServices(services);

@@ -310,10 +310,11 @@ The key store knows a scope's versions, not which rows were hashed under them, s
 | --- | --- | --- |
 | `keys list (--host \| --scope <scope>)` | Prints each key version: kind, version, `Active` or `Old`, creation time, and for an old lookup version what the guards count | 0 |
 | `keys rotate (--host \| --scope <scope>) --kind <lookup\|data>` | Calls `RotateAsync` and prints the new active version | 0 |
-| `keys retire (--host \| --scope <scope>) --version <version>` | Calls `RetireAsync` for that lookup version | 0 when retired, 1 when a guard refuses or the version was not there to retire |
+| `keys retire (--host \| --scope <scope>) --version <version> [--force]` | Calls `RetireAsync` for that lookup version | 0 when retired, 1 when a guard refuses or the version was not there to retire, 2 when refused for want of a guard |
 
 - **Host scope.** Pass `--host` for `FieldContext.HostScope`. A shell cannot pass an empty `--scope` reliably.
-- **Usage errors** exit 2 and print the usage to standard error: an unknown subcommand, an option the subcommand does not take, a repeated option, or a missing value. `keys --help` or `keys <subcommand> --help` prints the usage and exits 0. A failure the verb does not expect, such as a guard's cleanup failing, exits 1 with `keys failed: <message>`.
+- **No guard, no retirement outside development.** With no `ILookupKeyRetirementGuard` registered, nothing checks that rows no longer use the version, and a retirement cannot be undone. Outside `ResourceProvisioningOptions.DestructiveEnvironments` (Development and Test by default), `keys retire` then refuses and exits 2 unless you pass `--force`. With a guard registered, it needs no `--force`.
+- **Usage errors** exit 2 and print the usage to standard error: an unknown subcommand, an option the subcommand does not take, a repeated option, a missing value, or a `--scope` the key store would reject (too long, or with leading or trailing white space). They are checked before startup validation, so `keys --help` and `keys <subcommand> --help` print the usage and exit 0 even when the configuration does not validate. A failure the verb does not expect, such as a guard's cleanup failing, exits 1 with `keys failed: <message>`, and the message names each guard's failure.
 - **Retire after `KeyCacheDuration`.** The verb does not wait. Until every host's cached active key expires, a host can still write under the old version, and your guard sees those rows only once they exist.
 
 ### Deploy and startup

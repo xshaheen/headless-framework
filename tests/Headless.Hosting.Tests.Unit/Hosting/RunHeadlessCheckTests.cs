@@ -119,7 +119,7 @@ public sealed class RunHeadlessCheckTests : TestBase
         run.ExitCode.Should().Be(1);
         probes.Should().Be(0);
         run.StandardOutput.Should().BeEmpty();
-        run.StandardError.Should().Contain("Host check failed: The cache provider is missing.");
+        run.StandardError.Should().Contain("check failed: The cache provider is missing.");
     }
 
     [Fact]
