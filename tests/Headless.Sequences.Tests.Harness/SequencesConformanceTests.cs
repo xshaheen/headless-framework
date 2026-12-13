@@ -416,6 +416,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         var pending = Task.Run(() => _TakeInSecondUnitAsync(host, name), AbortToken);
         var first = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
 
@@ -443,6 +444,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         var pending = Task.Run(() => _TakeInSecondUnitAsync(host, name), AbortToken);
         var first = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
 

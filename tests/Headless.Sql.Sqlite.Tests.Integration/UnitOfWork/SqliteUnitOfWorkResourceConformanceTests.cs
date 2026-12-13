@@ -30,6 +30,7 @@ public sealed class SqliteUnitOfWorkResourceConformanceTests(SqliteUnitOfWorkFix
         await _fixture.InsertProbeRowAsync(first.UnitOfWork, "first-row", AbortToken);
 
         var beginSecond = Task.Run(() => _fixture.BeginOwnedAsync(session.Factory, AbortToken).AsTask(), AbortToken);
+        // real-wait: a unit blocked on SQLite's write lock raises no signal; staying pending is the check
         var waited = await Task.WhenAny(beginSecond, Task.Delay(TimeSpan.FromMilliseconds(750), AbortToken));
 
         waited.Should().NotBeSameAs(beginSecond, "the second unit waits for the database write lock the first holds");

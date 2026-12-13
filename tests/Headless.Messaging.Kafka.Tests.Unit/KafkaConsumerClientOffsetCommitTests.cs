@@ -179,6 +179,7 @@ public sealed class KafkaConsumerClientOffsetCommitTests : TestBase
                 () => client.PartitionsRevoked([new TopicPartitionOffset(_Partition, Offset.Unset)]),
                 AbortToken
             );
+            // real-wait: a negative check; nothing signals that the revoke is waiting on the handler
             await Task.Delay(100, AbortToken);
             var completedBeforeHandler = revoke.IsCompleted;
             releaseHandler.TrySetResult();

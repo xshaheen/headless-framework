@@ -94,6 +94,7 @@ public sealed class SqliteDialectTests : TestBase
                 AbortToken
             );
 
+            // real-wait: a negative check: the waiter stays blocked on SQLite's write lock, which raises no signal
             await Task.Delay(TimeSpan.FromMilliseconds(300), AbortToken);
             waiter.IsCompleted.Should().BeFalse("the waiter's transaction cannot begin while another holds the lock");
             released = DateTimeOffset.UtcNow;

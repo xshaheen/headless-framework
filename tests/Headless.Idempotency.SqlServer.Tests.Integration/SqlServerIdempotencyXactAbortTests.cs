@@ -35,6 +35,7 @@ public sealed class SqlServerIdempotencyXactAbortTests(SqlServerIdempotencyFixtu
         var pending = waiter.Unit.Idempotency.AdmitAsync(key, fingerprint, cancellationToken: AbortToken).AsTask();
         var first = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(IdempotencyFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
         first.Should().NotBeSameAs(pending, "the waiter blocks on the winner's key-range lock");

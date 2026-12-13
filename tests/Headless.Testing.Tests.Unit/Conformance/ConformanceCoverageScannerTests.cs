@@ -71,6 +71,7 @@ public sealed class ConformanceCoverageScannerTests : TestBase
             {
                 public override Task should_round_trip() => base.should_round_trip();
 
+                // skip: scanner input in a string literal, not a test this project runs
                 [Fact(Skip = "flaky")]
                 public override Task should_expire() => base.should_expire();
             }

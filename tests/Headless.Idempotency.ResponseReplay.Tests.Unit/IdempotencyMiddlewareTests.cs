@@ -1020,6 +1020,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
                 for (var i = 0; i < 5; i++)
                 {
                     time.Advance(lease / 3);
+                    // real-wait: a stopped loop creates no timer to await; each step gives a stray one time to renew
                     await Task.Delay(20, AbortToken);
                 }
 

@@ -924,6 +924,7 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
             client,
             async () =>
             {
+                // real-wait: a negative check: a paused client polls nothing, so there is nothing to await
                 await Task.Delay(100, AbortToken);
                 // then — no messages polled while paused
                 Volatile.Read(ref receiveCount).Should().Be(0);

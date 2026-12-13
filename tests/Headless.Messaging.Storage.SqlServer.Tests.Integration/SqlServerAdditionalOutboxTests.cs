@@ -72,6 +72,7 @@ public sealed class SqlServerAdditionalOutboxTests(SqlServerTestFixture fixture)
                     && attempt < 10
                 )
             {
+                // real-wait: back-off before retrying a drop that SQL Server refused while the database's sessions end
                 await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt));
             }
         }

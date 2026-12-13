@@ -57,7 +57,7 @@ public sealed class AzureServiceBusPostgreSqlMessagingIntegrationTests(AzureServ
 
     protected override Task InterruptBrokerAsync(CancellationToken cancellationToken)
     {
-        // A real namespace cannot be taken offline from a test; an emulator profile is what can prove this here.
+        // skip: a real namespace cannot be taken offline from a test; an emulator profile is what can prove this here.
         Assert.Skip("A real Azure Service Bus namespace cannot be made unreachable from a test.");
 
         return Task.CompletedTask;
