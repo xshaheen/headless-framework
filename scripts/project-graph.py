@@ -1307,24 +1307,76 @@ def main() -> int:
 
     solution_filter = commands.add_parser(
         "solution-filter",
-        help="write a solution filter of every solution project except those whose name ends with an excluded suffix",
+        help="write a solution filter of solution projects filtered by prefix or suffix",
     )
     solution_filter.add_argument("--out", required=True, metavar="PATH", help="where to write the .slnf")
+    solution_filter.add_argument(
+        "--include-prefix",
+        action="append",
+        default=[],
+        metavar="PREFIX",
+        help="keep only projects starting with PREFIX; repeatable",
+    )
     solution_filter.add_argument(
         "--exclude-suffix", action="append", default=[], metavar="SUFFIX", help="leave out projects named *SUFFIX; repeatable"
     )
     solution_filter.add_argument("--solution", default="headless-framework.slnx", help="solution the filter points at")
 
+    pack_batches = commands.add_parser(
+        "pack-batches",
+        help="write round-robin single-node MSBuild pack traversal batches for src/*/*.csproj",
+    )
+    pack_batches.add_argument("--batches", type=int, required=True, help="number of batch .proj files to generate")
+    pack_batches.add_argument("--out-dir", required=True, metavar="DIR", help="directory where batch-*.proj files are written")
+
     args = parser.parse_args()
 
     if args.command == "solution-filter":
         solution = REPO_ROOT / args.solution
+        include_prefixes = tuple(args.include_prefix)
+        exclude_suffixes = tuple(args.exclude_suffix)
         kept = sorted(
             project
             for project in solution_projects(solution)
-            if not PurePosixPath(project).stem.endswith(tuple(args.exclude_suffix))
+            if (not include_prefixes or project.startswith(include_prefixes))
+            and not PurePosixPath(project).stem.endswith(exclude_suffixes)
         )
         write_solution_filter(Path(args.out), solution, kept)
+        return 0
+
+    if args.command == "pack-batches":
+        if args.batches < 1:
+            raise SystemExit("--batches must be at least 1")
+        out_dir = Path(args.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        src_projects = sorted((REPO_ROOT / "src").glob("*/*.csproj"))
+        bucket_count = min(args.batches, max(1, len(src_projects)))
+        buckets: list[list[Path]] = [[] for _ in range(bucket_count)]
+        for index, project in enumerate(src_projects):
+            buckets[index % bucket_count].append(project)
+        for index, bucket in enumerate(buckets, start=1):
+            if not bucket:
+                continue
+            lines = ["<Project>", "  <ItemGroup>"]
+            for project in bucket:
+                escaped = (
+                    str(project.resolve())
+                    .replace("&", "&amp;")
+                    .replace("<", "&lt;")
+                    .replace(">", "&gt;")
+                    .replace('"', "&quot;")
+                )
+                lines.append(f'    <PackProject Include="{escaped}" />')
+            lines.extend(
+                [
+                    "  </ItemGroup>",
+                    '  <Target Name="Pack">',
+                    '    <MSBuild Projects="@(PackProject)" Targets="Pack" BuildInParallel="false" />',
+                    "  </Target>",
+                    "</Project>",
+                ]
+            )
+            (out_dir / f"batch-{index:02d}.proj").write_text("\n".join(lines) + "\n", encoding="utf-8")
         return 0
 
     projects = load_graph()

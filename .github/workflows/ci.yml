@@ -602,7 +602,7 @@ jobs:
   pack:
     name: ".NET · Build & pack"
     if: github.event_name == 'release' || inputs.release_checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     permissions:
       contents: read
@@ -614,6 +614,7 @@ jobs:
           lfs: false
           # MinVer derives the version from tags and commit height.
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -662,10 +663,10 @@ jobs:
         if: steps.spa-cache.outputs.cache-hit != 'true'
         run: make -j4 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
 
-      - name: "Build solution"
+      - name: "Build packages"
         env:
           BuildDashboardSpa: "false"
-        run: make rebuild MSBUILD_ARGS=-p:RunAnalyzers=false
+        run: make rebuild-src MSBUILD_ARGS=-p:RunAnalyzers=false
 
       - name: "Pack NuGet packages with SBOMs"
         env:

@@ -108,3 +108,37 @@ finally:
     pg.diff_files = orig_diff
 PY
 echo 'PASS: scoped PR sharding narrows analyzers, widens on analyzer edits, and skips docs-only PRs'
+
+# 3. solution-filter --include-prefix and pack-batches cover every src project exactly once with BuildInParallel="false".
+src_slnf="$scratch/src.slnf"
+python3 "$repo_root/scripts/project-graph.py" solution-filter --include-prefix src/ --out "$src_slnf" --solution headless-framework.slnx
+pack_dir="$scratch/pack-batches"
+python3 "$repo_root/scripts/project-graph.py" pack-batches --batches 4 --out-dir "$pack_dir"
+
+python3 - "$repo_root" "$src_slnf" "$pack_dir" <<'PY'
+import json, sys, xml.etree.ElementTree as ET
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+src_slnf = Path(sys.argv[2])
+pack_dir = Path(sys.argv[3])
+
+expected_src = sorted(str(p.relative_to(repo).as_posix()) for p in (repo / "src").glob("*/*.csproj"))
+doc = json.loads(src_slnf.read_text(encoding="utf-8"))
+assert doc["solution"]["projects"] == expected_src, f"src.slnf mismatch: {len(doc['solution']['projects'])} vs {len(expected_src)}"
+
+batch_files = sorted(pack_dir.glob("batch-*.proj"))
+assert len(batch_files) == 4, f"expected 4 batch files, got {len(batch_files)}"
+seen = []
+for batch in batch_files:
+    root = ET.fromstring(batch.read_text(encoding="utf-8"))
+    msbuild_nodes = [el for el in root.iter("MSBuild")]
+    assert len(msbuild_nodes) == 1 and msbuild_nodes[0].attrib.get("BuildInParallel") == "false", (
+        f"{batch.name} must keep BuildInParallel=false"
+    )
+    for item in root.iter("PackProject"):
+        seen.append(str(Path(item.attrib["Include"]).relative_to(repo.resolve()).as_posix()))
+assert sorted(seen) == expected_src, f"pack batches mismatch: {len(seen)} vs {len(expected_src)}"
+assert len(seen) == len(set(seen)), "duplicate project across pack batches"
+PY
+echo 'PASS: src solution-filter and single-node pack batches cover every src project once'
