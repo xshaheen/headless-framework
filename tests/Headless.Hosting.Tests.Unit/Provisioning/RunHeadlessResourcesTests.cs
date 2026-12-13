@@ -398,7 +398,7 @@ public sealed class RunHeadlessResourcesTests : TestBase
         // then
         run.ExitCode.Should().Be(1);
         run.StandardOutput.Should().BeEmpty();
-        run.StandardError.Should().Contain("Resources failed: The RabbitMQ password is missing.");
+        run.StandardError.Should().Contain("resources failed: The RabbitMQ password is missing.");
         _log.Should().BeEmpty();
     }
 

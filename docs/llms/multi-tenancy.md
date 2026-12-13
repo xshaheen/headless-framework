@@ -66,7 +66,7 @@ app.UseAuthorization();
 
 Call `UseHeadlessTenancy()` after your own `UseAuthentication()` and before your own `UseAuthorization()`. Headless calls neither. `AddHeadless()` alone turns on no tenancy. Remove the seams the host does not use: each one you call is validated at startup.
 
-**Verify:** run the host's [`check` verb](utilities.md#health-check-command) (`app.RunHeadlessAsync(args)`). It runs the tenancy startup validation without starting the host, and a misconfigured posture prints `Host check failed: Headless tenancy validation failed: <CODE>: <message>` and exits 1. Then send an authenticated request with no tenant claim to an endpoint without `[AllowMissingTenant]`: it returns 403 with `error.code` `g:tenant_required`.
+**Verify:** run the host's [`check` verb](utilities.md#health-check-command) (`app.RunHeadlessAsync(args)`). It runs the tenancy startup validation without starting the host, and a misconfigured posture prints `check failed: Headless tenancy validation failed: <CODE>: <message>` and exits 1. Then send an authenticated request with no tenant claim to an endpoint without `[AllowMissingTenant]`: it returns 403 with `error.code` `g:tenant_required`.
 
 ## Agent Rules
 

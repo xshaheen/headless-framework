@@ -31,7 +31,7 @@ builder.Services.AddHeadlessSms(setup =>
 });
 ```
 
-**Verify:** start the host. Missing or invalid provider options fail the start with `OptionsValidationException`. Under `RunHeadlessAsync`, `dotnet MyApp.dll check` prints `Host check failed: ...` and exits 1 for the same mistake. Validation proves the options are present, not that the credentials work: send one message to a test number and assert `response.Success`. A rejected credential returns a failed response, with `FailureKind` set to `AuthFailure` where the provider reports it.
+**Verify:** start the host. Missing or invalid provider options fail the start with `OptionsValidationException`. Under `RunHeadlessAsync`, `dotnet MyApp.dll check` prints `check failed: ...` and exits 1 for the same mistake. Validation proves the options are present, not that the credentials work: send one message to a test number and assert `response.Success`. A rejected credential returns a failed response, with `FailureKind` set to `AuthFailure` where the provider reports it.
 
 ## Agent Rules
 

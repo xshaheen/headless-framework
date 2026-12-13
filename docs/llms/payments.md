@@ -25,7 +25,7 @@ builder.Services.AddPaymobCashOut(builder.Configuration.GetSection("Paymob:CashO
 builder.Services.AddPaymobServices();
 ```
 
-**Verify:** start the host. A missing credential, a non-HTTPS URL, or an out-of-range value fails the start with `OptionsValidationException`. Under `RunHeadlessAsync`, `dotnet MyApp.dll check` prints `Host check failed: ...` and exits 1 for the same mistake. Validation does not prove the credentials work: the first call to Paymob with a bad credential returns a rejected result whose error carries status `401` or `403`.
+**Verify:** start the host. A missing credential, a non-HTTPS URL, or an out-of-range value fails the start with `OptionsValidationException`. Under `RunHeadlessAsync`, `dotnet MyApp.dll check` prints `check failed: ...` and exits 1 for the same mistake. Validation does not prove the credentials work: the first call to Paymob with a bad credential returns a rejected result whose error carries status `401` or `403`.
 
 ## Agent Rules
 

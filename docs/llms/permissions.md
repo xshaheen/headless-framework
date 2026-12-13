@@ -29,7 +29,7 @@ builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<AppDbC
 
 Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an endpoint with the permission name as the policy name: `[Authorize("Orders.Edit")]`.
 
-**Verify:** `dotnet app.dll check` runs the startup validators and exits 1 with `Host check failed: …` when a prerequisite is missing (`MissingRequiredServiceException`) or the EF model lacks the permission entities. After the deployment runs `seed`, `dotnet app.dll seed verify` prints `Current` for `PermissionDefinitions`.
+**Verify:** `dotnet app.dll check` runs the startup validators and exits 1 with `check failed: …` when a prerequisite is missing (`MissingRequiredServiceException`) or the EF model lacks the permission entities. After the deployment runs `seed`, `dotnet app.dll seed verify` prints `Current` for `PermissionDefinitions`.
 
 ## Agent Rules
 
@@ -345,7 +345,7 @@ builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<AppDbC
 - A host without a caching provider fails at start with `MissingRequiredServiceException`, not on the first check. Registration order does not matter.
 - Calling `AddHeadlessPermissions` twice is safe: the runtime registers once. A second storage provider throws at host start.
 
-**Verify:** `dotnet app.dll check` exits 0. A missing prerequisite makes it exit 1 with `Host check failed: …` naming the service.
+**Verify:** `dotnet app.dll check` exits 0. A missing prerequisite makes it exit 1 with `check failed: …` naming the service.
 
 #### ASP.NET Core Authorization Integration
 

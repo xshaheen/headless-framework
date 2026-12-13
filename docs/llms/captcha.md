@@ -33,7 +33,7 @@ builder.Services.AddHeadlessCaptcha(captcha =>
 );
 ```
 
-**Verify:** start the host. A missing `SiteKey` or `SiteSecret`, or an invalid `VerifyBaseUrl`, fails the start with `OptionsValidationException`. Under `RunHeadlessAsync`, `dotnet MyApp.dll check` prints `Host check failed: ...` and exits 1 for the same mistake. Validation does not prove the secret is right: verify one token from the real widget and assert `result.Success`. A wrong secret makes the verification fail, either as `Success = false` or as a thrown `HttpRequestException`.
+**Verify:** start the host. A missing `SiteKey` or `SiteSecret`, or an invalid `VerifyBaseUrl`, fails the start with `OptionsValidationException`. Under `RunHeadlessAsync`, `dotnet MyApp.dll check` prints `check failed: ...` and exits 1 for the same mistake. Validation does not prove the secret is right: verify one token from the real widget and assert `result.Success`. A wrong secret makes the verification fail, either as `Success = false` or as a thrown `HttpRequestException`.
 
 ## Agent Rules
 
