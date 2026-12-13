@@ -160,11 +160,11 @@ if [[ "$(grep -c '^| --- ' bundle/summary.md)" -ne 1 ]] || grep -qE '^(Compiler 
   cat bundle/summary.md >&2
   exit 1
 fi
-# The PR template is the short shared one: these headings in this order, and nothing a body would carry from a
-# local machine, because the body is read by people who have only the repository.
+# The PR template is a short guide, not a form: no headings for a body to fill whatever the change, and nothing a
+# body would carry from a local machine, because the body is read by people who have only the repository.
 template="$repo_root/.github/PULL_REQUEST_TEMPLATE.md"
-if [[ "$(grep -E '^## ' "$template" | tr '\n' '|')" != '## 🎯 Why|## 🔧 What changed|## 🧭 Decisions|## 🚧 Left out|## 📸 Screenshots|## 🔌 Contract changes|## 🚀 Rollout|## 👀 Review focus|## 🧪 Test|' ]]; then
-  printf 'FAIL: the PR template headings are not the shared set in order\n' >&2
+if grep -qE '^#{1,6} ' "$template"; then
+  printf 'FAIL: the PR template has headings; it is a guide, and each body names its own\n' >&2
   exit 1
 fi
 if grep -qE -- 'make [a-z]|summary\.md|- \[ \]|<details' "$template"; then
