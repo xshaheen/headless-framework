@@ -102,11 +102,56 @@ public sealed partial class HeadlessWireContractTests : TestBase
 
         declared.Should().NotBeEmpty();
         declared
+            .Where(name => !FrameworkErrorCodes.NonWireClasses.ContainsKey(name))
             .Should()
             .OnlyContain(
                 name => discovered.Contains(name),
-                "every public *ErrorCodes class must be read: reference its package from this project and add an anchor"
+                "every public wire *ErrorCodes class must be read: reference its package from this project and add an anchor"
             );
+        discovered
+            .Should()
+            .NotContain(
+                FrameworkErrorCodes.NonWireClasses.Keys,
+                "non-wire driver classes such as SqlErrorCodes must not join the wire contract"
+            );
+    }
+
+    [Fact]
+    public void should_exclude_sql_error_codes_from_wire_error_codes()
+    {
+        var classes = HeadlessWireContract.FindErrorCodeClasses([typeof(SqlErrorCodes).Assembly]);
+        var codes = HeadlessWireContract.ReadErrorCodes([typeof(SqlErrorCodes).Assembly]);
+
+        classes.Should().NotContain(typeof(SqlErrorCodes));
+        codes
+            .Should()
+            .NotContain(entry =>
+                string.Equals(entry.Code, SqlErrorCodes.PostgreSql.UniqueViolation, StringComparison.Ordinal)
+            );
+    }
+
+    [Theory]
+    [InlineData(typeof(Headless.Primitives.ApiResultErrorCodes))]
+    [InlineData(typeof(Headless.FluentValidation.FluentValidatorErrorCodes))]
+    public void should_register_framework_error_code_classes_as_resource_catalogs(Type errorCodesType)
+    {
+        var reflected = HeadlessWireContract
+            .ReadErrorCodes([errorCodesType])
+            .SelectMany(entry => entry.Constants)
+            .OrderBy(constant => constant.QualifiedName, StringComparer.Ordinal)
+            .ToList();
+
+        var fromCatalog = HeadlessWireContract
+            .ReadResourceCatalogs([errorCodesType.Assembly])
+            .Where(entry =>
+                entry.Kind == Headless.Primitives.ResourceCatalogKind.Error
+                && string.Equals(entry.TypeName, errorCodesType.FullName, StringComparison.Ordinal)
+            )
+            .Select(entry => new WireCodeConstant(entry.Code, entry.Package, entry.TypeName, entry.Name, entry.Group))
+            .OrderBy(constant => constant.QualifiedName, StringComparer.Ordinal)
+            .ToList();
+
+        fromCatalog.Should().Equal(reflected);
     }
 
     [Theory]

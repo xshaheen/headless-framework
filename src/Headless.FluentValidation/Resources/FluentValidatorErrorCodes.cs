@@ -1,5 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.FluentValidation;
+using Headless.Primitives;
+
+[assembly: ResourceCatalog(typeof(FluentValidatorErrorCodesCatalog))]
+
 namespace Headless.FluentValidation;
 
 /// <summary>
@@ -76,4 +81,191 @@ public static class FluentValidatorErrorCodes
 
     /// <summary>A value that failed a custom predicate rule.</summary>
     public const string InvalidCondition = "g:invalid_condition";
+}
+
+internal sealed class FluentValidatorErrorCodesCatalog : IResourceCatalog
+{
+    private const string _Package = "Headless.FluentValidation";
+    private const string _TypeName = "Headless.FluentValidation.FluentValidatorErrorCodes";
+    private const string _Group = nameof(FluentValidatorErrorCodes);
+
+    public IReadOnlyList<ResourceCatalogEntry> Entries { get; } =
+    [
+        new(
+            FluentValidatorErrorCodes.InvalidEmail,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InvalidEmail),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.InvalidCreditCard,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InvalidCreditCard),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.GreaterThanOrEqual,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.GreaterThanOrEqual),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.GreaterThan,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.GreaterThan),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.LessThanOrEqual,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.LessThanOrEqual),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.LessThan,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.LessThan),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MinimumLength,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MinimumLength),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MaximumLength,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MaximumLength),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.InvalidLength,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InvalidLength),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.ExactLength,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.ExactLength),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.InclusiveBetween,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InclusiveBetween),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.ExclusiveBetween,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.ExclusiveBetween),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.InvalidScalePrecision,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InvalidScalePrecision),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MustBeEmpty,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MustBeEmpty),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MustBeNotEmpty,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MustBeNotEmpty),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MustBeNull,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MustBeNull),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MustBeNotNull,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MustBeNotNull),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MustEqual,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MustEqual),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MustNotEqual,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MustNotEqual),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.EnumOutOfRange,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.EnumOutOfRange),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.InvalidPattern,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InvalidPattern),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.InvalidCondition,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InvalidCondition),
+            _Group
+        ),
+    ];
 }

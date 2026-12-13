@@ -1,7 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.Loader;
 using System.Text.Json.Nodes;
 using Asp.Versioning;
+using Headless;
 using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Idempotency;
@@ -301,7 +305,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 """
             );
 
-        // The framework's codes are there too.
+        // The framework's codes are there too, without non-wire database driver codes.
         table
             .Select(entry => (string?)entry!["code"])
             .Should()
@@ -312,7 +316,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 ApiResultErrorCodes.Forbidden,
                 ApiResultErrorCodes.Conflict,
             ])
-            .And.NotContain("g:error");
+            .And.NotContain(["g:error", SqlErrorCodes.PostgreSql.UniqueViolation]);
 
         // A code no endpoint declares is still in the table, and in no operation's list.
         table.Select(entry => (string?)entry!["code"]).Should().Contain(NoteErrorCodes.Retired);
@@ -330,6 +334,64 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .AsArray()
             .Single(entry => string.Equals((string?)entry!["name"], "If-Match", StringComparison.Ordinal))
             .ShouldBeJson("""{ "name": "If-Match", "package": "Headless.Extensions", "constant": "IfMatch" }""");
+    }
+
+    [Fact]
+    public async Task should_exclude_third_party_error_code_classes_and_stay_stable_across_assembly_loads()
+    {
+        var beforeLoad = await _GetDocumentAsync();
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"headless-openapi-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var assemblyPath = Path.Combine(tempDir, "SimulatedThirdParty.Postgres.dll");
+        _WriteThirdPartyErrorCodesAssembly(assemblyPath, "SimulatedThirdParty.Postgres", "PostgresErrorCodes", "99P01");
+
+        var loadContext = new AssemblyLoadContext($"test-{Guid.NewGuid():N}", isCollectible: true);
+
+        try
+        {
+            var thirdPartyAssembly = loadContext.LoadFromAssemblyPath(assemblyPath);
+
+            // Even after a third-party assembly with a public *ErrorCodes class loads into the AppDomain,
+            // the document excludes it and produces the exact same error-code table as before it loaded.
+            var afterLoad = await _GetDocumentAsync();
+            var afterCodes = _ErrorCodeValues(afterLoad);
+
+            afterCodes.Should().NotContain("99P01");
+            JsonNode
+                .DeepEquals(beforeLoad["x-headless-error-codes"], afterLoad["x-headless-error-codes"])
+                .Should()
+                .BeTrue("loading additional assemblies must not change the document's error-code table");
+
+            // An assembly explicitly registered via ErrorCodeAssemblies still joins the table.
+            var explicitDoc = await OpenApiTestHost.GetDocumentAsync(
+                builder =>
+                {
+                    builder.Services.AddHeadlessOpenApi();
+                    builder.Services.ConfigureHeadlessOpenApi(options =>
+                        options.ErrorCodeAssemblies.Add(thirdPartyAssembly)
+                    );
+                },
+                app => app.MapGet("/ping", () => TypedResults.Ok()).AllowAnonymous(),
+                "v1",
+                AbortToken
+            );
+
+            _ErrorCodeValues(explicitDoc).Should().Contain("99P01");
+        }
+        finally
+        {
+            loadContext.Unload();
+
+            try
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best-effort cleanup if the runtime has not finalized the unloaded assembly handle yet.
+            }
+        }
     }
 
     [Fact]
@@ -537,6 +599,34 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                 .Select(entry => ((int)entry!["status"]!, (string)entry["code"]!))
                 .ToList()
             ?? [];
+    }
+
+    private static List<string> _ErrorCodeValues(JsonNode document)
+    {
+        return [.. document["x-headless-error-codes"]!.AsArray().Select(entry => (string)entry!["code"]!)];
+    }
+
+    private static void _WriteThirdPartyErrorCodesAssembly(
+        string assemblyPath,
+        string assemblyName,
+        string className,
+        string codeValue
+    )
+    {
+        var assemblyBuilder = new PersistedAssemblyBuilder(new AssemblyName(assemblyName), typeof(object).Assembly);
+        var moduleBuilder = assemblyBuilder.DefineDynamicModule(assemblyName);
+        var typeBuilder = moduleBuilder.DefineType(
+            $"{assemblyName}.{className}",
+            TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed
+        );
+        var fieldBuilder = typeBuilder.DefineField(
+            "SimulatedFailure",
+            typeof(string),
+            FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault
+        );
+        fieldBuilder.SetConstant(codeValue);
+        typeBuilder.CreateType();
+        assemblyBuilder.Save(assemblyPath);
     }
 }
 

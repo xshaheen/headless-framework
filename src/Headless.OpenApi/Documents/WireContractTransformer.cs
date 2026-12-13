@@ -14,11 +14,13 @@ namespace Headless.OpenApi;
 /// <c>x-headless-message-codes</c> (when generated message catalogs are present), and <c>x-headless-headers</c>.
 /// </summary>
 /// <remarks>
-/// Reads every generated resource catalog registered via <see cref="Headless.Primitives.ResourceCatalogAttribute"/> and
-/// every public <c>*ErrorCodes</c> class in the assemblies loaded when the document is generated, plus
-/// <see cref="HeadlessOpenApiOptions.ErrorCodeAssemblies"/>. Any error code declared on an endpoint via
-/// <see cref="ProducesErrorCodeAttribute"/> also joins <c>x-headless-error-codes</c> so every code an operation lists in
-/// <c>x-headless-problem-codes</c> appears in the document catalog.
+/// Reads generated resource catalogs registered via <see cref="Headless.Primitives.ResourceCatalogAttribute"/> from the
+/// application's assemblies, Headless packages, and <see cref="HeadlessOpenApiOptions.ErrorCodeAssemblies"/>, plus
+/// public <c>*ErrorCodes</c> classes from the application's own assemblies, endpoint assemblies, and
+/// <see cref="HeadlessOpenApiOptions.ErrorCodeAssemblies"/>. Discovery follows the host's static dependency graph so
+/// third-party packages are excluded and the tables do not change with runtime assembly load order. Any error code
+/// declared on an endpoint via <see cref="ProducesErrorCodeAttribute"/> also joins <c>x-headless-error-codes</c> so
+/// every code an operation lists in <c>x-headless-problem-codes</c> appears in the document catalog.
 /// </remarks>
 internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
 {
@@ -29,9 +31,13 @@ internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
     )
     {
         var options = context.ApplicationServices.GetRequiredService<IOptions<HeadlessOpenApiOptions>>().Value;
-        var assemblies = AppDomain.CurrentDomain.GetAssemblies().Concat(options.ErrorCodeAssemblies).ToList();
+        var (catalogAssemblies, errorCodeClassAssemblies) = WireContractAssemblyDiscovery.Discover(
+            context.ApplicationServices,
+            context.DescriptionGroups,
+            options.ErrorCodeAssemblies
+        );
 
-        var errorCodes = HeadlessWireContract.ReadErrorCodes(assemblies);
+        var errorCodes = HeadlessWireContract.ReadErrorCodes(catalogAssemblies, errorCodeClassAssemblies);
         var declaredCodes = context
             .DescriptionGroups.SelectMany(group => group.Items)
             .SelectMany(description => description.GetEndpointMetadata().OfType<ProducesErrorCodeAttribute>())
@@ -39,7 +45,7 @@ internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
             .Distinct(StringComparer.Ordinal);
 
         var mergedErrorCodes = _MergeDeclaredCodes(errorCodes, declaredCodes);
-        var messageCodes = HeadlessWireContract.ReadMessageCodes(assemblies);
+        var messageCodes = HeadlessWireContract.ReadMessageCodes(catalogAssemblies);
 
         var extensions = document.Extensions ??= new Dictionary<string, IOpenApiExtension>(StringComparer.Ordinal);
 
