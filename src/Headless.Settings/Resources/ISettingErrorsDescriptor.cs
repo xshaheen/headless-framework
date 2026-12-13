@@ -55,14 +55,13 @@ public interface ISettingErrorsDescriptor
         DefaultSettingErrorsDescriptor.CreateVersionMismatch(providerName);
 }
 
-#pragma warning disable CA1863 // Use 'CompositeFormat'
 /// <summary>Default implementation of <see cref="ISettingErrorsDescriptor"/> using built-in message resources.</summary>
 public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
 {
     /// <inheritdoc/>
     public ErrorDescriptor NotDefined(string settingName)
     {
-        var description = string.Format(CultureInfo.InvariantCulture, Messages.setting_not_defined, settingName);
+        var description = SettingMessagesText.NotDefined(settingName, formatCulture: CultureInfo.InvariantCulture);
         var error = new ErrorDescriptor(SettingErrorCodes.NotDefined, description).WithParam(
             "settingName",
             settingName
@@ -74,10 +73,9 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
     /// <inheritdoc/>
     public ErrorDescriptor ProviderNotFound(string providerName)
     {
-        var description = string.Format(
-            CultureInfo.InvariantCulture,
-            Messages.setting_provider_not_found,
-            providerName
+        var description = SettingMessagesText.ProviderNotFound(
+            providerName,
+            formatCulture: CultureInfo.InvariantCulture
         );
 
         var error = new ErrorDescriptor(SettingErrorCodes.ProviderNotFound, description).WithParam(
@@ -91,10 +89,9 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
     /// <inheritdoc/>
     public ErrorDescriptor ProviderIsReadonly(string providerKey)
     {
-        var description = string.Format(
-            CultureInfo.InvariantCulture,
-            Messages.setting_provider_is_readonly,
-            providerKey
+        var description = SettingMessagesText.ProviderIsReadonly(
+            providerKey,
+            formatCulture: CultureInfo.InvariantCulture
         );
 
         var error = new ErrorDescriptor(SettingErrorCodes.ProviderReadOnly, description).WithParam(
@@ -108,7 +105,7 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
     /// <inheritdoc/>
     public ErrorDescriptor CurrentUserNotAvailable()
     {
-        var error = new ErrorDescriptor(SettingErrorCodes.UserNotAvailable, Messages.setting_user_not_available);
+        var error = new ErrorDescriptor(SettingErrorCodes.UserNotAvailable, SettingMessagesText.UserNotAvailable());
 
         return error;
     }
@@ -116,7 +113,7 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
     /// <inheritdoc/>
     public ErrorDescriptor CurrentTenantNotAvailable()
     {
-        var error = new ErrorDescriptor(SettingErrorCodes.TenantNotAvailable, Messages.setting_tenant_not_available);
+        var error = new ErrorDescriptor(SettingErrorCodes.TenantNotAvailable, SettingMessagesText.TenantNotAvailable());
 
         return error;
     }
@@ -127,11 +124,10 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
 
     internal static ErrorDescriptor CreateProviderNotAllowed(string settingName, string providerName)
     {
-        var description = string.Format(
-            CultureInfo.InvariantCulture,
-            Messages.setting_provider_not_allowed,
+        var description = SettingMessagesText.ProviderNotAllowed(
             settingName,
-            providerName
+            providerName,
+            formatCulture: CultureInfo.InvariantCulture
         );
 
         return new ErrorDescriptor(SettingErrorCodes.ProviderNotAllowed, description)
@@ -144,7 +140,7 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
 
     internal static ErrorDescriptor CreateVersionMismatch(string providerName)
     {
-        return new ErrorDescriptor(SettingErrorCodes.VersionMismatch, Messages.setting_version_mismatch).WithParam(
+        return new ErrorDescriptor(SettingErrorCodes.VersionMismatch, SettingMessagesText.VersionMismatch()).WithParam(
             "providerName",
             providerName
         );
@@ -153,7 +149,10 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
     /// <inheritdoc/>
     public ErrorDescriptor DecryptionFailed(string settingName)
     {
-        var description = string.Format(CultureInfo.InvariantCulture, Messages.setting_decryption_failed, settingName);
+        var description = SettingMessagesText.DecryptionFailed(
+            settingName,
+            formatCulture: CultureInfo.InvariantCulture
+        );
 
         var error = new ErrorDescriptor(SettingErrorCodes.DecryptionFailed, description).WithParam(
             "settingName",

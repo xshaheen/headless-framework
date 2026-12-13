@@ -43,18 +43,13 @@ public interface IFeatureErrorsDescriptor
         DefaultFeatureErrorsDescriptor.CreateVersionMismatch(providerName);
 }
 
-#pragma warning disable CA1863 // Use 'CompositeFormat'
 /// <summary>Default implementation of <see cref="IFeatureErrorsDescriptor"/> that produces invariant-culture error messages.</summary>
 public sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
 {
     /// <inheritdoc/>
     public ErrorDescriptor FeatureIsNotDefined(string featureName)
     {
-        var description = string.Format(
-            CultureInfo.InvariantCulture,
-            FeatureMessages.features_not_defined,
-            featureName
-        );
+        var description = FeatureErrorMessagesText.NotDefined(featureName, formatCulture: CultureInfo.InvariantCulture);
         var error = new ErrorDescriptor(FeatureErrorCodes.NotDefined, description).WithParam(
             "featureName",
             featureName
@@ -66,10 +61,9 @@ public sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
     /// <inheritdoc/>
     public ErrorDescriptor ProviderNotFound(string providerName)
     {
-        var description = string.Format(
-            CultureInfo.InvariantCulture,
-            FeatureMessages.features_provider_not_found,
-            providerName
+        var description = FeatureErrorMessagesText.ProviderNotFound(
+            providerName,
+            formatCulture: CultureInfo.InvariantCulture
         );
 
         var error = new ErrorDescriptor(FeatureErrorCodes.ProviderNotFound, description).WithParam(
@@ -83,10 +77,9 @@ public sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
     /// <inheritdoc/>
     public ErrorDescriptor ProviderIsReadonly(string providerKey)
     {
-        var description = string.Format(
-            CultureInfo.InvariantCulture,
-            FeatureMessages.features_provider_readonly,
-            providerKey
+        var description = FeatureErrorMessagesText.ProviderReadonly(
+            providerKey,
+            formatCulture: CultureInfo.InvariantCulture
         );
 
         var error = new ErrorDescriptor(FeatureErrorCodes.ProviderReadOnly, description).WithParam(
@@ -108,17 +101,16 @@ public sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
     {
         return new ErrorDescriptor(
             FeatureErrorCodes.VersionMismatch,
-            FeatureMessages.features_version_mismatch
+            FeatureErrorMessagesText.VersionMismatch()
         ).WithParam("providerName", providerName);
     }
 
     internal static ErrorDescriptor CreateProviderNotAllowed(string featureName, string providerName)
     {
-        var description = string.Format(
-            CultureInfo.InvariantCulture,
-            FeatureMessages.features_provider_not_allowed,
+        var description = FeatureErrorMessagesText.ProviderNotAllowed(
             featureName,
-            providerName
+            providerName,
+            formatCulture: CultureInfo.InvariantCulture
         );
 
         return new ErrorDescriptor(FeatureErrorCodes.ProviderNotAllowed, description)

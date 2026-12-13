@@ -1,0 +1,9 @@
+{
+  "text": {
+    "not_defined": "الميزة '{featureName}' مش متعرّفة.",
+    "provider_not_found": "مفيش مزوّد قيم للمميزات متسجل باسم '{providerName}'.",
+    "provider_readonly": "مزوّد المميزات {providerKey} للقراءة بس ومينفعش يتعدّل.",
+    "provider_not_allowed": "الميزة {featureName} مش بتسمح للمزوّد {providerName}.",
+    "version_mismatch": "الميزات اتغيّرت بعد ما اتقرت. اقراها تاني وجرّب مرة كمان."
+  }
+}

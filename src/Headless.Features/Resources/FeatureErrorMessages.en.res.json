@@ -1,0 +1,12 @@
+{
+  "name": "FeatureErrorMessages",
+  "namespace": "Headless.Features.Resources",
+  "visibility": "internal",
+  "text": {
+    "not_defined": "The feature '{featureName}' is undefined.",
+    "provider_not_found": "No feature value provider named '{providerName}' is registered.",
+    "provider_readonly": "Feature provider is readonly for provider key: {providerKey} and can't be modified.",
+    "provider_not_allowed": "Feature {featureName} does not allow the {providerName} provider.",
+    "version_mismatch": "The features changed after they were read. Read them again and retry."
+  }
+}

@@ -30,12 +30,10 @@ public static partial class OrderErrors
     private static readonly global::Headless.Primitives.ErrorDescriptor _AlreadyCancelled_Neutral = new(Codes.AlreadyCancelled, "Order is already cancelled.");
 
     /// <summary>Looks up localized descriptor for <c>order:already_cancelled</c> (similar to "Order is already cancelled.").</summary>
-    public static global::Headless.Primitives.ErrorDescriptor AlreadyCancelled() => AlreadyCancelled(global::System.Globalization.CultureInfo.CurrentUICulture);
-
-    /// <summary>Looks up localized descriptor for <c>order:already_cancelled</c> (similar to "Order is already cancelled.").</summary>
-    public static global::Headless.Primitives.ErrorDescriptor AlreadyCancelled(global::System.Globalization.CultureInfo uiCulture)
+    public static global::Headless.Primitives.ErrorDescriptor AlreadyCancelled(global::System.Globalization.CultureInfo? uiCulture = null)
     {
-        return uiCulture.TwoLetterISOLanguageName switch
+        var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
+        return __ui.TwoLetterISOLanguageName switch
         {
             "ar" => _AlreadyCancelled_Ar,
             _ => _AlreadyCancelled_Neutral,
@@ -45,15 +43,14 @@ public static partial class OrderErrors
     public static partial class Payment
     {
         /// <summary>Looks up localized descriptor for <c>order:payment:retry_limit_exceeded</c> (similar to "Too many attempts ({@maxAttempts}). Try again in {wait}.").</summary>
-        public static global::Headless.Primitives.ErrorDescriptor RetryLimitExceeded<TMaxAttempts, TWait>(TMaxAttempts maxAttempts, TWait wait) => RetryLimitExceeded(global::System.Globalization.CultureInfo.CurrentUICulture, global::System.Globalization.CultureInfo.CurrentCulture, maxAttempts, wait);
-
-        /// <summary>Looks up localized descriptor for <c>order:payment:retry_limit_exceeded</c> (similar to "Too many attempts ({@maxAttempts}). Try again in {wait}.").</summary>
-        public static global::Headless.Primitives.ErrorDescriptor RetryLimitExceeded<TMaxAttempts, TWait>(global::System.Globalization.CultureInfo uiCulture, global::System.Globalization.CultureInfo formatCulture, TMaxAttempts maxAttempts, TWait wait)
+        public static global::Headless.Primitives.ErrorDescriptor RetryLimitExceeded<TMaxAttempts, TWait>(TMaxAttempts maxAttempts, TWait wait, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
         {
-            var description = uiCulture.TwoLetterISOLanguageName switch
+            var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
+            var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
+            var description = __ui.TwoLetterISOLanguageName switch
             {
-                "ar" => string.Create(formatCulture, $"تجاوزت الحد المسموح ({maxAttempts}). حاول مرة أخرى بعد {wait}."),
-                _ => string.Create(formatCulture, $"Too many attempts ({maxAttempts}). Try again in {wait}."),
+                "ar" => string.Create(__fmt, $"تجاوزت الحد المسموح ({maxAttempts}). حاول مرة أخرى بعد {wait}."),
+                _ => string.Create(__fmt, $"Too many attempts ({maxAttempts}). Try again in {wait}."),
             };
 
             return new global::Headless.Primitives.ErrorDescriptor(Codes.Payment.RetryLimitExceeded, description, ("maxAttempts", (object?)maxAttempts));
@@ -75,12 +72,10 @@ public static partial class OrderMessages
     private static readonly global::Headless.Primitives.MessageDescriptor _Cancelled_Neutral = new(Codes.Cancelled, "Order cancelled.");
 
     /// <summary>Looks up localized descriptor for <c>order:cancelled</c> (similar to "Order cancelled.").</summary>
-    public static global::Headless.Primitives.MessageDescriptor Cancelled() => Cancelled(global::System.Globalization.CultureInfo.CurrentUICulture);
-
-    /// <summary>Looks up localized descriptor for <c>order:cancelled</c> (similar to "Order cancelled.").</summary>
-    public static global::Headless.Primitives.MessageDescriptor Cancelled(global::System.Globalization.CultureInfo uiCulture)
+    public static global::Headless.Primitives.MessageDescriptor Cancelled(global::System.Globalization.CultureInfo? uiCulture = null)
     {
-        return uiCulture.TwoLetterISOLanguageName switch
+        var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
+        return __ui.TwoLetterISOLanguageName switch
         {
             "ar" => _Cancelled_Ar,
             _ => _Cancelled_Neutral,
@@ -92,15 +87,14 @@ public static partial class OrderMessages
 public static partial class OrderText
 {
     /// <summary>Looks up localized string similar to "Order {orderNumber} confirmed for {amount:N2}.".</summary>
-    public static string ReceiptSms<TOrderNumber, TAmount>(TOrderNumber orderNumber, TAmount amount) => ReceiptSms(global::System.Globalization.CultureInfo.CurrentUICulture, global::System.Globalization.CultureInfo.CurrentCulture, orderNumber, amount);
-
-    /// <summary>Looks up localized string similar to "Order {orderNumber} confirmed for {amount:N2}.".</summary>
-    public static string ReceiptSms<TOrderNumber, TAmount>(global::System.Globalization.CultureInfo uiCulture, global::System.Globalization.CultureInfo formatCulture, TOrderNumber orderNumber, TAmount amount)
+    public static string ReceiptSms<TOrderNumber, TAmount>(TOrderNumber orderNumber, TAmount amount, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
     {
-        return uiCulture.TwoLetterISOLanguageName switch
+        var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
+        var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
+        return __ui.TwoLetterISOLanguageName switch
         {
-            "ar" => string.Create(formatCulture, $"تم تأكيد الطلب {orderNumber} بمبلغ {amount:N2}."),
-            _ => string.Create(formatCulture, $"Order {orderNumber} confirmed for {amount:N2}."),
+            "ar" => string.Create(__fmt, $"تم تأكيد الطلب {orderNumber} بمبلغ {amount:N2}."),
+            _ => string.Create(__fmt, $"Order {orderNumber} confirmed for {amount:N2}."),
         };
     }
 }

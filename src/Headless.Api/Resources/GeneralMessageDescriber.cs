@@ -19,36 +19,40 @@ public static class GeneralMessageDescriber
     /// <summary>Returns a descriptor for an optimistic-concurrency conflict (<c>g:concurrency_failure</c>).</summary>
     public static ErrorDescriptor ConcurrencyFailure()
     {
-        return new(code: GeneralErrorCodes.ConcurrencyFailure, description: Messages.g_concurrency_failure);
+        return new(
+            code: GeneralErrorCodes.ConcurrencyFailure,
+            description: ApiMessagesText.General.ConcurrencyFailure()
+        );
     }
 
     /// <summary>Returns a descriptor for a database unique-constraint violation (<c>g:unique_violation</c>).</summary>
     public static ErrorDescriptor UniqueViolation()
     {
-        return new(code: GeneralErrorCodes.UniqueViolation, description: Messages.g_unique_violation);
+        return new(code: GeneralErrorCodes.UniqueViolation, description: ApiMessagesText.General.UniqueViolation());
     }
 
     /// <summary>
     /// Returns a descriptor for a resource another operation still held locked when the wait ran out
     /// (<c>g:resource_busy</c>).
     /// </summary>
-    public static ErrorDescriptor ResourceBusy() => new(GeneralErrorCodes.ResourceBusy, Messages.g_resource_busy);
+    public static ErrorDescriptor ResourceBusy() =>
+        new(GeneralErrorCodes.ResourceBusy, ApiMessagesText.General.ResourceBusy());
 
     /// <summary>Returns a descriptor for a missing required <c>If-Match</c> header.</summary>
     public static ErrorDescriptor IfMatchRequired() =>
-        new(GeneralErrorCodes.IfMatchRequired, Messages.g_if_match_required);
+        new(GeneralErrorCodes.IfMatchRequired, ApiMessagesText.General.IfMatchRequired());
 
     /// <summary>Returns a descriptor for an invalid <c>If-Match</c> header.</summary>
     public static ErrorDescriptor IfMatchInvalid() =>
-        new(GeneralErrorCodes.IfMatchInvalid, Messages.g_if_match_invalid);
+        new(GeneralErrorCodes.IfMatchInvalid, ApiMessagesText.General.IfMatchInvalid());
 
     /// <summary>Returns a descriptor for an <c>If-None-Match</c> header a create-only write cannot accept.</summary>
     public static ErrorDescriptor IfNoneMatchInvalid() =>
-        new(GeneralErrorCodes.IfNoneMatchInvalid, Messages.g_if_none_match_invalid);
+        new(GeneralErrorCodes.IfNoneMatchInvalid, ApiMessagesText.General.IfNoneMatchInvalid());
 
     /// <summary>Returns a descriptor for a precondition the request sent that evaluated to false (<c>g:precondition_failed</c>).</summary>
     public static ErrorDescriptor PreconditionFailed() =>
-        new(GeneralErrorCodes.PreconditionFailed, Messages.g_precondition_failed);
+        new(GeneralErrorCodes.PreconditionFailed, ApiMessagesText.General.PreconditionFailed());
 
     /// <summary>
     /// Returns a descriptor for an unclassified failure (<c>g:unknown_error</c>), which the Identity error describer
@@ -56,13 +60,13 @@ public static class GeneralMessageDescriber
     /// </summary>
     public static ErrorDescriptor UnknownError()
     {
-        return new(code: GeneralErrorCodes.UnknownError, description: Messages.g_unknown_error);
+        return new(code: GeneralErrorCodes.UnknownError, description: ApiMessagesText.General.UnknownError());
     }
 
     /// <summary>Returns a descriptor for an unauthenticated caller (<c>g:unauthorized</c>).</summary>
     public static ErrorDescriptor Unauthorized()
     {
-        return new(code: GeneralErrorCodes.Unauthorized, description: Messages.g_unauthorized);
+        return new(code: GeneralErrorCodes.Unauthorized, description: ApiMessagesText.General.Unauthorized());
     }
 
     /// <summary>Returns a descriptor for a request rejected by an HTTP rate limiter (<c>g:rate_limit_exceeded</c>).</summary>
@@ -70,7 +74,7 @@ public static class GeneralMessageDescriber
     {
         return new ErrorDescriptor(
             code: GeneralErrorCodes.RateLimitExceeded,
-            description: Messages.g_rate_limit_exceeded
+            description: ApiMessagesText.General.RateLimitExceeded()
         );
     }
 
@@ -83,9 +87,7 @@ public static class GeneralMessageDescriber
     {
         return new(
             code: GeneralErrorCodes.InvalidParameterValue,
-#pragma warning disable CA1863 // False positive: the format is a localized resource read per call, so a cached CompositeFormat would freeze one language.
-            description: string.Format(CultureInfo.CurrentCulture, Messages.g_invalid_parameter_value, parameter),
-#pragma warning restore CA1863
+            description: ApiMessagesText.General.InvalidParameterValue(parameter),
             ("parameter", parameter)
         );
     }
@@ -96,6 +98,9 @@ public static class GeneralMessageDescriber
     /// </summary>
     public static ErrorDescriptor InvalidRequestType()
     {
-        return new(code: GeneralErrorCodes.InvalidRequestType, description: Messages.g_invalid_request_type);
+        return new(
+            code: GeneralErrorCodes.InvalidRequestType,
+            description: ApiMessagesText.General.InvalidRequestType()
+        );
     }
 }

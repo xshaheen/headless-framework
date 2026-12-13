@@ -11,8 +11,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
-using Messages = Headless.Api.Resources.Messages;
-using TenancyMessages = Headless.MultiTenancy.Resources.Messages;
 
 namespace Tests.Middlewares;
 
@@ -35,7 +33,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
                 {
                     Status = StatusCodes.Status400BadRequest,
                     Title = HeadlessProblemDetailsConstants.Titles.BadRequest,
-                    Detail = Messages.problem_bad_request,
+                    Detail = ApiMessagesText.Problem.BadRequest(),
                 }
             );
 
@@ -46,7 +44,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
                 {
                     Status = StatusCodes.Status401Unauthorized,
                     Title = HeadlessProblemDetailsConstants.Titles.Unauthorized,
-                    Detail = Messages.problem_unauthorized,
+                    Detail = ApiMessagesText.Problem.Unauthorized(),
                 }
             );
 
@@ -57,7 +55,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
                 {
                     Status = StatusCodes.Status403Forbidden,
                     Title = HeadlessProblemDetailsConstants.Titles.Forbidden,
-                    Detail = Messages.problem_forbidden,
+                    Detail = ApiMessagesText.Problem.Forbidden(),
                 }
             );
 
@@ -68,7 +66,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
                 {
                     Status = StatusCodes.Status404NotFound,
                     Title = HeadlessProblemDetailsConstants.Titles.EndpointNotFound,
-                    Detail = Messages.problem_endpoint_not_found.Replace("{0}", "/test", StringComparison.Ordinal),
+                    Detail = ApiMessagesText.Problem.EndpointNotFound("/test"),
                 }
             );
 
@@ -447,7 +445,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         // given - the tenant rejection runs ahead of the Content-Type/Content-Length short-circuit so that
         // a partial response written by a consumer's IAuthorizationMiddlewareResultHandler is
         // replaced with the structured g:tenant_required body.
-        var expectedDetail = TenancyMessages.g_tenant_required;
+        var expectedDetail = TenancyMessagesText.TenantRequired();
         var problemCreator = Substitute.For<IProblemDetailsCreator>();
         problemCreator
             .Forbidden(

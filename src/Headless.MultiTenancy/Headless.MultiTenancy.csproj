@@ -13,6 +13,12 @@
     <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
     <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
     <ProjectReference Include="..\Headless.MultiTenancy.Abstractions\Headless.MultiTenancy.Abstractions.csproj" />
+    <ProjectReference
+      Include="..\Headless.Generator.Resources\Headless.Generator.Resources.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Api.Composition.Tests.Unit" />
@@ -21,7 +27,6 @@
     <InternalsVisibleTo Include="Headless.MultiTenancy.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Tests.Integration" />
   </ItemGroup>
-  <ItemGroup Label="Resources">
-    <EmbeddedResource Update="Resources\Messages.resx" />
-  </ItemGroup>
+  <Import Project="..\Headless.Generator.Resources\buildTransitive\Headless.Generator.Resources.props" />
+  <Import Project="..\Headless.Generator.Resources\buildTransitive\Headless.Generator.Resources.targets" />
 </Project>

@@ -1,0 +1,15 @@
+{
+  "name": "SettingMessages",
+  "namespace": "Headless.Settings.Resources",
+  "visibility": "internal",
+  "text": {
+    "not_defined": "Setting definition not found for setting name: {settingName}.",
+    "provider_not_found": "Setting provider not found for provider name: {providerName}.",
+    "provider_is_readonly": "Setting provider is readonly for provider key: {providerKey} and can't be modified.",
+    "user_not_available": "User is not available to use with setting provider.",
+    "tenant_not_available": "Tenant is not available to use with setting provider.",
+    "decryption_failed": "Failed to decrypt setting value for setting name: {settingName}.",
+    "provider_not_allowed": "Setting {settingName} does not allow the {providerName} provider.",
+    "version_mismatch": "The settings changed after they were read. Read them again and retry."
+  }
+}

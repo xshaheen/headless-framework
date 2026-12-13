@@ -19,8 +19,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Messages = Headless.Api.Resources.Messages;
-using TenancyMessages = Headless.MultiTenancy.Resources.Messages;
 
 #pragma warning disable MA0025 // Implement the functionality instead of throwing NotImplementedException
 namespace Tests;
@@ -52,7 +50,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
 
         root.GetProperty("status").GetInt32().Should().Be(403);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.Forbidden);
-        root.GetProperty("detail").GetString().Should().Be(TenancyMessages.g_tenant_required);
+        root.GetProperty("detail").GetString().Should().Be(TenancyMessagesText.TenantRequired());
         root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrorCodes.TenantRequired);
         root.GetProperty("traceId").GetString().Should().NotBeNullOrWhiteSpace();
         root.GetProperty("instance").GetString().Should().Be("/throw");
@@ -408,7 +406,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         root.GetProperty("status").GetInt32().Should().Be(413);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PayloadTooLarge);
         root.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PayloadTooLarge);
-        root.GetProperty("detail").GetString().Should().Be(Messages.problem_payload_too_large);
+        root.GetProperty("detail").GetString().Should().Be(ApiMessagesText.Problem.PayloadTooLarge());
     }
 
     [Fact]

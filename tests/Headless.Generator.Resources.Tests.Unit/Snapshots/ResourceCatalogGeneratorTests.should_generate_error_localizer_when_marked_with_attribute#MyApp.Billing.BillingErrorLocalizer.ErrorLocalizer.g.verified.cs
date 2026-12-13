@@ -38,7 +38,7 @@ public partial class BillingErrorLocalizer : global::Headless.Api.IErrorDescript
                 {
                     return null;
                 }
-                return global::MyApp.Billing.BillingErrors.LimitExceeded(uiCulture, formatCulture, __p0).Description;
+                return global::MyApp.Billing.BillingErrors.LimitExceeded(__p0, uiCulture, formatCulture).Description;
             }
             default:
                 return null;

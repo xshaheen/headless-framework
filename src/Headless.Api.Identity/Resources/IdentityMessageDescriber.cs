@@ -3,14 +3,13 @@
 using Headless.Primitives;
 using Humanizer;
 
-#pragma warning disable CA1863 // Use 'CompositeFormat'
 namespace Headless.Api.Identity.Resources;
 
 /// <summary>
 /// Factory methods that create <see cref="ErrorDescriptor"/> instances for identity-related error responses.
 /// Each method returns a descriptor whose <see cref="ErrorDescriptor.Code"/> matches the corresponding
 /// constant in <see cref="IdentityErrorCodes"/> and whose description is taken from the localized
-/// <c>Messages</c> resource.
+/// <c>IdentityMessages</c> catalog.
 /// </summary>
 [PublicAPI]
 public static class IdentityMessageDescriber
@@ -23,7 +22,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Auth.InvalidLoginIdentifier,
-                description: Messages.auth_invalid_login_identifier
+                description: IdentityMessagesText.AuthInvalidLoginIdentifier()
             );
         }
 
@@ -32,7 +31,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Auth.InvalidToken,
-                description: Messages.auth_invalid_token
+                description: IdentityMessagesText.AuthInvalidToken()
             );
         }
 
@@ -40,7 +39,7 @@ public static class IdentityMessageDescriber
         /// <param name="userName">The invalid username embedded in the description.</param>
         public static ErrorDescriptor InvalidUserName(string userName)
         {
-            var description = string.Format(CultureInfo.CurrentCulture, Messages.auth_invalid_username, userName);
+            var description = IdentityMessagesText.AuthInvalidUsername(userName);
 
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Auth.InvalidUserName,
@@ -52,7 +51,7 @@ public static class IdentityMessageDescriber
         /// <param name="email">The invalid email address embedded in the description.</param>
         public static ErrorDescriptor InvalidEmail(string email)
         {
-            var desc = string.Format(CultureInfo.CurrentCulture, Messages.auth_invalid_email, email);
+            var desc = IdentityMessagesText.AuthInvalidEmail(email);
 
             return new ErrorDescriptor(code: IdentityErrorCodes.Auth.InvalidEmail, description: desc).WithParam(
                 "Email",
@@ -64,7 +63,7 @@ public static class IdentityMessageDescriber
         /// <param name="role">The invalid role name embedded in the description.</param>
         public static ErrorDescriptor InvalidRole(string role)
         {
-            var desc = string.Format(CultureInfo.CurrentCulture, Messages.auth_invalid_role, role);
+            var desc = IdentityMessagesText.AuthInvalidRole(role);
 
             return new ErrorDescriptor(code: IdentityErrorCodes.Auth.InvalidRole, description: desc).WithParam(
                 "Name",
@@ -76,7 +75,7 @@ public static class IdentityMessageDescriber
         /// <param name="role">The conflicting role name embedded in the description.</param>
         public static ErrorDescriptor DuplicateRoleName(string role)
         {
-            var desc = string.Format(CultureInfo.CurrentCulture, Messages.auth_duplicate_role_name, role);
+            var desc = IdentityMessagesText.AuthDuplicateRoleName(role);
 
             return new ErrorDescriptor(code: IdentityErrorCodes.Auth.DuplicateRoleName, description: desc).WithParam(
                 "Name",
@@ -89,7 +88,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Auth.UserAlreadyHasPassword,
-                description: Messages.auth_user_already_has_password
+                description: IdentityMessagesText.AuthUserAlreadyHasPassword()
             );
         }
 
@@ -97,7 +96,7 @@ public static class IdentityMessageDescriber
         /// <param name="role">The role name embedded in the description.</param>
         public static ErrorDescriptor AlreadyInRole(string role)
         {
-            var desc = string.Format(CultureInfo.CurrentCulture, Messages.auth_already_in_role, role);
+            var desc = IdentityMessagesText.AuthAlreadyInRole(role);
 
             return new ErrorDescriptor(code: IdentityErrorCodes.Auth.AlreadyInRole, description: desc).WithParam(
                 "Name",
@@ -110,7 +109,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Auth.RecoveryCodeRedemptionFailed,
-                description: Messages.auth_recovery_code_redemption_failed
+                description: IdentityMessagesText.AuthRecoveryCodeRedemptionFailed()
             );
         }
 
@@ -118,7 +117,7 @@ public static class IdentityMessageDescriber
         /// <param name="role">The role name embedded in the description.</param>
         public static ErrorDescriptor NotInRole(string role)
         {
-            var desc = string.Format(CultureInfo.CurrentCulture, Messages.auth_not_in_role, role);
+            var desc = IdentityMessagesText.AuthNotInRole(role);
 
             return new ErrorDescriptor(code: IdentityErrorCodes.Auth.NotInRole, description: desc).WithParam(
                 "Name",
@@ -131,7 +130,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Auth.PasswordMismatch,
-                description: Messages.auth_password_mismatch
+                description: IdentityMessagesText.AuthPasswordMismatch()
             );
         }
 
@@ -140,7 +139,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Auth.UserLockedOut,
-                description: Messages.auth_user_locked_out
+                description: IdentityMessagesText.AuthUserLockedOut()
             );
         }
 
@@ -149,7 +148,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Auth.LoginRequiresConfirmation,
-                description: Messages.auth_login_requires_confirmation
+                description: IdentityMessagesText.AuthLoginRequiresConfirmation()
             );
         }
 
@@ -158,7 +157,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Auth.LoginRequiresTwoFactor,
-                description: Messages.auth_login_requires_two_factor
+                description: IdentityMessagesText.AuthLoginRequiresTwoFactor()
             );
         }
 
@@ -167,7 +166,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Auth.LoginFailed,
-                description: Messages.auth_login_failed
+                description: IdentityMessagesText.AuthLoginFailed()
             );
         }
     }
@@ -180,7 +179,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Users.DuplicatedPhoneNumber,
-                description: Messages.user_duplicated_phone_number
+                description: IdentityMessagesText.UserDuplicatedPhoneNumber()
             );
         }
 
@@ -189,7 +188,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Users.DuplicatedNationalId,
-                description: Messages.user_duplicated_national_id
+                description: IdentityMessagesText.UserDuplicatedNationalId()
             );
         }
 
@@ -197,7 +196,7 @@ public static class IdentityMessageDescriber
         /// <param name="userName">The conflicting username embedded in the description.</param>
         public static ErrorDescriptor DuplicateUserName(string userName)
         {
-            var desc = string.Format(CultureInfo.CurrentCulture, Messages.user_duplicate_username, userName);
+            var desc = IdentityMessagesText.UserDuplicateUsername(userName);
 
             return new ErrorDescriptor(code: IdentityErrorCodes.Users.DuplicateUserName, description: desc).WithParam(
                 "UserName",
@@ -209,7 +208,7 @@ public static class IdentityMessageDescriber
         /// <param name="email">The conflicting email address embedded in the description.</param>
         public static ErrorDescriptor DuplicateEmail(string email)
         {
-            var desc = string.Format(CultureInfo.CurrentCulture, Messages.user_duplicate_email, email);
+            var desc = IdentityMessagesText.UserDuplicateEmail(email);
 
             return new ErrorDescriptor(code: IdentityErrorCodes.Users.DuplicateEmail, description: desc).WithParam(
                 "Email",
@@ -220,13 +219,19 @@ public static class IdentityMessageDescriber
         /// <summary>Returns a descriptor for an attempt to block a user who is already blocked (<c>user:already_blocked</c>).</summary>
         public static ErrorDescriptor AlreadyBlocked()
         {
-            return new ErrorDescriptor(IdentityErrorCodes.Users.AlreadyBlocked, Messages.user_already_blocked);
+            return new ErrorDescriptor(
+                IdentityErrorCodes.Users.AlreadyBlocked,
+                IdentityMessagesText.UserAlreadyBlocked()
+            );
         }
 
         /// <summary>Returns a descriptor for an attempt to unblock a user who is not blocked (<c>user:already_unblocked</c>).</summary>
         public static ErrorDescriptor AlreadyUnblocked()
         {
-            return new ErrorDescriptor(IdentityErrorCodes.Users.AlreadyUnblocked, Messages.user_already_unblocked);
+            return new ErrorDescriptor(
+                IdentityErrorCodes.Users.AlreadyUnblocked,
+                IdentityMessagesText.UserAlreadyUnblocked()
+            );
         }
     }
 
@@ -237,11 +242,7 @@ public static class IdentityMessageDescriber
         /// <param name="length">The minimum required character count embedded in the description.</param>
         public static ErrorDescriptor PasswordTooShort(int length)
         {
-            var desc = string.Format(
-                CultureInfo.CurrentCulture,
-                Messages.auth_password_too_short,
-                length.ToString(provider: CultureInfo.CurrentCulture)
-            );
+            var desc = IdentityMessagesText.AuthPasswordTooShort(length);
 
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Passwords.PasswordTooShort,
@@ -253,11 +254,7 @@ public static class IdentityMessageDescriber
         /// <param name="uniqueChars">The required number of unique characters embedded in the description.</param>
         public static ErrorDescriptor PasswordRequiresUniqueChars(int uniqueChars)
         {
-            var desc = string.Format(
-                CultureInfo.CurrentCulture,
-                Messages.auth_password_requires_unique_chars,
-                uniqueChars.ToString(provider: CultureInfo.CurrentCulture)
-            );
+            var desc = IdentityMessagesText.AuthPasswordRequiresUniqueChars(uniqueChars);
 
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Passwords.PasswordRequiresUniqueChars,
@@ -270,7 +267,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Passwords.PasswordRequiresNonAlphanumeric,
-                description: Messages.auth_password_requires_non_alphanumeric
+                description: IdentityMessagesText.AuthPasswordRequiresNonAlphanumeric()
             );
         }
 
@@ -279,7 +276,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Passwords.PasswordRequiresDigit,
-                description: Messages.auth_password_requires_digit
+                description: IdentityMessagesText.AuthPasswordRequiresDigit()
             );
         }
 
@@ -288,7 +285,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Passwords.PasswordRequiresLower,
-                description: Messages.auth_password_requires_lower
+                description: IdentityMessagesText.AuthPasswordRequiresLower()
             );
         }
 
@@ -297,7 +294,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Passwords.PasswordRequiresUpper,
-                description: Messages.auth_password_requires_upper
+                description: IdentityMessagesText.AuthPasswordRequiresUpper()
             );
         }
 
@@ -306,7 +303,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Passwords.RemovePasswordRequiresAlternateLogin,
-                description: Messages.auth_remove_password_requires_alternate_login
+                description: IdentityMessagesText.AuthRemovePasswordRequiresAlternateLogin()
             );
         }
 
@@ -315,7 +312,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Passwords.UsedBeforePassword,
-                description: Messages.auth_used_before_password
+                description: IdentityMessagesText.AuthUsedBeforePassword()
             );
         }
 
@@ -325,10 +322,9 @@ public static class IdentityMessageDescriber
         /// <param name="maxAttempts">The maximum allowed attempts within <paramref name="period"/>; attached as a named param.</param>
         public static ErrorDescriptor RequestForgetAttemptsExceeded(TimeSpan period, int maxAttempts)
         {
-            var description = string.Format(
-                CultureInfo.InvariantCulture,
-                Messages.auth_request_forget_password_attempts_exceeded,
-                period.Humanize()
+            var description = IdentityMessagesText.AuthRequestForgetPasswordAttemptsExceeded(
+                period.Humanize(),
+                formatCulture: CultureInfo.InvariantCulture
             );
 
             return new ErrorDescriptor(IdentityErrorCodes.Passwords.RequestForgetPasswordAttemptsExceeded, description)
@@ -342,11 +338,10 @@ public static class IdentityMessageDescriber
         /// <param name="timeToCooldown">Total cooldown duration; attached as a named param.</param>
         public static ErrorDescriptor RequestForgetCooldown(TimeSpan timeUntilNextRequest, TimeSpan timeToCooldown)
         {
-            var description = string.Format(
-                CultureInfo.InvariantCulture,
-                Messages.auth_request_forget_password_cooldown,
+            var description = IdentityMessagesText.AuthRequestForgetPasswordCooldown(
                 timeToCooldown.Humanize(),
-                timeUntilNextRequest.Humanize()
+                timeUntilNextRequest.Humanize(),
+                formatCulture: CultureInfo.InvariantCulture
             );
 
             return new ErrorDescriptor(IdentityErrorCodes.Passwords.RequestForgetPasswordCooldown, description)
@@ -363,7 +358,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Emails.EmailAlreadyConfirmed,
-                description: Messages.auth_email_already_confirmed
+                description: IdentityMessagesText.AuthEmailAlreadyConfirmed()
             );
         }
 
@@ -372,7 +367,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Emails.EmailAlreadyLinked,
-                description: Messages.auth_email_already_linked
+                description: IdentityMessagesText.AuthEmailAlreadyLinked()
             );
         }
 
@@ -381,7 +376,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Emails.ExpiredToken,
-                description: Messages.auth_expired_token
+                description: IdentityMessagesText.AuthExpiredToken()
             );
         }
 
@@ -391,11 +386,10 @@ public static class IdentityMessageDescriber
         /// <param name="timeToCooldown">Total cooldown duration; attached as a named param.</param>
         public static ErrorDescriptor RequestVerifyCooldown(TimeSpan timeUntilNextRequest, TimeSpan timeToCooldown)
         {
-            var description = string.Format(
-                CultureInfo.InvariantCulture,
-                Messages.auth_request_verify_email_cooldown,
+            var description = IdentityMessagesText.AuthRequestVerifyEmailCooldown(
                 timeToCooldown.Humanize(),
-                timeUntilNextRequest.Humanize()
+                timeUntilNextRequest.Humanize(),
+                formatCulture: CultureInfo.InvariantCulture
             );
 
             return new ErrorDescriptor(IdentityErrorCodes.Emails.RequestVerifyEmailCooldown, description)
@@ -409,11 +403,10 @@ public static class IdentityMessageDescriber
         /// <param name="maxAttempts">The maximum allowed attempts within <paramref name="period"/>; attached as a named param.</param>
         public static ErrorDescriptor RequestVerifyAttemptsExceeded(TimeSpan period, int maxAttempts)
         {
-            var description = string.Format(
-                CultureInfo.InvariantCulture,
-                Messages.auth_request_verify_email_attempts_exceeded,
-                maxAttempts.ToString(CultureInfo.InvariantCulture),
-                period.Humanize()
+            var description = IdentityMessagesText.AuthRequestVerifyEmailAttemptsExceeded(
+                maxAttempts,
+                period.Humanize(),
+                formatCulture: CultureInfo.InvariantCulture
             );
 
             return new ErrorDescriptor(IdentityErrorCodes.Emails.RequestVerifyEmailAttemptsExceeded, description)
@@ -425,10 +418,9 @@ public static class IdentityMessageDescriber
         /// <param name="newEmail">The email address that is already taken; embedded in the description.</param>
         public static ErrorDescriptor AlreadyLinkedToOtherUser(string newEmail)
         {
-            var description = string.Format(
-                CultureInfo.InvariantCulture,
-                Messages.auth_email_already_linked_to_other_user,
-                newEmail
+            var description = IdentityMessagesText.AuthEmailAlreadyLinkedToOtherUser(
+                newEmail,
+                formatCulture: CultureInfo.InvariantCulture
             );
 
             return new ErrorDescriptor(IdentityErrorCodes.Emails.EmailAlreadyLinkedToOtherUser, description);
@@ -443,7 +435,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 IdentityErrorCodes.PhoneNumbers.PhoneNumberAlreadyLinked,
-                Messages.user_phone_number_already_linked
+                IdentityMessagesText.UserPhoneNumberAlreadyLinked()
             );
         }
 
@@ -451,10 +443,9 @@ public static class IdentityMessageDescriber
         /// <param name="phoneNumber">The phone number that is already taken; embedded in the description.</param>
         public static ErrorDescriptor AlreadyLinkedToOtherUser(string phoneNumber)
         {
-            var description = string.Format(
-                CultureInfo.InvariantCulture,
-                Messages.user_phone_number_already_linked_to_other_user,
-                phoneNumber
+            var description = IdentityMessagesText.UserPhoneNumberAlreadyLinkedToOtherUser(
+                phoneNumber,
+                formatCulture: CultureInfo.InvariantCulture
             );
 
             return new ErrorDescriptor(
@@ -472,7 +463,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.ExternalLogins.LoginNotFound,
-                description: Messages.auth_login_not_found
+                description: IdentityMessagesText.AuthLoginNotFound()
             );
         }
 
@@ -481,7 +472,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.ExternalLogins.InvalidLoginToken,
-                description: Messages.auth_invalid_login_token
+                description: IdentityMessagesText.AuthInvalidLoginToken()
             );
         }
 
@@ -490,7 +481,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.ExternalLogins.LoginTokenValidationFailed,
-                description: Messages.auth_login_token_validation_failed
+                description: IdentityMessagesText.AuthLoginTokenValidationFailed()
             );
         }
 
@@ -499,7 +490,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.ExternalLogins.LoginAlreadyLinked,
-                description: Messages.auth_login_already_linked
+                description: IdentityMessagesText.AuthLoginAlreadyLinked()
             );
         }
 
@@ -508,7 +499,7 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.ExternalLogins.UserRequiresAlternateLoginOrPassword,
-                description: Messages.auth_user_requires_alternate_login_or_password
+                description: IdentityMessagesText.AuthUserRequiresAlternateLoginOrPassword()
             );
         }
     }
@@ -521,14 +512,17 @@ public static class IdentityMessageDescriber
         {
             return new ErrorDescriptor(
                 code: IdentityErrorCodes.Lockouts.LockoutNotEnabled,
-                description: Messages.auth_lockout_not_enabled
+                description: IdentityMessagesText.AuthLockoutNotEnabled()
             );
         }
 
         /// <summary>Returns a descriptor for an attempt to unlock a user who is not currently locked out (<c>auth:already_unlocked</c>).</summary>
         public static ErrorDescriptor AlreadyUnlocked()
         {
-            return new ErrorDescriptor(IdentityErrorCodes.Lockouts.AlreadyUnlocked, Messages.auth_already_unlocked);
+            return new ErrorDescriptor(
+                IdentityErrorCodes.Lockouts.AlreadyUnlocked,
+                IdentityMessagesText.AuthAlreadyUnlocked()
+            );
         }
     }
 }

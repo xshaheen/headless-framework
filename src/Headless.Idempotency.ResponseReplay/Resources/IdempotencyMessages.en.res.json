@@ -1,0 +1,14 @@
+{
+  "name": "IdempotencyMessages",
+  "namespace": "Headless.Idempotency.Resources",
+  "visibility": "internal",
+  "text": {
+    "idempotency_key_reused": "Same idempotency key reused with a different request body.",
+    "idempotency_in_flight": "An identical request with this idempotency key is still being processed. Retry after a short backoff.",
+    "idempotency_in_flight_timeout": "Timed out waiting for an in-flight request with this idempotency key to complete.",
+    "idempotency_body_too_large": "Request body exceeds the configured limit for idempotency processing.",
+    "idempotency_key_malformed": "Idempotency-Key header is malformed (length over 255, contains control characters, or multi-valued).",
+    "idempotency_key_required": "This endpoint requires an Idempotency-Key header.",
+    "idempotency_response_too_large": "The request already ran, but its response was too large to store, so a retry with this Idempotency-Key cannot replay it."
+  }
+}

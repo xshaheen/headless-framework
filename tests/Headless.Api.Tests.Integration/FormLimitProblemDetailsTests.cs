@@ -436,7 +436,7 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         root.GetProperty("status").GetInt32().Should().Be(StatusCodes.Status413PayloadTooLarge);
         root.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PayloadTooLarge);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PayloadTooLarge);
-        root.GetProperty("detail").GetString().Should().Be(Messages.problem_payload_too_large);
+        root.GetProperty("detail").GetString().Should().Be(ApiMessagesText.Problem.PayloadTooLarge());
         // The form reader's message names the configured limit; the body keeps exception text out.
         json.Should().NotContain("exceeded");
     }

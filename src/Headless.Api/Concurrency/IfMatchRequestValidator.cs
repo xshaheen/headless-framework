@@ -54,7 +54,7 @@ internal static class IfMatchRequestValidator
         {
             return context
                 .RequestServices.GetRequiredService<IProblemDetailsCreator>()
-                .BadRequest(Messages.problem_if_match_unsupported, GeneralMessageDescriber.IfMatchInvalid());
+                .BadRequest(ApiMessagesText.Problem.IfMatchUnsupported(), GeneralMessageDescriber.IfMatchInvalid());
         }
 
         context.RequestServices.GetRequiredService<IfMatchContext>().EntityTag = entityTag;

@@ -8,42 +8,57 @@ internal static class IdempotencyMessageDescriber
 {
     public static ErrorDescriptor KeyReused()
     {
-        return new(code: HttpIdempotencyErrorCodes.KeyReused, description: Messages.g_idempotency_key_reused);
+        return new(
+            code: HttpIdempotencyErrorCodes.KeyReused,
+            description: IdempotencyMessagesText.IdempotencyKeyReused()
+        );
     }
 
     public static ErrorDescriptor InFlight()
     {
-        return new(code: HttpIdempotencyErrorCodes.InFlight, description: Messages.g_idempotency_in_flight);
+        return new(
+            code: HttpIdempotencyErrorCodes.InFlight,
+            description: IdempotencyMessagesText.IdempotencyInFlight()
+        );
     }
 
     public static ErrorDescriptor InFlightTimeout()
     {
         return new(
             code: HttpIdempotencyErrorCodes.InFlightTimeout,
-            description: Messages.g_idempotency_in_flight_timeout
+            description: IdempotencyMessagesText.IdempotencyInFlightTimeout()
         );
     }
 
     public static ErrorDescriptor KeyRequired()
     {
-        return new(code: HttpIdempotencyErrorCodes.KeyRequired, description: Messages.g_idempotency_key_required);
+        return new(
+            code: HttpIdempotencyErrorCodes.KeyRequired,
+            description: IdempotencyMessagesText.IdempotencyKeyRequired()
+        );
     }
 
     public static ErrorDescriptor BodyTooLarge()
     {
-        return new(code: HttpIdempotencyErrorCodes.BodyTooLarge, description: Messages.g_idempotency_body_too_large);
+        return new(
+            code: HttpIdempotencyErrorCodes.BodyTooLarge,
+            description: IdempotencyMessagesText.IdempotencyBodyTooLarge()
+        );
     }
 
     public static ErrorDescriptor ResponseTooLarge()
     {
         return new(
             code: HttpIdempotencyErrorCodes.ResponseTooLarge,
-            description: Messages.g_idempotency_response_too_large
+            description: IdempotencyMessagesText.IdempotencyResponseTooLarge()
         );
     }
 
     public static ErrorDescriptor KeyMalformed()
     {
-        return new(code: HttpIdempotencyErrorCodes.KeyMalformed, description: Messages.g_idempotency_key_malformed);
+        return new(
+            code: HttpIdempotencyErrorCodes.KeyMalformed,
+            description: IdempotencyMessagesText.IdempotencyKeyMalformed()
+        );
     }
 }

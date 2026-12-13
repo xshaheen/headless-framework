@@ -14,7 +14,7 @@ public static class FeatureMessageDescriber
     {
         return new(
             code: FeatureErrorCodes.CurrentlyNotAvailable,
-            description: Messages.g_feature_currently_unavailable
+            description: FeatureMessagesText.FeatureCurrentlyUnavailable()
         );
     }
 }

@@ -13,80 +13,38 @@ public static class PaymobMessageDescriptor
 {
     public static class General
     {
-        public static ErrorDescriptor NoVodafoneCash()
-        {
-            return new("cash:no_vodafone_cash", CashInMessages.CashNoVodafoneCash);
-        }
+        public static ErrorDescriptor NoVodafoneCash() => CashInErrors.Cash.NoVodafoneCash();
 
-        public static ErrorDescriptor NoEtisalatCash()
-        {
-            return new("cash:no_etisalat_cash", CashInMessages.CashNoEtisalatCash);
-        }
+        public static ErrorDescriptor NoEtisalatCash() => CashInErrors.Cash.NoEtisalatCash();
 
-        public static ErrorDescriptor InvalidVodafoneNumber()
-        {
-            return new("cash:invalid_vodafone_number", CashInMessages.CashInvalidVodafoneNumber);
-        }
+        public static ErrorDescriptor InvalidVodafoneNumber() => CashInErrors.Cash.InvalidVodafoneNumber();
 
-        public static ErrorDescriptor InvalidEtisalatNumber()
-        {
-            return new("cash:invalid_etisalat_number", CashInMessages.CashInvalidEtisalatNumber);
-        }
+        public static ErrorDescriptor InvalidEtisalatNumber() => CashInErrors.Cash.InvalidEtisalatNumber();
 
-        public static ErrorDescriptor InvalidOrangeNumber()
-        {
-            return new("cash:invalid_orange_number", CashInMessages.CashInvalidOrangeNumber);
-        }
+        public static ErrorDescriptor InvalidOrangeNumber() => CashInErrors.Cash.InvalidOrangeNumber();
 
-        public static ErrorDescriptor NotValidWalletPhoneNumber()
-        {
-            return new("cash:invalid_wallet_phone_number", CashInMessages.CashNotValidWalletPhoneNumber);
-        }
+        public static ErrorDescriptor NotValidWalletPhoneNumber() => CashInErrors.Cash.InvalidWalletPhoneNumber();
     }
 
     public static class CashIn
     {
-        public static ErrorDescriptor ProviderConnectionFailed()
-        {
-            return new("cash_in:provider_connection_failed", CashInMessages.CashInProviderConnectionFailed);
-        }
+        public static ErrorDescriptor ProviderConnectionFailed() => CashInErrors.CashIn.ProviderConnectionFailed();
 
-        public static ErrorDescriptor Declined()
-        {
-            return new("cash_in:declined", CashInMessages.CashInDeclined);
-        }
+        public static ErrorDescriptor Declined() => CashInErrors.CashIn.Declined();
 
-        public static ErrorDescriptor OutcomeUnknown()
-        {
-            return new("cash_in:outcome_unknown", CashInMessages.CashInOutcomeUnknown);
-        }
+        public static ErrorDescriptor OutcomeUnknown() => CashInErrors.CashIn.OutcomeUnknown();
     }
 
     public static class CashOut
     {
-        public static ErrorDescriptor ProviderConnectionFailed()
-        {
-            return new("cash_out:provider_connection_failed", CashInMessages.CashProviderConnectionFailed);
-        }
+        public static ErrorDescriptor ProviderConnectionFailed() => CashInErrors.CashOut.ProviderConnectionFailed();
 
-        public static ErrorDescriptor ProviderIsDown()
-        {
-            return new("cash_out:provider_down", CashInMessages.CashOutProviderIsDown);
-        }
+        public static ErrorDescriptor ProviderIsDown() => CashInErrors.CashOut.ProviderDown();
 
-        public static ErrorDescriptor InsufficientFunds()
-        {
-            return new("cash_out:insufficient_funds", CashInMessages.CashOutInsufficientFunds);
-        }
+        public static ErrorDescriptor InsufficientFunds() => CashInErrors.CashOut.InsufficientFunds();
 
-        public static ErrorDescriptor InvalidRequest()
-        {
-            return new("cash_out:invalid_request", CashInMessages.CashOutInvalidRequest);
-        }
+        public static ErrorDescriptor InvalidRequest() => CashInErrors.CashOut.InvalidRequest();
 
-        public static ErrorDescriptor OutcomeUnknown()
-        {
-            return new("cash_out:outcome_unknown", CashInMessages.CashOutOutcomeUnknown);
-        }
+        public static ErrorDescriptor OutcomeUnknown() => CashInErrors.CashOut.OutcomeUnknown();
     }
 }

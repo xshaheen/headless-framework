@@ -85,61 +85,61 @@ public sealed class ProblemDetailsCreatorTests : TestBase
                 nameof(IProblemDetailsCreator.EntityNotFound),
                 StatusCodes.Status404NotFound,
                 HeadlessProblemDetailsConstants.Titles.EntityNotFound,
-                Messages.problem_entity_not_found
+                ApiMessagesText.Problem.EntityNotFound()
             },
             {
                 nameof(IProblemDetailsCreator.BadRequest),
                 StatusCodes.Status400BadRequest,
                 HeadlessProblemDetailsConstants.Titles.BadRequest,
-                Messages.problem_bad_request
+                ApiMessagesText.Problem.BadRequest()
             },
             {
                 nameof(IProblemDetailsCreator.Forbidden),
                 StatusCodes.Status403Forbidden,
                 HeadlessProblemDetailsConstants.Titles.Forbidden,
-                Messages.problem_forbidden
+                ApiMessagesText.Problem.Forbidden()
             },
             {
                 nameof(IProblemDetailsCreator.Unauthorized),
                 StatusCodes.Status401Unauthorized,
                 HeadlessProblemDetailsConstants.Titles.Unauthorized,
-                Messages.problem_unauthorized
+                ApiMessagesText.Problem.Unauthorized()
             },
             {
                 nameof(IProblemDetailsCreator.RequestTimeout),
                 StatusCodes.Status408RequestTimeout,
                 HeadlessProblemDetailsConstants.Titles.RequestTimeout,
-                Messages.problem_request_timeout
+                ApiMessagesText.Problem.RequestTimeout()
             },
             {
                 nameof(IProblemDetailsCreator.PreconditionFailed),
                 StatusCodes.Status412PreconditionFailed,
                 HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
-                Messages.problem_precondition_failed
+                ApiMessagesText.Problem.PreconditionFailed()
             },
             {
                 nameof(IProblemDetailsCreator.PreconditionRequired),
                 StatusCodes.Status428PreconditionRequired,
                 HeadlessProblemDetailsConstants.Titles.PreconditionRequired,
-                Messages.problem_precondition_required
+                ApiMessagesText.Problem.PreconditionRequired()
             },
             {
                 nameof(IProblemDetailsCreator.NotImplemented),
                 StatusCodes.Status501NotImplemented,
                 HeadlessProblemDetailsConstants.Titles.NotImplemented,
-                Messages.problem_not_implemented
+                ApiMessagesText.Problem.NotImplemented()
             },
             {
                 nameof(IProblemDetailsCreator.TooManyRequests),
                 StatusCodes.Status429TooManyRequests,
                 HeadlessProblemDetailsConstants.Titles.TooManyRequests,
-                Messages.problem_too_many_requests
+                ApiMessagesText.Problem.TooManyRequests()
             },
             {
                 nameof(IProblemDetailsCreator.ServiceUnavailable),
                 StatusCodes.Status503ServiceUnavailable,
                 HeadlessProblemDetailsConstants.Titles.ServiceUnavailable,
-                Messages.problem_service_unavailable
+                ApiMessagesText.Problem.ServiceUnavailable()
             },
         };
 
@@ -276,7 +276,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         // then
         result.Status.Should().Be(StatusCodes.Status422UnprocessableEntity);
         result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.UnprocessableEntity);
-        result.Detail.Should().Be(Messages.problem_unprocessable_entity);
+        result.Detail.Should().Be(ApiMessagesText.Problem.UnprocessableEntity());
         result.Extensions.Should().ContainKey("errors").WhoseValue.Should().BeEquivalentTo(errors);
         _AssertNormalized(result);
     }
@@ -298,7 +298,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         // then
         result.Status.Should().Be(StatusCodes.Status409Conflict);
         result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.Conflict);
-        result.Detail.Should().Be(Messages.problem_conflict);
+        result.Detail.Should().Be(ApiMessagesText.Problem.Conflict());
         result.Extensions.Should().ContainKey("errors").WhoseValue.Should().BeEquivalentTo(errors);
         _AssertNormalized(result);
     }
@@ -508,7 +508,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
 
         // then
         problemDetails.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.InternalError);
-        problemDetails.Detail.Should().Be(Messages.problem_internal_error);
+        problemDetails.Detail.Should().Be(ApiMessagesText.Problem.InternalError());
     }
 
     [Fact]
@@ -532,31 +532,31 @@ public sealed class ProblemDetailsCreatorTests : TestBase
                 StatusCodes.Status408RequestTimeout,
                 HeadlessProblemDetailsConstants.Titles.RequestTimeout,
                 HeadlessProblemDetailsConstants.Types.RequestTimeout,
-                Messages.problem_request_timeout
+                ApiMessagesText.Problem.RequestTimeout()
             },
             {
                 StatusCodes.Status412PreconditionFailed,
                 HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
                 HeadlessProblemDetailsConstants.Types.PreconditionFailed,
-                Messages.problem_precondition_failed
+                ApiMessagesText.Problem.PreconditionFailed()
             },
             {
                 StatusCodes.Status413PayloadTooLarge,
                 HeadlessProblemDetailsConstants.Titles.PayloadTooLarge,
                 HeadlessProblemDetailsConstants.Types.PayloadTooLarge,
-                Messages.problem_payload_too_large
+                ApiMessagesText.Problem.PayloadTooLarge()
             },
             {
                 StatusCodes.Status428PreconditionRequired,
                 HeadlessProblemDetailsConstants.Titles.PreconditionRequired,
                 HeadlessProblemDetailsConstants.Types.PreconditionRequired,
-                Messages.problem_precondition_required
+                ApiMessagesText.Problem.PreconditionRequired()
             },
             {
                 StatusCodes.Status501NotImplemented,
                 HeadlessProblemDetailsConstants.Titles.NotImplemented,
                 HeadlessProblemDetailsConstants.Types.NotImplemented,
-                Messages.problem_not_implemented
+                ApiMessagesText.Problem.NotImplemented()
             },
         };
 

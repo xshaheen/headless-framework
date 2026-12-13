@@ -28,8 +28,13 @@
     <ProjectReference Include="..\Headless.Messaging.Bus.Abstractions\Headless.Messaging.Bus.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Sql.Abstractions\Headless.Sql.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.UnitOfWork\Headless.UnitOfWork.csproj" />
+    <ProjectReference
+      Include="..\Headless.Generator.Resources\Headless.Generator.Resources.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
   </ItemGroup>
-  <ItemGroup Label="Resources">
-    <EmbeddedResource Update="Resources\FeatureMessages.resx" />
-  </ItemGroup>
+  <Import Project="..\Headless.Generator.Resources\buildTransitive\Headless.Generator.Resources.props" />
+  <Import Project="..\Headless.Generator.Resources\buildTransitive\Headless.Generator.Resources.targets" />
 </Project>

@@ -1,0 +1,10 @@
+{
+  "name": "CaptchaMessages",
+  "namespace": "Headless.Captcha.Resources",
+  "visibility": "internal",
+  "text": {
+    "captcha_required": "This request requires a CAPTCHA token. Complete the CAPTCHA and try again.",
+    "invalid_captcha": "The CAPTCHA check failed or expired. Complete the CAPTCHA again.",
+    "captcha_unavailable": "The CAPTCHA check is unavailable right now. Try again shortly."
+  }
+}

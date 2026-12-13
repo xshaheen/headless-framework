@@ -1,0 +1,28 @@
+{
+  "name": "CashIn",
+  "namespace": "Headless.Payments.Paymob.Resources",
+  "visibility": "internal",
+  "prefix": "",
+  "errors": {
+    "cash": {
+      "no_vodafone_cash": "The operation could not be completed. This phone number is not subscribe to Vodafone Cash service to subscribe please visit the nearest branch of Vodafone with the SM card and national number.",
+      "no_etisalat_cash": "The operation could not be completed. This phone number is not subscribe to Etisalat Cash service to subscribe please visit the nearest branch of Etisalat with the SM card and national number.",
+      "invalid_vodafone_number": "Not valid Vodafone phone number. Please enter a valid 11 digit number start with 010.",
+      "invalid_etisalat_number": "Not valid Etisalat phone number. Please enter a valid 11 digit number start with 011.",
+      "invalid_orange_number": "Not valid Orange phone number. Please enter a valid 11 digit number start with 012.",
+      "invalid_wallet_phone_number": "Not a valid number. Please enter a portfolio number for an 11-digit Egyptian number starting at 010, 011, 012 or 015."
+    },
+    "cash_in": {
+      "provider_connection_failed": "Failed to connect to payment provider.",
+      "declined": "The payment provider declined the request.",
+      "outcome_unknown": "The payment provider did not confirm the result. Check the payment status before you try again."
+    },
+    "cash_out": {
+      "provider_connection_failed": "Failed to start payment with the provider. Please try again later.",
+      "provider_down": "Payment provider server is down. Please try again later.",
+      "insufficient_funds": "Insufficient funds.",
+      "invalid_request": "Invalid data. Please make sure you enter a valid data.",
+      "outcome_unknown": "The payment provider did not confirm the transfer. Check the transfer status before you try again."
+    }
+  }
+}

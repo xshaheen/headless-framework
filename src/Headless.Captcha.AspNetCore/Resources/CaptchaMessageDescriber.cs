@@ -12,16 +12,16 @@ internal static class CaptchaMessageDescriber
 {
     public static ErrorDescriptor CaptchaRequired()
     {
-        return new(code: CaptchaErrorCodes.CaptchaRequired, description: Messages.g_captcha_required);
+        return new(code: CaptchaErrorCodes.CaptchaRequired, description: CaptchaMessagesText.CaptchaRequired());
     }
 
     public static ErrorDescriptor InvalidCaptcha()
     {
-        return new(code: CaptchaErrorCodes.InvalidCaptcha, description: Messages.g_invalid_captcha);
+        return new(code: CaptchaErrorCodes.InvalidCaptcha, description: CaptchaMessagesText.InvalidCaptcha());
     }
 
     public static ErrorDescriptor CaptchaUnavailable()
     {
-        return new(code: CaptchaErrorCodes.CaptchaUnavailable, description: Messages.g_captcha_unavailable);
+        return new(code: CaptchaErrorCodes.CaptchaUnavailable, description: CaptchaMessagesText.CaptchaUnavailable());
     }
 }

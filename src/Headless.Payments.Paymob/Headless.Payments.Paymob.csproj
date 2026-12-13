@@ -6,8 +6,13 @@
   <ItemGroup>
     <ProjectReference Include="..\Headless.Payments.Paymob.CashIn\Headless.Payments.Paymob.CashIn.csproj" />
     <ProjectReference Include="..\Headless.Payments.Paymob.CashOut\Headless.Payments.Paymob.CashOut.csproj" />
+    <ProjectReference
+      Include="..\Headless.Generator.Resources\Headless.Generator.Resources.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
   </ItemGroup>
-  <ItemGroup Label="Resources">
-    <EmbeddedResource Update="Resources\CashInMessages.resx" />
-  </ItemGroup>
+  <Import Project="..\Headless.Generator.Resources\buildTransitive\Headless.Generator.Resources.props" />
+  <Import Project="..\Headless.Generator.Resources\buildTransitive\Headless.Generator.Resources.targets" />
 </Project>

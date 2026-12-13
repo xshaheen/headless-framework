@@ -37,14 +37,13 @@ public interface IPermissionErrorsDescriptor
         DefaultPermissionErrorsDescriptor.CreateVersionMismatch(providerName);
 }
 
-#pragma warning disable CA1863 // Use 'CompositeFormat'
 public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescriptor
 {
     public ErrorDescriptor SomePermissionsAreNotDefined(IReadOnlyCollection<string> permissionNames)
     {
         var error = new ErrorDescriptor(
             PermissionErrorCodes.SomeNotDefined,
-            Messages.permissions_some_undefined
+            PermissionMessagesText.SomeUndefined()
         ).WithParam("permissionNames", permissionNames);
 
         return error;
@@ -54,7 +53,7 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
     {
         var error = new ErrorDescriptor(
             PermissionErrorCodes.SomeDisabled,
-            Messages.permissions_some_disabled
+            PermissionMessagesText.SomeDisabled()
         ).WithParam("permissionNames", permissionNames);
 
         return error;
@@ -65,10 +64,9 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
         string providerName
     )
     {
-        var description = string.Format(
-            CultureInfo.InvariantCulture,
-            Messages.permissions_provider_not_defined_for_some,
-            providerName
+        var description = PermissionMessagesText.ProviderNotDefinedForSome(
+            providerName,
+            formatCulture: CultureInfo.InvariantCulture
         );
 
         var error = new ErrorDescriptor(PermissionErrorCodes.ProviderNotAllowedForSome, description)
@@ -80,7 +78,7 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
 
     public ErrorDescriptor PermissionIsNotDefined(string permissionName)
     {
-        var description = string.Format(CultureInfo.InvariantCulture, Messages.permissions_undefined, permissionName);
+        var description = PermissionMessagesText.Undefined(permissionName, formatCulture: CultureInfo.InvariantCulture);
 
         var error = new ErrorDescriptor(PermissionErrorCodes.NotDefined, description).WithParam(
             "permissionName",
@@ -92,7 +90,7 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
 
     public ErrorDescriptor PermissionDisabled(string permissionName)
     {
-        var description = string.Format(CultureInfo.InvariantCulture, Messages.permissions_disabled, permissionName);
+        var description = PermissionMessagesText.Disabled(permissionName, formatCulture: CultureInfo.InvariantCulture);
 
         var error = new ErrorDescriptor(PermissionErrorCodes.Disabled, description).WithParam(
             "permissionName",
@@ -104,10 +102,9 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
 
     public ErrorDescriptor PermissionsProviderNotFound(string providerName)
     {
-        var description = string.Format(
-            CultureInfo.InvariantCulture,
-            Messages.permissions_provider_not_found,
-            providerName
+        var description = PermissionMessagesText.ProviderNotFound(
+            providerName,
+            formatCulture: CultureInfo.InvariantCulture
         );
 
         var error = new ErrorDescriptor(PermissionErrorCodes.ProviderNotFound, description).WithParam(
@@ -125,17 +122,16 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
     {
         return new ErrorDescriptor(
             PermissionErrorCodes.VersionMismatch,
-            Messages.permissions_version_mismatch
+            PermissionMessagesText.VersionMismatch()
         ).WithParam("providerName", providerName);
     }
 
     public ErrorDescriptor PermissionProviderNotDefined(string permissionName, string providerName)
     {
-        var description = string.Format(
-            CultureInfo.InvariantCulture,
-            Messages.permissions_provider_not_defined,
+        var description = PermissionMessagesText.ProviderNotDefined(
             permissionName,
-            providerName
+            providerName,
+            formatCulture: CultureInfo.InvariantCulture
         );
 
         var error = new ErrorDescriptor(PermissionErrorCodes.ProviderNotAllowed, description)

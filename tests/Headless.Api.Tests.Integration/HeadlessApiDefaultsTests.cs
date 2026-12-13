@@ -593,10 +593,15 @@ public sealed class HeadlessApiDefaultsTests : TestBase
         // then
         response.StatusCode.Should().Be(expectedStatus);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
-        body.RootElement.GetProperty("detail")
-            .GetString()
-            .Should()
-            .Be(Messages.ResourceManager.GetString(detailKey, CultureInfo.GetCultureInfo("ar")));
+        var arabic = CultureInfo.GetCultureInfo("ar");
+        var expectedDetail = detailKey switch
+        {
+            "problem:unprocessable_entity" => ApiMessagesText.Problem.UnprocessableEntity(arabic),
+            "problem:internal_error" => ApiMessagesText.Problem.InternalError(arabic),
+            "problem:unauthorized" => ApiMessagesText.Problem.Unauthorized(arabic),
+            _ => throw new ArgumentOutOfRangeException(nameof(detailKey), detailKey, message: null),
+        };
+        body.RootElement.GetProperty("detail").GetString().Should().Be(expectedDetail);
     }
 
     [Theory]

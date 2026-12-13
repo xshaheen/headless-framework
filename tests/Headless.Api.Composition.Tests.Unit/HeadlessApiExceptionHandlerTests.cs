@@ -24,8 +24,6 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using HeadlessApiExceptionHandler = Headless.Api.HeadlessApiExceptionHandler;
 using JsonOptions = Microsoft.AspNetCore.Http.Json.JsonOptions;
-using Messages = Headless.Api.Resources.Messages;
-using TenancyMessages = Headless.MultiTenancy.Resources.Messages;
 
 namespace Tests;
 
@@ -309,10 +307,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
 
         // then
         harness.Written.Should().HaveCount(2);
-        var arabicDescription = TenancyMessages.ResourceManager.GetString(
-            TenancyErrorCodes.TenantRequired,
-            CultureInfo.GetCultureInfo("ar")
-        );
+        var arabicDescription = TenancyMessagesText.TenantRequired(CultureInfo.GetCultureInfo("ar"));
         harness.Written[1].Detail.Should().Be(arabicDescription);
         harness
             .Written[1]
@@ -342,7 +337,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         await harness.Handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
 
         // then
-        var arabicDescription = TenancyMessages.ResourceManager.GetString(TenancyErrorCodes.TenantRequired, arabic);
+        var arabicDescription = TenancyMessagesText.TenantRequired(arabic);
         var written = harness.Written.Should().ContainSingle().Subject;
         written.Detail.Should().Be(arabicDescription);
         written
@@ -789,7 +784,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         result.Should().BeTrue();
         var problem = _AssertWrittenProblem(harness, httpContext, StatusCodes.Status413PayloadTooLarge);
         problem.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.PayloadTooLarge);
-        problem.Detail.Should().Be(Messages.problem_payload_too_large);
+        problem.Detail.Should().Be(ApiMessagesText.Problem.PayloadTooLarge());
         harness
             .Logger.Entries.Should()
             .Contain(e => e.EventId.Id == 5015 && e.Level == LogLevel.Debug && e.Exception == exception);

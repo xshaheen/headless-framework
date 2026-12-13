@@ -22,13 +22,13 @@ public static class FluentValidatorErrorDescriber
         /// <summary>Returns the descriptor for an invalid longitude value (code <c>g:invalid_longitude</c>).</summary>
         public static ErrorDescriptor InvalidLongitude()
         {
-            return new(FluentValidatorErrorCodes.InvalidLongitude, FluentValidatorErrors.g_invalid_longitude);
+            return new(FluentValidatorErrorCodes.InvalidLongitude, FluentValidatorMessagesText.InvalidLongitude());
         }
 
         /// <summary>Returns the descriptor for an invalid latitude value (code <c>g:invalid_latitude</c>).</summary>
         public static ErrorDescriptor InvalidLatitude()
         {
-            return new(FluentValidatorErrorCodes.InvalidLatitude, FluentValidatorErrors.g_invalid_latitude);
+            return new(FluentValidatorErrorCodes.InvalidLatitude, FluentValidatorMessagesText.InvalidLatitude());
         }
     }
 
@@ -39,7 +39,10 @@ public static class FluentValidatorErrorDescriber
         /// <summary>Returns the descriptor for a string that must contain only digits (code <c>g:only_numbers</c>).</summary>
         public static ErrorDescriptor OnlyNumberValidator()
         {
-            return new(code: FluentValidatorErrorCodes.OnlyNumbers, description: FluentValidatorErrors.g_only_numbers);
+            return new(
+                code: FluentValidatorErrorCodes.OnlyNumbers,
+                description: FluentValidatorMessagesText.OnlyNumbers()
+            );
         }
 
         /// <summary>Returns the descriptor for a string that must contain only a decimal number (code <c>g:only_decimals</c>).</summary>
@@ -47,14 +50,17 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.OnlyDecimals,
-                description: FluentValidatorErrors.g_only_decimals
+                description: FluentValidatorMessagesText.OnlyDecimals()
             );
         }
 
         /// <summary>Returns the descriptor for an invalid URL slug (code <c>g:invalid_slug</c>).</summary>
         public static ErrorDescriptor InvalidSlug()
         {
-            return new(code: FluentValidatorErrorCodes.InvalidSlug, description: FluentValidatorErrors.g_invalid_slug);
+            return new(
+                code: FluentValidatorErrorCodes.InvalidSlug,
+                description: FluentValidatorMessagesText.InvalidSlug()
+            );
         }
 
         /// <summary>Returns the descriptor for an invalid username (code <c>g:invalid_username</c>).</summary>
@@ -62,7 +68,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidUsername,
-                description: FluentValidatorErrors.g_invalid_username
+                description: FluentValidatorMessagesText.InvalidUsername()
             );
         }
 
@@ -71,7 +77,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidZipCode,
-                description: FluentValidatorErrors.g_invalid_zip_code
+                description: FluentValidatorMessagesText.InvalidZipCode()
             );
         }
 
@@ -80,7 +86,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidHexColor,
-                description: FluentValidatorErrors.g_invalid_hex_color
+                description: FluentValidatorMessagesText.InvalidHexColor()
             );
         }
 
@@ -89,14 +95,17 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidBase64,
-                description: FluentValidatorErrors.g_invalid_base64
+                description: FluentValidatorMessagesText.InvalidBase64()
             );
         }
 
         /// <summary>Returns the descriptor for a string with leading or trailing whitespace (code <c>g:not_trimmed</c>).</summary>
         public static ErrorDescriptor NotTrimmed()
         {
-            return new(code: FluentValidatorErrorCodes.NotTrimmed, description: FluentValidatorErrors.g_not_trimmed);
+            return new(
+                code: FluentValidatorErrorCodes.NotTrimmed,
+                description: FluentValidatorMessagesText.NotTrimmed()
+            );
         }
 
         /// <summary>Returns the descriptor for an invalid culture/locale name (code <c>g:invalid_culture</c>).</summary>
@@ -104,7 +113,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidCulture,
-                description: FluentValidatorErrors.g_invalid_culture
+                description: FluentValidatorMessagesText.InvalidCulture()
             );
         }
 
@@ -113,7 +122,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.ContainsScripts,
-                description: FluentValidatorErrors.g_contains_scripts
+                description: FluentValidatorMessagesText.ContainsScripts()
             );
         }
     }
@@ -125,19 +134,25 @@ public static class FluentValidatorErrorDescriber
         /// <summary>Returns the descriptor for an invalid IPv4 address (code <c>g:invalid_ipv4</c>).</summary>
         public static ErrorDescriptor InvalidIpv4()
         {
-            return new(code: FluentValidatorErrorCodes.InvalidIpv4, description: FluentValidatorErrors.g_invalid_ipv4);
+            return new(
+                code: FluentValidatorErrorCodes.InvalidIpv4,
+                description: FluentValidatorMessagesText.InvalidIpv4()
+            );
         }
 
         /// <summary>Returns the descriptor for an invalid IPv6 address (code <c>g:invalid_ipv6</c>).</summary>
         public static ErrorDescriptor InvalidIpv6()
         {
-            return new(code: FluentValidatorErrorCodes.InvalidIpv6, description: FluentValidatorErrors.g_invalid_ipv6);
+            return new(
+                code: FluentValidatorErrorCodes.InvalidIpv6,
+                description: FluentValidatorMessagesText.InvalidIpv6()
+            );
         }
 
         /// <summary>Returns the descriptor for an invalid IP address (code <c>g:invalid_ip</c>).</summary>
         public static ErrorDescriptor InvalidIp()
         {
-            return new(code: FluentValidatorErrorCodes.InvalidIp, description: FluentValidatorErrors.g_invalid_ip);
+            return new(code: FluentValidatorErrorCodes.InvalidIp, description: FluentValidatorMessagesText.InvalidIp());
         }
     }
 
@@ -150,7 +165,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidEnumName,
-                description: FluentValidatorErrors.g_invalid_enum_name
+                description: FluentValidatorMessagesText.InvalidEnumName()
             );
         }
     }
@@ -164,7 +179,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.MustBeInPast,
-                description: FluentValidatorErrors.g_must_be_in_past
+                description: FluentValidatorMessagesText.MustBeInPast()
             );
         }
 
@@ -173,7 +188,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.MustBeInFuture,
-                description: FluentValidatorErrors.g_must_be_in_future
+                description: FluentValidatorMessagesText.MustBeInFuture()
             );
         }
 
@@ -182,7 +197,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.MustNotBeInPast,
-                description: FluentValidatorErrors.g_must_not_be_in_past
+                description: FluentValidatorMessagesText.MustNotBeInPast()
             );
         }
 
@@ -191,14 +206,17 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.MustNotBeInFuture,
-                description: FluentValidatorErrors.g_must_not_be_in_future
+                description: FluentValidatorMessagesText.MustNotBeInFuture()
             );
         }
 
         /// <summary>Returns the descriptor for a date that does not meet the minimum age requirement (code <c>g:minimum_age</c>).</summary>
         public static ErrorDescriptor MinimumAge()
         {
-            return new(code: FluentValidatorErrorCodes.MinimumAge, description: FluentValidatorErrors.g_minimum_age);
+            return new(
+                code: FluentValidatorErrorCodes.MinimumAge,
+                description: FluentValidatorMessagesText.MinimumAge()
+            );
         }
     }
 
@@ -209,19 +227,19 @@ public static class FluentValidatorErrorDescriber
         /// <summary>Returns the descriptor for a collection that exceeds the maximum element count (code <c>g:maximum_elements</c>).</summary>
         public static ErrorDescriptor MaximumElementsValidator()
         {
-            return new(FluentValidatorErrorCodes.MaximumElements, FluentValidatorErrors.g_maximum_elements);
+            return new(FluentValidatorErrorCodes.MaximumElements, FluentValidatorMessagesText.MaximumElements());
         }
 
         /// <summary>Returns the descriptor for a collection that is below the minimum element count (code <c>g:minimum_elements</c>).</summary>
         public static ErrorDescriptor MinimumElementsValidator()
         {
-            return new(FluentValidatorErrorCodes.MinimumElements, FluentValidatorErrors.g_minimum_elements);
+            return new(FluentValidatorErrorCodes.MinimumElements, FluentValidatorMessagesText.MinimumElements());
         }
 
         /// <summary>Returns the descriptor for a collection that contains duplicate elements (code <c>g:unique_elements</c>).</summary>
         public static ErrorDescriptor UniqueElementsValidator()
         {
-            return new(FluentValidatorErrorCodes.UniqueElements, FluentValidatorErrors.g_unique_elements);
+            return new(FluentValidatorErrorCodes.UniqueElements, FluentValidatorMessagesText.UniqueElements());
         }
     }
 
@@ -234,7 +252,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidPhoneNumber,
-                description: FluentValidatorErrors.g_invalid_phone_number
+                description: FluentValidatorMessagesText.InvalidPhoneNumber()
             );
         }
 
@@ -243,7 +261,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidCountryCode,
-                description: FluentValidatorErrors.g_invalid_country_code
+                description: FluentValidatorMessagesText.InvalidCountryCode()
             );
         }
 
@@ -252,7 +270,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.LocalPhoneNumber,
-                description: FluentValidatorErrors.g_local_phone_number
+                description: FluentValidatorMessagesText.LocalPhoneNumber()
             );
         }
 
@@ -261,7 +279,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidMobileNumber,
-                description: FluentValidatorErrors.g_invalid_mobile_number
+                description: FluentValidatorMessagesText.InvalidMobileNumber()
             );
         }
     }
@@ -275,7 +293,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidEgyptianNationalId,
-                description: FluentValidatorErrors.g_invalid_egyptian_national_id
+                description: FluentValidatorMessagesText.InvalidEgyptianNationalId()
             );
         }
     }
@@ -287,7 +305,10 @@ public static class FluentValidatorErrorDescriber
         /// <summary>Returns the descriptor for an invalid URL (code <c>g:invalid_url</c>).</summary>
         public static ErrorDescriptor InvalidUrl()
         {
-            return new(code: FluentValidatorErrorCodes.InvalidUrl, description: FluentValidatorErrors.g_invalid_url);
+            return new(
+                code: FluentValidatorErrorCodes.InvalidUrl,
+                description: FluentValidatorMessagesText.InvalidUrl()
+            );
         }
 
         /// <summary>Returns the descriptor for a malformed CORS origin (code <c>g:invalid_origin_format</c>).</summary>
@@ -295,7 +316,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidOriginFormat,
-                description: FluentValidatorErrors.g_invalid_origin_format
+                description: FluentValidatorMessagesText.InvalidOriginFormat()
             );
         }
 
@@ -304,7 +325,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidOriginScheme,
-                description: FluentValidatorErrors.g_invalid_origin_scheme
+                description: FluentValidatorMessagesText.InvalidOriginScheme()
             );
         }
 
@@ -313,7 +334,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidOriginPath,
-                description: FluentValidatorErrors.g_invalid_origin_path
+                description: FluentValidatorMessagesText.InvalidOriginPath()
             );
         }
 
@@ -322,7 +343,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.InvalidOriginTrailingSlash,
-                description: FluentValidatorErrors.g_invalid_origin_trailing_slash
+                description: FluentValidatorMessagesText.InvalidOriginTrailingSlash()
             );
         }
     }
@@ -336,7 +357,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.FileNotEmpty,
-                description: FluentValidatorErrors.g_file_not_empty
+                description: FluentValidatorMessagesText.FileNotEmpty()
             );
         }
 
@@ -345,7 +366,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.FileGreaterThanOrEqualTo,
-                description: FluentValidatorErrors.g_file_greater_than_or_equal_to
+                description: FluentValidatorMessagesText.FileGreaterThanOrEqualTo()
             );
         }
 
@@ -354,7 +375,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.FileLessThanOrEqualTo,
-                description: FluentValidatorErrors.g_file_less_than_or_equal_to
+                description: FluentValidatorMessagesText.FileLessThanOrEqualTo()
             );
         }
 
@@ -363,7 +384,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.FileUnexpectedContentType,
-                description: FluentValidatorErrors.g_file_unexpected_content_type
+                description: FluentValidatorMessagesText.FileUnexpectedContentType()
             );
         }
 
@@ -372,7 +393,7 @@ public static class FluentValidatorErrorDescriber
         {
             return new(
                 code: FluentValidatorErrorCodes.FileUnexpectedSignature,
-                description: FluentValidatorErrors.g_file_unexpected_signature
+                description: FluentValidatorMessagesText.FileUnexpectedSignature()
             );
         }
     }

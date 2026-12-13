@@ -17,7 +17,7 @@ public static class TenancyMessageDescriber
     /// </summary>
     public static ErrorDescriptor ResolutionFailed()
     {
-        return new(code: TenancyErrorCodes.ResolutionFailed, description: Messages.g_tenant_resolution_failed);
+        return new(code: TenancyErrorCodes.ResolutionFailed, description: TenancyMessagesText.TenantResolutionFailed());
     }
 
     /// <summary>
@@ -26,7 +26,7 @@ public static class TenancyMessageDescriber
     /// </summary>
     public static ErrorDescriptor Unknown()
     {
-        return new(code: TenancyErrorCodes.Unknown, description: Messages.g_tenant_unknown);
+        return new(code: TenancyErrorCodes.Unknown, description: TenancyMessagesText.TenantUnknown());
     }
 
     /// <summary>
@@ -35,7 +35,7 @@ public static class TenancyMessageDescriber
     /// </summary>
     public static ErrorDescriptor Disabled()
     {
-        return new(code: TenancyErrorCodes.Disabled, description: Messages.g_tenant_disabled);
+        return new(code: TenancyErrorCodes.Disabled, description: TenancyMessagesText.TenantDisabled());
     }
 
     /// <summary>
@@ -44,7 +44,10 @@ public static class TenancyMessageDescriber
     /// </summary>
     public static ErrorDescriptor IdentifierMismatch()
     {
-        return new(code: TenancyErrorCodes.IdentifierMismatch, description: Messages.g_tenant_identifier_mismatch);
+        return new(
+            code: TenancyErrorCodes.IdentifierMismatch,
+            description: TenancyMessagesText.TenantIdentifierMismatch()
+        );
     }
 
     /// <summary>
@@ -53,7 +56,10 @@ public static class TenancyMessageDescriber
     /// </summary>
     public static ErrorDescriptor IdentifierInvalid()
     {
-        return new(code: TenancyErrorCodes.IdentifierInvalid, description: Messages.g_tenant_identifier_invalid);
+        return new(
+            code: TenancyErrorCodes.IdentifierInvalid,
+            description: TenancyMessagesText.TenantIdentifierInvalid()
+        );
     }
 
     /// <summary>
@@ -62,7 +68,7 @@ public static class TenancyMessageDescriber
     /// </summary>
     public static ErrorDescriptor TenantRequired()
     {
-        return new(code: TenancyErrorCodes.TenantRequired, description: Messages.g_tenant_required);
+        return new(code: TenancyErrorCodes.TenantRequired, description: TenancyMessagesText.TenantRequired());
     }
 
     /// <summary>
@@ -71,7 +77,7 @@ public static class TenancyMessageDescriber
     /// </summary>
     public static ErrorDescriptor CrossTenantWrite()
     {
-        return new(code: TenancyErrorCodes.CrossTenantWrite, description: Messages.g_cross_tenant_write);
+        return new(code: TenancyErrorCodes.CrossTenantWrite, description: TenancyMessagesText.CrossTenantWrite());
     }
 
     /// <summary>
@@ -80,6 +86,6 @@ public static class TenancyMessageDescriber
     /// </summary>
     public static ErrorDescriptor TenantMismatch()
     {
-        return new(code: TenancyErrorCodes.TenantMismatch, description: Messages.g_tenant_mismatch);
+        return new(code: TenancyErrorCodes.TenantMismatch, description: TenancyMessagesText.TenantMismatch());
     }
 }

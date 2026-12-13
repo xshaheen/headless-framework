@@ -1,0 +1,8 @@
+{
+  "name": "FeatureMessages",
+  "namespace": "Headless.Features.Resources",
+  "visibility": "internal",
+  "text": {
+    "feature_currently_unavailable": "This feature is currently unavailable."
+  }
+}

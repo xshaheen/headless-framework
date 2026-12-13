@@ -55,6 +55,10 @@ class Project:
     name: str
     path: PurePosixPath  # repo-relative .csproj path
     references: set[str] = field(default_factory=set)
+    # Build-time-only analyzer/generator ProjectReferences (OutputItemType="Analyzer",
+    # ReferenceOutputAssembly="false", PrivateAssets="all") affect builds and tests, so they stay in
+    # `references`, but add no compile or NuGet dependency to an Abstractions or root package.
+    private_analyzer_references: set[str] = field(default_factory=set)
     dependents: set[str] = field(default_factory=set)
     # Files outside the project directory that the project links as items, such as the guides a docs-example
     # test compiles, or imports, such as eng/DashboardSpa.targets. A change to one changes what the project builds
@@ -127,6 +131,8 @@ def load_graph() -> dict[str, Project]:
             if target_key in projects:
                 project.references.add(target_key)
                 projects[target_key].dependents.add(key)
+                if _is_private_analyzer_reference(element):
+                    project.private_analyzer_references.add(target_key)
     # The repository-root npm workspace files sit outside every project directory, yet they decide what a member
     # dashboard's SPA build installs, so they select that project and enter its proof's input key.
     for key in NPM_WORKSPACE_PROJECTS:
@@ -139,6 +145,23 @@ LINKED_ITEM_TAGS = {"None", "Content", "Compile", "EmbeddedResource", "Additiona
 # In a project file both properties name the project's own directory, with a trailing separator, so an import written
 # against either resolves like a relative path. Any other property stays unresolved and the import is skipped.
 PROJECT_DIRECTORY_PROPERTIES = ("$(MSBuildThisFileDirectory)", "$(MSBuildProjectDirectory)/", "$(MSBuildProjectDirectory)\\")
+
+
+def _is_private_analyzer_reference(element: ET.Element) -> bool:
+    def _meta(name: str) -> str:
+        val = element.get(name)
+        if val is not None:
+            return val.strip().lower()
+        for child in element:
+            if child.tag.rsplit("}", 1)[-1] == name and child.text:
+                return child.text.strip().lower()
+        return ""
+
+    return (
+        _meta("OutputItemType") == "analyzer"
+        and _meta("ReferenceOutputAssembly") == "false"
+        and _meta("PrivateAssets") == "all"
+    )
 
 
 def _project_relative(path: str | None) -> str | None:
@@ -377,13 +400,15 @@ def layering_violations(projects: dict[str, Project]) -> list[str]:
     for project in projects.values():
         if project.kind != "src":
             continue
-        reference_names = {projects[ref].name for ref in project.references}
+        runtime_reference_names = {
+            projects[ref].name for ref in (project.references - project.private_analyzer_references)
+        }
         for ref_key in sorted(project.references):
             ref = projects[ref_key]
             if ref.kind != "src":
                 violations.append(f"{project.name} -> {ref.name}: a package must not reference a {ref.kind} project")
         if project.name.endswith(".Abstractions"):
-            for name in sorted(reference_names):
+            for name in sorted(runtime_reference_names):
                 if not name.endswith(".Abstractions") and name not in FOUNDATION_PACKAGES:
                     violations.append(
                         f"{project.name} -> {name}: an Abstractions package may reference only Abstractions or foundation packages"
@@ -392,7 +417,7 @@ def layering_violations(projects: dict[str, Project]) -> list[str]:
         # build on it, so a reference the other way would make every consumer of the root pull a provider in.
         if project.name + ".Abstractions" in by_name:
             family = project.name
-            for name in sorted(reference_names):
+            for name in sorted(runtime_reference_names):
                 if name.startswith(family + ".") and not name.endswith(".Abstractions") and name in by_name:
                     violations.append(f"{project.name} -> {name}: a family's root package must not reference its own providers")
     return violations

@@ -232,7 +232,7 @@ internal static class CatalogEmitter
                 sb.AppendLine("return null;");
                 sb.CloseBracket();
 
-                var args = new List<string> { "uiCulture", "formatCulture" };
+                var args = new List<string>();
                 for (var i = 0; i < entry.Parameters.Count; i++)
                 {
                     var idx = i.ToString(CultureInfo.InvariantCulture);
@@ -262,6 +262,8 @@ internal static class CatalogEmitter
                     }
                 }
 
+                args.Add("uiCulture");
+                args.Add("formatCulture");
                 sb.AppendLine($"return {typeExprPrefix}.{entry.MemberName}({string.Join(", ", args)}).Description;");
                 sb.CloseBracket();
             }
@@ -434,7 +436,7 @@ internal static class CatalogEmitter
             foreach (var tmpl in entry.Templates)
             {
                 var fieldName = _SingletonFieldName(entry.MemberName, tmpl.Culture, tmpl.IsNeutral);
-                var literal = SymbolDisplay.FormatLiteral(tmpl.SingleTemplate!.RawText, quote: true);
+                var literal = _RenderPlainLiteral(tmpl.SingleTemplate!);
                 sb.AppendLine($"private static readonly {returnType} {fieldName} = new({codeExpr}, {literal});");
             }
 
@@ -443,20 +445,19 @@ internal static class CatalogEmitter
 
         sb.AppendSummary(_EntrySummary(entry));
         sb.AppendLine(
-            $"{methodVisibility} static {returnType} {methodName}() => {methodName}(global::System.Globalization.CultureInfo.CurrentUICulture);"
-        );
-        sb.NewLine();
-
-        sb.AppendSummary(_EntrySummary(entry));
-        sb.AppendLine(
-            $"{methodVisibility} static {returnType} {methodName}(global::System.Globalization.CultureInfo uiCulture)"
+            $"{methodVisibility} static {returnType} {methodName}(global::System.Globalization.CultureInfo? uiCulture = null)"
         );
         sb.OpenBracket();
+
+        if (localizedTemplates.Count > 0)
+        {
+            sb.AppendLine("var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;");
+        }
 
         string ValueExpr(LocaleTemplateModel tmpl) =>
             kind is CatalogSectionKind.Errors or CatalogSectionKind.Messages
                 ? _SingletonFieldName(entry.MemberName, tmpl.Culture, tmpl.IsNeutral)
-                : SymbolDisplay.FormatLiteral(tmpl.SingleTemplate!.RawText, quote: true);
+                : _RenderPlainLiteral(tmpl.SingleTemplate!);
 
         _EmitCultureReturn(sb, localizedTemplates, neutralTemplate, ValueExpr);
         sb.CloseBracket();
@@ -476,33 +477,38 @@ internal static class CatalogEmitter
         var genericParams = entry.Parameters.Where(p => !p.IsPluralCount).Select(p => p.GenericTypeName).ToList();
         var genericSuffix = genericParams.Count > 0 ? $"<{string.Join(", ", genericParams)}>" : string.Empty;
 
+        var usedParamNames = new HashSet<string>(entry.Parameters.Select(p => p.Name), StringComparer.Ordinal);
+        var uiCultureParamName = usedParamNames.Contains("uiCulture") ? "__uiCulture" : "uiCulture";
+        var formatCultureParamName = usedParamNames.Contains("formatCulture") ? "__formatCulture" : "formatCulture";
+
         var paramDeclList = entry
             .Parameters.Select(p =>
                 p.IsPluralCount ? $"long {p.EscapedParameterName}" : $"{p.GenericTypeName} {p.EscapedParameterName}"
             )
             .ToList();
-        var paramCallList = entry.Parameters.Select(p => p.EscapedParameterName).ToList();
+        paramDeclList.Add($"global::System.Globalization.CultureInfo? {uiCultureParamName} = null");
+        paramDeclList.Add($"global::System.Globalization.CultureInfo? {formatCultureParamName} = null");
 
         var paramDecls = string.Join(", ", paramDeclList);
-        var paramCalls = string.Join(", ", paramCallList);
 
-        // Convenience overload using CurrentUICulture & CurrentCulture
         sb.AppendSummary(_EntrySummary(entry));
-        sb.AppendLine(
-            $"{methodVisibility} static {returnType} {methodName}{genericSuffix}({paramDecls}) => {methodName}(global::System.Globalization.CultureInfo.CurrentUICulture, global::System.Globalization.CultureInfo.CurrentCulture, {paramCalls});"
-        );
-        sb.NewLine();
-
-        // Explicit CultureInfo overload
-        sb.AppendSummary(_EntrySummary(entry));
-        sb.AppendLine(
-            $"{methodVisibility} static {returnType} {methodName}{genericSuffix}(global::System.Globalization.CultureInfo uiCulture, global::System.Globalization.CultureInfo formatCulture, {paramDecls})"
-        );
+        sb.AppendLine($"{methodVisibility} static {returnType} {methodName}{genericSuffix}({paramDecls})");
         sb.OpenBracket();
 
         var neutralTemplate = entry.Templates.First(t => t.IsNeutral);
         var localizedTemplates = entry.Templates.Where(t => !t.IsNeutral).ToList();
         var paramLookup = entry.Parameters.ToDictionary(p => p.Name, StringComparer.Ordinal);
+
+        if (localizedTemplates.Count > 0)
+        {
+            sb.AppendLine(
+                $"var __ui = {uiCultureParamName} ?? global::System.Globalization.CultureInfo.CurrentUICulture;"
+            );
+        }
+
+        sb.AppendLine(
+            $"var __fmt = {formatCultureParamName} ?? global::System.Globalization.CultureInfo.CurrentCulture;"
+        );
 
         string RenderLocale(LocaleTemplateModel tmpl)
         {
@@ -573,7 +579,7 @@ internal static class CatalogEmitter
 
         if (!hasRegional)
         {
-            sb.AppendLine("return uiCulture.TwoLetterISOLanguageName switch");
+            sb.AppendLine("return __ui.TwoLetterISOLanguageName switch");
             sb.OpenBracket();
             foreach (var tmpl in localized)
             {
@@ -588,7 +594,7 @@ internal static class CatalogEmitter
         }
 
         // Multi-level fallback: walk CultureInfo.Parent chain (e.g., ar-EG -> ar -> neutral) with zero allocations.
-        sb.AppendLine("for (var __c = uiCulture; __c is not null && __c.Name.Length > 0; __c = __c.Parent)");
+        sb.AppendLine("for (var __c = __ui; __c is not null && __c.Name.Length > 0; __c = __c.Parent)");
         sb.OpenBracket();
 
         foreach (var tmpl in localized)
@@ -624,7 +630,7 @@ internal static class CatalogEmitter
 
         if (!hasRegional)
         {
-            sb.AppendLine($"{target} = uiCulture.TwoLetterISOLanguageName switch");
+            sb.AppendLine($"{target} = __ui.TwoLetterISOLanguageName switch");
             sb.OpenBracket();
             foreach (var tmpl in localized)
             {
@@ -639,7 +645,7 @@ internal static class CatalogEmitter
         }
 
         sb.AppendLine("string? __resolved = null;");
-        sb.AppendLine("for (var __c = uiCulture; __c is not null && __c.Name.Length > 0; __c = __c.Parent)");
+        sb.AppendLine("for (var __c = __ui; __c is not null && __c.Name.Length > 0; __c = __c.Parent)");
         sb.OpenBracket();
 
         foreach (var tmpl in localized)
@@ -665,17 +671,11 @@ internal static class CatalogEmitter
         if (template.Parameters.Count == 0)
         {
             // No placeholders in this form (e.g., plural "zero": "No items.") -> plain string literal, 0 B allocated.
-            var unescaped = new StringBuilder(template.RawText.Length);
-            foreach (var seg in template.Segments)
-            {
-                unescaped.Append(seg.LiteralOrName);
-            }
-
-            return SymbolDisplay.FormatLiteral(unescaped.ToString(), quote: true);
+            return _RenderPlainLiteral(template);
         }
 
         var sb = new StringBuilder(template.RawText.Length + 32);
-        sb.Append("string.Create(formatCulture, $\"");
+        sb.Append("string.Create(__fmt, $\"");
 
         foreach (var seg in template.Segments)
         {
@@ -706,6 +706,17 @@ internal static class CatalogEmitter
 
         sb.Append("\")");
         return sb.ToString();
+    }
+
+    private static string _RenderPlainLiteral(ParsedTemplateModel template)
+    {
+        var unescaped = new StringBuilder(template.RawText.Length);
+        foreach (var seg in template.Segments)
+        {
+            unescaped.Append(seg.LiteralOrName);
+        }
+
+        return SymbolDisplay.FormatLiteral(unescaped.ToString(), quote: true);
     }
 
     private static void _AppendEscapedInterpolatedLiteral(StringBuilder sb, string text)

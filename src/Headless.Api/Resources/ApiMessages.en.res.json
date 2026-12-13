@@ -1,0 +1,39 @@
+{
+  "name": "ApiMessages",
+  "namespace": "Headless.Api.Resources",
+  "visibility": "internal",
+  "text": {
+    "general": {
+      "concurrency_failure": "Another operation changed this resource at the same time.",
+      "unique_violation": "A record with the same unique value already exists.",
+      "resource_busy": "Another request is updating this resource. Try again shortly.",
+      "if_match_required": "A strong If-Match entity tag is required.",
+      "if_match_invalid": "If-Match must contain exactly one strong entity tag.",
+      "if_none_match_invalid": "To create the resource only when none exists, send If-None-Match: * alone, without If-Match.",
+      "precondition_failed": "The resource no longer matches the precondition the request sent. Read it again, then retry.",
+      "unknown_error": "An unknown error occurred.",
+      "unauthorized": "You must be authenticated to make this request.",
+      "rate_limit_exceeded": "Too many requests. Try again later.",
+      "invalid_parameter_value": "The value of '{parameter}' could not be read: it is malformed or not one of the accepted values.",
+      "invalid_request_type": "The request type configured for this endpoint is invalid."
+    },
+    "problem": {
+      "endpoint_not_found": "The requested endpoint '{path}' was not found.",
+      "entity_not_found": "The requested resource was not found.",
+      "bad_request": "The request could not be read. Its body is empty or malformed.",
+      "unauthorized": "You must be authenticated to access this resource.",
+      "forbidden": "You do not have permission to access this resource.",
+      "conflict": "The request violates one or more business rules.",
+      "unprocessable_entity": "One or more validation errors occurred.",
+      "internal_error": "An error occurred while processing your request.",
+      "too_many_requests": "Too many requests. Try again later.",
+      "request_timeout": "The request timed out.",
+      "not_implemented": "This functionality is not implemented.",
+      "payload_too_large": "The request payload is too large to process.",
+      "precondition_failed": "A precondition the request sent evaluated to false.",
+      "precondition_required": "This request requires a precondition header.",
+      "service_unavailable": "The service is temporarily unavailable. Try again later.",
+      "if_match_unsupported": "If-Match contains an entity tag that this API does not support."
+    }
+  }
+}

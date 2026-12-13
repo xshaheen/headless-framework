@@ -1,0 +1,11 @@
+{
+  "text": {
+    "provider_not_defined": "الصلاحية '{permissionName}' مش بتدعم مقدم الصلاحيات '{providerName}'.",
+    "some_undefined": "فيه صلاحيات مش متعرّفة.",
+    "undefined": "الصلاحية '{permissionName}' مش متعرّفة.",
+    "some_disabled": "فيه صلاحيات معطّلة.",
+    "provider_not_found": "مقدم الصلاحيات ده مش معروف: {providerName}.",
+    "provider_not_defined_for_some": "مقدم الصلاحيات '{providerName}' مش متعرّف لبعض الصلاحيات.",
+    "version_mismatch": "الصلاحيات اتغيّرت بعد ما اتقرت. اقراها تاني وجرّب مرة كمان."
+  }
+}
