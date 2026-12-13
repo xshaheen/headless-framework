@@ -83,7 +83,7 @@ app.MapScalarOpenApi();
 | Operation | The multipart encoding `contentType` and a description of each file part that a form's `ContentTypes`, `FileNotEmpty`, `GreaterThanOrEqualTo`, or `LessThanOrEqualTo` rule constrains |
 | Operation | Security requirements on operations that require authentication |
 | Operation | 404, 409, and 422 on every operation, the standard problem responses, unless a marker, the surface, or `StandardProblemResponses` turns them off |
-| Operation | Typed problem-details schema and example under `application/problem+json` for 400, 401, 403, 404, 408, 409, 413, 422, 428, 429, 500, 501, and 503, plus the `Retry-After` header on 429 and 503 |
+| Operation | Typed problem-details schema and example under `application/problem+json` for 400, 401, 403, 404, 408, 409, 412, 413, 422, 428, 429, 500, 501, and 503, plus the `Retry-After` header on 429 and 503 |
 | Operation | `tenantRequired` 403 example on endpoints that require a tenant |
 | Operation | Under tenant catalog resolution: the tenant header, and the 400, 404, and (with detailed errors) 403 rejections with their examples and `Cache-Control` header |
 | Operation | `4XX` and `5XX` range responses typed with `HeadlessProblemDetails` on every operation, last, so they cover only the statuses the operation does not list |
@@ -342,7 +342,7 @@ Their error responses come from the transformers like any other operation's, so 
 
 **Problem-details schemas describe what the response carries.** Each known status gets its typed schema as a shared component, referenced from every operation, with a nested `ErrorDescriptor` component. The `4XX` and `5XX` ranges reference `HeadlessProblemDetails`, which carries only the members every problem shares.
 
-- The `error` member of 400, 401, 403, 404, 408, 429, 501, and 503 is optional and nullable. 413 and 500 carry no `error`.
+- The `error` member of 400, 401, 403, 404, 408, 429, 501, and 503 is optional and nullable. 412 and 428 carry a required `error`. 413 and 500 carry no `error`.
 - `retryAfter` is required on 429 and optional on 503, matching the `Retry-After` header (required on 429, optional on 503).
 - `limit` and `windowSeconds` on 429 (`TooManyRequestsProblemDetails`) are optional and nullable. They appear only when the rejecting limiter publishes `HeadlessRateLimitMetadata.Limit` or `HeadlessRateLimitMetadata.Window` (such as `PartitionedAttemptRateLimiter`).
 - A 400 declared as `HttpValidationProblemDetails` (`ProducesValidationProblem()`, or the .NET `AddValidation()` filter) gets `BadRequestValidationProblemDetails` instead: the native title, no `detail`, and `errors` as member names mapped to plain message arrays, plus the Headless diagnostics members.

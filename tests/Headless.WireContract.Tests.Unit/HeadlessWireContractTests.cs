@@ -19,6 +19,60 @@ public sealed partial class HeadlessWireContractTests : TestBase
     }
 
     [Fact]
+    public void should_use_unified_prefix_and_lower_snake_case_for_every_wire_error_code()
+    {
+        var invalid = FrameworkErrorCodes
+            .Read()
+            .Codes.Where(entry => !_WireCodeShape.IsMatch(entry.Code))
+            .Select(entry => $"{entry.Code} ({string.Join(", ", entry.Constants.Select(c => c.QualifiedName))})")
+            .ToList();
+
+        invalid
+            .Should()
+            .BeEmpty(
+                "every framework wire error code must use g:, auth:, or user: with lower_snake_case (no kebab-case or module-specific prefixes)"
+            );
+    }
+
+    [Fact]
+    public void should_assign_each_error_code_to_one_owner()
+    {
+        // GeneralErrorCodes intentionally re-exports the five cross-cutting defaults declared in ApiResultErrorCodes
+        // so Headless.Api consumers have one lookup class without duplicating string literals. Every other wire code
+        // must belong to a single *ErrorCodes class.
+        var allowedSharedOwners = new HashSet<string>(StringComparer.Ordinal)
+        {
+            Headless.Primitives.ApiResultErrorCodes.Unauthorized,
+            Headless.Primitives.ApiResultErrorCodes.Forbidden,
+            Headless.Primitives.ApiResultErrorCodes.Conflict,
+            Headless.Primitives.ApiResultErrorCodes.PreconditionFailed,
+            Headless.Primitives.ApiResultErrorCodes.RateLimitExceeded,
+        };
+
+        var duplicates = FrameworkErrorCodes.Read().Codes.Where(entry => entry.Constants.Count > 1).ToList();
+
+        foreach (var entry in duplicates)
+        {
+            allowedSharedOwners
+                .Should()
+                .Contain(
+                    entry.Code,
+                    $"error code '{entry.Code}' is declared in multiple places: {string.Join(", ", entry.Constants.Select(c => c.QualifiedName))}"
+                );
+
+            entry
+                .Constants.Select(c => c.TypeName)
+                .Should()
+                .BeEquivalentTo(
+                    [typeof(Headless.Primitives.ApiResultErrorCodes).FullName!, typeof(GeneralErrorCodes).FullName!],
+                    $"shared code '{entry.Code}' may only be re-exported between ApiResultErrorCodes and GeneralErrorCodes"
+                );
+        }
+
+        duplicates.Select(entry => entry.Code).Should().BeEquivalentTo(allowedSharedOwners);
+    }
+
+    [Fact]
     public void should_report_a_constant_without_a_status()
     {
         var reading = HeadlessWireContract.ReadErrorCodes([typeof(UnannotatedErrorCodes)]);
@@ -151,6 +205,9 @@ public sealed partial class HeadlessWireContractTests : TestBase
             .Read()
             .Codes.Single(entry => string.Equals(entry.Code, code, StringComparison.Ordinal));
     }
+
+    [GeneratedRegex(@"^(?:g|auth|user):[a-z][a-z0-9_]*$", RegexOptions.None, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex _WireCodeShape { get; }
 
     [GeneratedRegex(@"^namespace\s+(?<ns>[\w.]+)\s*;", RegexOptions.Multiline, matchTimeoutMilliseconds: 1000)]
     private static partial Regex _Namespace { get; }

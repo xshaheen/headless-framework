@@ -29,6 +29,16 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
     /// <summary>Codes an allowed file spells that no response carries, so no error-code table lists them.</summary>
     private static readonly HashSet<string> _NotOnTheWire = new(StringComparer.Ordinal) { "g:bad_request" };
 
+    /// <summary>
+    /// Files that construct an <c>ErrorDescriptor</c> from an inline string literal instead of a <c>*ErrorCodes</c>
+    /// constant, with the reason.
+    /// </summary>
+    private static readonly Dictionary<string, string> _AllowedInlineDescriptors = new(StringComparer.Ordinal)
+    {
+        ["src/Headless.Payments.Paymob/Resources/PaymobMessageDescriptor.cs"] =
+            "service-layer payment-gateway outcome codes on CashInResult/CashOutResult, not mapped to an HTTP status by the framework",
+    };
+
     [Fact]
     public void should_keep_g_codes_inside_error_codes_classes()
     {
@@ -59,6 +69,21 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
         unknown.Should().BeEmpty("an allowed file still has to spell a code the framework declares");
     }
 
+    [Fact]
+    public void should_keep_error_descriptor_codes_in_error_codes_classes()
+    {
+        var strays = _InlineErrorDescriptors()
+            .Where(hit => !_AllowedInlineDescriptors.ContainsKey(hit.File))
+            .Select(hit => $"{hit.File}:{hit.Line}: {hit.Code}")
+            .ToList();
+
+        strays
+            .Should()
+            .BeEmpty(
+                "every ErrorDescriptor code belongs in a public *ErrorCodes class with [ErrorCodeStatus], never as an inline string literal"
+            );
+    }
+
     private static IEnumerable<(string File, int Line, string Code)> _Literals()
     {
         foreach (var path in RepositoryFiles.SourceFiles())
@@ -86,6 +111,37 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
         }
     }
 
+    private static IEnumerable<(string File, int Line, string Code)> _InlineErrorDescriptors()
+    {
+        foreach (var path in RepositoryFiles.SourceFiles())
+        {
+            if (Path.GetFileNameWithoutExtension(path).EndsWith("ErrorCodes", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var relative = RepositoryFiles.Relative(path);
+            var lines = File.ReadAllLines(path);
+            var codeOnly = string.Join(
+                '\n',
+                lines.Select(line => line.TrimStart().StartsWith("//", StringComparison.Ordinal) ? string.Empty : line)
+            );
+
+            foreach (Match match in _InlineDescriptorLiteral.Matches(codeOnly))
+            {
+                var lineNumber = 1 + codeOnly.AsSpan(0, match.Index).Count('\n');
+                yield return (relative, lineNumber, match.Groups["code"].Value);
+            }
+        }
+    }
+
     [GeneratedRegex("\"(?<code>g:[a-z0-9_]+)\"", RegexOptions.None, matchTimeoutMilliseconds: 1000)]
     private static partial Regex _CodeLiteral { get; }
+
+    [GeneratedRegex(
+        @"\bnew\s+ErrorDescriptor\s*\(\s*(?:code:\s*)?""(?<code>[^""]+)""|\bnew\s*\(\s*code:\s*""(?<code>[^""]+)""|\bnew\s*\(\s*""(?<code>[a-z][a-z0-9_]*:[a-z0-9_-]+)""",
+        RegexOptions.None,
+        matchTimeoutMilliseconds: 1000
+    )]
+    private static partial Regex _InlineDescriptorLiteral { get; }
 }
