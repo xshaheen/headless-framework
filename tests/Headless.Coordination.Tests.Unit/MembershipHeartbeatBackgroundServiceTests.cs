@@ -368,6 +368,7 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         // when
         await sut.StartingAsync(AbortToken);
         timeProvider.Advance(TimeSpan.FromMinutes(1));
+        // real-wait: a negative check; a loop that does not register raises nothing to await
         await Task.Delay(50, AbortToken);
 
         // then: registration belongs to the startup gate or to StartAsync, never to the loop

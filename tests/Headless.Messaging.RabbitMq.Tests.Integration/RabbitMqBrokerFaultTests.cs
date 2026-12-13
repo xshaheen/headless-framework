@@ -133,6 +133,7 @@ public sealed class RabbitMqBrokerFaultTests(RabbitMqFixture fixture) : BrokerFa
                 // The bounded call timed out; ask again.
             }
 
+            // real-wait: polls rabbitmqctl inside the broker container, a subprocess that raises no signal
             await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
         }
 

@@ -434,6 +434,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
             }
 
             previous = current;
+            // real-wait: settles until the timer count holds steady across a poll; a stable count raises no signal
             await Task.Delay(TimeSpan.FromMilliseconds(100), budget.Token);
         }
     }

@@ -225,6 +225,7 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
         {
             // Hold the drain open long enough for the pre-fix loop to hit the frozen throw and enter its fault
             // path. The one-second delay happens only after that path has already released the owner's rows.
+            // real-wait: a negative check; nothing signals that the drain reached its wait
             await Task.Delay(700, AbortToken);
             stop.IsCompleted.Should().BeFalse("the drain must still be waiting on the in-flight job");
 

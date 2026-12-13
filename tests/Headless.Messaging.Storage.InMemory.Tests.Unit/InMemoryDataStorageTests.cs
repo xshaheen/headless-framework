@@ -379,6 +379,7 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         using var cancellation = new CancellationTokenSource();
 
         var claim = Task.Run(async () => await _storage.ClaimDelayedMessagesAsync(cancellation.Token), AbortToken);
+        // real-wait: the claim must block on the row's monitor first, which raises no signal
         await Task.Delay(TimeSpan.FromMilliseconds(50), AbortToken);
         await cancellation.CancelAsync();
         releaseLock.TrySetResult();

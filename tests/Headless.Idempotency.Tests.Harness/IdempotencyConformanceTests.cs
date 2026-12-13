@@ -281,6 +281,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .AsTask();
         var first = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(IdempotencyFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
 
@@ -828,6 +829,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         var pending = AdmitAsync(host, key);
         var first = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(IdempotencyFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
 

@@ -11,18 +11,21 @@ public sealed class RetryAttributeTests
 {
     private static readonly ConcurrentDictionary<string, int> _Attempts = new(StringComparer.Ordinal);
 
+    // test-timeout: this test exercises the retry attribute itself
     [RetryFact(MaxRetries = 2)]
     public void should_retry_fact_until_it_succeeds()
     {
         _AssertAttempt("fact", expectedSuccessfulAttempt: 2);
     }
 
+    // test-timeout: this test exercises the retry attribute itself
     [RetryFact(MaxRetries = 0)]
     public void should_use_three_attempts_when_max_retries_is_less_than_one()
     {
         _AssertAttempt("fallback", expectedSuccessfulAttempt: 3);
     }
 
+    // test-timeout: this test exercises the retry attribute itself
     [RetryTheory(MaxRetries = 2)]
     [InlineData("first-row")]
     [InlineData("second-row")]
@@ -31,6 +34,7 @@ public sealed class RetryAttributeTests
         _AssertAttempt(row, expectedSuccessfulAttempt: 2);
     }
 
+    // test-timeout: this test exercises the retry attribute itself
     [RetryTheory(MaxRetries = 2, DisableDiscoveryEnumeration = true)]
     [InlineData("delayed-row")]
     public void should_retry_delay_enumerated_theory_rows(string row)

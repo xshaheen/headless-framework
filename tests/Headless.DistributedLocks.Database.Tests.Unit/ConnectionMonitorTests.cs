@@ -309,6 +309,7 @@ public sealed class ConnectionMonitorTests : TestBase
         {
             if (i % 100 == 0)
             {
+                // real-wait: lets timer callbacks run before a negative check; absent work raises no signal
                 await TimeProvider.System.Delay(TimeSpan.FromMilliseconds(1), AbortToken);
             }
             else

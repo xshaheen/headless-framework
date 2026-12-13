@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using Headless.Testing;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -155,17 +156,14 @@ public sealed class SqlServerUnitOfWorkFixture
         );
         alive.Parameters.AddWithValue("@spid", sessionId);
 
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            if (Convert.ToInt32(await alive.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) == 0)
-            {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
-        }
-
-        throw new TimeoutException($"Session {sessionId} was still alive 5 seconds after KILL.");
+        // KILL returns before the session is gone; the poll fails naming the count it last read.
+        await Eventually.UntilAsync(
+            async ct => Convert.ToInt32(await alive.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture),
+            count => count == 0,
+            timeout: TimeSpan.FromSeconds(5),
+            interval: TimeSpan.FromMilliseconds(25),
+            cancellationToken: cancellationToken
+        );
     }
 
     public static ServiceProvider BuildProvider(CapturingLoggerProvider? logs = null)

@@ -306,6 +306,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
             // Without row locks a claim takes the database write lock, so the second claimer waits for the first.
             var done = await Task.WhenAny(
                 pending,
+                // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
                 Task.Delay(LeasesFixtureExtensions.BlockedObservationWindow, AbortToken)
             );
             done.Should().NotBeSameAs(pending, "the second claim waits for the open claim's write lock");
@@ -873,6 +874,7 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         );
         var first = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(LeasesFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
         first.Should().NotBeSameAs(pending, "the write waits on the row the fence holds");

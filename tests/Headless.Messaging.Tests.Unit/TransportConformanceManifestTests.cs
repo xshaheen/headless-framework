@@ -506,6 +506,7 @@ public sealed class TransportConformanceManifestTests : TestBase
             Executed = true;
         }
 
+        // skip: scanner input; this Fact is a local fake attribute, not an xUnit test
         [Fact(Skip = "not executable")]
         public void skipped_test() { }
 

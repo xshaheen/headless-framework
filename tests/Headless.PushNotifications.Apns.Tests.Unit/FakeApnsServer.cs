@@ -550,6 +550,7 @@ public sealed class FakeApnsServer : IAsyncDisposable
 
             if (ResponseDelay > TimeSpan.Zero)
             {
+                // real-wait: simulates APNs latency for the client's connection-bound and timeout tests
                 await Task.Delay(ResponseDelay, context.RequestAborted);
             }
 

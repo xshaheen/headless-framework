@@ -7,6 +7,7 @@ using Headless.Blobs;
 using Headless.Blobs.CloudflareR2;
 using Headless.Blobs.S3;
 using Headless.IO;
+using Headless.Testing;
 using Microsoft.Extensions.Options;
 
 namespace Tests;
@@ -222,17 +223,18 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
         // is a few seconds ahead sees the URL live past its nominal expiry. Poll until it is denied, within a bound
         // far above any sane skew and far below "never expires".
         using var http = new HttpClient();
-        var started = TimeProvider.System.GetTimestamp();
-        bool denied;
 
-        do
-        {
-            await Task.Delay(TimeSpan.FromSeconds(1), AbortToken);
-            using var response = await http.GetAsync(url, AbortToken);
-            denied = !response.IsSuccessStatusCode;
-        } while (!denied && TimeProvider.System.GetElapsedTime(started) < TimeSpan.FromSeconds(30));
+        await Eventually.UntilAsync(
+            async ct =>
+            {
+                using var response = await http.GetAsync(url, ct);
 
-        denied.Should().BeTrue("a presigned URL must stop working shortly after it expires");
+                return !response.IsSuccessStatusCode;
+            },
+            timeout: TimeSpan.FromSeconds(30),
+            interval: TimeSpan.FromSeconds(1),
+            cancellationToken: AbortToken
+        );
     }
 
     #endregion

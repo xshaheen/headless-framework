@@ -115,6 +115,7 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
         await started.Task.WaitAsync(_waitBudget, AbortToken);
 
         var stop = host.StopAsync(CancellationToken.None);
+        // real-wait: a negative check; nothing signals that the drain reached its wait
         await Task.Delay(200, AbortToken);
         stop.IsCompleted.Should().BeFalse("the drain must still be waiting on the in-flight job");
 
