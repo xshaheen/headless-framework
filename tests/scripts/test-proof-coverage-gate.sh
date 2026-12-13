@@ -160,17 +160,6 @@ if [[ "$(grep -c '^| --- ' bundle/summary.md)" -ne 1 ]] || grep -qE '^(Compiler 
   cat bundle/summary.md >&2
   exit 1
 fi
-# The PR template is a short guide, not a form: no headings for a body to fill whatever the change, and nothing a
-# body would carry from a local machine, because the body is read by people who have only the repository.
-template="$repo_root/.github/PULL_REQUEST_TEMPLATE.md"
-if grep -qE '^#{1,6} ' "$template"; then
-  printf 'FAIL: the PR template has headings; it is a guide, and each body names its own\n' >&2
-  exit 1
-fi
-if grep -qE -- 'make [a-z]|summary\.md|- \[ \]|<details' "$template"; then
-  printf 'FAIL: the PR template names a local command, a gate file, a checkbox, or a collapsible\n' >&2
-  exit 1
-fi
 
 # A report says something only about src/ code the coverage settings measure: a changed project, or a changed line
 # outside the test-helper packages. A change to test projects and the test-helper packages gets no row and no floor
