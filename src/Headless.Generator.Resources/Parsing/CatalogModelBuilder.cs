@@ -412,6 +412,7 @@ internal static class CatalogModelBuilder
         }
 
         var fullRootCodesType = string.IsNullOrEmpty(ns) ? $"{rootClassName}.Codes" : $"{ns}.{rootClassName}.Codes";
+        var firstWireCode = allWireCodes.Count;
 
         var rootNode = _BuildNode(
             kind,
@@ -429,6 +430,17 @@ internal static class CatalogModelBuilder
             diagnostics: diagnostics,
             isRoot: true
         );
+
+        // Every code this section registered lives under fullRootCodesType; its group drops the namespace and the
+        // Codes class so a client can name it after the catalog (OrderErrors, OrderErrors.Payment).
+        for (var i = firstWireCode; i < allWireCodes.Count; i++)
+        {
+            var registration = allWireCodes[i];
+            allWireCodes[i] = registration with
+            {
+                Group = rootClassName + registration.TypeFullName.Substring(fullRootCodesType.Length),
+            };
+        }
 
         if (rootNode.Entries.Count == 0 && rootNode.Children.Count == 0)
         {

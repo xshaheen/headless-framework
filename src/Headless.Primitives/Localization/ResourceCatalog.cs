@@ -22,13 +22,18 @@ public enum ResourceCatalogKind
 /// <param name="Package">The name of the assembly that declares the code.</param>
 /// <param name="TypeName">The full name of the declaring <c>Codes</c> class, nested classes joined with <c>.</c>.</param>
 /// <param name="Name">The constant name inside <paramref name="TypeName"/>.</param>
+/// <param name="Group">
+/// The group a client names the constant under: the catalog class and its nested groups, without the namespace or the
+/// <c>Codes</c> class, such as <c>OrderErrors</c> or <c>OrderErrors.Payment</c>.
+/// </param>
 [PublicAPI]
 public sealed record ResourceCatalogEntry(
     string Code,
     ResourceCatalogKind Kind,
     string Package,
     string TypeName,
-    string Name
+    string Name,
+    string Group
 )
 {
     /// <summary>The declaring class and constant name, formatted as <c>{TypeName}.{Name}</c>.</summary>

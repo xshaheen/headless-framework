@@ -18,7 +18,7 @@ internal sealed class __HeadlessResourceCatalog : global::Headless.Primitives.IR
 {
     private static readonly global::Headless.Primitives.ResourceCatalogEntry[] _Entries =
     [
-        new("order:payment:retry_limit_exceeded", global::Headless.Primitives.ResourceCatalogKind.Error, "TestApp", "MyApp.Orders.OrderErrors.Codes.Payment", "RetryLimitExceeded"),
+        new("order:payment:retry_limit_exceeded", global::Headless.Primitives.ResourceCatalogKind.Error, "TestApp", "MyApp.Orders.OrderErrors.Codes.Payment", "RetryLimitExceeded", "OrderErrors.Payment"),
     ];
 
     public global::System.Collections.Generic.IReadOnlyList<global::Headless.Primitives.ResourceCatalogEntry> Entries => _Entries;

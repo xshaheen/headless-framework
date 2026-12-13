@@ -93,7 +93,7 @@ public static class HeadlessWireContract
         {
             if (entry.Kind == ResourceCatalogKind.Error)
             {
-                constants.Add(new WireCodeConstant(entry.Code, entry.Package, entry.TypeName, entry.Name));
+                constants.Add(new WireCodeConstant(entry.Code, entry.Package, entry.TypeName, entry.Name, entry.Group));
             }
         }
 
@@ -138,7 +138,7 @@ public static class HeadlessWireContract
 
         var constants = ReadResourceCatalogs(assemblies)
             .Where(entry => entry.Kind == ResourceCatalogKind.Message)
-            .Select(entry => new WireCodeConstant(entry.Code, entry.Package, entry.TypeName, entry.Name))
+            .Select(entry => new WireCodeConstant(entry.Code, entry.Package, entry.TypeName, entry.Name, entry.Group))
             .Distinct()
             .ToList();
 
@@ -189,7 +189,15 @@ public static class HeadlessWireContract
         {
             var code = (string)field.GetRawConstantValue()!;
 
-            constants.Add(new WireCodeConstant(code, type.Assembly.GetName().Name!, _DisplayName(type), field.Name));
+            constants.Add(
+                new WireCodeConstant(
+                    code,
+                    type.Assembly.GetName().Name!,
+                    _DisplayName(type),
+                    field.Name,
+                    _GroupName(type)
+                )
+            );
         }
 
         foreach (var nested in type.GetNestedTypes(BindingFlags.Public))
@@ -237,6 +245,14 @@ public static class HeadlessWireContract
     }
 
     private static string _DisplayName(Type type) => type.FullName!.Replace('+', '.');
+
+    // The class a client names the constants after: the declaring class and its nesting, without the namespace.
+    private static string _GroupName(Type type)
+    {
+        var name = _DisplayName(type);
+
+        return string.IsNullOrEmpty(type.Namespace) ? name : name[(type.Namespace.Length + 1)..];
+    }
 }
 
 /// <summary>One error code of the wire contract, with every constant that declares it.</summary>
@@ -256,8 +272,13 @@ public sealed record WireMessageCode(string Code, IReadOnlyList<WireCodeConstant
 /// <param name="Package">The name of the assembly, and so the NuGet package, that declares it.</param>
 /// <param name="TypeName">The full name of the declaring class, nested classes joined with <c>.</c>.</param>
 /// <param name="Name">The constant's name.</param>
+/// <param name="Group">
+/// The group a client names the constant under: a generated catalog's class and nested groups without the namespace or
+/// the <c>Codes</c> class (<c>OrderErrors.Payment</c>), or an <c>*ErrorCodes</c> class and its nesting without the
+/// namespace (<c>ApiResultErrorCodes</c>).
+/// </param>
 [PublicAPI]
-public sealed record WireCodeConstant(string Code, string Package, string TypeName, string Name)
+public sealed record WireCodeConstant(string Code, string Package, string TypeName, string Name, string Group)
 {
     /// <summary>The declaring class and the constant, as <c>{TypeName}.{Name}</c>.</summary>
     public string QualifiedName => $"{TypeName}.{Name}";
