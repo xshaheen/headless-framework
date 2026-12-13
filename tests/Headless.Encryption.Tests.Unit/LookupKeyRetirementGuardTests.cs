@@ -195,7 +195,16 @@ public sealed class LookupKeyRetirementGuardTests : TestBase
     [InlineData(new[] { "retire", "--host" }, "keys retire needs --version <version>.")]
     [InlineData(new[] { "retire", "--host", "--version", "0" }, "needs a whole number above zero, not '0'")]
     [InlineData(new[] { "retire", "--host", "--version" }, "The keys option '--version' needs a value.")]
-    [InlineData(new[] { "list", "--force" }, "Unknown keys option '--force'.")]
+    [InlineData(new[] { "list", "--force" }, "Unknown keys list option '--force'.")]
+    [InlineData(
+        new[] { "retire", "--host", "--version", "2", "--kind", "data" },
+        "Unknown keys retire option '--kind'."
+    )]
+    [InlineData(new[] { "list", "--host", "--host" }, "The keys option '--host' is given more than once.")]
+    [InlineData(new[] { "list", "--scope", "a", "--scope", "b" }, "The keys option '--scope' is given more than once.")]
+    [InlineData(new[] { "list", "--scope", "--host" }, "The keys option '--scope' needs a value.")]
+    [InlineData(new[] { "retire", "--scope", "-h" }, "The keys option '--scope' needs a value.")]
+    [InlineData(new[] { "list", "--scope", " " }, "use --host for the host scope")]
     public async Task should_exit_2_with_the_usage_for_invalid_keys_arguments(string[] args, string error)
     {
         // given
@@ -211,7 +220,7 @@ public sealed class LookupKeyRetirementGuardTests : TestBase
     }
 
     [Fact]
-    public async Task should_exit_2_when_the_keys_verb_retires_a_version_the_scope_does_not_have()
+    public async Task should_exit_1_when_the_keys_verb_retires_a_version_the_scope_does_not_have()
     {
         // given
         using var host = _Host();
@@ -221,8 +230,77 @@ public sealed class LookupKeyRetirementGuardTests : TestBase
         var run = await _RunKeysAsync(host, "retire", "--scope", _Scope, "--version", "7");
 
         // then
-        run.ExitCode.Should().Be(2);
-        run.Error.Should().Be("Scope 'charity-a' has no lookup key version 7.\n");
+        run.ExitCode.Should().Be(1);
+        run.Error.Should().StartWith("Lookup key version 7 of scope 'charity-a' was not retired");
+    }
+
+    [Theory]
+    [InlineData("--help")]
+    [InlineData("-h")]
+    [InlineData("retire --host --help")]
+    public async Task should_print_the_usage_and_exit_0_when_asked_for_help(string commandLine)
+    {
+        // given
+        using var host = _Host();
+
+        // when
+        var run = await _RunKeysAsync(host, commandLine.Split(' '));
+
+        // then
+        run.ExitCode.Should().Be(0);
+        run.Output.Should().StartWith("Usage: keys list");
+        run.Error.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_say_so_on_stderr_and_exit_0_when_listing_a_scope_with_no_keys()
+    {
+        // given
+        using var host = _Host();
+
+        // when
+        var run = await _RunKeysAsync(host, "list", "--scope", "charity-new");
+
+        // then
+        run.ExitCode.Should().Be(0);
+        run.Output.Should().BeEmpty();
+        run.Error.Should().Be("Scope 'charity-new' has no keys.\n");
+    }
+
+    [Fact]
+    public async Task should_let_every_guard_clean_up_when_the_caller_cancels_after_the_delete()
+    {
+        // given
+        using var host = _Host();
+        await _RotateLookupAsync(host);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _first.OnRetired = cancellation.Cancel;
+
+        // when
+        var retired = await host.Manager.RetireAsync(_Scope, DataKeyKind.Lookup, 1, cancellation.Token);
+
+        // then
+        retired.Should().BeTrue();
+        _first.Retired.Should().Equal((_Scope, 1));
+        _second.Retired.Should().Equal((_Scope, 1));
+        _second.RetiredToken.CanBeCanceled.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_fail_and_keep_the_version_when_a_guard_returns_a_negative_count()
+    {
+        // given
+        using var host = _Host();
+        await _RotateLookupAsync(host);
+        _first.Blocking = -5;
+        _second.Blocking = 3;
+
+        // when
+        var retire = () => host.Manager.RetireAsync(_Scope, DataKeyKind.Lookup, 1, AbortToken);
+
+        // then
+        await retire.Should().ThrowAsync<InvalidOperationException>().WithMessage("*counted -5 blocking rows*");
+        _store.Snapshot().Should().Contain(k => k.Kind == DataKeyKind.Lookup && k.Version == 1);
     }
 
     private EncryptionTestHost _Host(Action<IServiceCollection>? configure = null) =>
@@ -269,6 +347,10 @@ public sealed class LookupKeyRetirementGuardTests : TestBase
 
         public List<(string Scope, int Version)> Retired { get; } = [];
 
+        public Action? OnRetired { get; set; }
+
+        public CancellationToken RetiredToken { get; private set; }
+
         public Task<int> CountBlockingAsync(string scope, int version, CancellationToken cancellationToken)
         {
             Counted.Add((scope, version));
@@ -279,6 +361,8 @@ public sealed class LookupKeyRetirementGuardTests : TestBase
         public Task RetiredAsync(string scope, int version, CancellationToken cancellationToken)
         {
             Retired.Add((scope, version));
+            RetiredToken = cancellationToken;
+            OnRetired?.Invoke();
 
             return CleanupFailure is null ? Task.CompletedTask : Task.FromException(CleanupFailure);
         }

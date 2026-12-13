@@ -31,7 +31,10 @@ public interface ILookupKeyRetirementGuard
     /// <param name="scope">The scope being retired: a tenant id, or <see cref="FieldContext.HostScope" />.</param>
     /// <param name="version">The lookup-key version being retired.</param>
     /// <param name="cancellationToken">Cancels the count; the retirement then fails and nothing is deleted.</param>
-    /// <returns>How many rows block the retirement; zero lets it proceed.</returns>
+    /// <returns>
+    /// How many rows block the retirement; zero lets it proceed. A negative count fails the retirement with
+    /// <see cref="InvalidOperationException" />.
+    /// </returns>
     Task<int> CountBlockingAsync(string scope, int version, CancellationToken cancellationToken);
 
     /// <summary>
@@ -40,7 +43,10 @@ public interface ILookupKeyRetirementGuard
     /// </summary>
     /// <param name="scope">The scope whose version was retired.</param>
     /// <param name="version">The retired lookup-key version.</param>
-    /// <param name="cancellationToken">Cancels the cleanup.</param>
+    /// <param name="cancellationToken">
+    /// <see cref="CancellationToken.None" />: the version is already deleted, so the caller's cancellation no longer
+    /// stops the cleanup.
+    /// </param>
     /// <returns>A task that completes when the cleanup is done.</returns>
     /// <remarks>
     /// The version is already gone when this runs, so make it idempotent and safe to repeat later: when it throws,
@@ -58,7 +64,7 @@ public interface ILookupKeyRetirementGuard
 /// <param name="version">The lookup-key version still in use.</param>
 /// <param name="blockingCount">How many stored indexes still use it, summed over every guard.</param>
 [PublicAPI]
-public sealed class LookupKeyInUseException(string scope, int version, int blockingCount)
+public sealed class LookupKeyInUseException(string scope, int version, long blockingCount)
     : InvalidOperationException(
         string.Create(
             CultureInfo.InvariantCulture,
@@ -73,5 +79,5 @@ public sealed class LookupKeyInUseException(string scope, int version, int block
     public int Version { get; } = version;
 
     /// <summary>Gets how many stored indexes still use the version, summed over every guard.</summary>
-    public int BlockingCount { get; } = blockingCount;
+    public long BlockingCount { get; } = blockingCount;
 }

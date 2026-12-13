@@ -294,8 +294,10 @@ The key store knows a scope's versions, not which rows were hashed under them, s
 2. Implement `RetiredAsync(scope, version, ct)`. It runs after the version is deleted. Clear anything that still points at it, such as an index you kept under the old version while a rehash ran. Make it idempotent: the version is already gone when it runs.
 3. Register it with `services.AddLookupKeyRetirementGuard<TGuard>()`. Registering one type twice keeps one. Each retirement resolves the guards from a new scope, so a guard may take a scoped `DbContext`.
 
-- **Refusal.** `RetireAsync` sums `CountBlockingAsync` over every guard. Above zero, it throws `LookupKeyInUseException` (`Scope`, `Version`, `BlockingCount`) and deletes nothing.
+- **Refusal.** `RetireAsync` sums `CountBlockingAsync` over every guard. Above zero, it throws `LookupKeyInUseException` (`Scope`, `Version`, `BlockingCount`) and deletes nothing. A guard that returns a negative count fails the retirement with `InvalidOperationException`.
 - **Cleanup failure.** When a `RetiredAsync` throws, the other guards still run. `RetireAsync` then throws an `AggregateException` of the failures. The version stays deleted, so run the failed cleanup again yourself.
+- **Cleanup is not cancellable.** `RetiredAsync` receives `CancellationToken.None`, because the version is already deleted when it runs. Cancelling `RetireAsync` after the delete still lets every guard finish.
+- **Another host's view.** `ComputeCandidatesAsync` reads the version list from the store on every call, so a value you pick from it (such as the oldest version, for an index kept under the old version during a rehash) never names a retired version. A list you cached yourself can: re-read it, or treat a stored value on a version the candidates no longer return as empty.
 - **Not asked.** The guards are not called when `RetireAsync` refuses a Data key or the active version, or returns `false` for a version the scope does not have.
 
 **Verify:** with rows still on the old version, `keys retire` exits 1 and prints `still used by N stored blind index(es)`, and `keys list` shows the version as `Old`. A test retires a version that a stubbed guard counts and expects `LookupKeyInUseException`.
@@ -308,10 +310,10 @@ The key store knows a scope's versions, not which rows were hashed under them, s
 | --- | --- | --- |
 | `keys list (--host \| --scope <scope>)` | Prints each key version: kind, version, `Active` or `Old`, creation time, and for an old lookup version what the guards count | 0 |
 | `keys rotate (--host \| --scope <scope>) --kind <lookup\|data>` | Calls `RotateAsync` and prints the new active version | 0 |
-| `keys retire (--host \| --scope <scope>) --version <version>` | Calls `RetireAsync` for that lookup version | 0 when retired, 1 when a guard refuses, 2 when the scope has no such version |
+| `keys retire (--host \| --scope <scope>) --version <version>` | Calls `RetireAsync` for that lookup version | 0 when retired, 1 when a guard refuses or the version was not there to retire |
 
 - **Host scope.** Pass `--host` for `FieldContext.HostScope`. A shell cannot pass an empty `--scope` reliably.
-- **Usage errors** exit 2 and print the usage to standard error. A failure the verb does not expect exits 1 with `keys failed: <message>`.
+- **Usage errors** exit 2 and print the usage to standard error: an unknown subcommand, an option the subcommand does not take, a repeated option, or a missing value. `keys --help` or `keys <subcommand> --help` prints the usage and exits 0. A failure the verb does not expect, such as a guard's cleanup failing, exits 1 with `keys failed: <message>`.
 - **Retire after `KeyCacheDuration`.** The verb does not wait. Until every host's cached active key expires, a host can still write under the old version, and your guard sees those rows only once they exist.
 
 ### Deploy and startup

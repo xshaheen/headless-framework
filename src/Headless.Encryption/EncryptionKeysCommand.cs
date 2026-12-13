@@ -25,25 +25,37 @@ internal sealed class EncryptionKeysCommand(IDataKeyManager manager, IDataKeySto
     private const int _ExitFailure = 1;
     private const int _ExitUsage = 2;
 
-    private static readonly string[] _Subcommands = ["list", "rotate", "retire"];
-    private static readonly string[] _Options = ["--scope", "--kind", "--version"];
+    private static readonly Dictionary<string, string[]> _OptionsBySubcommand = new(StringComparer.Ordinal)
+    {
+        ["list"] = ["--host", "--scope"],
+        ["rotate"] = ["--host", "--scope", "--kind"],
+        ["retire"] = ["--host", "--scope", "--version"],
+    };
 
     public async Task<int> RunAsync(HostCommandContext context, CancellationToken cancellationToken)
     {
         Argument.IsNotNull(context);
 
-        if (context.Arguments.Any(static a => a is "-h" or "--help"))
+        // Help as the only argument, or as a flag after the subcommand; never taken from an option's value.
+        KeysArguments? parsed = null;
+
+        if (context.Arguments is not ["-h" or "--help"])
+        {
+            if (!_TryParse(context.Arguments, out var arguments, out var error))
+            {
+                await _WriteAsync(context.Error, $"{error}\n{_Usage}\n", cancellationToken).ConfigureAwait(false);
+
+                return _ExitUsage;
+            }
+
+            parsed = arguments;
+        }
+
+        if (parsed?.Help != false)
         {
             await _WriteAsync(context.Output, _Usage + "\n", cancellationToken).ConfigureAwait(false);
 
             return _ExitSuccess;
-        }
-
-        if (!_TryParse(context.Arguments, out var parsed, out var error))
-        {
-            await _WriteAsync(context.Error, $"{error}\n{_Usage}\n", cancellationToken).ConfigureAwait(false);
-
-            return _ExitUsage;
         }
 
         return parsed.Subcommand switch
@@ -177,12 +189,12 @@ internal sealed class EncryptionKeysCommand(IDataKeyManager manager, IDataKeySto
         {
             await _WriteAsync(
                     context.Error,
-                    $"Scope {_Display(parsed.Scope)} has no lookup key version {version.ToString(CultureInfo.InvariantCulture)}.\n",
+                    $"Lookup key version {version.ToString(CultureInfo.InvariantCulture)} of scope {_Display(parsed.Scope)} was not retired: the scope has no such version, or another retirement or a shred removed it first.\n",
                     cancellationToken
                 )
                 .ConfigureAwait(false);
 
-            return _ExitUsage;
+            return _ExitFailure;
         }
 
         await _WriteAsync(
@@ -200,7 +212,7 @@ internal sealed class EncryptionKeysCommand(IDataKeyManager manager, IDataKeySto
         parsed = new KeysArguments();
         error = "";
 
-        if (args.Count == 0 || !_Subcommands.Contains(args[0], StringComparer.Ordinal))
+        if (args.Count == 0 || !_OptionsBySubcommand.TryGetValue(args[0], out var allowed))
         {
             error = args.Count == 0 ? "A subcommand is required." : $"Unknown keys command '{args[0]}'.";
 
@@ -208,28 +220,42 @@ internal sealed class EncryptionKeysCommand(IDataKeyManager manager, IDataKeySto
         }
 
         parsed.Subcommand = args[0];
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         string? scope = null;
-        var host = false;
 
         for (var index = 1; index < args.Count; index++)
         {
             var flag = args[index];
 
-            if (string.Equals(flag, "--host", StringComparison.Ordinal))
+            if (flag is "-h" or "--help")
             {
-                host = true;
+                parsed.Help = true;
 
                 continue;
             }
 
-            if (!_Options.Contains(flag, StringComparer.Ordinal))
+            // An option that does not apply would otherwise be ignored, and the operator would believe it took effect.
+            if (!allowed.Contains(flag, StringComparer.Ordinal))
             {
-                error = $"Unknown keys option '{flag}'.";
+                error = $"Unknown keys {parsed.Subcommand} option '{flag}'.";
 
                 return false;
             }
 
-            if (index + 1 >= args.Count)
+            if (!seen.Add(flag))
+            {
+                error = $"The keys option '{flag}' is given more than once.";
+
+                return false;
+            }
+
+            if (string.Equals(flag, "--host", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            // A value that looks like a flag is a missing value, not a scope named '--host'.
+            if (index + 1 >= args.Count || args[index + 1].StartsWith('-'))
             {
                 error = $"The keys option '{flag}' needs a value.";
 
@@ -273,8 +299,13 @@ internal sealed class EncryptionKeysCommand(IDataKeyManager manager, IDataKeySto
             }
         }
 
+        if (parsed.Help)
+        {
+            return true;
+        }
+
         // The host scope is the empty string, which a shell argument cannot carry reliably, so it has its own switch.
-        if (host == (scope is not null))
+        if (seen.Contains("--host") == seen.Contains("--scope"))
         {
             error = "Pass exactly one of --host or --scope <scope>.";
 
@@ -347,5 +378,7 @@ internal sealed class EncryptionKeysCommand(IDataKeyManager manager, IDataKeySto
         public DataKeyKind? Kind { get; set; }
 
         public int? Version { get; set; }
+
+        public bool Help { get; set; }
     }
 }

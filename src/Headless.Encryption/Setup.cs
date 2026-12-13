@@ -114,11 +114,14 @@ public static class SetupEncryption
         /// </summary>
         /// <typeparam name="TGuard">The guard; resolved from a new scope on every retirement.</typeparam>
         /// <returns>The service collection to support method chaining.</returns>
+        /// <exception cref="ArgumentNullException">The service collection is <see langword="null" />.</exception>
         public IServiceCollection AddLookupKeyRetirementGuard<
             [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TGuard
         >()
             where TGuard : class, ILookupKeyRetirementGuard
         {
+            Argument.IsNotNull(services);
+
             services.TryAddEnumerable(ServiceDescriptor.Scoped<ILookupKeyRetirementGuard, TGuard>());
 
             return services;

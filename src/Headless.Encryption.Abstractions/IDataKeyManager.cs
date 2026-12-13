@@ -82,7 +82,10 @@ public interface IDataKeyManager
     /// <paramref name="scope" /> is too long or is not portable key text, <paramref name="kind" /> is not
     /// <see cref="DataKeyKind.Lookup" />, or <paramref name="version" /> is not positive.
     /// </exception>
-    /// <exception cref="InvalidOperationException"><paramref name="version" /> is the active version.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <paramref name="version" /> is the active version, or an <see cref="ILookupKeyRetirementGuard" /> returned a
+    /// negative count.
+    /// </exception>
     /// <exception cref="LookupKeyInUseException">
     /// An <see cref="ILookupKeyRetirementGuard" /> counts stored blind indexes that still use the version; nothing was deleted.
     /// </exception>

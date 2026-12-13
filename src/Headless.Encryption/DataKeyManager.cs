@@ -160,11 +160,24 @@ internal sealed class DataKeyManager(
         await using (guardScope.ConfigureAwait(false))
         {
             var guards = guardScope.ServiceProvider.GetServices<ILookupKeyRetirementGuard>().ToList();
-            var blocking = 0;
+            long blocking = 0;
 
             foreach (var guard in guards)
             {
-                blocking += await guard.CountBlockingAsync(scope, version, cancellationToken).ConfigureAwait(false);
+                var count = await guard.CountBlockingAsync(scope, version, cancellationToken).ConfigureAwait(false);
+
+                // A negative count would cancel out another guard's real rows and let the retirement through.
+                if (count < 0)
+                {
+                    throw new InvalidOperationException(
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"{guard.GetType().FullName} counted {count} blocking rows; a retirement guard must return zero or more."
+                        )
+                    );
+                }
+
+                blocking += count;
             }
 
             if (blocking > 0)
@@ -184,7 +197,9 @@ internal sealed class DataKeyManager(
             cache.Forget(retired.KeyId);
             logger.LogDataKeyRetired(kind, retired.KeyId, version, scope);
 
-            await _NotifyRetiredAsync(guards, scope, version, cancellationToken).ConfigureAwait(false);
+            // Not cancellable: the version is already gone, so a guard skipped by a late cancellation would keep pointing
+            // at it while the caller read the cancellation as "nothing happened".
+            await _NotifyRetiredAsync(guards, scope, version).ConfigureAwait(false);
         }
 
         return true;
@@ -192,12 +207,7 @@ internal sealed class DataKeyManager(
 
     // Every guard hears of the retirement even when an earlier one fails: the version is already gone, and a guard
     // skipped here would keep pointing at it until someone noticed.
-    private static async Task _NotifyRetiredAsync(
-        List<ILookupKeyRetirementGuard> guards,
-        string scope,
-        int version,
-        CancellationToken cancellationToken
-    )
+    private static async Task _NotifyRetiredAsync(List<ILookupKeyRetirementGuard> guards, string scope, int version)
     {
         List<Exception>? failures = null;
 
@@ -205,11 +215,7 @@ internal sealed class DataKeyManager(
         {
             try
             {
-                await guard.RetiredAsync(scope, version, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
+                await guard.RetiredAsync(scope, version, CancellationToken.None).ConfigureAwait(false);
             }
 #pragma warning disable CA1031, EPC12 // False positive: each failure is collected and rethrown below, after every guard ran.
             catch (Exception exception)
