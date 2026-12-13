@@ -16,7 +16,7 @@ Install each package only when the task needs it. They do not depend on each oth
 | Validate request models with ready-made rules and stable error codes | `Headless.FluentValidation` | Rules on `IRuleBuilder` (`UniqueElements()`, `Latitude()`, `HttpsOrLoopbackHttpUrl()`, ...), `WithErrorDescriptor`, `ToValidationFailure`, `ToErrorDescriptors` |
 | Declare a strongly-typed ID or value type | `Headless.Generator.Primitives` + `Headless.Generator.Primitives.Abstractions` | A `partial` type that implements `IPrimitive<T>` |
 | Generate localized error, message, and text catalogs from JSON | `Headless.Generator.Resources` | `*.res.json` files (`errors`, `messages`, `text`), `[GenerateErrorLocalizer]` |
-| Run a host with deploy verbs, health checks, seeders, and warm-ups | `Headless.Hosting` | `RunHeadlessAsync(args)`, `AddSeeder<T>()`, `AddWarmup<T>()`, `AddHeadlessHealthCheck`, `IResourceProvisioner` |
+| Run a host with deploy verbs, health checks, seeders, and warm-ups | `Headless.Hosting` | `RunHeadlessAsync(args)`, `AddSeeder<T>()`, `AddWarmup<T>()`, `AddHostCommand<T>(name)`, `AddHeadlessHealthCheck`, `IResourceProvisioner` |
 | Give an outbound `HttpClient` a retry policy that matches its side effects | `Headless.Http.Resilience` | `AddEffectResilienceHandler(OutboundEffect)` |
 | Work with geometry for SQL Server geography | `Headless.NetTopologySuite` | `SanitizeForSqlGeography()`, `AddHeadlessNetTopologySuite()` |
 | Format, normalize, and validate phone numbers | `Headless.PhoneNumbers` | `GetInternationalFormat()`, `Normalize()`, `InternationalPhoneNumber()` |
@@ -486,6 +486,7 @@ return await app.RunHeadlessAsync(args);
 | `resources <subcommand>` | Provisions, verifies, purges, deletes, lists, or reports resources ([Resource provisioning](#resource-provisioning)) | No |
 | `seed [verify\|list]` | Runs or verifies the seeders ([Database seeders](#database-seeders)) | No |
 | `deploy` | Runs `resources provision`, then `seed`, and stops at the first that fails. Takes no arguments; run the two verbs separately for filters or a timeout. | No |
+| A verb registered with `AddHostCommand` | Runs that `IHostCommand`, such as `keys` from `Headless.Encryption` ([Add a verb](#add-a-verb)) | No |
 | Anything else | Runs the host as `RunAsync` does | Yes |
 
 - **Every verb validates like a start.** It runs options marked `ValidateOnStart`, then every `IHeadlessStartupValidator`, in the order a real start does. A verb never starts a hosted service, so it opens no broker connection and claims no job. The resource [startup checks](#what-a-starting-host-checks) are skipped, so `resources provision` can create what a start would reject.
@@ -493,6 +494,20 @@ return await app.RunHeadlessAsync(args);
 - **Console logging goes to standard error** during a verb, for hosts built with `HostApplicationBuilder` or `WebApplicationBuilder`. A host built with the legacy `Host.CreateDefaultBuilder` can still write Microsoft console logger lines to standard output. `describe` then writes a warning to standard error first. Filter the log lines out, or turn console logging off for the command.
 - **A normal run exits 1 after a background fault.** When the host runs normally, `RunHeadlessAsync` returns 0, or 1 when a `BackgroundService` had faulted by the time the host began stopping. It then writes `Host stopped: {service} failed: {message}` to standard error. A fault the stop causes, such as a disposed client during shutdown, does not count. Orchestrators see the exit code.
 - The host is disposed in every mode.
+
+#### Add a verb
+
+When an operator step must run against the host's services and configuration without starting the host, add it as a verb instead of a separate console app:
+
+1. Implement `IHostCommand.RunAsync(HostCommandContext context, CancellationToken ct)`. `context.Arguments` holds the arguments after the verb, and `context.Services` the scope the command was resolved from.
+2. Write the result to `context.Output` and diagnostics to `context.Error`. Return 0 on success, 1 on failure, and 2 for invalid arguments.
+3. Register it with `services.AddHostCommand<TCommand>("name")`.
+
+- **Names.** The verb matches the first argument exactly and case-sensitively. `AddHostCommand` throws `ArgumentException` for a built-in verb, an empty name, a name with white space, or one starting with `-`, and `InvalidOperationException` when another type already holds the name. Registering the same type under the same name again does nothing.
+- **Run.** The verb validates like a start, then resolves the command from a new scope, so it may take scoped services. A normal start never constructs a registered command.
+- **Failure.** An exception the command throws exits 1 and prints `<name> failed: <message>` to standard error, without a stack trace.
+
+**Verify:** `dotnet app.dll <name>` runs your command and exits with the code it returns, and a host started with no arguments runs as before.
 
 ### Isolation prefix
 

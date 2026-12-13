@@ -3,6 +3,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using Headless.Checks;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Encryption;
@@ -12,6 +13,7 @@ internal sealed class DataKeyManager(
     IDataKeyStore store,
     IKeyEncryptionKeyProvider kek,
     DataKeyCache cache,
+    IServiceScopeFactory scopeFactory,
     ILogger<DataKeyManager> logger
 ) : IDataKeyManager
 {
@@ -152,17 +154,81 @@ internal sealed class DataKeyManager(
             );
         }
 
-        // The store deletes only while a newer version exists, so a concurrent shred or retirement cannot leave the
-        // scope without its active key.
-        if (!await store.DeleteSupersededVersionAsync(scope, kind, version, cancellationToken).ConfigureAwait(false))
+        // One scope for the count and the cleanup, so a guard over a scoped DbContext sees one unit of work.
+        var guardScope = scopeFactory.CreateAsyncScope();
+
+        await using (guardScope.ConfigureAwait(false))
         {
-            return false;
+            var guards = guardScope.ServiceProvider.GetServices<ILookupKeyRetirementGuard>().ToList();
+            var blocking = 0;
+
+            foreach (var guard in guards)
+            {
+                blocking += await guard.CountBlockingAsync(scope, version, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (blocking > 0)
+            {
+                throw new LookupKeyInUseException(scope, version, blocking);
+            }
+
+            // The store deletes only while a newer version exists, so a concurrent shred or retirement cannot leave the
+            // scope without its active key.
+            if (
+                !await store.DeleteSupersededVersionAsync(scope, kind, version, cancellationToken).ConfigureAwait(false)
+            )
+            {
+                return false;
+            }
+
+            cache.Forget(retired.KeyId);
+            logger.LogDataKeyRetired(kind, retired.KeyId, version, scope);
+
+            await _NotifyRetiredAsync(guards, scope, version, cancellationToken).ConfigureAwait(false);
         }
 
-        cache.Forget(retired.KeyId);
-        logger.LogDataKeyRetired(kind, retired.KeyId, version, scope);
-
         return true;
+    }
+
+    // Every guard hears of the retirement even when an earlier one fails: the version is already gone, and a guard
+    // skipped here would keep pointing at it until someone noticed.
+    private static async Task _NotifyRetiredAsync(
+        List<ILookupKeyRetirementGuard> guards,
+        string scope,
+        int version,
+        CancellationToken cancellationToken
+    )
+    {
+        List<Exception>? failures = null;
+
+        foreach (var guard in guards)
+        {
+            try
+            {
+                await guard.RetiredAsync(scope, version, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+#pragma warning disable CA1031, EPC12 // False positive: each failure is collected and rethrown below, after every guard ran.
+            catch (Exception exception)
+            {
+                (failures ??= []).Add(exception);
+            }
+#pragma warning restore CA1031, EPC12
+        }
+
+        if (failures is not null)
+        {
+            throw new AggregateException(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Lookup key version {version} of scope '{scope}' was retired, but {failures.Count} retirement guard(s) failed to clean up."
+                ),
+                failures
+            );
+        }
     }
 
     public async Task<int> ShredAsync(string scope, CancellationToken cancellationToken = default)

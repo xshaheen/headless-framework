@@ -62,6 +62,7 @@ Packages:
 - To switch key-encryption-key providers (for example from `UseLocalKey` to `UseAzureKeyVault`), keep the old one registered with `KeepPreviousKeyEncryptionKey` until `RewrapAsync` returns 0. Removing it earlier leaves every key it wrapped unreadable.
 - On Azure, choose `UseAzureKeyVaultAesKey` when the key can live in a Premium vault or a Managed HSM. With `UseAzureKeyVault`, anyone who can read the RSA public key and write the key table can plant a data key that hosts then encrypt new values with. With an AES key, a planted key fails to unwrap.
 - Keep KEK material out of the database and out of source control. With `UseLocalKey`, whoever reads the configured key reads every value. Prefer a key service in production when one is available.
+- Before you retire a lookup version, register an `ILookupKeyRetirementGuard` that counts the rows still hashed under it, and retire through `keys retire` or `RetireAsync`. Never delete a key row by hand: nothing then checks that no row still needs it.
 - Run `resources provision` (or `deploy`) on every release. It creates the key tables and the host-scope keys. A starting host only verifies them.
 
 ## Core Concepts
@@ -126,7 +127,7 @@ var match = await db.Beneficiaries.Where(b => hashes.Contains(b.NationalIdHash))
 - **Writes.** `ComputeAsync` hashes under the scope's active Lookup key and creates it on first use, like encryption. On a shredded scope it throws `DataKeyScopeShreddedException`.
 - **Queries.** `ComputeCandidatesAsync` hashes under every stored version, newest first, and never creates a key. A scope with no Lookup key, or a shredded scope, returns no candidates, so the query matches nothing. It reads the scope's version list from the store on every call, so a rotation, retirement, or shred on another host shows at once.
 - **Batches.** `ComputeAllAsync(context, values)` and `ComputeAllCandidatesAsync(context, values)` are the list forms, for a bulk import or a duplicate check over many values. Each returns one result per input value, in input order, duplicates included, and each result equals the single call's for that value. `ComputeAllAsync` leases the active key once, so the whole batch uses one version, and like `ComputeAsync` it never reopens a shredded scope. `ComputeAllCandidatesAsync` reads the scope's version list once per call instead of once per value, so a lookup over N values costs one store read rather than N; for a shredded scope or one with no Lookup key, every entry is empty. Both check every value (null, lone surrogate) before reading or creating a key, and an empty list returns empty without reading the store.
-- **Rotation.** `RotateAsync(scope, DataKeyKind.Lookup)` adds a version. `ComputeAsync` uses it once each host's cached active key expires. Meanwhile `ComputeCandidatesAsync` returns both versions, so no row stops matching. A rehash job decrypts each row's value and calls `RehashAsync(context, value, storedKeyVersion)`. It returns the hash to store under the active version, or `null` when the row is already current. It also returns `null` when the stored version is above this host's cached active version, so a host that has not seen the rotation never moves a row back. When the job has finished and no row still carries the old version, call `RetireAsync(scope, DataKeyKind.Lookup, oldVersion)`. [Re-encrypting and rehashing after a rotation](#re-encrypting-and-rehashing-after-a-rotation) gives the job and the order of its steps. Queries then stop hashing a candidate for that version. `RetireAsync` refuses Data keys and the active version.
+- **Rotation.** `RotateAsync(scope, DataKeyKind.Lookup)` adds a version. `ComputeAsync` uses it once each host's cached active key expires. Meanwhile `ComputeCandidatesAsync` returns both versions, so no row stops matching. A rehash job decrypts each row's value and calls `RehashAsync(context, value, storedKeyVersion)`. It returns the hash to store under the active version, or `null` when the row is already current. It also returns `null` when the stored version is above this host's cached active version, so a host that has not seen the rotation never moves a row back. When the job has finished and no row still carries the old version, call `RetireAsync(scope, DataKeyKind.Lookup, oldVersion)`. [Re-encrypting and rehashing after a rotation](#re-encrypting-and-rehashing-after-a-rotation) gives the job and the order of its steps. Queries then stop hashing a candidate for that version. `RetireAsync` refuses Data keys and the active version. Register an [`ILookupKeyRetirementGuard`](#refuse-a-retirement-while-rows-use-the-version) so it also refuses while rows still carry the version.
 - **Shredding.** A blind index cannot be recomputed after its tenant is shredded, but the hashes left in the rows still link that tenant's rows to each other. Clear the hash columns when you erase the tenant's data. Host-scope hashes are unaffected by a tenant shred.
 - **Not supported.** Prefix, partial, and range matching. Automatic hashing in an EF Core converter: compute the hash explicitly next to `EncryptAsync`.
 - **Logging.** The lookup key, the derived hash key, and the input value are never logged or put in an exception message.
@@ -167,8 +168,8 @@ A rotation changes only new writes. Existing rows keep their old frames and hash
 1. **Rotate.** Call `RotateAsync(scope, DataKeyKind.Data)`, `RotateAsync(scope, DataKeyKind.Lookup)`, or both.
 2. **Wait `KeyCacheDuration`.** Until every host's cached active key expires, a host can still write a new row under the old version. Schedule the rewrite for at least `EncryptionOptions.KeyCacheDuration` after the rotation, for example as a one-off job.
 3. **Rewrite.** Page through the entity, decrypt each value, encrypt it again when `KeyIsCurrent` is `false`, rehash it with `RehashAsync`, and save each page in one unit of work.
-4. **Confirm.** Check that no row of the scope still stores a hash under the old lookup version. The Lookup key is per scope, not per column, so check every blind-index column the scope hashes, in every table.
-5. **Retire.** Only then call `RetireAsync(scope, DataKeyKind.Lookup, oldVersion)`. A retired version is gone, so a row still hashed under it stops matching every query.
+4. **Guard.** Register an `ILookupKeyRetirementGuard` that counts the rows of the scope still hashed under a version. The Lookup key is per scope, not per column, so count every blind-index column the scope hashes, in every table. See [Refuse a retirement while rows use the version](#refuse-a-retirement-while-rows-use-the-version).
+5. **Retire.** Run `keys retire --scope <scope> --version <old>`, or call `RetireAsync(scope, DataKeyKind.Lookup, oldVersion)`. It throws `LookupKeyInUseException` and deletes nothing while a guard counts rows. A retired version is gone, so a row still hashed under it stops matching every query.
 
 Data keys never retire. After step 3, no value of the scope needs the old Data version, but the version stays stored. Run the rewrite after a Data rotation when the scope must stop depending on the old version, or when a column approaches the [values-per-key limit](#limits).
 
@@ -193,8 +194,7 @@ public sealed class BeneficiaryKeyRotationJob(
     IDbContextFactory<AppDbContext> dbFactory,
     IUnitOfWorkFactory unitOfWorkFactory,
     IFieldEncryptor encryptor,
-    IBlindIndexer blindIndexer,
-    IDataKeyManager keyManager
+    IBlindIndexer blindIndexer
 )
 {
     private const string _Purpose = "Beneficiary.NationalId";
@@ -264,28 +264,17 @@ public sealed class BeneficiaryKeyRotationJob(
             afterId = next;
         }
     }
+}
 
-    // Steps 4 and 5. Retires each older lookup version that no row carries any more.
-    public async Task RetireUnusedLookupVersionsAsync(string tenantId, CancellationToken ct)
-    {
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var index = new BlindIndexContext(_Purpose) { Scope = tenantId };
+// Step 4. Registered with services.AddLookupKeyRetirementGuard<BeneficiaryLookupKeyGuard>().
+public sealed class BeneficiaryLookupKeyGuard(AppDbContext db) : ILookupKeyRetirementGuard
+{
+    // Count every blind-index column this scope hashes, not only this one.
+    public Task<int> CountBlockingAsync(string scope, int version, CancellationToken ct) =>
+        db.Set<Beneficiary>().CountAsync(b => b.TenantId == scope && b.NationalIdHashVersion == version, ct);
 
-        // One candidate per stored version, newest (active) first. Only the versions are read, so any input works.
-        var versions = await blindIndexer.ComputeCandidatesAsync(index, "version-probe", ct);
-
-        foreach (var old in versions.Skip(1))
-        {
-            // Check every blind-index column this scope hashes, not only this one.
-            var inUse = await db.Set<Beneficiary>()
-                .AnyAsync(b => b.TenantId == tenantId && b.NationalIdHashVersion == old.KeyVersion, ct);
-
-            if (!inUse)
-            {
-                await keyManager.RetireAsync(tenantId, DataKeyKind.Lookup, old.KeyVersion, ct);
-            }
-        }
-    }
+    // The rewrite already moved every row, so nothing still points at the retired version.
+    public Task RetiredAsync(string scope, int version, CancellationToken ct) => Task.CompletedTask;
 }
 ```
 
@@ -295,7 +284,35 @@ public sealed class BeneficiaryKeyRotationJob(
 - **A host that has not seen the rotation.** `RehashAsync` returns `null` while this host's cached active lookup version is still the old one, so a rewrite started too early leaves those rows unchanged. Step 4 then finds them, and the version is not retired. Wait `KeyCacheDuration` and run the rewrite again.
 - **Shredded scope.** A tenant shredded while the job runs throws `FieldDecryptionException` with `Failure = KeyNotFound`. Stop the job for that tenant.
 
-**Verify:** after `RewriteAsync`, a second run saves no row, decrypting any row returns `KeyIsCurrent = true`, and `RehashAsync` returns `null` for every row. After `RetireUnusedLookupVersionsAsync`, `ComputeCandidatesAsync` returns one candidate per version still in use, and the log shows event 4303 `DataKeyRetired` for each retired version.
+**Verify:** after `RewriteAsync`, a second run saves no row, decrypting any row returns `KeyIsCurrent = true`, and `RehashAsync` returns `null` for every row. `keys list --scope <scope>` then prints `Unused; can be retired.` beside the old lookup version. After `keys retire`, `ComputeCandidatesAsync` returns one candidate per version still stored, and the log shows event 4303 `DataKeyRetired`.
+
+### Refuse a retirement while rows use the version
+
+The key store knows a scope's versions, not which rows were hashed under them, so `RetireAsync` cannot tell on its own whether a retirement breaks lookups. Register an `ILookupKeyRetirementGuard` for each set of blind-index columns, and it refuses for you:
+
+1. Implement `CountBlockingAsync(scope, version, ct)`. Return the number of rows of `scope` whose hash is on `version`, plus the rows whose version is unknown. `FieldContext.HostScope` (the empty string) is the host scope.
+2. Implement `RetiredAsync(scope, version, ct)`. It runs after the version is deleted. Clear anything that still points at it, such as an index you kept under the old version while a rehash ran. Make it idempotent: the version is already gone when it runs.
+3. Register it with `services.AddLookupKeyRetirementGuard<TGuard>()`. Registering one type twice keeps one. Each retirement resolves the guards from a new scope, so a guard may take a scoped `DbContext`.
+
+- **Refusal.** `RetireAsync` sums `CountBlockingAsync` over every guard. Above zero, it throws `LookupKeyInUseException` (`Scope`, `Version`, `BlockingCount`) and deletes nothing.
+- **Cleanup failure.** When a `RetiredAsync` throws, the other guards still run. `RetireAsync` then throws an `AggregateException` of the failures. The version stays deleted, so run the failed cleanup again yourself.
+- **Not asked.** The guards are not called when `RetireAsync` refuses a Data key or the active version, or returns `false` for a version the scope does not have.
+
+**Verify:** with rows still on the old version, `keys retire` exits 1 and prints `still used by N stored blind index(es)`, and `keys list` shows the version as `Old`. A test retires a version that a stubbed guard counts and expects `LookupKeyInUseException`.
+
+### Operate keys from the command line
+
+`AddHeadlessEncryption` adds the `keys` verb to `RunHeadlessAsync`. Run it from the host's own entry point, as a deploy step or by hand:
+
+| Command | What it does | Exit code |
+| --- | --- | --- |
+| `keys list (--host \| --scope <scope>)` | Prints each key version: kind, version, `Active` or `Old`, creation time, and for an old lookup version what the guards count | 0 |
+| `keys rotate (--host \| --scope <scope>) --kind <lookup\|data>` | Calls `RotateAsync` and prints the new active version | 0 |
+| `keys retire (--host \| --scope <scope>) --version <version>` | Calls `RetireAsync` for that lookup version | 0 when retired, 1 when a guard refuses, 2 when the scope has no such version |
+
+- **Host scope.** Pass `--host` for `FieldContext.HostScope`. A shell cannot pass an empty `--scope` reliably.
+- **Usage errors** exit 2 and print the usage to standard error. A failure the verb does not expect exits 1 with `keys failed: <message>`.
+- **Retire after `KeyCacheDuration`.** The verb does not wait. Until every host's cached active key expires, a host can still write under the old version, and your guard sees those rows only once they exist.
 
 ### Deploy and startup
 
@@ -379,7 +396,8 @@ dotnet add package Headless.Encryption.Abstractions
 - `IBlindIndexer.ComputeAsync(BlindIndexContext, string, CancellationToken)` returns a `BlindIndex` (`KeyVersion`, `Hash`). `RehashAsync(BlindIndexContext, string, int storedKeyVersion, CancellationToken)` returns a `BlindIndex?`: the hash under the active version, or `null` when the stored version is not older. `ComputeCandidatesAsync` returns one `BlindIndex` per stored lookup-key version, newest first. `ComputeAllAsync(BlindIndexContext, IReadOnlyList<string>, CancellationToken)` returns `IReadOnlyList<BlindIndex>` and `ComputeAllCandidatesAsync(BlindIndexContext, IReadOnlyList<string>, CancellationToken)` returns `IReadOnlyList<IReadOnlyList<BlindIndex>>`, one entry per input value in input order.
 - `BlindIndex.Hash` is a `byte[]` of `BlindIndexContext.Length` bytes. Compare hashes by content. `BlindIndexContext.MinLength` is 8 and `MaxLength` (the default) is 32. Another length throws `ArgumentOutOfRangeException`.
 - For a lookup column that must stay text, `BlindIndex.ToBase64Url()` writes unpadded base64url of the key version (4 bytes, big-endian) followed by the hash. `BlindIndex.Parse` and `TryParse` read it back. One input under one key version always gives the same text, so an equality query works on it. Keep the key version in its own column too when a rehash job must find stale rows.
-- `IDataKeyManager`: `EnsureAsync(scope)`, `RotateAsync(scope, kind)` (returns the active key id), `RewrapAsync()` (returns the count re-wrapped), `RetireAsync(scope, DataKeyKind.Lookup, version)` (returns whether it deleted the version), and `ShredAsync(scope)` (returns the count deleted).
+- `IDataKeyManager`: `EnsureAsync(scope)`, `RotateAsync(scope, kind)` (returns the active key id), `RewrapAsync()` (returns the count re-wrapped), `RetireAsync(scope, DataKeyKind.Lookup, version)` (returns whether it deleted the version; throws `LookupKeyInUseException` when an `ILookupKeyRetirementGuard` counts rows on it), and `ShredAsync(scope)` (returns the count deleted).
+- `ILookupKeyRetirementGuard`: `CountBlockingAsync(scope, version, ct)` before a retirement, `RetiredAsync(scope, version, ct)` after it. See [Refuse a retirement while rows use the version](#refuse-a-retirement-while-rows-use-the-version).
 
 ### Custom key providers
 
@@ -440,6 +458,7 @@ builder.Services.AddHeadlessEncryption(setup =>
 ### Design and runtime behavior
 
 - `AddHeadlessEncryption` throws `InvalidOperationException` with no key store or several, no key-encryption key or several, or on a second call.
+- `AddHeadlessEncryption` adds the [`keys` verb](#operate-keys-from-the-command-line) to `RunHeadlessAsync`. `AddLookupKeyRetirementGuard<TGuard>()` registers an `ILookupKeyRetirementGuard`.
 - Unwrapped data keys live only in process memory, never in a distributed cache. An evicted key is zeroed once no running operation uses it. Concurrent misses for one key share one unwrap.
 - Cached keys expire on the registered `TimeProvider`.
 - The local KEK wraps with AES-256-GCM under the active key, bound to the data key's scope, id, kind, and version. Its provider name is `Local`.

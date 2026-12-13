@@ -69,7 +69,8 @@ public interface IDataKeyManager
     /// Retire only after the application's rehash job has rewritten every blind index of the version and
     /// <c>EncryptionOptions.KeyCacheDuration</c> has passed since the rotation: until then, a host whose cached active key
     /// is still the old version keeps writing hashes under it. A row still hashed under a retired version no longer
-    /// matches any query.
+    /// matches any query. Register an <see cref="ILookupKeyRetirementGuard" /> so the call refuses while rows still use
+    /// the version, instead of relying on the operator to check first.
     /// </remarks>
     /// <param name="scope">The scope, such as a tenant id, or <see cref="FieldContext.HostScope" />.</param>
     /// <param name="kind">The kind of key; only <see cref="DataKeyKind.Lookup" /> is accepted.</param>
@@ -82,6 +83,12 @@ public interface IDataKeyManager
     /// <see cref="DataKeyKind.Lookup" />, or <paramref name="version" /> is not positive.
     /// </exception>
     /// <exception cref="InvalidOperationException"><paramref name="version" /> is the active version.</exception>
+    /// <exception cref="LookupKeyInUseException">
+    /// An <see cref="ILookupKeyRetirementGuard" /> counts stored blind indexes that still use the version; nothing was deleted.
+    /// </exception>
+    /// <exception cref="AggregateException">
+    /// The version was deleted, but one or more <see cref="ILookupKeyRetirementGuard.RetiredAsync" /> calls failed.
+    /// </exception>
     Task<bool> RetireAsync(string scope, DataKeyKind kind, int version, CancellationToken cancellationToken = default);
 
     /// <summary>

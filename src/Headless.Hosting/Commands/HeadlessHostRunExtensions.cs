@@ -18,11 +18,14 @@ namespace Microsoft.Extensions.Hosting;
 [PublicAPI]
 public static class HeadlessHostRunExtensions
 {
-    private const string _DescribeCommand = "describe";
+    internal const string DescribeCommand = "describe";
+    internal const string DeployCommand = "deploy";
+    internal const string CheckCommand = "check";
+    private const string _DescribeCommand = DescribeCommand;
     private const string _ResourcesCommand = ResourcesCommand.Name;
     private const string _SeedCommand = SeedCommand.Name;
-    private const string _DeployCommand = "deploy";
-    private const string _CheckCommand = "check";
+    private const string _DeployCommand = DeployCommand;
+    private const string _CheckCommand = CheckCommand;
 
     // The value stored for an exception thrown while the host was stopping; only the key's presence matters.
     private static readonly object _ThrownWhileStopping = new();
@@ -35,11 +38,12 @@ public static class HeadlessHostRunExtensions
         /// host's health checks once and prints one line per check; when it is <c>resources</c>, provisions, verifies,
         /// purges, deletes, or lists the host's provisioned resources and prints one line per resource; when it is
         /// <c>seed</c>, runs, verifies, or lists the host's seeders and prints one line per seeder; when it is
-        /// <c>deploy</c>, runs <c>resources provision</c> and then <c>seed</c>.
+        /// <c>deploy</c>, runs <c>resources provision</c> and then <c>seed</c>; when it names a verb registered with
+        /// <c>AddHostCommand</c>, runs that <see cref="IHostCommand" />.
         /// </summary>
         /// <param name="args">
         /// The process arguments. Any first argument other than <c>describe</c>, <c>check</c>, <c>resources</c>,
-        /// <c>seed</c>, or <c>deploy</c> runs the host.
+        /// <c>seed</c>, <c>deploy</c>, or a registered verb runs the host.
         /// </param>
         /// <param name="cancellationToken">Stops the host, or abandons the command.</param>
         /// <returns>
@@ -82,6 +86,10 @@ public static class HeadlessHostRunExtensions
         /// <c>check</c> skips every check tagged <see cref="HeadlessHealthCheckTags.HostState" />, because those report
         /// the state of a running host and a host that was never started always fails them. A
         /// <see cref="HealthStatus.Degraded" /> check does not fail the command.
+        /// </para>
+        /// <para>
+        /// A registered verb runs the startup validation, then the command resolved from a new scope, with the arguments
+        /// after the verb; its return value is the exit code, and an exception it throws exits 1.
         /// </para>
         /// <para>Like <c>RunAsync</c>, it disposes the host in every mode.</para>
         /// </remarks>
@@ -138,6 +146,24 @@ public static class HeadlessHostRunExtensions
             if (args.Length > 0 && string.Equals(args[0], _CheckCommand, StringComparison.Ordinal))
             {
                 return await _RunCommandAsync(host, _CheckAsync, cancellationToken).ConfigureAwait(false);
+            }
+
+            // Only the registrations are read here, never the commands, so a normal start constructs nothing extra.
+            if (
+                args.Length > 0
+                && host
+                    .Services.GetServices<HostCommandRegistration>()
+                    .FirstOrDefault(r => string.Equals(r.Name, args[0], StringComparison.Ordinal))
+                    is { } registered
+            )
+            {
+                return await _RunCommandAsync(
+                        host,
+                        (services, stdout, stderr, token) =>
+                            _RunRegisteredAsync(registered, args[1..], services, stdout, stderr, token),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
             }
 
             // Resolved before the run because RunAsync disposes the host. A background service's fault stops the host
@@ -245,6 +271,43 @@ public static class HeadlessHostRunExtensions
             await _DisposeAsync(host).ConfigureAwait(false);
             Console.SetOut(stdout);
         }
+    }
+
+    private static async Task<int> _RunRegisteredAsync(
+        HostCommandRegistration registered,
+        IReadOnlyList<string> args,
+        IServiceProvider services,
+        TextWriter stdout,
+        TextWriter stderr,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await _ValidateStartupAsync(services, cancellationToken).ConfigureAwait(false);
+
+            await using var scope = services.CreateAsyncScope();
+            var command = (IHostCommand)scope.ServiceProvider.GetRequiredService(registered.CommandType);
+
+            return await command
+                .RunAsync(new HostCommandContext(args, scope.ServiceProvider, stdout, stderr), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+#pragma warning disable CA1031, EPC12 // False positive: the command's process boundary reports any failure as its message and an exit code, by design.
+        catch (Exception exception)
+        {
+            // The message only, as the built-in verbs print it: a stack trace adds noise to a CLI error.
+            await HostCommandLine
+                .WriteAsync(stderr, $"{registered.Name} failed: {exception.Message}\n", cancellationToken)
+                .ConfigureAwait(false);
+
+            return HostCommandLine.ExitFailure;
+        }
+#pragma warning restore CA1031, EPC12
     }
 
     private static async Task<int> _DeployAsync(
