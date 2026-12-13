@@ -327,6 +327,12 @@ public abstract class RelationalResetTestsBase : TestBase
         await harness.FlushBatchesAsync(StorageWaitScope.ThisHost, _LoadedDatabaseBound, AbortToken);
 
         consumer.Finished.Should().BeTrue();
+        // The flush returns once storage shows the row settled, but the harness records the transition on the delivery
+        // thread just after that write lands, so wait for the observation rather than reading it straight away.
+        await harness.WaitForInboxCommittedAsync<GatedEvent>(
+            timeout: _LoadedDatabaseBound,
+            cancellationToken: AbortToken
+        );
         harness.InboxTransitions.Should().ContainSingle(row => row.Status == StatusName.Succeeded);
         (await monitoring.CountMessagesAsync(_ScheduledReceives, cancellationToken: AbortToken)).Count.Should().Be(1);
     }
