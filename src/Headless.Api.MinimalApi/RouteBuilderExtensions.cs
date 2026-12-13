@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Builder;
@@ -48,32 +47,23 @@ public static class RouteBuilderExtensions
     }
 
     /// <summary>
-    /// Declares an error code the endpoint can answer, by the <c>public const string</c> that holds it in an
-    /// <c>*ErrorCodes</c> class, for the API document and the clients generated from it. The statuses come from the
-    /// constant's <see cref="ErrorCodeStatusAttribute"/>. See <see cref="ProducesErrorCodeAttribute"/>.
+    /// Declares an HTTP problem status and error code the endpoint can answer, for the API document and the clients
+    /// generated from it. See <see cref="ProducesErrorCodeAttribute"/>.
     /// </summary>
     /// <typeparam name="TBuilder">The endpoint or route group builder type.</typeparam>
     /// <param name="builder">The endpoint or route group builder to configure.</param>
-    /// <param name="errorCodes">The <c>*ErrorCodes</c> class, such as <c>typeof(OrderErrorCodes)</c>.</param>
-    /// <param name="code">The code, passed as the constant itself, such as <c>OrderErrorCodes.OutOfStock</c>.</param>
+    /// <param name="statusCode">The HTTP error status code (400 to 599) of the response that carries <paramref name="code"/>.</param>
+    /// <param name="code">The machine-readable error code, such as <c>OrderErrors.Codes.AlreadyCancelled</c>.</param>
     /// <returns><paramref name="builder"/> for chaining.</returns>
-    /// <exception cref="ArgumentNullException">
-    /// <paramref name="builder"/>, <paramref name="errorCodes"/>, or <paramref name="code"/> is <see langword="null"/>.
-    /// </exception>
-    /// <exception cref="ArgumentException">
-    /// <paramref name="code"/> is empty or white space, or no <c>public const string</c> of <paramref name="errorCodes"/>
-    /// with that value carries <see cref="ErrorCodeStatusAttribute"/>.
-    /// </exception>
-    public static TBuilder ProducesErrorCode<TBuilder>(
-        this TBuilder builder,
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields)] Type errorCodes,
-        string code
-    )
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="code"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="statusCode"/> is not between 400 and 599.</exception>
+    /// <exception cref="ArgumentException"><paramref name="code"/> is empty or white space.</exception>
+    public static TBuilder ProducesErrorCode<TBuilder>(this TBuilder builder, int statusCode, string code)
         where TBuilder : IEndpointConventionBuilder
     {
         Argument.IsNotNull(builder);
 
-        return builder.WithMetadata(new ProducesErrorCodeAttribute(errorCodes, code));
+        return builder.WithMetadata(new ProducesErrorCodeAttribute(statusCode, code));
     }
 
     /// <summary>

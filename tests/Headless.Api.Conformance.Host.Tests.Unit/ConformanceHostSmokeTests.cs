@@ -270,12 +270,9 @@ public sealed class ConformanceHostSmokeTests : TestBase
         // The error-code table holds every code an operation lists, and the header names a client branches on.
         var table = document["x-headless-error-codes"]!
             .AsArray()
-            .ToDictionary(
-                entry => (string)entry!["code"]!,
-                entry => string.Join(',', entry!["statuses"]!.AsArray().Select(status => (int)status!)),
-                StringComparer.Ordinal
-            );
-        table.Should().Contain("g:concurrency_failure", "409").And.Contain("g:idempotency_key_required", "400");
+            .Select(entry => (string)entry!["code"]!)
+            .ToHashSet(StringComparer.Ordinal);
+        table.Should().Contain(["g:concurrency_failure", "g:idempotency_key_required"]);
         document["x-headless-headers"]!
             .AsArray()
             .Select(header => (string?)header!["name"])

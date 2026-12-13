@@ -50,14 +50,14 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
         strays
             .Should()
             .BeEmpty(
-                "a g: code belongs in a public *ErrorCodes class with [ErrorCodeStatus], so the wire contract lists it"
+                "a g: code belongs in a public *ErrorCodes class or generated resource catalog, so the wire contract lists it"
             );
     }
 
     [Fact]
     public void should_spell_only_declared_codes_in_allowed_files()
     {
-        var known = FrameworkErrorCodes.Read().Codes.Select(code => code.Code).ToHashSet(StringComparer.Ordinal);
+        var known = FrameworkErrorCodes.Read().Select(code => code.Code).ToHashSet(StringComparer.Ordinal);
 
         var unknown = _Literals()
             .Where(hit =>
@@ -80,7 +80,7 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
         strays
             .Should()
             .BeEmpty(
-                "every ErrorDescriptor code belongs in a public *ErrorCodes class with [ErrorCodeStatus], never as an inline string literal"
+                "every ErrorDescriptor code belongs in a public *ErrorCodes class or generated resource catalog, never as an inline string literal"
             );
     }
 

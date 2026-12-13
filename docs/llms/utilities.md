@@ -1,6 +1,6 @@
 ---
 domain: Utilities
-packages: FluentValidation, Generator.Primitives, Generator.Primitives.Abstractions, Hosting, Http.Resilience, NetTopologySuite, PhoneNumbers, Redis, Sitemaps, Slugs
+packages: FluentValidation, Generator.Primitives, Generator.Primitives.Abstractions, Generator.Resources, Hosting, Http.Resilience, NetTopologySuite, PhoneNumbers, Redis, Sitemaps, Slugs
 ---
 
 # Utilities
@@ -15,6 +15,7 @@ Install each package only when the task needs it. They do not depend on each oth
 | --- | --- | --- |
 | Validate request models with ready-made rules and stable error codes | `Headless.FluentValidation` | Rules on `IRuleBuilder` (`UniqueElements()`, `Latitude()`, `HttpsOrLoopbackHttpUrl()`, ...), `WithErrorDescriptor`, `ToValidationFailure`, `ToErrorDescriptors` |
 | Declare a strongly-typed ID or value type | `Headless.Generator.Primitives` + `Headless.Generator.Primitives.Abstractions` | A `partial` type that implements `IPrimitive<T>` |
+| Generate localized error, message, and text catalogs from JSON | `Headless.Generator.Resources` | `*.res.json` files (`errors`, `messages`, `text`), `[GenerateErrorLocalizer]` |
 | Run a host with deploy verbs, health checks, seeders, and warm-ups | `Headless.Hosting` | `RunHeadlessAsync(args)`, `AddSeeder<T>()`, `AddWarmup<T>()`, `AddHeadlessHealthCheck`, `IResourceProvisioner` |
 | Give an outbound `HttpClient` a retry policy that matches its side effects | `Headless.Http.Resilience` | `AddEffectResilienceHandler(OutboundEffect)` |
 | Work with geometry for SQL Server geography | `Headless.NetTopologySuite` | `SanitizeForSqlGeography()`, `AddHeadlessNetTopologySuite()` |
@@ -28,6 +29,7 @@ CAPTCHA verification is its own domain: see [captcha.md](captcha.md).
 ## Agent Rules
 
 - To declare a strongly-typed primitive, install both `Headless.Generator.Primitives` and `Headless.Generator.Primitives.Abstractions`, and declare a `partial` type directly in a namespace that implements `IPrimitive<T>` with a static `Validate` method. Do not hand-write equality, conversions, or converters.
+- Define application errors, success messages, and localized text in paired `*.res.json` files with `Headless.Generator.Resources` instead of `.resx` files plus hand-written `*ErrorCodes`/`*ErrorDescriber` classes. Never pass raw error-code string literals to `new ErrorDescriptor(...)` or `ApiResult.Conflict(...)` (`HRESX100`).
 - Set the `Primitive*` MSBuild properties to `true` for every converter kind you need. Each one defaults to `false`, so a primitive without them serializes to JSON as an empty object and has no EF Core converter.
 - Use the `Headless.FluentValidation` rules (`UniqueElements()`, `Latitude()`, `PageSize()`, `Id()`, ...) instead of writing custom predicates for the same checks. Branch on the error code (`FluentValidatorErrorCodes`), never on the localized message. In a 422 response, FluentValidation's built-in rules report Headless codes too (`NotEmpty()` reports `FluentValidatorErrorCodes.MustBeNotEmpty`, `g:must_be_not_empty`), through `HeadlessFluentValidationErrorCodeMapper`.
 - Pass `WithErrorDescriptor` a factory, such as a describer method group, not a descriptor captured in the validator's constructor. A captured description answers every request in the language of the first one.
@@ -310,6 +312,117 @@ public readonly partial struct Quantity : IPrimitive<int>
 **Verify:** the build reports no `HF1xxx` diagnostic, and a unit test asserts that `new Quantity(2) + new Quantity(3)` equals `new Quantity(5)` and that `new Quantity(-1)` throws `InvalidPrimitiveValueException`.
 
 The package also ships `DateOnly` and XML helper extensions. It has no configuration and no runtime registration.
+
+---
+
+## Headless.Generator.Resources
+
+JSON-first Roslyn incremental source generator and analyzer for strongly-typed localized `*Errors`, `*Messages`, and `*Text` catalogs. Compiles locale switches directly into C# with zero `ResourceManager`, zero satellite assemblies, zero `string.Format`, zero boxing, and zero-reflection wire-contract registration.
+
+### Setup
+
+```bash
+dotnet add package Headless.Generator.Resources
+```
+
+Add one pair of `.res.json` files per slice (for example `Orders/Resources/Orders.en.res.json` and `Orders/Resources/Orders.ar.res.json`, plus optional sparse regional overrides such as `Orders.ar-EG.res.json`). The package's `buildTransitive` targets auto-include `**/*.res.json` as `AdditionalFiles` without touching `AdditionalFileItemNames`.
+
+```json
+// Orders/Resources/Orders.en.res.json
+{
+  "name": "Order",
+  "prefix": "order",
+  "errors": {
+    "already_cancelled": "Order is already cancelled.",
+    "payment": {
+      "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+    }
+  },
+  "messages": {
+    "cancelled": "Order cancelled."
+  },
+  "text": {
+    "receipt_sms": "Order {orderNumber} confirmed for {amount:N2}.",
+    "items_count": {
+      "$plural": "count",
+      "zero": "No items.",
+      "one": "1 item.",
+      "other": "{count} items."
+    }
+  }
+}
+```
+
+```json
+// Orders/Resources/Orders.ar.res.json
+{
+  "errors": {
+    "already_cancelled": "الطلب ملغى بالفعل.",
+    "payment": {
+      "retry_limit_exceeded": "تجاوزت الحد المسموح ({@maxAttempts}). حاول مرة أخرى بعد {wait}."
+    }
+  },
+  "messages": {
+    "cancelled": "تم إلغاء الطلب."
+  },
+  "text": {
+    "receipt_sms": "تم تأكيد الطلب {orderNumber} بمبلغ {amount:N2}.",
+    "items_count": {
+      "$plural": "count",
+      "zero": "لا عناصر.",
+      "one": "عنصر واحد.",
+      "two": "عنصران.",
+      "few": "{count} عناصر.",
+      "many": "{count} عنصراً.",
+      "other": "{count} عنصر."
+    }
+  }
+}
+```
+
+**Verify:** the build reports no `HRESX*` diagnostic, `OrderErrors.AlreadyCancelled()` returns a cached immutable `ErrorDescriptor` with code `OrderErrors.Codes.AlreadyCancelled` (`order:already_cancelled`), and `HeadlessWireContract.ReadErrorCodes([typeof(OrderErrors).Assembly])` returns every generated error code without exported-type reflection.
+
+### Authoring and behavior
+
+- **Sections:** `errors` emits `<Name>Errors` (methods returning `ErrorDescriptor` + `Codes` constants), `messages` emits `<Name>Messages` (methods returning `MessageDescriptor` + `Codes` constants), and `text` emits `<Name>Text` (methods returning `string`). A `text`-only project needs no reference to `Headless.Primitives`.
+- **Placeholders:** Use named placeholders (`{wait}`, `{amount:N2}`, `{value,10}`). Positional placeholders (`{0}`) are rejected (`HRESX006`). In `errors`, prefix `{@name}` to both format the value into the description and capture `("name", value)` in `ErrorDescriptor.Params`. Escape literal braces as `{{` and `}}`.
+- **CLDR plurals:** Define an object with `"$plural": "count"` (or `"$plural": "@count"` in `errors`) and CLDR categories (`zero`, `one`, `two`, `few`, `many`, `other`; `other` is required). Arabic (`ar`), English, French, Russian/Ukrainian, Polish, Czech/Slovak, and East Asian cardinal rules compile inline with zero allocations.
+- **Culture fallback:** Every method has a convenience overload using `CultureInfo.CurrentUICulture` (and `CultureInfo.CurrentCulture` when parameterized) plus an explicit `CultureInfo` overload. Regional overrides (`ar-EG`) may omit keys that match their parent language (`ar`) and fall back along `CultureInfo.Parent` (`ar-EG` -> `ar` -> neutral).
+- **Partial override hook:** To add typed wrappers, Humanizer formatting, `BidiText.IsolateLtrIfRtl`, or extra `.WithParam(...)` entries, write a `public static` method with the same name in a `partial class` beside the JSON files. The generator automatically renames the generated overloads to `private static _<MethodName>` so call sites see only your typed wrapper.
+- **Opt-in `IErrorDescriptionLocalizer`:** For secondary edge localization (such as overriding external error codes in HTTP `ProblemDetails`), mark a top-level `partial class` with `[GenerateErrorLocalizer]` (or `[GenerateErrorLocalizer(typeof(OrderErrors))]`) from `Headless.Primitives`. Requires `Headless.Api.Abstractions`.
+
+### Configuration
+
+| MSBuild property / item metadata | Default | Effect |
+| --- | --- | --- |
+| `HeadlessResourcesAutoInclude` | `true` | Auto-include `**/*.res.json` as `AdditionalFiles`. Set `false` to opt in manually. |
+| `HeadlessResourcesNeutralCulture` / `NeutralCulture` | `en` | Culture code treated as neutral when no bare `<Stem>.res.json` exists. |
+| `HeadlessResourcesCodeSeparator` / `CodeSeparator` | `:` | Separator joining prefix, nested objects, and entry keys into wire codes (also overridable via JSON `"separator"`). |
+| `HeadlessResourcesVisibility` / `Visibility` | `public` | Generated catalog class visibility (`public` or `internal`; also overridable via JSON `"visibility"`). |
+| `HeadlessResource="true"` (on `AdditionalFiles`) | `false` | Opt in plain `*.en.json` / `*.ar.json` files outside the `*.res.json` suffix. |
+| `SkipFile="true"` (on `AdditionalFiles`) | `false` | Exclude a specific `.res.json` file from generation. |
+| `Namespace`, `ClassName`, `Prefix`, `Link` (on `AdditionalFiles`) | derived | Override namespace, base class name, wire-code prefix, or linked folder path per file (JSON `"namespace"`, `"name"`, `"prefix"` take precedence). |
+
+### Diagnostics
+
+| ID | Severity | Meaning | Fix |
+| --- | --- | --- | --- |
+| <a id="hresx001"></a>`HRESX001` | Error | The JSON file has syntax errors, duplicate keys, or an invalid section/property shape. | Fix the JSON at the reported line and column. |
+| <a id="hresx002"></a>`HRESX002` | Error | A localized `.res.json` file has no neutral sibling (bare file or `HeadlessResourcesNeutralCulture`). | Add the neutral catalog file or set `HeadlessResourcesNeutralCulture`. |
+| <a id="hresx003"></a>`HRESX003` | Error | A base sibling locale is missing a key present in the neutral catalog. | Add the missing translation key to the locale file. |
+| <a id="hresx004"></a>`HRESX004` | Warning | A sibling locale defines a key not present in the neutral catalog. | Remove the orphan key or add it to the neutral catalog. |
+| <a id="hresx005"></a>`HRESX005` | Error | A localized template's placeholders, `{@param}` captures, or `$plural` variable disagree with neutral. | Match placeholder names and `@` markers across locales. |
+| <a id="hresx006"></a>`HRESX006` | Error | Unmatched braces, positional `{0}` placeholder, invalid identifier, alignment, or empty format specifier. | Use valid named placeholders (`{name}`, `{name:format}`) and escape literal braces as `{{`/`}}`. |
+| <a id="hresx007"></a>`HRESX007` | Warning | A translation value is empty or whitespace-only. | Provide a non-empty translation string. |
+| <a id="hresx008"></a>`HRESX008` | Error | `{@name}` parameter capture used in `messages` or `text`. | Remove `@` or move the entry to `errors`. |
+| <a id="hresx009"></a>`HRESX009` | Error | A CLDR plural object is missing `"other"`, uses an unknown category, or has an invalid `"$plural"` name. | Define `"other"` and use only `zero`, `one`, `two`, `few`, `many`, `other`. |
+| <a id="hresx010"></a>`HRESX010` | Error | Two entries across generated catalogs or `*ErrorCodes` classes declare the same wire code. | Rename one key or adjust its `"prefix"` so every wire code is unique. |
+| <a id="hresx011"></a>`HRESX011` | Error | Two keys normalize to the same C# member name, collide with `Codes`, or match the enclosing class name. | Rename one JSON key. |
+| <a id="hresx012"></a>`HRESX012` | Warning | Sibling locale files specify conflicting MSBuild metadata (`Namespace`, `ClassName`, `Prefix`, `Visibility`, `CodeSeparator`). | Set metadata consistently or only on the neutral file. |
+| <a id="hresx013"></a>`HRESX013` | Error | The catalog defines `errors` or `messages` without referencing `Headless.Primitives`. | Reference `Headless.Primitives` or use only the `text` section. |
+| <a id="hresx014"></a>`HRESX014` | Error | A type marked `[GenerateErrorLocalizer]` is not a non-static, non-generic, top-level `partial class`. | Make the target a top-level non-generic `partial class`. |
+| <a id="hresx015"></a>`HRESX015` | Error | `[GenerateErrorLocalizer]` is used without referencing `Headless.Api.Abstractions`. | Reference `Headless.Api.Abstractions`. |
+| <a id="hresx100"></a>`HRESX100` | Warning | A raw string literal is passed as an error code to `ErrorDescriptor`, `ConflictError`, `ApiResult.*`, or `ApiResultError.Custom`. | Pass a catalog constant (`*Errors.Codes.*` or `*ErrorCodes.*`) instead of a raw literal. |
 
 ---
 

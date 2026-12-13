@@ -258,7 +258,7 @@ public static class ProblemEndpoints
                     throw new ConflictException(GeneralMessageDescriber.ConcurrencyFailure());
                 }
             )
-            .ProducesErrorCode(typeof(GeneralErrorCodes), GeneralErrorCodes.ConcurrencyFailure);
+            .ProducesErrorCode(StatusCodes.Status409Conflict, GeneralErrorCodes.ConcurrencyFailure);
 
         // 200 once per hour, then 429 with error.code g:rate_limit_exceeded and Retry-After.
         problems.MapGet("/rate-limited", () => Results.Ok()).RequireRateLimiting(RateLimitPolicy);

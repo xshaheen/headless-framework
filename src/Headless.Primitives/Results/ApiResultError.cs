@@ -45,17 +45,9 @@ public abstract record ApiResultError
     /// <returns>A new descriptor for this error.</returns>
     public ErrorDescriptor ToErrorDescriptor()
     {
-        var descriptor = new ErrorDescriptor(Code, Message);
-
-        if (Metadata is { Count: > 0 } metadata)
-        {
-            foreach (var (key, value) in metadata)
-            {
-                descriptor.WithParam(key, value);
-            }
-        }
-
-        return descriptor;
+        return Metadata is { Count: > 0 } metadata
+            ? new ErrorDescriptor(Code, Message, metadata)
+            : new ErrorDescriptor(Code, Message);
     }
 
     private sealed record SimpleError(string Code, string Message) : ApiResultError

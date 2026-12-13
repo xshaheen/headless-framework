@@ -10,17 +10,15 @@ using Microsoft.OpenApi;
 namespace Headless.OpenApi;
 
 /// <summary>
-/// Publishes the wire contract of the running application at the document root: <c>x-headless-error-codes</c>, every
-/// error code it can answer with its statuses, and <c>x-headless-headers</c>, the header names a client branches on.
+/// Publishes the wire contract of the running application at the document root: <c>x-headless-error-codes</c>,
+/// <c>x-headless-message-codes</c> (when generated message catalogs are present), and <c>x-headless-headers</c>.
 /// </summary>
 /// <remarks>
-/// The table reads every public <c>*ErrorCodes</c> class in the assemblies loaded when the document is generated, plus
-/// <see cref="HeadlessOpenApiOptions.ErrorCodeAssemblies"/>, with <see cref="HeadlessWireContract"/>, so each entry is
-/// one <see cref="WireErrorCode"/> and each header one <see cref="WireHeader"/>. Only a constant marked
-/// <c>[ErrorCodeStatus]</c> joins, so an application adds its own codes by marking them, with no per-endpoint
-/// declaration. Every class an endpoint names in <see cref="ProducesErrorCodeAttribute"/> joins too, so a code an
-/// operation lists from a declaration or a framework feature is always in the table; a free string a custom
-/// <see cref="HttpContractMetadata"/> lists joins only when a marked constant holds it.
+/// Reads every generated resource catalog registered via <see cref="Headless.Primitives.ResourceCatalogAttribute"/> and
+/// every public <c>*ErrorCodes</c> class in the assemblies loaded when the document is generated, plus
+/// <see cref="HeadlessOpenApiOptions.ErrorCodeAssemblies"/>. Any error code declared on an endpoint via
+/// <see cref="ProducesErrorCodeAttribute"/> also joins <c>x-headless-error-codes</c> so every code an operation lists in
+/// <c>x-headless-problem-codes</c> appears in the document catalog.
 /// </remarks>
 internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
 {
@@ -31,26 +29,51 @@ internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
     )
     {
         var options = context.ApplicationServices.GetRequiredService<IOptions<HeadlessOpenApiOptions>>().Value;
-        // A class an endpoint declares a code from joins whatever its visibility, nesting, or name, so every code an
-        // operation's x-headless-problem-codes lists from a declaration is in the table.
-        var declared = context
+        var assemblies = AppDomain.CurrentDomain.GetAssemblies().Concat(options.ErrorCodeAssemblies).ToList();
+
+        var errorCodes = HeadlessWireContract.ReadErrorCodes(assemblies);
+        var declaredCodes = context
             .DescriptionGroups.SelectMany(group => group.Items)
             .SelectMany(description => description.GetEndpointMetadata().OfType<ProducesErrorCodeAttribute>())
-            .Select(attribute => attribute.ErrorCodes);
-        var classes = HeadlessWireContract
-            .FindErrorCodeClasses([.. AppDomain.CurrentDomain.GetAssemblies(), .. options.ErrorCodeAssemblies])
-            .Concat(declared)
-            .Distinct();
+            .Select(attribute => attribute.Code)
+            .Distinct(StringComparer.Ordinal);
+
+        var mergedErrorCodes = _MergeDeclaredCodes(errorCodes, declaredCodes);
+        var messageCodes = HeadlessWireContract.ReadMessageCodes(assemblies);
+
         var extensions = document.Extensions ??= new Dictionary<string, IOpenApiExtension>(StringComparer.Ordinal);
 
-        extensions[ClientSemanticExtensions.ErrorCodes] = new JsonNodeExtension(
-            _ErrorCodes(HeadlessWireContract.ReadErrorCodes(classes).Codes)
-        );
+        extensions[ClientSemanticExtensions.ErrorCodes] = new JsonNodeExtension(_ErrorCodes(mergedErrorCodes));
+
+        if (messageCodes.Count > 0)
+        {
+            extensions[ClientSemanticExtensions.MessageCodes] = new JsonNodeExtension(_MessageCodes(messageCodes));
+        }
+
         extensions[ClientSemanticExtensions.Headers] = new JsonNodeExtension(
             _Headers(HeadlessWireContract.ReadHeaders())
         );
 
         return Task.CompletedTask;
+    }
+
+    private static IReadOnlyList<WireErrorCode> _MergeDeclaredCodes(
+        IReadOnlyList<WireErrorCode> discovered,
+        IEnumerable<string> declaredCodes
+    )
+    {
+        var byCode = discovered.ToDictionary(entry => entry.Code, StringComparer.Ordinal);
+        var added = false;
+
+        foreach (var code in declaredCodes)
+        {
+            if (byCode.TryAdd(code, new WireErrorCode(code, [])))
+            {
+                added = true;
+            }
+        }
+
+        return added ? [.. byCode.Values.OrderBy(entry => entry.Code, StringComparer.Ordinal)] : discovered;
     }
 
     private static JsonArray _ErrorCodes(IReadOnlyList<WireErrorCode> codes)
@@ -59,39 +82,41 @@ internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
 
         foreach (var code in codes)
         {
-            var statuses = new JsonArray();
+            table.Add(new JsonObject { ["code"] = code.Code, ["constants"] = _Constants(code.Constants) });
+        }
 
-            foreach (var status in code.Statuses)
-            {
-                statuses.Add(status);
-            }
+        return table;
+    }
 
-            var constants = new JsonArray();
+    private static JsonArray _MessageCodes(IReadOnlyList<WireMessageCode> codes)
+    {
+        var table = new JsonArray();
 
-            foreach (var constant in code.Constants)
-            {
-                constants.Add(
-                    new JsonObject
-                    {
-                        ["package"] = constant.Package,
-                        ["type"] = constant.TypeName,
-                        ["name"] = constant.Name,
-                    }
-                );
-            }
+        foreach (var code in codes)
+        {
+            table.Add(new JsonObject { ["code"] = code.Code, ["constants"] = _Constants(code.Constants) });
+        }
 
-            table.Add(
+        return table;
+    }
+
+    private static JsonArray _Constants(IReadOnlyList<WireCodeConstant> constants)
+    {
+        var array = new JsonArray();
+
+        foreach (var constant in constants)
+        {
+            array.Add(
                 new JsonObject
                 {
-                    ["code"] = code.Code,
-                    ["statuses"] = statuses,
-                    ["fieldError"] = code.IsFieldError,
-                    ["constants"] = constants,
+                    ["package"] = constant.Package,
+                    ["type"] = constant.TypeName,
+                    ["name"] = constant.Name,
                 }
             );
         }
 
-        return table;
+        return array;
     }
 
     private static JsonArray _Headers(IReadOnlyList<WireHeader> headers)

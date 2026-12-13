@@ -17,8 +17,7 @@ namespace Tests;
 
 /// <summary>
 /// The framework's own <c>*ErrorCodes</c> classes, read with <see cref="HeadlessWireContract"/>, the reader the OpenAPI
-/// document's <c>x-headless-error-codes</c> table uses: every <c>public const string</c> of a public <c>*ErrorCodes</c>
-/// class with its <see cref="ErrorCodeStatusAttribute"/>.
+/// document's <c>x-headless-error-codes</c> table uses.
 /// </summary>
 internal static class FrameworkErrorCodes
 {
@@ -65,7 +64,7 @@ internal static class FrameworkErrorCodes
     }
 
     /// <summary>Reads the codes of <see cref="WireClasses"/>.</summary>
-    public static WireErrorCodeReading Read()
+    public static IReadOnlyList<WireErrorCode> Read()
     {
         return HeadlessWireContract.ReadErrorCodes(WireClasses());
     }
