@@ -44,12 +44,15 @@ To define your own strongly-typed primitive, use the source generator in `Headle
 
 ### Result pattern vs. exceptions
 
-`ApiResult` and `ApiResult<T>` carry either a value or an `ApiResultError`. `Result<TValue, TError>` and `Result<TError>` are the same idea with your own error type. `ApiResultError` is an abstract `record` with a closed set of subtypes: `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ValidationError`, and `AggregateError`. Each exposes a machine-readable `Code` and a human `Message`.
+`ApiResult` and `ApiResult<T>` carry either a value or an `ApiResultError`. `Result<TValue, TError>` and `Result<TError>` are the same idea with your own error type. `ApiResultError` is an abstract `record` with nine built-in subtypes: `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `PreconditionFailedError`, `ValidationError`, `TooManyRequestsError`, `ServiceUnavailableError`, and `AggregateError`. Each exposes a machine-readable `Code` and a human `Message`, and applications can derive their own subtypes and map them to HTTP statuses through `AddHeadlessProblemDetails(problems => problems.MapError<TError>(status))`.
 
 The factories carry the same data as the exception path:
 
 - Conflict takes a message, one `ErrorDescriptor`, or many. A message-only conflict uses `ApiResultErrorCodes.Conflict` (`g:conflict`).
 - Unauthorized and forbidden keep their descriptors. A message-only unauthorized result uses `ApiResultErrorCodes.Unauthorized` (`g:unauthorized`), and a forbidden reason uses `ApiResultErrorCodes.Forbidden` (`g:forbidden`).
+- Precondition failed takes an optional `ErrorDescriptor` or message (default `ApiResultErrorCodes.PreconditionFailed`, `g:precondition_failed`) and maps to 412.
+- Too many requests takes `retryAfter` plus an optional `ErrorDescriptor`, `limit`, and `windowSeconds` (default `ApiResultErrorCodes.RateLimitExceeded`, `g:rate_limit_exceeded`) and maps to 429 with `Retry-After`.
+- Service unavailable takes an optional `ErrorDescriptor` and optional `retryAfter` (default `ApiResultErrorCodes.ServiceUnavailable`, `g:service_unavailable`) and maps to 503 with `Cache-Control: no-store`.
 - Not found takes a `string`, `Guid`, `int`, or `long` key.
 - Validation takes a field-keyed descriptor map. A string-only validation pair uses `ApiResultErrorCodes.ValidationFailed`.
 
