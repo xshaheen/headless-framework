@@ -42,20 +42,20 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
 {
     public ErrorDescriptor SomePermissionsAreNotDefined(IReadOnlyCollection<string> permissionNames)
     {
-        var error = new ErrorDescriptor("permissions:some-undefined", Messages.permissions_some_undefined).WithParam(
-            "permissionNames",
-            permissionNames
-        );
+        var error = new ErrorDescriptor(
+            PermissionErrorCodes.SomeNotDefined,
+            Messages.permissions_some_undefined
+        ).WithParam("permissionNames", permissionNames);
 
         return error;
     }
 
     public ErrorDescriptor SomePermissionsAreDisabled(IReadOnlyCollection<string> permissionNames)
     {
-        var error = new ErrorDescriptor("permissions:some-disabled", Messages.permissions_some_disabled).WithParam(
-            "permissionNames",
-            permissionNames
-        );
+        var error = new ErrorDescriptor(
+            PermissionErrorCodes.SomeDisabled,
+            Messages.permissions_some_disabled
+        ).WithParam("permissionNames", permissionNames);
 
         return error;
     }
@@ -71,7 +71,7 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
             providerName
         );
 
-        var error = new ErrorDescriptor("permissions:provider-not-defined-for-some", description)
+        var error = new ErrorDescriptor(PermissionErrorCodes.ProviderNotAllowedForSome, description)
             .WithParam("permissionNames", permissionNames)
             .WithParam("providerName", providerName);
 
@@ -82,7 +82,7 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
     {
         var description = string.Format(CultureInfo.InvariantCulture, Messages.permissions_undefined, permissionName);
 
-        var error = new ErrorDescriptor("permissions:undefined", description).WithParam(
+        var error = new ErrorDescriptor(PermissionErrorCodes.NotDefined, description).WithParam(
             "permissionName",
             permissionName
         );
@@ -94,7 +94,7 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
     {
         var description = string.Format(CultureInfo.InvariantCulture, Messages.permissions_disabled, permissionName);
 
-        var error = new ErrorDescriptor("permissions:disabled", description).WithParam(
+        var error = new ErrorDescriptor(PermissionErrorCodes.Disabled, description).WithParam(
             "permissionName",
             permissionName
         );
@@ -110,7 +110,7 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
             providerName
         );
 
-        var error = new ErrorDescriptor("permissions:provider-not-found", description).WithParam(
+        var error = new ErrorDescriptor(PermissionErrorCodes.ProviderNotFound, description).WithParam(
             "providerName",
             providerName
         );
@@ -138,7 +138,7 @@ public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescrip
             providerName
         );
 
-        var error = new ErrorDescriptor("permissions:provider-not-defined", description)
+        var error = new ErrorDescriptor(PermissionErrorCodes.ProviderNotAllowed, description)
             .WithParam("permissionName", permissionName)
             .WithParam("providerName", providerName);
 

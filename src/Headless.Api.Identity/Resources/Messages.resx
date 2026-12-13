@@ -34,10 +34,10 @@
   <data name="auth:invalid_email" xml:space="preserve">
     <value>Email "{0}" is invalid.</value>
   </data>
-  <data name="auth:duplicate_username" xml:space="preserve">
+  <data name="user:duplicate_username" xml:space="preserve">
     <value>Username "{0}" is already taken.</value>
   </data>
-  <data name="auth:duplicate_email" xml:space="preserve">
+  <data name="user:duplicate_email" xml:space="preserve">
     <value>Email "{0}" is already taken.</value>
   </data>
   <data name="auth:invalid_role" xml:space="preserve">
@@ -126,19 +126,19 @@
   <data name="user:duplicated_national_id" xml:space="preserve">
     <value>Duplicated national ID.</value>
   </data>
-  <data name="user:request_forget_password_cooldown" xml:space="preserve">
+  <data name="auth:request_forget_password_cooldown" xml:space="preserve">
     <value>You can only request forget password once every {0}. Please wait {1} before trying again.</value>
   </data>
-  <data name="user:request_forget_password_attempts_exceeded" xml:space="preserve">
+  <data name="auth:request_forget_password_attempts_exceeded" xml:space="preserve">
     <value>You have exceeded the maximum number of attempts to request forget password. Please try again after {0}.</value>
   </data>
-  <data name="user:email_already_linked_to_other_user" xml:space="preserve">
+  <data name="auth:email_already_linked_to_other_user" xml:space="preserve">
     <value>Email {0} is already linked to another user.</value>
   </data>
-  <data name="user:request_verify_email_attempts_exceeded" xml:space="preserve">
+  <data name="auth:request_verify_email_attempts_exceeded" xml:space="preserve">
     <value>You have exceeded the maximum number of attempts `{0}` to verify your email address. Please try again after {1}.</value>
   </data>
-  <data name="user:request_verify_email_cooldown" xml:space="preserve">
+  <data name="auth:request_verify_email_cooldown" xml:space="preserve">
     <value>You can only request to verify your email address once every {0}. Please wait {1} before trying again.</value>
   </data>
   <data name="user:phone_number_already_linked_to_other_user" xml:space="preserve">
@@ -150,7 +150,7 @@
   <data name="user:already_blocked" xml:space="preserve">
     <value>User already blocked.</value>
   </data>
-  <data name="user:already_unlocked" xml:space="preserve">
+  <data name="auth:already_unlocked" xml:space="preserve">
     <value>User is not locked out.</value>
   </data>
   <data name="auth:used_before_password" xml:space="preserve">

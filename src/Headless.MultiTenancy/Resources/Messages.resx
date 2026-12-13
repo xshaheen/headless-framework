@@ -34,4 +34,13 @@
   <data name="g:tenant_identifier_invalid" xml:space="preserve">
     <value>The tenant identifier is invalid.</value>
   </data>
+  <data name="g:tenant_required" xml:space="preserve">
+    <value>This operation requires a tenant, but none was set.</value>
+  </data>
+  <data name="g:cross_tenant_write" xml:space="preserve">
+    <value>This write does not match the current tenant.</value>
+  </data>
+  <data name="g:tenant_mismatch" xml:space="preserve">
+    <value>This operation is for a different tenant than the current one.</value>
+  </data>
 </root>

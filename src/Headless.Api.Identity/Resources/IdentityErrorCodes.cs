@@ -71,10 +71,10 @@ public static class IdentityErrorCodes
     public static class Users
     {
         [ErrorCodeStatus(409)]
-        public const string DuplicateUserName = "auth:duplicate_username";
+        public const string DuplicateUserName = "user:duplicate_username";
 
         [ErrorCodeStatus(409)]
-        public const string DuplicateEmail = "auth:duplicate_email";
+        public const string DuplicateEmail = "user:duplicate_email";
 
         [ErrorCodeStatus(409)]
         public const string AlreadyBlocked = "user:already_blocked";
@@ -117,10 +117,10 @@ public static class IdentityErrorCodes
         public const string UsedBeforePassword = "auth:used_before_password";
 
         [ErrorCodeStatus(429)]
-        public const string RequestForgetPasswordAttemptsExceeded = "user:request_forget_password_attempts_exceeded";
+        public const string RequestForgetPasswordAttemptsExceeded = "auth:request_forget_password_attempts_exceeded";
 
         [ErrorCodeStatus(429)]
-        public const string RequestForgetPasswordCooldown = "user:request_forget_password_cooldown";
+        public const string RequestForgetPasswordCooldown = "auth:request_forget_password_cooldown";
     }
 
     /// <summary>Email confirmation and verification error codes.</summary>
@@ -136,13 +136,13 @@ public static class IdentityErrorCodes
         public const string ExpiredToken = "auth:expired_token";
 
         [ErrorCodeStatus(429)]
-        public const string RequestVerifyEmailCooldown = "user:request_verify_email_cooldown";
+        public const string RequestVerifyEmailCooldown = "auth:request_verify_email_cooldown";
 
         [ErrorCodeStatus(429)]
-        public const string RequestVerifyEmailAttemptsExceeded = "user:request_verify_email_attempts_exceeded";
+        public const string RequestVerifyEmailAttemptsExceeded = "auth:request_verify_email_attempts_exceeded";
 
         [ErrorCodeStatus(409)]
-        public const string EmailAlreadyLinkedToOtherUser = "user:email_already_linked_to_other_user";
+        public const string EmailAlreadyLinkedToOtherUser = "auth:email_already_linked_to_other_user";
     }
 
     /// <summary>Phone number linking error codes.</summary>
@@ -181,6 +181,6 @@ public static class IdentityErrorCodes
         public const string LockoutNotEnabled = "auth:lockout_not_enabled";
 
         [ErrorCodeStatus(409)]
-        public const string AlreadyUnlocked = "user:already_unlocked";
+        public const string AlreadyUnlocked = "auth:already_unlocked";
     }
 }

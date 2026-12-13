@@ -63,7 +63,10 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
     public ErrorDescriptor NotDefined(string settingName)
     {
         var description = string.Format(CultureInfo.InvariantCulture, Messages.setting_not_defined, settingName);
-        var error = new ErrorDescriptor("setting:not_defined", description).WithParam("settingName", settingName);
+        var error = new ErrorDescriptor(SettingErrorCodes.NotDefined, description).WithParam(
+            "settingName",
+            settingName
+        );
 
         return error;
     }
@@ -77,7 +80,7 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
             providerName
         );
 
-        var error = new ErrorDescriptor("setting:provider_not_found", description).WithParam(
+        var error = new ErrorDescriptor(SettingErrorCodes.ProviderNotFound, description).WithParam(
             "providerName",
             providerName
         );
@@ -94,7 +97,7 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
             providerKey
         );
 
-        var error = new ErrorDescriptor("setting:provider_is_readonly", description).WithParam(
+        var error = new ErrorDescriptor(SettingErrorCodes.ProviderReadOnly, description).WithParam(
             "providerKey",
             providerKey
         );
@@ -105,7 +108,7 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
     /// <inheritdoc/>
     public ErrorDescriptor CurrentUserNotAvailable()
     {
-        var error = new ErrorDescriptor("setting:user_not_available", Messages.setting_user_not_available);
+        var error = new ErrorDescriptor(SettingErrorCodes.UserNotAvailable, Messages.setting_user_not_available);
 
         return error;
     }
@@ -113,7 +116,7 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
     /// <inheritdoc/>
     public ErrorDescriptor CurrentTenantNotAvailable()
     {
-        var error = new ErrorDescriptor("setting:tenant_not_available", Messages.setting_tenant_not_available);
+        var error = new ErrorDescriptor(SettingErrorCodes.TenantNotAvailable, Messages.setting_tenant_not_available);
 
         return error;
     }
@@ -131,7 +134,7 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
             providerName
         );
 
-        return new ErrorDescriptor("setting:provider_not_allowed", description)
+        return new ErrorDescriptor(SettingErrorCodes.ProviderNotAllowed, description)
             .WithParam("settingName", settingName)
             .WithParam("providerName", providerName);
     }
@@ -152,7 +155,10 @@ public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
     {
         var description = string.Format(CultureInfo.InvariantCulture, Messages.setting_decryption_failed, settingName);
 
-        var error = new ErrorDescriptor("setting:decryption_failed", description).WithParam("settingName", settingName);
+        var error = new ErrorDescriptor(SettingErrorCodes.DecryptionFailed, description).WithParam(
+            "settingName",
+            settingName
+        );
 
         return error;
     }

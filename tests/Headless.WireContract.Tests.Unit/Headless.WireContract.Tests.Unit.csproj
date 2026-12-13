@@ -18,10 +18,10 @@
     <ProjectReference Include="..\..\src\Headless.Features.Abstractions\Headless.Features.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.FluentValidation\Headless.FluentValidation.csproj" />
     <ProjectReference Include="..\..\src\Headless.Idempotency.ResponseReplay\Headless.Idempotency.ResponseReplay.csproj" />
-    <ProjectReference Include="..\..\src\Headless.MultiTenancy\Headless.MultiTenancy.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Permissions\Headless.Permissions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.MultiTenancy.Abstractions\Headless.MultiTenancy.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Permissions.Abstractions\Headless.Permissions.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Primitives\Headless.Primitives.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Settings\Headless.Settings.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Settings.Abstractions\Headless.Settings.Abstractions.csproj" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />

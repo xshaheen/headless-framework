@@ -70,7 +70,7 @@ public sealed class SettingManagerTests : TestBase
             .Which.Errors.Should()
             .ContainSingle()
             .Which;
-        error.Code.Should().Be("setting:provider_not_allowed");
+        error.Code.Should().Be(SettingErrorCodes.ProviderNotAllowed);
     }
 
     [Fact]

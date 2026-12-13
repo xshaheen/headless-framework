@@ -31,10 +31,10 @@
   <data name="auth:invalid_email" xml:space="preserve">
     <value>الإيميل "{0}" مش صحيح.</value>
   </data>
-  <data name="auth:duplicate_username" xml:space="preserve">
+  <data name="user:duplicate_username" xml:space="preserve">
     <value>اسم المستخدم "{0}" مستخدم قبل كده.</value>
   </data>
-  <data name="auth:duplicate_email" xml:space="preserve">
+  <data name="user:duplicate_email" xml:space="preserve">
     <value>الإيميل "{0}" مستخدم قبل كده.</value>
   </data>
   <data name="auth:invalid_role" xml:space="preserve">
@@ -121,19 +121,19 @@
   <data name="user:duplicated_phone_number" xml:space="preserve">
     <value>رقم الموبايل ده متسجل قبل كده.</value>
   </data>
-  <data name="user:request_verify_email_attempts_exceeded" xml:space="preserve">
+  <data name="auth:request_verify_email_attempts_exceeded" xml:space="preserve">
     <value>وصلت للحد الأقصى من المحاولات `{0}` لتأكيد الإيميل. جرّب تاني بعد {1}.</value>
   </data>
-  <data name="user:request_forget_password_cooldown" xml:space="preserve">
+  <data name="auth:request_forget_password_cooldown" xml:space="preserve">
     <value>ينفع تطلب استعادة كلمة السر مرة واحدة بس كل {0}. استنى {1} وجرّب تاني.</value>
   </data>
-  <data name="user:request_forget_password_attempts_exceeded" xml:space="preserve">
+  <data name="auth:request_forget_password_attempts_exceeded" xml:space="preserve">
     <value>وصلت للحد الأقصى من محاولات طلب استعادة كلمة السر. جرّب تاني بعد {0}.</value>
   </data>
-  <data name="user:already_unlocked" xml:space="preserve">
+  <data name="auth:already_unlocked" xml:space="preserve">
     <value>المستخدم ده مش مقفول.</value>
   </data>
-  <data name="user:request_verify_email_cooldown" xml:space="preserve">
+  <data name="auth:request_verify_email_cooldown" xml:space="preserve">
     <value>ينفع تطلب تأكيد الإيميل مرة واحدة بس كل {0}. استنى {1} وجرّب تاني.</value>
   </data>
   <data name="user:phone_number_already_linked_to_other_user" xml:space="preserve">
@@ -145,7 +145,7 @@
   <data name="user:already_blocked" xml:space="preserve">
     <value>المستخدم ده محظور بالفعل.</value>
   </data>
-  <data name="user:email_already_linked_to_other_user" xml:space="preserve">
+  <data name="auth:email_already_linked_to_other_user" xml:space="preserve">
     <value>الإيميل {0} مربوط بمستخدم تاني بالفعل.</value>
   </data>
   <data name="auth:used_before_password" xml:space="preserve">

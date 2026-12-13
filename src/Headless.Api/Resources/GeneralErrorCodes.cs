@@ -82,10 +82,6 @@ public static class GeneralErrorCodes
     [ErrorCodeStatus(412)]
     public const string PreconditionFailed = ApiResultErrorCodes.PreconditionFailed;
 
-    /// <summary>The request was already processed or is a duplicate of an in-flight request. Maps to 409.</summary>
-    [ErrorCodeStatus(409)]
-    public const string DuplicatedRequest = "g:duplicated_request";
-
     /// <summary>
     /// Another operation still held a lock on the resource when the wait for it ran out, so the operation did not
     /// run. Retrying once that operation finishes can succeed. Maps to 503.
@@ -100,39 +96,7 @@ public static class GeneralErrorCodes
     [ErrorCodeStatus(409)]
     public const string UnknownError = "g:unknown_error";
 
-    /// <summary>A deprecated endpoint was called. Maps to 400.</summary>
-    [ErrorCodeStatus(400)]
-    public const string ObsoleteApi = "g:obsolete_api";
-
-    /// <summary>The caller is unauthenticated or otherwise not authorized. Maps to 401/403.</summary>
-    [ErrorCodeStatus(401, 403)]
-    public const string NotAuthorized = "g:not_authorized";
-
     /// <summary>The caller exceeded an HTTP rate limit. Maps to 429.</summary>
     [ErrorCodeStatus(429)]
     public const string RateLimitExceeded = ApiResultErrorCodes.RateLimitExceeded;
-
-    /// <summary>The requested feature is temporarily unavailable. Maps to 409.</summary>
-    [ErrorCodeStatus(409)]
-    public const string FeatureCurrentlyNotAvailable = "g:feature_currently_not_available";
-
-    /// <summary>The referenced user does not exist. Maps to 404/409.</summary>
-    [ErrorCodeStatus(404, 409)]
-    public const string UserNotFound = "g:user_not_found";
-
-    /// <summary>The supplied reCAPTCHA token is missing or failed verification. Maps to 409.</summary>
-    [ErrorCodeStatus(409)]
-    public const string InvalidRecaptcha = "g:invalid_recaptcha";
-
-    /// <summary>The operation required an ambient tenant context and none was set. Maps to 403.</summary>
-    [ErrorCodeStatus(403)]
-    public const string TenantRequired = "g:tenant_required";
-
-    /// <summary>A tenant-owned write targeted a tenant other than the current tenant context. Maps to 409.</summary>
-    [ErrorCodeStatus(409)]
-    public const string CrossTenantWrite = "g:cross_tenant_write";
-
-    /// <summary>An operation named a tenant other than the current tenant context. Maps to 403.</summary>
-    [ErrorCodeStatus(403)]
-    public const string TenantMismatch = "g:tenant_mismatch";
 }

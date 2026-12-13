@@ -8,6 +8,7 @@ using Headless.Api.Resources;
 using Headless.Http;
 using Headless.Logging;
 using Headless.MultiTenancy;
+using Headless.MultiTenancy.Resources;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -109,7 +110,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                         _LogTenantResolutionMiddlewareMissing(logger, _LoggablePath(httpContext));
                     }
 
-                    var tenantRequired = GeneralMessageDescriber.TenantRequired();
+                    var tenantRequired = TenancyMessageDescriber.TenantRequired();
                     problemDetails = problemDetailsCreator.Forbidden(
                         detail: tenantRequired.Description,
                         error: tenantRequired
@@ -194,7 +195,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // An operation named a tenant other than the caller's. 403, like a missing tenant: the caller may not
                 // act here as it is; neither tenant id reaches the response.
                 case TenantMismatchException:
-                    var tenantMismatch = GeneralMessageDescriber.TenantMismatch();
+                    var tenantMismatch = TenancyMessageDescriber.TenantMismatch();
                     problemDetails = problemDetailsCreator.Forbidden(
                         detail: tenantMismatch.Description,
                         error: tenantMismatch
@@ -204,7 +205,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
 
                 case CrossTenantWriteException:
                     _LogCrossTenantWriteException(logger, exception);
-                    problemDetails = problemDetailsCreator.Conflict([GeneralMessageDescriber.CrossTenantWrite()]);
+                    problemDetails = problemDetailsCreator.Conflict([TenancyMessageDescriber.CrossTenantWrite()]);
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 

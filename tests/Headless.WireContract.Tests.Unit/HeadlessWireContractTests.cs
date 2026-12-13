@@ -98,9 +98,9 @@ public sealed partial class HeadlessWireContractTests : TestBase
     }
 
     [Fact]
-    public void should_list_not_authorized_as_401_and_403()
+    public void should_list_idempotency_key_reused_as_409_and_422()
     {
-        _Entry(GeneralErrorCodes.NotAuthorized).Statuses.Should().Equal(401, 403);
+        _Entry(Headless.Idempotency.HttpIdempotencyErrorCodes.KeyReused).Statuses.Should().Equal(409, 422);
     }
 
     [Theory]

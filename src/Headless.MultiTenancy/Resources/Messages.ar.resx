@@ -31,4 +31,13 @@
   <data name="g:tenant_identifier_invalid" xml:space="preserve">
     <value>معرّف الجهة غير صالح.</value>
   </data>
+  <data name="g:tenant_required" xml:space="preserve">
+    <value>تتطلب هذه العملية تحديد الجهة، ولم تُحدَّد أي جهة.</value>
+  </data>
+  <data name="g:cross_tenant_write" xml:space="preserve">
+    <value>عملية الكتابة لا تطابق الجهة الحالية.</value>
+  </data>
+  <data name="g:tenant_mismatch" xml:space="preserve">
+    <value>هذه العملية تخص جهة غير الجهة الحالية.</value>
+  </data>
 </root>
