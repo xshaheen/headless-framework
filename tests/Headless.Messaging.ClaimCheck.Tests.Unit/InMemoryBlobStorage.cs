@@ -26,6 +26,9 @@ public sealed class InMemoryBlobStorage : IBlobStorage, IBlobContainerManager
     /// <summary>Fails the next listing with the exception it returns, given the listing's number from one.</summary>
     public Func<int, Exception?> ListFault { get; set; } = static _ => null;
 
+    /// <summary>Fails a bulk delete's entry with the exception it returns, given the entry's path.</summary>
+    public Func<string, Exception?> DeleteFault { get; set; } = static _ => null;
+
     /// <summary>Gets how many listings ran.</summary>
     public int ListCalls => Volatile.Read(ref _listCalls);
 
@@ -104,7 +107,9 @@ public sealed class InMemoryBlobStorage : IBlobStorage, IBlobContainerManager
             .. paths.Select(path => new BlobBulkResult(
                 container,
                 path,
-                Result<bool, Exception>.Ok(_blobs.TryRemove((container, path), out _))
+                DeleteFault(path) is { } fault
+                    ? Result<bool, Exception>.Fail(fault)
+                    : Result<bool, Exception>.Ok(_blobs.TryRemove((container, path), out _))
             )),
         ];
 

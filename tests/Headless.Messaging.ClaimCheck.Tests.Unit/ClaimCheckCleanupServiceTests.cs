@@ -34,10 +34,10 @@ public sealed class ClaimCheckCleanupServiceTests : TestBase
 
         // when
         using var sweeper = _Service();
-        var deleted = await sweeper.SweepAsync(AbortToken);
+        var sweep = await sweeper.SweepAsync(AbortToken);
 
         // then
-        deleted.Should().Be(1);
+        sweep.Deleted.Should().Be(1);
         _kit.Storage.Keys.Select(static key => key.Path).Should().BeEquivalentTo([young, unknown]);
         _kit.Storage.Keys.Select(static key => key.Path).Should().NotContain(old);
     }
@@ -51,10 +51,10 @@ public sealed class ClaimCheckCleanupServiceTests : TestBase
 
         // when
         using var sweeper = _Service();
-        var deleted = await sweeper.SweepAsync(AbortToken);
+        var sweep = await sweeper.SweepAsync(AbortToken);
 
         // then
-        deleted.Should().Be(1);
+        sweep.Deleted.Should().Be(1);
         _kit.Storage.Keys.Should().BeEmpty();
     }
 
@@ -68,10 +68,10 @@ public sealed class ClaimCheckCleanupServiceTests : TestBase
 
         // when
         using var sweeper = _Service();
-        var deleted = await sweeper.SweepAsync(AbortToken);
+        var sweep = await sweeper.SweepAsync(AbortToken);
 
         // then
-        deleted.Should().Be(0);
+        sweep.Deleted.Should().Be(0);
         _kit.Storage.Keys.Should().HaveCount(2);
     }
 
@@ -87,10 +87,10 @@ public sealed class ClaimCheckCleanupServiceTests : TestBase
 
         // when
         using var sweeper = _Service();
-        var deleted = await sweeper.SweepAsync(AbortToken);
+        var sweep = await sweeper.SweepAsync(AbortToken);
 
         // then
-        deleted.Should().Be(1_201);
+        sweep.Deleted.Should().Be(1_201);
         _kit.Storage.Keys.Should().BeEmpty();
         _kit.Storage.ListCalls.Should().BeGreaterThan(1);
     }
@@ -136,6 +136,63 @@ public sealed class ClaimCheckCleanupServiceTests : TestBase
         // then
         duty.Received(1).RecordProgress();
         _kit.Storage.Keys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_count_the_deletes_the_store_refused_and_keep_those_bodies()
+    {
+        // given: two expired bodies, one of which the store refuses to delete
+        var old = _kit.Clock.GetUtcNow().AddDays(-8);
+        var refused = _Seed("orders.created", old);
+        _Seed("orders.created", old);
+        var failure = new IOException("Access denied.");
+        _kit.Storage.DeleteFault = path => path == refused ? failure : null;
+
+        // when
+        using var sweeper = _Service();
+        var sweep = await sweeper.SweepAsync(AbortToken);
+
+        // then
+        sweep.Should().Be(new ClaimCheckSweep(Deleted: 1, Failed: 1, FirstFailure: failure));
+        _kit.Storage.Keys.Select(static key => key.Path).Should().ContainSingle().Which.Should().Be(refused);
+    }
+
+    [Fact]
+    public async Task should_record_no_progress_when_the_store_refused_every_delete()
+    {
+        // given
+        _Seed("orders.created", _kit.Clock.GetUtcNow().AddDays(-8));
+        _kit.Storage.DeleteFault = static _ => new IOException("Access denied.");
+        var duty = Substitute.For<IClusterDuty>();
+        duty.ShouldRun().Returns(true);
+        using var service = _Service();
+
+        // when
+        await service.RunPassAsync(duty, AbortToken);
+
+        // then
+        duty.DidNotReceive().RecordProgress();
+        _kit.Storage.Keys.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_record_progress_when_some_deletes_succeeded()
+    {
+        // given
+        var old = _kit.Clock.GetUtcNow().AddDays(-8);
+        var refused = _Seed("orders.created", old);
+        _Seed("orders.created", old);
+        _kit.Storage.DeleteFault = path => path == refused ? new IOException("Access denied.") : null;
+        var duty = Substitute.For<IClusterDuty>();
+        duty.ShouldRun().Returns(true);
+        using var service = _Service();
+
+        // when
+        await service.RunPassAsync(duty, AbortToken);
+
+        // then
+        duty.Received(1).RecordProgress();
+        _kit.Storage.Keys.Should().ContainSingle();
     }
 
     [Fact]

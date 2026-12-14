@@ -67,12 +67,23 @@ internal sealed partial class ClaimCheckCleanupService(
 
         try
         {
-            var deleted = await SweepAsync(cancellationToken).ConfigureAwait(false);
-            duty.RecordProgress();
+            var sweep = await SweepAsync(cancellationToken).ConfigureAwait(false);
 
-            if (deleted > 0)
+            if (sweep.Failed > 0)
             {
-                LogBodiesDeleted(logger, deleted, claimCheck.Container);
+                LogDeletesFailed(logger, sweep.FirstFailure, sweep.Failed, claimCheck.Container);
+            }
+
+            // A pass whose every delete failed made no progress, so it is recorded like a pass that threw: a host
+            // stuck on it reads as stalled.
+            if (sweep.Failed == 0 || sweep.Deleted > 0)
+            {
+                duty.RecordProgress();
+            }
+
+            if (sweep.Deleted > 0)
+            {
+                LogBodiesDeleted(logger, sweep.Deleted, claimCheck.Container);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -88,14 +99,16 @@ internal sealed partial class ClaimCheckCleanupService(
     }
 
     /// <summary>Lists every page of the claim prefix and deletes the bodies older than the retention.</summary>
-    /// <returns>How many bodies were deleted.</returns>
-    internal async Task<int> SweepAsync(CancellationToken cancellationToken)
+    /// <returns>How many bodies were deleted, how many deletes the store refused, and the first refusal.</returns>
+    internal async Task<ClaimCheckSweep> SweepAsync(CancellationToken cancellationToken)
     {
         var storage = claimCheck.Storage;
         var container = claimCheck.Container;
         var retention = options.Value.Retention;
         var now = timeProvider.GetUtcNow();
         var deleted = 0;
+        var failed = 0;
+        Exception? firstFailure = null;
         string? continuationToken = null;
 
         do
@@ -119,13 +132,25 @@ internal sealed partial class ClaimCheckCleanupService(
                 var results = await storage
                     .BulkDeleteAsync(container, expired, cancellationToken)
                     .ConfigureAwait(false);
-                deleted += results.Count(static result => result.Result is { IsSuccess: true, Value: true });
+
+                foreach (var result in results)
+                {
+                    if (result.Result.TryGetError(out var error))
+                    {
+                        failed++;
+                        firstFailure ??= error;
+                    }
+                    else if (result.Result.Value)
+                    {
+                        deleted++;
+                    }
+                }
             }
 
             continuationToken = page.ContinuationToken;
         } while (continuationToken is not null);
 
-        return deleted;
+        return new ClaimCheckSweep(deleted, failed, firstFailure);
     }
 
     /// <summary>
@@ -161,4 +186,18 @@ internal sealed partial class ClaimCheckCleanupService(
         Message = "A claim-check cleanup pass over container {Container} failed; the next interval tries again"
     )]
     private static partial void LogPassFailed(ILogger logger, Exception exception, string container);
+
+    [LoggerMessage(
+        EventId = 4303,
+        EventName = "ClaimCheckDeletesFailed",
+        Level = LogLevel.Warning,
+        Message = "Claim-check cleanup could not delete {Count} expired bodies from container {Container}; the next interval tries again"
+    )]
+    private static partial void LogDeletesFailed(ILogger logger, Exception? exception, int count, string container);
 }
+
+/// <summary>What one cleanup pass did.</summary>
+/// <param name="Deleted">How many expired bodies were deleted.</param>
+/// <param name="Failed">How many deletes the store refused.</param>
+/// <param name="FirstFailure">The first refusal's exception, or <see langword="null"/> when none failed.</param>
+internal readonly record struct ClaimCheckSweep(int Deleted, int Failed, Exception? FirstFailure);
