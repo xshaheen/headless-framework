@@ -22,7 +22,7 @@
     <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
   </ItemGroup>
   <!--
-    The front end is the Leases dashboard module, a member of the repository-root npm workspace. Its build writes
+    The front end is the Leases dashboard module, a member of the repository-root pnpm workspace. Its build writes
     wwwroot/dist/modules/leases, which embeds as Headless.Leases.wwwroot.dist.modules.leases.* (LeasesAssets), then
     holds the module to its size budgets and writes .build-complete last, so a build whose budget step failed is not up
     to date. The stamp itself is not embedded.

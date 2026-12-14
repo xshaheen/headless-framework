@@ -7,7 +7,7 @@ namespace Headless.Cluster;
 
 /// <summary>
 /// The Cluster module's UI build: its manifest, entry, and view chunks with their precompressed siblings, embedded in
-/// this package from <c>wwwroot/dist/modules/cluster</c>, which the module package's npm build writes.
+/// this package from <c>wwwroot/dist/modules/cluster</c>, which the module package's pnpm build writes.
 /// </summary>
 internal static class ClusterAssets
 {

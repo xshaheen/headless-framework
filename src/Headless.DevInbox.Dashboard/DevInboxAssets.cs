@@ -7,7 +7,7 @@ namespace Headless.DevInbox.Dashboard;
 
 /// <summary>
 /// The Dev inbox module's UI build: its manifest, entry, and view chunks with their precompressed siblings, embedded
-/// in this package from <c>wwwroot/dist/modules/dev-inbox</c>, which the module package's npm build writes.
+/// in this package from <c>wwwroot/dist/modules/dev-inbox</c>, which the module package's pnpm build writes.
 /// </summary>
 internal static class DevInboxAssets
 {

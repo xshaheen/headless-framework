@@ -134,7 +134,7 @@ def load_graph() -> dict[str, Project]:
                 if _is_private_analyzer_reference(element):
                     project.private_analyzer_references.add(target_key)
     _add_implicit_resources_generator_references(projects)
-    # The repository-root npm workspace files sit outside every project directory, yet they decide what a member
+    # The repository-root pnpm workspace files sit outside every project directory, yet they decide what a member
     # dashboard's SPA build installs, so they select that project and enter its proof's input key.
     for key in NPM_WORKSPACE_PROJECTS:
         if key in projects:
@@ -562,7 +562,7 @@ SPA_PROJECTS = (
     "src/Headless.Leases.Dashboard/Headless.Leases.Dashboard.csproj",
     "src/Headless.Sequences.Dashboard/Headless.Sequences.Dashboard.csproj",
 )
-# The dashboard projects whose front end is a member of the repository-root npm workspace, and that workspace's files.
+# The dashboard projects whose front end is a member of the repository-root pnpm workspace, and that workspace's files.
 NPM_WORKSPACE_PROJECTS = (
     "src/Headless.Dashboard/Headless.Dashboard.csproj",
     "src/Headless.DevInbox.Dashboard/Headless.DevInbox.Dashboard.csproj",

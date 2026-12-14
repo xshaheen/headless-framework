@@ -114,7 +114,7 @@ api.MapGet(
     }
 );
 
-// Serve the built React SPA when frontend/ has been built into wwwroot (npm run build).
+// Serve the built React SPA when frontend/ has been built into wwwroot (pnpm run build).
 var indexHtml = Path.Combine(app.Environment.WebRootPath ?? "wwwroot", "index.html");
 
 if (File.Exists(indexHtml))
@@ -128,8 +128,8 @@ else
     app.MapGet(
         "/",
         () =>
-            "TUS demo backend is running. Build the frontend (cd frontend && npm install && npm run build) "
-            + "and restart, or run it in dev mode (npm run dev) at http://localhost:5173."
+            "TUS demo backend is running. Build the frontend (cd frontend && pnpm install && pnpm run build) "
+            + "and restart, or run it in dev mode (pnpm run dev) at http://localhost:5173."
     );
 }
 
