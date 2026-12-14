@@ -50,8 +50,9 @@ public sealed class ClaimCheckPipelineTests : TestBase
         // and: neither stored row holds the payload
         var published = (await host.PublishedRowsAsync(AbortToken)).Should().ContainSingle().Subject;
         published.Content.Should().Contain(MessagingHeaders.ClaimCheck).And.NotContain(_OrderId);
-        var received = (await host.ReceivedRowsAsync(AbortToken)).Should().ContainSingle().Subject;
-        received.StatusName.Should().Be(StatusName.Succeeded);
+        // The outcome is written after the handler returns, so the row is awaited rather than read once.
+        var received = await host.WaitForRowAsync(static row => row.StatusName == StatusName.Succeeded, AbortToken);
+        (await host.ReceivedRowsAsync(AbortToken)).Should().ContainSingle();
         received.Content.Should().Contain(MessagingHeaders.ClaimCheck).And.NotContain(_OrderId);
     }
 
@@ -250,11 +251,8 @@ public sealed class ClaimCheckPipelineTests : TestBase
         // then
         _claimCheck.Reads.Should().BeGreaterThanOrEqualTo(2);
         _probe.Exhausted.Should().BeEmpty();
-        (await host.ReceivedRowsAsync(AbortToken))
-            .Should()
-            .ContainSingle()
-            .Which.StatusName.Should()
-            .Be(StatusName.Succeeded);
+        await host.WaitForRowAsync(static row => row.StatusName == StatusName.Succeeded, AbortToken);
+        (await host.ReceivedRowsAsync(AbortToken)).Should().ContainSingle();
     }
 
     // A producer that turned the claim check on before this consumer registered one: the consumer cannot read the body

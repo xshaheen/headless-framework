@@ -90,6 +90,7 @@ public sealed class ClaimCheckBatchTests : TestBase
 
         // when: the retry pickup runs it again
         await host.RunRetryPickupsUntilAsync(_probe.WhenCalledAsync(2), polls: 20, AbortToken);
+        await host.WithinBoundAsync(host.GetRequiredService<SettledBatchSignal>().WhenFinishedAsync(2), AbortToken);
 
         // then
         _probe.Calls[1].Ids.Should().Equal(waiting.MessageId);
