@@ -146,7 +146,7 @@ public sealed class ClaimCheckCleanupServiceTests : TestBase
         var refused = _Seed("orders.created", old);
         _Seed("orders.created", old);
         var failure = new IOException("Access denied.");
-        _kit.Storage.DeleteFault = path => path == refused ? failure : null;
+        _kit.Storage.DeleteFault = path => string.Equals(path, refused, StringComparison.Ordinal) ? failure : null;
 
         // when
         using var sweeper = _Service();
@@ -182,7 +182,8 @@ public sealed class ClaimCheckCleanupServiceTests : TestBase
         var old = _kit.Clock.GetUtcNow().AddDays(-8);
         var refused = _Seed("orders.created", old);
         _Seed("orders.created", old);
-        _kit.Storage.DeleteFault = path => path == refused ? new IOException("Access denied.") : null;
+        _kit.Storage.DeleteFault = path =>
+            string.Equals(path, refused, StringComparison.Ordinal) ? new IOException("Access denied.") : null;
         var duty = Substitute.For<IClusterDuty>();
         duty.ShouldRun().Returns(true);
         using var service = _Service();
