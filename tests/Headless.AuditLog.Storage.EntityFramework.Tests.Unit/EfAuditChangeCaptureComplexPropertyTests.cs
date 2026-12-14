@@ -338,4 +338,30 @@ public sealed partial class EfAuditChangeCaptureTests
             entry.NewValues.Should().ContainKey("Backup.Phone").WhoseValue.Should().Be("555-0142");
         }
     }
+
+    [Fact]
+    public async Task should_skip_unchanged_complex_property_members_on_full_entity_update()
+    {
+        // given
+        var (db, conn) = _CreateComplexDb();
+        await using (conn)
+        await using (db)
+        {
+            var customer = await _SeedComplexCustomerAsync(db);
+
+            // when — DbContext.Update marks every scalar and complex member modified, though only City changed
+            customer.Shipping = customer.Shipping with
+            {
+                City = "Alexandria",
+            };
+            db.Update(customer);
+            var result = _Capture(_CreateSut(), db);
+
+            // then
+            var entry = result.Should().ContainSingle().Subject;
+            entry.ChangedFields.Should().Equal("Shipping.City");
+            entry.OldValues.Should().ContainSingle().Which.Key.Should().Be("Shipping.City");
+            entry.NewValues.Should().ContainSingle().Which.Key.Should().Be("Shipping.City");
+        }
+    }
 }

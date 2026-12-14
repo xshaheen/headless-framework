@@ -31,6 +31,8 @@ public sealed class HeadlessAuditLogSetupBuilder
 
     internal IList<IAuditLogStorageOptionsExtension> Extensions { get; } = [];
 
+    internal IList<Action<IServiceCollection, IAuditLogStorageOptionsExtension>> PostStorageActions { get; } = [];
+
     /// <summary>
     /// Configure the cross-cutting <see cref="AuditLogOptions"/> (capture strategy, etc.).
     /// Repeated calls compose: each registered delegate runs in registration order against the

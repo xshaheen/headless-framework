@@ -80,6 +80,13 @@ public class ShadowPropertyOrder
     public Guid Id { get; set; }
 }
 
+public class BinaryPayloadOrder
+{
+    public Guid Id { get; set; }
+    public byte[] Hash { get; set; } = [];
+    public string Label { get; set; } = "";
+}
+
 public class Address
 {
     public string Street { get; set; } = "";
@@ -124,6 +131,7 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
     public DbSet<CompositeKeyOrder> CompositeKeyOrders => Set<CompositeKeyOrder>();
     public DbSet<GeneratedKeyOrder> GeneratedKeyOrders => Set<GeneratedKeyOrder>();
     public DbSet<ShadowPropertyOrder> ShadowPropertyOrders => Set<ShadowPropertyOrder>();
+    public DbSet<BinaryPayloadOrder> BinaryPayloadOrders => Set<BinaryPayloadOrder>();
     public DbSet<InheritedAuditEntity> InheritedAuditEntities => Set<InheritedAuditEntity>();
     public DbSet<ExcludedDerivedAuditEntity> ExcludedDerivedAuditEntities => Set<ExcludedDerivedAuditEntity>();
 
@@ -174,6 +182,8 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
         modelBuilder.Entity<CompositeKeyOrder>().HasKey(e => new { e.TenantId, e.OrderId });
         modelBuilder.Entity<GeneratedKeyOrder>().Property(e => e.Id).ValueGeneratedOnAdd();
         modelBuilder.Entity<ShadowPropertyOrder>().Property(e => e.Id).ValueGeneratedNever();
+        modelBuilder.Entity<BinaryPayloadOrder>().IsAudited();
+        modelBuilder.Entity<BinaryPayloadOrder>().Property(e => e.Id).ValueGeneratedNever();
     }
 }
 
@@ -1382,6 +1392,153 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
             entry.ChangedFields.Should().Contain("Email");
             entry.OldValues.Should().ContainKey("Email").WhoseValue.Should().Be("***");
             entry.NewValues.Should().ContainKey("Email").WhoseValue.Should().Be("***");
+        }
+    }
+
+    [Fact]
+    public async Task updated_entity_skips_properties_marked_modified_whose_value_did_not_change()
+    {
+        // given - simulates DbContext.Update / UserManager.UpdateAsync marking every property modified
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            var order = new Order
+            {
+                Id = Guid.NewGuid(),
+                CustomerName = "Alice",
+                Email = "alice@secret.com",
+                Amount = 10m,
+            };
+            db.Orders.Add(order);
+            await db.SaveChangesAsync(AbortToken);
+
+            order.Amount = 25m;
+            db.Update(order);
+
+            var sut = _CreateSut();
+
+            // when
+            var result = _Capture(sut, db);
+
+            // then - only the property whose value moved is recorded; unchanged normal and sensitive fields are skipped
+            var entry = result.Should().ContainSingle().Subject;
+            entry.Action.Should().Be(AuditActionNames.Updated);
+            entry.ChangedFields.Should().Equal("Amount");
+            entry
+                .OldValues.Should()
+                .ContainSingle()
+                .Which.Should()
+                .Be(new KeyValuePair<string, object?>("Amount", 10m));
+            entry
+                .NewValues.Should()
+                .ContainSingle()
+                .Which.Should()
+                .Be(new KeyValuePair<string, object?>("Amount", 25m));
+        }
+    }
+
+    [Fact]
+    public async Task updated_entity_with_all_properties_marked_modified_but_none_changed_produces_no_entry()
+    {
+        // given
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            var order = new Order
+            {
+                Id = Guid.NewGuid(),
+                CustomerName = "Alice",
+                Email = "alice@secret.com",
+                Amount = 10m,
+            };
+            db.Orders.Add(order);
+            await db.SaveChangesAsync(AbortToken);
+
+            db.Update(order);
+
+            var sut = _CreateSut();
+
+            // when
+            var result = _Capture(sut, db);
+
+            // then
+            result.Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task updated_entity_does_not_invoke_sensitive_transformer_for_unchanged_modified_property()
+    {
+        // given
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            var order = new PropertyTransformOrder { Id = Guid.NewGuid(), Secret = "top-secret" };
+            db.PropertyTransformOrders.Add(order);
+            await db.SaveChangesAsync(AbortToken);
+
+            db.Update(order);
+
+            var calls = 0;
+            var sut = _CreateSut(opts =>
+                opts.SensitiveValueTransformer = ctx =>
+                {
+                    calls++;
+                    return $"[MASKED:{ctx.Value}]";
+                }
+            );
+
+            // when
+            var result = _Capture(sut, db);
+
+            // then
+            result.Should().BeEmpty();
+            calls.Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task updated_entity_uses_ef_value_comparer_for_byte_array_properties()
+    {
+        // given
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            var order = new BinaryPayloadOrder
+            {
+                Id = Guid.NewGuid(),
+                Hash = [1, 2, 3, 4],
+                Label = "v1",
+            };
+            db.BinaryPayloadOrders.Add(order);
+            await db.SaveChangesAsync(AbortToken);
+
+            // Same byte sequence in a new array instance marked modified must be treated as unchanged
+            order.Hash = [1, 2, 3, 4];
+            order.Label = "v2";
+            db.Update(order);
+
+            var sut = _CreateSut();
+
+            // when
+            var unchangedBytesResult = _Capture(sut, db);
+
+            // then
+            var firstEntry = unchangedBytesResult.Should().ContainSingle().Subject;
+            firstEntry.ChangedFields.Should().Equal("Label");
+
+            // when — bytes actually change
+            order.Hash = [1, 2, 3, 5];
+            db.Entry(order).Property(e => e.Hash).IsModified = true;
+            var changedBytesResult = _Capture(sut, db);
+
+            // then
+            var secondEntry = changedBytesResult.Should().ContainSingle().Subject;
+            secondEntry.ChangedFields.Should().Contain("Hash");
         }
     }
 
