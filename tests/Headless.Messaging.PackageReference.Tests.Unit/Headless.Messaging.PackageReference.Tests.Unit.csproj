@@ -9,6 +9,13 @@
   <ItemGroup>
     <Compile Remove="Probes\**\*.cs" />
   </ItemGroup>
+  <ItemGroup Label="Package manifest the fence compares with the package-family probe">
+    <None
+      Include="..\..\eng\expected-packages.txt"
+      Link="expected-packages.txt"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
