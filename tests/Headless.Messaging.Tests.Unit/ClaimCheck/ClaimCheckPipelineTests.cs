@@ -88,6 +88,24 @@ public sealed class ClaimCheckPipelineTests : TestBase
         _wire.Deliveries.Should().ContainSingle().Which.Body.Should().Be("null");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_tell_the_claim_check_when_a_delayed_or_scheduled_message_becomes_due(bool delayed)
+    {
+        // given
+        await using var host = await _StartAsync(thresholdBytes: 1);
+        var wait = TimeSpan.FromMinutes(5);
+        var due = host.Clock.GetUtcNow() + wait;
+        var options = delayed ? new QueueOptions { Delay = wait } : new QueueOptions { ScheduledAt = due };
+
+        // when
+        await host.EnqueueAsync(_OrderId, options, AbortToken);
+
+        // then
+        _claimCheck.Stores.Should().ContainSingle().Which.NotBefore.Should().Be(due);
+    }
+
     // The lost commit reply keeps the publisher from handing the row to the dispatcher, so relay pickup rebuilds the
     // message from the stored row, which holds no payload.
     [Fact]
