@@ -453,8 +453,17 @@ internal sealed class BatchSubscribeExecutor(
             }
             catch (Exception exception) when (RetryHelper.IsCancellation(exception, run.CancellationToken))
             {
-                // A shutdown is not the rows' failure: release every lease, read or not, and charge nothing, as an
-                // attempt cancelled mid-run does.
+                // A shutdown is not the rows' failure: restore any planned counters from earlier rows in this loop,
+                // release every lease, read or not, and charge nothing, as an attempt cancelled mid-run does.
+                if (failed is not null)
+                {
+                    foreach (var write in failed)
+                    {
+                        write.Message.Retries = write.OriginalRetries;
+                        write.Message.InlineAttempts = write.OriginalInlineAttempts;
+                    }
+                }
+
                 logger.StoredMessageExecutionCanceled(row.StorageId);
                 await _AbandonAsync(run, rows, exception).ConfigureAwait(false);
                 return ([], []);

@@ -4,8 +4,10 @@ using System.Security.Cryptography;
 using System.Text;
 using Headless.Blobs;
 using Headless.Messaging;
+using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -135,6 +137,53 @@ public sealed class BlobMessageClaimCheckTests : TestBase
 
         // then
         _kit.Storage.Keys.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_store_and_read_unscoped_over_a_tenant_scoped_blob_storage_with_path_prefix()
+    {
+        // given: a real tenant-scoped blob store using PathPrefix
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Services.AddHeadlessBlobs(blobs =>
+            blobs.RegisterDefaultProvider(services => services.AddSingleton<IBlobStorage>(_kit.Storage))
+        );
+        builder.AddHeadlessTenancy(tenancy =>
+            tenancy.Blobs(blobs =>
+                blobs.ScopeByTenant(options => options.Strategy = TenantBlobScopingStrategy.PathPrefix)
+            )
+        );
+        await using var provider = builder.Services.BuildServiceProvider();
+        var scopedStorage = provider.GetRequiredService<IBlobStorage>();
+        var currentTenant = provider.GetRequiredService<ICurrentTenant>();
+        var claimCheck = _kit.ClaimCheck(provider);
+
+        // sanity: direct access through the registered store fails closed without a tenant
+        scopedStorage.Should().BeAssignableTo<IScopedBlobStorage>();
+        var unscopedDirect = () =>
+            scopedStorage.ExistsAsync(new BlobLocation(ClaimCheckTestKit.Container, "probe"), AbortToken).AsTask();
+        await unscopedDirect.Should().ThrowAsync<MissingTenantContextException>();
+
+        // when: stored under tenant-a, read under tenant-b, and checked with no ambient tenant
+        string location;
+        using (currentTenant.Change("tenant-a"))
+        {
+            location = await claimCheck.StoreAsync(ClaimCheckTestKit.StoreContext(), _Body, AbortToken);
+        }
+
+        byte[]? readUnderOtherTenant;
+        using (currentTenant.Change("tenant-b"))
+        {
+            readUnderOtherTenant = await claimCheck.ReadAsync("orders.created", location, AbortToken);
+        }
+
+        var existsWithoutTenant = await claimCheck.ExistsAsync("orders.created", location, AbortToken);
+
+        // then: the claim check unwrapped the store, so no tenant prefix was added and every caller reads the same blob
+        readUnderOtherTenant.Should().Equal(_Body);
+        existsWithoutTenant.Should().BeTrue();
+        var (container, path) = _kit.Storage.Keys.Should().ContainSingle().Subject;
+        container.Should().Be(ClaimCheckTestKit.Container);
+        path.Should().StartWith("headless-claim-check/orders.created/").And.NotContain("tenant-a");
     }
 
     [Fact]

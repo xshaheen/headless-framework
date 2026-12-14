@@ -5,6 +5,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Consume;
@@ -132,7 +133,107 @@ public sealed class ClaimCheckBatchTests : TestBase
             .And.OnlyContain(static row => row.Retries == 0 && row.LockedUntil == null);
     }
 
-    private Task<SimulationHost> _StartAsync(int maxSize)
+    [Fact]
+    [Guarantee("MSG-CONSUME-11")]
+    public async Task should_retry_a_failed_claimed_read_inline_in_the_same_dispatch()
+    {
+        // given: the second read times out, and the consumer has one inline retry
+        _claimCheck.ReadFault = static read => read == 2 ? new TimeoutException("The blob store timed out.") : null;
+        await using var host = await _StartAsync(
+            maxSize: 3,
+            configurePolicy: static policy => policy.Immediate(1).Delayed(1, _RetryDelay, _RetryDelay)
+        );
+
+        // when: one batch dispatch runs without any retry pickup
+        await _EnqueueAndRunAsync(host, "m-1", "m-2", "m-3");
+
+        // then: the other two ran first and the failed read retried inline inside the same dispatch
+        _probe.Calls.Should().HaveCount(2);
+        _probe.Calls[0].Ids.Should().HaveCount(2);
+        _probe.Calls[1].Ids.Should().ContainSingle();
+        _probe.Calls.SelectMany(static call => call.Ids).Should().BeEquivalentTo(["m-1", "m-2", "m-3"]);
+        _probe.Terminal.Should().BeEmpty();
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(static row => row.StatusName == StatusName.Succeeded);
+    }
+
+    [Fact]
+    [Guarantee("MSG-CONSUME-11")]
+    public async Task should_retry_a_claimed_batch_row_when_the_host_has_no_claim_check()
+    {
+        // given: a batch host that registered no claim check receives a claimed row
+        await using var host = await _StartAsync(maxSize: 1, registerClaimCheck: false);
+        var rows = await _AdmitClaimedAsync(host, 1);
+        var descriptor = _Descriptor(host);
+
+        // when
+        await host.GetRequiredService<BatchSubscribeExecutor>()
+            .ExecuteAsync(
+                new ClosedConsumeBatch(descriptor, rows, TenantId: null, ConsumeBatchCompletion.Size),
+                AbortToken
+            );
+
+        // then: the row waits for a retry instead of ending exhausted or running the handler
+        _probe.Calls.Should().BeEmpty();
+        _probe.Terminal.Should().BeEmpty();
+        var row = (await _RowsAsync(host)).Should().ContainSingle().Subject;
+        row.Retries.Should().Be(1);
+        row.NextRetryAt.Should().NotBeNull();
+        var stored = await host.Storage.GetMonitoringApi().GetReceivedMessageAsync(row.StorageId, AbortToken);
+        stored!.FailureFingerprint.Should().NotBe(MessagingFailureFingerprints.ClaimCheckMissing);
+    }
+
+    [Fact]
+    public async Task should_release_every_row_uncharged_when_a_claimed_read_is_cancelled_after_an_earlier_row_failed()
+    {
+        // given: the first read fails transiently, then the host starts stopping during the second read
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _claimCheck.ReadFault = read =>
+        {
+            if (read == 1)
+            {
+                return new TimeoutException("The blob store timed out.");
+            }
+
+            if (read == 2)
+            {
+                stopping.Cancel();
+                return new OperationCanceledException(stopping.Token);
+            }
+
+            return null;
+        };
+        await using var host = await _StartAsync(maxSize: 3);
+        var rows = await _AdmitClaimedAsync(host, 3);
+        var descriptor = _Descriptor(host);
+
+        // when
+        await host.GetRequiredService<BatchSubscribeExecutor>()
+            .ExecuteAsync(
+                new ClosedConsumeBatch(descriptor, rows, TenantId: null, ConsumeBatchCompletion.Size),
+                stopping.Token
+            );
+
+        // then: the planned failure from the first row was never written, its in-memory counter was restored,
+        // and every row's lease was released uncharged
+        _probe.Calls.Should().BeEmpty();
+        _probe.Terminal.Should().BeEmpty();
+        rows.Should().OnlyContain(static row => row.Retries == 0);
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(static row =>
+                row.Retries == 0 && row.StatusName != StatusName.Failed && row.LockedUntil == null
+            );
+    }
+
+    private Task<SimulationHost> _StartAsync(
+        int maxSize,
+        Action<FailurePolicyBuilder>? configurePolicy = null,
+        bool registerClaimCheck = true
+    )
     {
         return SimulationHost.StartAsync(
             setup =>
@@ -146,25 +247,36 @@ public sealed class ClaimCheckBatchTests : TestBase
                     consumer =>
                         consumer
                             .Batch(maxSize, _MaxWait)
-                            .FailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay))
+                            .FailurePolicy(
+                                configurePolicy ?? (static policy => policy.Delayed(1, _RetryDelay, _RetryDelay))
+                            )
                 );
             },
             services =>
             {
                 services.AddSingleton(_probe);
-                services.AddSingleton<IMessageClaimCheck>(_claimCheck);
                 services.AddSingleton<BatchSubscribeExecutor>();
                 services.AddSingleton<SettledBatchSignal>();
                 services.AddSingleton<IConsumeBatchExecutor>(static sp => sp.GetRequiredService<SettledBatchSignal>());
-                services.ConfigureMessaging(messaging =>
-                    messaging
-                        .Message<BatchExecutionOrder>(BatchExecutionOrder.Name)
-                        .OnQueue(static queue =>
-                            ((IMessageProviderConfigBuilder<BatchExecutionOrder>)queue).SetMessageProviderConfig(
-                                new TestClaimCheckLane(1)
+                if (registerClaimCheck)
+                {
+                    services.AddSingleton<IMessageClaimCheck>(_claimCheck);
+                    services.ConfigureMessaging(messaging =>
+                        messaging
+                            .Message<BatchExecutionOrder>(BatchExecutionOrder.Name)
+                            .OnQueue(static queue =>
+                                ((IMessageProviderConfigBuilder<BatchExecutionOrder>)queue).SetMessageProviderConfig(
+                                    new TestClaimCheckLane(1)
+                                )
                             )
-                        )
-                );
+                    );
+                }
+                else
+                {
+                    services.ConfigureMessaging(messaging =>
+                        messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name)
+                    );
+                }
             },
             broker: null,
             AbortToken
