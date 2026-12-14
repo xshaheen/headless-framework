@@ -49,7 +49,7 @@ import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery, useQueryClient } from '@headless/dashboard-sdk/query'
 import { Link, useSearchParams } from '@headless/dashboard-sdk/router'
 import { useModuleStale, useNodeStale, useStreamEvent, useStreamStatus } from '@headless/dashboard-sdk/stream'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   claimCheckOf,
   claimedBodyTooLargeContentType,
@@ -713,7 +713,7 @@ function ClaimCheckFields({
   return (
     <FieldGrid label="Claim check">
       <GridField label="Location" span={2}>
-        <Mono>{claim.location}</Mono>
+        <Mono isPath>{claim.location}</Mono>
       </GridField>
       <GridField label="Size">{format.size(claim.length)}</GridField>
       <GridField label="Blob">
@@ -750,6 +750,8 @@ function ClaimedBody({
   const format = useFormat()
   const queryClient = useQueryClient()
   const [requested, setRequested] = useState(false)
+  // Pressing Show body replaces the button, so focus moves to the region that now holds the loading, body, or error.
+  const region = useRef<HTMLElement>(null)
   const body = useQuery({
     queryKey: ['payload', module.id, kind, row.id, row.version ?? ''],
     queryFn: async () => {
@@ -770,12 +772,18 @@ function ClaimedBody({
   const size = format.size(claim.length)
 
   return (
-    <section aria-label="Body">
+    <section aria-label="Body" ref={region} tabIndex={-1}>
       {!requested ? (
         <EmptyState
           title="Body stored in the claim check"
           action={
-            <Button variant="primary" onPress={() => setRequested(true)}>
+            <Button
+              variant="primary"
+              onPress={() => {
+                setRequested(true)
+                region.current?.focus()
+              }}
+            >
               Show body
             </Button>
           }

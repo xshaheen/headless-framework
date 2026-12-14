@@ -96,6 +96,12 @@ describe('payload view', () => {
     expect(shownText()).toBe('x'.repeat(64 * 1024))
   })
 
+  it('names the exact byte counts when a cut payload rounds to the size of the limit', () => {
+    render(<PayloadView content={'x'.repeat(65_562)} contentType="text/plain" />)
+
+    expect(screen.getByText('65,562 bytes, first 65,536 shown')).toBeTruthy()
+  })
+
   it('cuts a 70 KB Arabic payload below 64 KB of UTF-8 bytes without splitting a character', () => {
     // Each Arabic letter is two UTF-8 bytes; a leading `x` puts every letter on an odd byte offset, so a cut at
     // exactly 65,536 bytes would land in the middle of one.

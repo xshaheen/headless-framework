@@ -95,6 +95,21 @@ describe('claimed message', () => {
     expect(payloadReads(view.requests)[0]?.query).toEqual({ module: 'messaging', kind: 'received', id: row.id })
   })
 
+  it('moves focus to the body region when Show body replaces its button', async () => {
+    const row = message('received', 'Succeeded', { name: 'a.done' })
+    const { actor, panel } = await openClaimed(row, {
+      payload: () => ({ content: '{"orderId":"QZX-7"}', contentType: 'application/json' }),
+    })
+
+    await actor.click(within(panel).getByRole('tab', { name: 'Body' }))
+    const body = within(panel).getByRole('region', { name: 'Body' })
+    within(body).getByRole('button', { name: 'Show body' }).focus()
+    await actor.keyboard('{Enter}')
+
+    await waitFor(() => expect(body.textContent).toContain('QZX-7'))
+    expect(document.activeElement).toBe(body)
+  })
+
   it('says the blob is gone, with no retry, and marks the overview state missing without asking again', async () => {
     const row = message('received', 'Succeeded', { name: 'a.done' })
     const { actor, view, panel } = await openClaimed(row, {
