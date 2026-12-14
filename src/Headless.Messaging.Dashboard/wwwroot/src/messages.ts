@@ -68,6 +68,87 @@ export interface MessageDetail {
   correlationId?: string
   /** Whether the server withheld the headers and body because the user may not read payloads. */
   payloadWithheld?: boolean
+  /**
+   * Where a claimed message's body is stored, served even when the payload is withheld; missing for a message stored
+   * whole. Read it through `claimCheckOf`, which checks its shape.
+   */
+  claimCheck?: unknown
+}
+
+/** A claimed message's reference: where its body is stored and how many bytes it is. */
+export interface ClaimCheck {
+  location: string
+  length: number
+}
+
+/** The detail's claim-check reference, or `undefined` for a message stored whole or a reference of another shape. */
+export function claimCheckOf(detail: Pick<MessageDetail, 'claimCheck'>): ClaimCheck | undefined {
+  const value = detail.claimCheck
+
+  if (value === null || typeof value !== 'object' || !('location' in value) || !('length' in value)) {
+    return undefined
+  }
+
+  const { location, length } = value
+
+  return typeof location === 'string' && typeof length === 'number' ? { location, length } : undefined
+}
+
+/** Whether a claimed body is still in its store; `unknown` when the node has no claim check or the store did not answer. */
+export const claimCheckStates = ['exists', 'missing', 'unknown'] as const
+
+export type ClaimCheckState = (typeof claimCheckStates)[number]
+
+/** Asks the row's node whether its claimed body still exists; the server bounds the store's answer. */
+export async function fetchClaimCheckState(
+  api: DashboardApi,
+  kind: MessageKind,
+  node: string,
+  id: string,
+): Promise<ClaimCheckState> {
+  const answer = await api.request<unknown>({
+    method: 'GET',
+    path: `messaging/messages/${kind}/${encodeURIComponent(id)}/claim-check`,
+    query: nodeQuery(node),
+  })
+  const state = answer !== null && typeof answer === 'object' && 'state' in answer ? answer.state : undefined
+
+  return claimCheckStates.find((known) => known === state) ?? 'unknown'
+}
+
+/** The content type the payload endpoint answers, with no content, for a claimed body over the relay's size cap. */
+export const claimedBodyTooLargeContentType = 'application/vnd.headless.claim-check.too-large'
+
+/** A claimed body, as the payload endpoint serves it after verifying it against its reference. */
+export interface ClaimedBody {
+  content: string
+  contentType: string
+}
+
+/** Reads a claimed row's body from its store, through the payload endpoint and its permission. */
+export async function fetchClaimedBody(
+  api: DashboardApi,
+  moduleId: string,
+  kind: MessageKind,
+  id: string,
+): Promise<ClaimedBody> {
+  const answer = await api.request<unknown>({
+    method: 'GET',
+    path: 'payload',
+    query: { module: moduleId, kind, id },
+  })
+
+  if (answer === null || typeof answer !== 'object' || !('content' in answer) || !('contentType' in answer)) {
+    throw new Error('The payload endpoint answered without a content and a content type.')
+  }
+
+  const { content, contentType } = answer
+
+  if (typeof content !== 'string' || typeof contentType !== 'string') {
+    throw new Error('The payload endpoint answered without a content and a content type.')
+  }
+
+  return { content, contentType }
 }
 
 /** A list's filter, as the URL carries it; the flags are `true` or empty. */
