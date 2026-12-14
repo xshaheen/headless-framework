@@ -7,7 +7,7 @@ namespace Headless.Messaging.Dashboard;
 
 /// <summary>
 /// The Messaging module's UI build: its manifest, entry, and view chunks with their precompressed siblings, embedded
-/// in this package from <c>wwwroot/dist/modules/messaging</c>, which the module package's npm build writes. The
+/// in this package from <c>wwwroot/dist/modules/messaging</c>, which the module package's pnpm build writes. The
 /// manifest's sidebar carries the count keys <see cref="MessagingCounts"/> answers.
 /// </summary>
 internal static class MessagingAssets

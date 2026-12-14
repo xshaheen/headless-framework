@@ -22,7 +22,7 @@
 # Tool-written files GitHub collapses in a pull request diff, so review attention lands on hand-written code.
 # Verify snapshots (*.verified.*) stay visible: they are the generator output a reviewer has to check.
 packages.lock.json linguist-generated=true
-package-lock.json linguist-generated=true
+pnpm-lock.yaml linguist-generated=true
 *.Designer.cs linguist-generated=true
 *ModelSnapshot.cs linguist-generated=true
 

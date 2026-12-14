@@ -7,7 +7,7 @@ namespace Headless.Sequences;
 
 /// <summary>
 /// The Sequences module's UI build: its manifest, entry, and view chunk with their precompressed siblings, embedded in
-/// this package from <c>wwwroot/dist/modules/sequences</c>, which the module package's npm build writes.
+/// this package from <c>wwwroot/dist/modules/sequences</c>, which the module package's pnpm build writes.
 /// </summary>
 internal static class SequencesAssets
 {
