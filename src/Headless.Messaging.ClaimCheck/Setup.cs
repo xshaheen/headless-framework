@@ -96,6 +96,7 @@ public static class SetupMessagingClaimCheck
             }
 
             services.TryAddSingleton(TimeProvider.System);
+            services.AddHeadlessGuidGenerator();
             services.AddSingleton<ClaimCheckReplayWindow>();
             services.AddSingleton<BlobMessageClaimCheck>();
             services.AddSingleton<IMessageClaimCheck>(static sp => sp.GetRequiredService<BlobMessageClaimCheck>());

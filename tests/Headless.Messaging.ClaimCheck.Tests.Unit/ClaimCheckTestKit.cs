@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless;
 using Headless.Blobs;
 using Headless.Messaging;
 using Headless.Messaging.ClaimCheck;
@@ -54,7 +55,13 @@ internal sealed class ClaimCheckTestKit
     }
 
     public BlobMessageClaimCheck ClaimCheck(IServiceProvider? provider = null) =>
-        new(provider ?? Provider(), Microsoft.Extensions.Options.Options.Create(Options), ReplayWindow(), Clock);
+        new(
+            provider ?? Provider(),
+            Microsoft.Extensions.Options.Options.Create(Options),
+            ReplayWindow(),
+            Clock,
+            new SequentialGuidGenerator(SequentialGuidType.Version7)
+        );
 
     public static MessageClaimStoreContext StoreContext(
         string messageName = "orders.created",

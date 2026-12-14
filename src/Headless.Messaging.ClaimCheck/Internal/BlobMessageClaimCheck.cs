@@ -19,7 +19,8 @@ internal sealed class BlobMessageClaimCheck(
     IServiceProvider services,
     IOptions<ClaimCheckOptions> options,
     ClaimCheckReplayWindow replayWindow,
-    TimeProvider timeProvider
+    TimeProvider timeProvider,
+    IGuidGenerator guidGenerator
 ) : IMessageClaimCheck
 {
     private const string _ContentType = "application/octet-stream";
@@ -41,7 +42,10 @@ internal sealed class BlobMessageClaimCheck(
         var now = timeProvider.GetUtcNow();
         _ThrowIfOutlivesRetention(context, now);
 
-        var location = new BlobLocation(Container, ClaimCheckBlobPath.NewPath(context.MessageName, now));
+        var location = new BlobLocation(
+            Container,
+            ClaimCheckBlobPath.NewPath(context.MessageName, guidGenerator.Create())
+        );
         var stream = MemoryMarshal.TryGetArray(body, out var segment)
             ? new MemoryStream(segment.Array!, segment.Offset, segment.Count, writable: false)
             : new MemoryStream(body.ToArray(), writable: false);

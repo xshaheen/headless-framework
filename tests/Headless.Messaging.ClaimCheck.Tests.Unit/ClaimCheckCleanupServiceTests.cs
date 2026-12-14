@@ -249,7 +249,7 @@ public sealed class ClaimCheckCleanupServiceTests : TestBase
 
     private string _Seed(string messageName, DateTimeOffset created, DateTimeOffset? modified = null)
     {
-        var path = ClaimCheckBlobPath.NewPath(messageName, _kit.Clock.GetUtcNow());
+        var path = ClaimCheckBlobPath.NewPath(messageName, Guid.CreateVersion7(_kit.Clock.GetUtcNow()));
         _kit.Storage.Seed(ClaimCheckTestKit.Container, path, created, modified ?? created);
         return path;
     }

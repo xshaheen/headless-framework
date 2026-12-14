@@ -22,9 +22,8 @@ internal static class ClaimCheckBlobPath
     /// <summary>Returns the folder a body of <paramref name="messageName"/> is written to, ending with a slash.</summary>
     public static string FolderOf(string messageName) => Prefix + _NameSegment(messageName) + "/";
 
-    /// <summary>Returns a new path for one body of <paramref name="messageName"/>, unique per claim.</summary>
-    public static string NewPath(string messageName, DateTimeOffset now) =>
-        FolderOf(messageName) + Guid.CreateVersion7(now).ToString("N");
+    /// <summary>Returns the path of one body of <paramref name="messageName"/>, unique per claim through <paramref name="id"/>.</summary>
+    public static string NewPath(string messageName, Guid id) => FolderOf(messageName) + id.ToString("N");
 
     /// <summary>Returns whether <paramref name="path"/> has the layout of a claimed body: the prefix, a name segment, an id.</summary>
     public static bool IsClaimPath(string path)

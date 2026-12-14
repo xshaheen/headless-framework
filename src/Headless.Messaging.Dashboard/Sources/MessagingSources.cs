@@ -251,8 +251,12 @@ internal sealed class MessagingSources(
         var text = _TryDecodeUtf8(body);
         var content = text ?? Convert.ToBase64String(body);
 
-        // JSON escaping, or base64 for a body that is not text, can grow a body the length check passed past the cap.
-        if (JsonEncodedText.Encode(content).EncodedUtf8Bytes.Length > maxClaimedBodyBytes)
+        // JSON escaping, or base64 for a body that is not text, can grow a body the length check passed past the cap,
+        // and the cap holds the whole answer, the headers and its envelope included.
+        if (
+            _EncodedLength(content) + headers.Sum(static h => _EncodedLength(h.Key) + _EncodedLength(h.Value))
+            > maxClaimedBodyBytes - _AnswerEnvelopeBytes
+        )
         {
             return _TooLarge(headers);
         }
@@ -264,6 +268,11 @@ internal sealed class MessagingSources(
             Headers = headers,
         };
     }
+
+    // The property names, quotes, and separators of the answer around its content and headers.
+    private const int _AnswerEnvelopeBytes = 1024;
+
+    private static int _EncodedLength(string value) => JsonEncodedText.Encode(value).EncodedUtf8Bytes.Length;
 
     private static DashboardPayload _TooLarge(Dictionary<string, string> headers) =>
         new()
