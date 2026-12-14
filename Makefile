@@ -388,8 +388,8 @@ AFFECTED_MODULE_REUSE_STAGE = $(GRAPH) module-keys --dir "$$run" --salt "$${run\
 # command, not shell text.
 AFFECTED_FORMAT_STAGE = $(FORMAT_CHANGED_FN); \
 	$(PROOF) run --dir "$$run" --name format -- bash -c "$$(declare -f format_changed); format_changed worktree" || true;
-# Test code may not add a real wait, a wall-clock read, a per-test timeout or retry, or a skip without an issue or
-# capability (scripts/test-discipline.py). The stage checks the changed test files against eng/test-discipline-baseline.txt
+# Test code may not add a real wait, a wall-clock read, a per-test timeout or retry, a skip without an issue or
+# capability, or a local clock that overrides CreateTimer (scripts/test-discipline.py). The stage checks the changed test files against eng/test-discipline-baseline.txt
 # and fails the bundle without blocking the build or the tests, as the format stage does.
 AFFECTED_TEST_DISCIPLINE_STAGE = $(PROOF) run --dir "$$run" --name test-discipline -- $(PYTHON) -I scripts/test-discipline.py check --base "$(AFFECTED_BASE)" || true;
 # A change under a dashboard's wwwroot/ is a change to its Dashboard project, so the build stage already runs
@@ -409,7 +409,7 @@ PROOF_REUSE ?= true
 # The gate's own code (this file, scripts/) is not in the key, so a tooling change that only speeds a gate up or rewords
 # its output leaves every open branch's proof valid. Bump this when a tooling change can turn a verdict: a new or
 # stricter stage, or a fix to a stage that passed what it should have failed. The bump reruns every gate once.
-PROOF_GATE_VERSION = 1
+PROOF_GATE_VERSION = 2
 PROOF_KEY_SETTINGS = $(subst ",,$(subst ',,gate-v$(PROOF_GATE_VERSION) $(CONFIGURATION) $(TEST_ARGS) $(TEST_FILTER) $(TEST_TIMEOUT) $(MSBUILD_ARGS) $(COVERAGE_FLOOR_ARGS) $(VERIFY_COVERAGE) $(INTEGRATION_COVERAGE) $(QUALITY_SEVERITY) $(QUALITY_DIAGNOSTICS) $(AFFECTED_SCOPE_ARGS)))
 # Sets `key` for the bundle in `run`, then exits the recipe with the reused bundle's report when one matches.
 PROOF_REUSE_STAGE = key="$$($(GRAPH) input-key --dir "$$run" --salt "$${run\#\#*-} $(PROOF_KEY_SETTINGS)")" || key=""; \
@@ -1486,11 +1486,11 @@ check-layering: ## Check package dependency direction under src/ (Abstractions a
 	@$(GRAPH) layering
 
 .PHONY: test-discipline
-test-discipline: ## Fail when a test file gains a real wait, wall-clock read, per-test timeout or retry, or unreasoned skip, or drops below eng/test-discipline-baseline.txt; exit 3 naming the file, rule, and fix.
+test-discipline: ## Fail when a test file gains a real wait, wall-clock read, per-test timeout or retry, unreasoned skip, or local CreateTimer clock, or drops below eng/test-discipline-baseline.txt; exit 3 naming the file, rule, and fix.
 	@$(PYTHON) -I scripts/test-discipline.py check
 
 .PHONY: test-discipline-baseline
-test-discipline-baseline: ## Write the lower counts back to eng/test-discipline-baseline.txt after removing waits, clock reads, or skips; a count never rises.
+test-discipline-baseline: ## Write the lower counts back to eng/test-discipline-baseline.txt after removing waits, clock reads, skips, or local clocks; a count never rises, and a rule the merge base lacks is recorded at its current counts.
 	@$(PYTHON) -I scripts/test-discipline.py baseline
 
 # The contract's invariants entry point. A library has no database to hold the wiki's business-rule files
