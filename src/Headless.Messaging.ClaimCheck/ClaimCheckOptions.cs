@@ -24,8 +24,14 @@ public sealed class ClaimCheckOptions
     /// host's consumers, plus the longest delivery deadline of its claimed lanes. Startup fails when it is shorter.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// A publish whose delay or scheduled time, added to that window, would outlive the retention is refused before
     /// anything is written.
+    /// </para>
+    /// <para>
+    /// Set the same retention on every host that shares the container, sized to the longest replay window of any of
+    /// them: the one host that holds the cleanup duty deletes by its own retention.
+    /// </para>
     /// </remarks>
     public TimeSpan Retention { get; set; }
 

@@ -54,7 +54,7 @@ dotnet MyApp.dll resources provision -k MessagingClaimCheck
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `Container` | required | The blob container bodies are written to. Every publisher and consumer of a claimed message names the same container. Bodies go under the `headless-claim-check/{message name}/` prefix, so the container may hold other data. |
-| `Retention` | required | How long a body is kept after it is written. Must cover the replay window (below), or startup fails. |
+| `Retention` | required | How long a body is kept after it is written. Must cover the replay window (below), or startup fails. Set the same value on every host that shares the container. |
 | `StorageKey` | `null` | The service key of a keyed `IBlobStorage` registration; `null` uses the unkeyed one. |
 | `Cleanup.Enabled` | `true` | Whether this host runs the pass that deletes bodies older than `Retention`. |
 | `Cleanup.Interval` | 1 hour | How often the pass runs. Each pass lists the prefix, a billed call on most object stores. |
@@ -76,6 +76,8 @@ These windows are not computable, so `Retention` does not cover them. Size it wi
 - Another application that consumes the same messages with longer windows. The publishing application owns the container and its retention.
 
 ### Cleanup and lifecycle rules
+
+Give every host that shares a container the same `Retention`, sized to the longest replay window of any of them. The host that holds the cleanup duty deletes by its own `Retention`, so a host with a shorter one deletes bodies another host still needs.
 
 With `Cleanup.Enabled` (the default), one host of the cluster lists the `headless-claim-check/` prefix every `Interval` and deletes each body older than `Retention`. The first pass runs one interval after the host starts. A body whose store reports neither a created nor a modified time is kept, never deleted. A pass that deletes bodies logs EventId 4301 with the count, and a failed pass logs EventId 4302 and tries again next interval. With cleanup disabled, the host logs EventId 4300 once at start.
 
