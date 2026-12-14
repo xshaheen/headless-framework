@@ -4,12 +4,12 @@ These rules cover every dashboard front end: the shell (`apps/shell`), the SDK (
 
 ## Stack
 
-React 19 and TypeScript in strict mode (`tsconfig.base.json`: `noUncheckedIndexedAccess`, `verbatimModuleSyntax`), built with Vite. React Router and TanStack Query come from the shell through an import map, so a module imports them only from the SDK's `/router` and `/query` entries. The SDK's components are shadcn's React Aria components, styled by a Tailwind build that compiles only the SDK's and the shell's sources. Icons are Lucide through the SDK's `/icons` entry, and charts are Recharts through `/charts`. Tests run on Vitest with Testing Library and jsdom. Every package is a member of the npm workspace at the repository root, which owns the one `package-lock.json`.
+React 19 and TypeScript in strict mode (`tsconfig.base.json`: `noUncheckedIndexedAccess`, `verbatimModuleSyntax`), built with Vite. React Router and TanStack Query come from the shell through an import map, so a module imports them only from the SDK's `/router` and `/query` entries. The SDK's components are shadcn's React Aria components, styled by a Tailwind build that compiles only the SDK's and the shell's sources. Icons are Lucide through the SDK's `/icons` entry, and charts are Recharts through `/charts`. Tests run on Vitest with Testing Library and jsdom. Every package is a member of the pnpm workspace at the repository root (`pnpm-workspace.yaml`), which owns the one `pnpm-lock.yaml`.
 
 ## Build and check
 
 - Run `make dashboard-shell-test`, `make dashboard-jobs-test`, `make dashboard-messaging-test`, `make dashboard-cluster-test`, `make dashboard-dev-inbox-test`, `make dashboard-idempotency-test`, `make dashboard-leases-test`, `make dashboard-rate-limiting-test`, or `make dashboard-sequences-test` for the code you changed, or `make dashboards-test` for all of them. Each one checks formatting, lints, type-checks, runs Vitest, and builds against the size budgets in `packages/vite/budget.json`; CI's dashboard jobs run the same targets.
-- Run scripts through `make` or `npm run`, never `npx`: a wrapper on `PATH` can print over the tool's output and hide a failure.
+- Run scripts through `make` or `pnpm run`. Never call `npx`, because a wrapper on `PATH` can print over the tool's output and hide a failure, and never call `pnpm dlx`, because it runs a package the lockfile does not pin.
 - Node 22.18 or later. Add a package only at a version at least 7 days old, pin it exactly, and keep the lockfile change in the same commit.
 
 ## Formatting

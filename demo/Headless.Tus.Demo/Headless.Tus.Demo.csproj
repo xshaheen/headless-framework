@@ -1,7 +1,7 @@
 <Project Sdk="Headless.NET.Sdk.Web">
   <PropertyGroup>
     <RootNamespace>Demo</RootNamespace>
-    <!-- The React SPA under frontend/ is built by Vite (npm run build -> wwwroot), not by MSBuild. -->
+    <!-- The React SPA under frontend/ is built by Vite (pnpm run build -> wwwroot), not by MSBuild. -->
     <DefaultItemExcludes>$(DefaultItemExcludes);frontend/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>

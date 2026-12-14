@@ -7,7 +7,7 @@ import { precompress } from './compress.ts'
 // Runs after every Vite build of the workspace: holds the output to its size budgets, writes the precompressed siblings
 // the server serves, then writes `.build-complete`. Exits 3 over budget and 2 on a usage error.
 // The .NET build treats `.build-complete` as the SPA's output, so it is written last and removed first: a run that
-// fails at any step leaves no stamp, and the next build reruns npm instead of embedding a partial dist.
+// fails at any step leaves no stamp, and the next build reruns pnpm instead of embedding a partial dist.
 const [command, distArgument, budgetArgument] = process.argv.slice(2)
 
 if (command !== 'finalize' || !distArgument) {

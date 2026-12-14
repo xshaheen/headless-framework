@@ -1,4 +1,4 @@
-# Vite build output (generated from frontend/ via `npm run build`)
+# Vite build output (generated from frontend/ via `pnpm run build`)
 wwwroot/
 
 # Frontend dependencies

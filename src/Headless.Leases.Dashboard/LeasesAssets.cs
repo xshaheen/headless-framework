@@ -7,7 +7,7 @@ namespace Headless.Leases;
 
 /// <summary>
 /// The Leases module's UI build: its manifest, entry, and view chunks with their precompressed siblings, embedded in
-/// this package from <c>wwwroot/dist/modules/leases</c>, which the module package's npm build writes.
+/// this package from <c>wwwroot/dist/modules/leases</c>, which the module package's pnpm build writes.
 /// </summary>
 internal static class LeasesAssets
 {

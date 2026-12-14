@@ -134,7 +134,8 @@ def load_graph() -> dict[str, Project]:
                 if _is_private_analyzer_reference(element):
                     project.private_analyzer_references.add(target_key)
     _add_implicit_resources_generator_references(projects)
-    # The repository-root npm workspace files sit outside every project directory, yet they decide what a member
+    _add_nested_probe_references(projects)
+    # The repository-root pnpm workspace files sit outside every project directory, yet they decide what a member
     # dashboard's SPA build installs, so they select that project and enter its proof's input key.
     for key in NPM_WORKSPACE_PROJECTS:
         if key in projects:
@@ -166,6 +167,21 @@ def _add_implicit_resources_generator_references(projects: dict[str, Project]) -
         project.references.add(RESOURCES_GENERATOR)
         project.private_analyzer_references.add(RESOURCES_GENERATOR)
         projects[RESOURCES_GENERATOR].dependents.add(key)
+
+
+def _add_nested_probe_references(projects: dict[str, Project]) -> None:
+    """Make a project depend on every project file under its directory.
+
+    A nested project is a probe its host builds or reads at test time, such as a consumer that must fail to compile,
+    and the solution never lists it. owning_projects already sends the probe's own files to the host; this edge also
+    sends what the probe compiles, so a change to a package a probe references selects the host's tests, and the
+    host's proof keys cover the probe's closure."""
+    by_directory = projects_by_directory(projects)
+    for key, project in projects.items():
+        for parent in project.directory.parents:
+            for host in by_directory.get(parent.as_posix(), ()):
+                projects[host].references.add(key)
+                project.dependents.add(host)
 
 
 def _is_private_analyzer_reference(element: ET.Element) -> bool:
@@ -562,7 +578,7 @@ SPA_PROJECTS = (
     "src/Headless.Leases.Dashboard/Headless.Leases.Dashboard.csproj",
     "src/Headless.Sequences.Dashboard/Headless.Sequences.Dashboard.csproj",
 )
-# The dashboard projects whose front end is a member of the repository-root npm workspace, and that workspace's files.
+# The dashboard projects whose front end is a member of the repository-root pnpm workspace, and that workspace's files.
 NPM_WORKSPACE_PROJECTS = (
     "src/Headless.Dashboard/Headless.Dashboard.csproj",
     "src/Headless.DevInbox.Dashboard/Headless.DevInbox.Dashboard.csproj",

@@ -388,12 +388,12 @@ AFFECTED_MODULE_REUSE_STAGE = $(GRAPH) module-keys --dir "$$run" --salt "$${run\
 # command, not shell text.
 AFFECTED_FORMAT_STAGE = $(FORMAT_CHANGED_FN); \
 	$(PROOF) run --dir "$$run" --name format -- bash -c "$$(declare -f format_changed); format_changed worktree" || true;
-# Test code may not add a real wait, a wall-clock read, a per-test timeout or retry, or a skip without an issue or
-# capability (scripts/test-discipline.py). The stage checks the changed test files against eng/test-discipline-baseline.txt
+# Test code may not add a real wait, a wall-clock read, a per-test timeout or retry, a skip without an issue or
+# capability, or a local clock that overrides CreateTimer (scripts/test-discipline.py). The stage checks the changed test files against eng/test-discipline-baseline.txt
 # and fails the bundle without blocking the build or the tests, as the format stage does.
 AFFECTED_TEST_DISCIPLINE_STAGE = $(PROOF) run --dir "$$run" --name test-discipline -- $(PYTHON) -I scripts/test-discipline.py check --base "$(AFFECTED_BASE)" || true;
 # A change under a dashboard's wwwroot/ is a change to its Dashboard project, so the build stage already runs
-# `npm run build` through eng/DashboardSpa.targets, but nothing else lints or unit-tests the SPA. This stage runs
+# `pnpm run build` through eng/DashboardSpa.targets, but nothing else lints or unit-tests the SPA. This stage runs
 # dashboard-<name>-test for each SPA changed_dashboards selects.
 AFFECTED_DASHBOARD_STAGE = $(DASHBOARD_CHECK_FN); $(CHANGED_DASHBOARDS_FN); \
 	while read -r name dir; do \
@@ -409,7 +409,7 @@ PROOF_REUSE ?= true
 # The gate's own code (this file, scripts/) is not in the key, so a tooling change that only speeds a gate up or rewords
 # its output leaves every open branch's proof valid. Bump this when a tooling change can turn a verdict: a new or
 # stricter stage, or a fix to a stage that passed what it should have failed. The bump reruns every gate once.
-PROOF_GATE_VERSION = 1
+PROOF_GATE_VERSION = 2
 PROOF_KEY_SETTINGS = $(subst ",,$(subst ',,gate-v$(PROOF_GATE_VERSION) $(CONFIGURATION) $(TEST_ARGS) $(TEST_FILTER) $(TEST_TIMEOUT) $(MSBUILD_ARGS) $(COVERAGE_FLOOR_ARGS) $(VERIFY_COVERAGE) $(INTEGRATION_COVERAGE) $(QUALITY_SEVERITY) $(QUALITY_DIAGNOSTICS) $(AFFECTED_SCOPE_ARGS)))
 # Sets `key` for the bundle in `run`, then exits the recipe with the reused bundle's report when one matches.
 PROOF_REUSE_STAGE = key="$$($(GRAPH) input-key --dir "$$run" --salt "$${run\#\#*-} $(PROOF_KEY_SETTINGS)")" || key=""; \
@@ -499,12 +499,30 @@ define doctor_manifest_tools
 pkgs="$${NUGET_PACKAGES:-$$HOME/.nuget/packages}"; cache="$${DOTNET_CLI_HOME:-$$HOME}/.dotnet/toolResolverCache/1"; while read -r id v; do lid=$$(printf '%s' "$$id" | tr 'A-Z' 'a-z'); if [ ! -f "$$pkgs/$$lid/$$v/.nupkg.metadata" ]; then echo "quality|dotnet|$$id|gated|$$id $$v is not in the NuGet cache|make tools"; elif ! grep -qsF "\"Version\":\"$$v\"" "$$cache/$$lid"; then echo "quality|dotnet|$$id|gated|$$id $$v is cached but dotnet tool restore has not registered it|make tools"; else echo "quality|dotnet|$$id|ok|$$v restored|"; fi; done < <(awk -F'"' '/^ *"[^"]+": *\{/ { id = $$2 } /"version": *"/ && id != "" { print id, $$4; id = "" }' dotnet-tools.json)
 endef
 
+# One row for a node_modules that npm wrote inside the pnpm workspace, which Node resolves before pnpm's packages, so
+# the dashboard type-check and build see other versions and fail with errors that never name the folder. pnpm writes
+# .modules.yaml into the workspace root's node_modules and npm writes .package-lock.json into the node_modules of the
+# folder it installed in, so the root is stale without the first or with the second, and a member with the second (a
+# SPA installed on its own before it joined the workspace). File tests only; no row without a pnpm-lock.yaml.
+define doctor_node_modules
+nm_root="$(PNPM_WORKSPACE_DIR)"; nm_pre="$$nm_root/"; [ "$$nm_root" != . ] || nm_pre=""; \
+if [ -f "$${nm_pre}pnpm-lock.yaml" ]; then stale=""; \
+  if [ -d "$${nm_pre}node_modules" ] && { [ ! -f "$${nm_pre}node_modules/.modules.yaml" ] || [ -f "$${nm_pre}node_modules/.package-lock.json" ]; }; then stale="$${nm_pre}node_modules"; fi; \
+  while read -r member; do for lock in "$$nm_pre"$$member/node_modules/.package-lock.json; do [ ! -f "$$lock" ] || stale="$$stale $${lock%/.package-lock.json}"; done; done < <(awk '/^[^ #]/ { pk = ($$0 ~ /^packages:/) } pk && /^ *- / { print $$2 }' "$${nm_pre}pnpm-workspace.yaml" 2>/dev/null || true); \
+  install="$(PNPM) install --frozen-lockfile"; [ "$$nm_root" = . ] || install="$(PNPM) --dir $$nm_root install --frozen-lockfile"; \
+  if [ -n "$$stale" ]; then echo "quality|dashboards|node_modules|fail|npm wrote $${stale# }; Node resolves those packages before pnpm's, so the dashboard SPAs type-check and build against other versions|rm -rf $${stale# }, then $$install"; \
+  elif [ -d "$${nm_pre}node_modules" ]; then echo "quality|dashboards|node_modules|ok|pnpm installed $${nm_pre}node_modules|"; \
+  else echo "quality|dashboards|node_modules|ok|not installed yet; the first dashboard build or check runs $$install|"; fi; \
+fi
+endef
+
 # The repository is a library; its runtime is the dashboard sandbox (`make up`). `run` needs the SDK, curl, and the
 # Node the dashboard SPAs build with. `data` is the sandbox PostgreSQL, so Docker gates it rather than failing
 # doctor: STORE=memory and every quality gate run without it. The quality group still has no Docker row: the
 # integration suites are opt-in (CI runs none) and test-integration's help line names the requirement. The Docker
-# probe is bounded to three seconds (perl's alarm, which macOS ships) so a hung daemon cannot stall doctor. npm is probed by PATH only because a wrapper such as Socket's rejects
-# --version. Every probe is a PATH lookup, a --version, or a file test, so doctor answers in about a
+# probe is bounded to three seconds (perl's alarm, which macOS ships) so a hung daemon cannot stall doctor. pnpm is
+# probed by PATH only: inside this repository `pnpm --version` switches to the pnpm version package.json's
+# packageManager pins, and downloads it first on a machine that lacks it. Every probe is a PATH lookup, a --version, or a file test, so doctor answers in about a
 # second with no build, restore, or network call.
 .PHONY: doctor
 doctor: ## Check prerequisites per capability group with a fix for each; JSON=1 prints the project CLI contract report.
@@ -519,6 +537,7 @@ doctor: ## Check prerequisites per capability group with a fix for each; JSON=1 
 	  else v="$$(node --version 2>/dev/null)"; major="$${v#v}"; major="$${major%%.*}"; \
 	    if [ "$${major:-0}" -ge 22 ]; then echo "quality|dashboards|node|ok|$$v|"; else echo "quality|dashboards|node|fail|$$v is below the Node 22 the dashboard SPAs need|https://nodejs.org"; fi; fi; \
 	  if command -v $(PNPM) >/dev/null 2>&1; then echo "quality|dashboards|pnpm|ok|$$(command -v $(PNPM))|"; else echo "quality|dashboards|pnpm|missing|$(PNPM) is not on PATH|https://pnpm.io/installation"; fi; \
+	  $(doctor_node_modules); \
 	  p="$$(git config core.hooksPath || true)"; p="$${p/#\~/$$HOME}"; \
 	  if [ "$$p" = .githooks ] || { [ -n "$$p" ] && grep -qs '\.githooks/' "$$p/pre-commit" "$$p/pre-push"; }; then echo "quality|git|hooks|ok|$$p runs .githooks|"; else echo "quality|git|hooks|gated|core.hooksPath does not run .githooks|make hooks"; fi; \
 	  if command -v $(PYTHON) >/dev/null 2>&1 && [ -f scripts/project-graph.py ]; then echo "invariants|layering|check-layering|ok|make check-layering|"; else echo "invariants|layering|check-layering|unavailable|needs $(PYTHON) and scripts/project-graph.py|brew install python3"; fi; \
@@ -961,7 +980,7 @@ dashboard-sequences: _pnpm-workspace ## Rebuild the Sequences dashboard module (
 	cd "$(SEQUENCES_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 
 # The SPA gates CI's dashboard job runs, through each SPA's own package scripts. `type-check` plus `build-only` is
-# what `npm run build` runs in parallel; they run apart here so a failure names its stage. The other scripts stay
+# what `pnpm run build` runs, one after the other; they run apart here so a failure names its stage. The other scripts stay
 # out of the CLI on purpose:
 # cli-exclude: script:headless-*-dashboard/dev -- a Vite dev server for hands-on SPA work; make up serves the built dashboards
 # cli-exclude: script:headless-*-dashboard/preview -- serves a finished bundle; make up drives the dashboards end to end
@@ -978,13 +997,13 @@ dashboard-sequences: _pnpm-workspace ## Rebuild the Sequences dashboard module (
 # cli-exclude: script:@headless/dashboard-module-idempotency/lint -- eslint --fix writes files; the gate runs lint:check
 # cli-exclude: script:@headless/dashboard-module-leases/lint -- eslint --fix writes files; the gate runs lint:check
 # cli-exclude: script:@headless/dashboard-module-sequences/lint -- eslint --fix writes files; the gate runs lint:check
-# dashboard_check <name> <dir>: install from the nearest lockfile at or above <dir> (the root workspace's for the
-# shell, the SPA's own otherwise) only when the node_modules beside it is missing or older than it (the rule
-# eng/DashboardSpa.targets uses), then run every gate script so one failure does not hide the next. Scripts
-# run through `npm run`, never npx: a wrapper such as Socket's prints a banner over npx output and once hid an
-# eslint result. Prettier runs from the repository root, where `.prettierrc.json` and `.prettierignore` live,
-# through the installed binary for the same reason. Exits 3 when a script failed, 4 when npm is missing, 1 when
-# the install failed.
+# dashboard_check <name> <dir>: run `pnpm install --frozen-lockfile` beside the nearest pnpm-lock.yaml at or above
+# <dir> (the repository root, since every SPA is a member of its workspace) only when node_modules/.modules.yaml there
+# is missing or older than the lockfile (the rule eng/DashboardSpa.targets uses), then run every gate script so one
+# failure does not hide the next. Scripts run through `pnpm run`, never npx: a wrapper such as Socket's prints a
+# banner over npx output and once hid an eslint result. Prettier runs from the repository root, where
+# `.prettierrc.json` and `.prettierignore` live, through the installed binary for the same reason. Exits 3 when a
+# script failed, 4 when pnpm is missing, 1 when the install failed.
 DASHBOARD_CHECK_FN = dashboard_check() { \
 	local name="$$1" dir="$$2" lock_dir="$$2" script failed=""; \
 	command -v $(PNPM) >/dev/null 2>&1 || { echo "ERROR: $(PNPM) is not on PATH; the dashboard SPAs need Node 22+ and pnpm. Install from https://pnpm.io/installation" >&2; return 4; }; \
@@ -1486,11 +1505,11 @@ check-layering: ## Check package dependency direction under src/ (Abstractions a
 	@$(GRAPH) layering
 
 .PHONY: test-discipline
-test-discipline: ## Fail when a test file gains a real wait, wall-clock read, per-test timeout or retry, or unreasoned skip, or drops below eng/test-discipline-baseline.txt; exit 3 naming the file, rule, and fix.
+test-discipline: ## Fail when a test file gains a real wait, wall-clock read, per-test timeout or retry, unreasoned skip, or local CreateTimer clock, or drops below eng/test-discipline-baseline.txt; exit 3 naming the file, rule, and fix.
 	@$(PYTHON) -I scripts/test-discipline.py check
 
 .PHONY: test-discipline-baseline
-test-discipline-baseline: ## Write the lower counts back to eng/test-discipline-baseline.txt after removing waits, clock reads, or skips; a count never rises.
+test-discipline-baseline: ## Write the lower counts back to eng/test-discipline-baseline.txt after removing waits, clock reads, skips, or local clocks; a count never rises, and a rule the merge base lacks is recorded at its current counts.
 	@$(PYTHON) -I scripts/test-discipline.py baseline
 
 # The contract's invariants entry point. A library has no database to hold the wiki's business-rule files
