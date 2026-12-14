@@ -18,6 +18,7 @@ services.ConfigureMessaging(m => m.Message<OrderPlaced>("orders.placed", "2").On
 - `RawPayload()` exists on both lane builders (`OnBus` and `OnQueue`). Consumers stay `[BusConsumer]` or `[QueueConsumer]` over `IConsume<T>`.
 - A delivery that carries the envelope headers takes the normal path on the same lane, so Headless and foreign producers can share one message.
 - Two declarations of one contract merge only when both declare `RawPayload()` on the same lanes.
+- A raw lane cannot also declare a [claim check](claim-check.md#headlessmessagingclaimcheck): startup fails, because a raw body has no envelope to carry the claim-check reference.
 - Use the `Headless.Messaging` abstraction, not a raw client loop. On NATS, consume a foreign producer's own subjects with `ExternalSubject(...)`; see [nats.md § External subjects](nats.md#external-subjects).
 
 **Verify:** the host manifest marks the lane with `rawPayload` under `messaging.messages` (see [operations.md § Host manifest](operations.md#host-manifest)), and a message published with the broker's client reaches the consumer.
