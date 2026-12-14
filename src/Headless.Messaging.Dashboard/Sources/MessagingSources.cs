@@ -1,17 +1,35 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text;
 using Headless.Checks;
 using Headless.Dashboard;
+using Headless.Messaging.Internal;
 
 namespace Headless.Messaging.Dashboard;
 
 /// <summary>The Messaging module's read capabilities over every store: Needs you, Overview, id lookup, and payloads.</summary>
+/// <param name="stores">The stores this node reads.</param>
+/// <param name="counts">The sidebar counts over those stores.</param>
+/// <param name="metrics">This node's realtime metrics.</param>
+/// <param name="claimCheck">The claim check that holds claimed bodies, or <see langword="null"/> on a node without one.</param>
+/// <param name="maxClaimedBodyBytes">
+/// The longest claimed body a payload read returns; a longer one is answered as too large to show without being read,
+/// because a forwarded answer over the forwarding response cap fails as a node that is not answering.
+/// </param>
 internal sealed class MessagingSources(
     MessagingStores stores,
     MessagingCounts counts,
-    MessagingMetricsEventListener metrics
+    MessagingMetricsEventListener metrics,
+    IMessageClaimCheck? claimCheck = null,
+    long maxClaimedBodyBytes = DashboardForwardingOptions.DefaultMaxResponseBytes
 )
 {
+    /// <summary>
+    /// The media type of the payload a claimed body too large to show is answered with: it has no content, and the row's
+    /// claim-check reference carries the size.
+    /// </summary>
+    internal const string ClaimedBodyTooLargeContentType = "application/vnd.headless.claim-check.too-large";
+
     /// <summary>The most rows one message id lookup lists per store and table.</summary>
     internal const int LookupPageSize = 20;
 
@@ -178,7 +196,74 @@ internal sealed class MessagingSources(
             return null;
         }
 
-        return new DashboardPayload { Content = found.Message.Content, ContentType = "application/json" };
+        var origin = found.Message.Origin;
+        if (!ClaimCheckEnvelope.IsClaimed(origin.Headers))
+        {
+            return new DashboardPayload { Content = found.Message.Content, ContentType = "application/json" };
+        }
+
+        return await _GetClaimedPayloadAsync(origin, cancellationToken).ConfigureAwait(false);
+    }
+
+    // The stored row holds only the reference, so the body is read from the claim check and verified against it, as a
+    // consumer does; a body that is gone or no longer matches is answered as not found.
+    private async Task<DashboardPayload?> _GetClaimedPayloadAsync(Message origin, CancellationToken cancellationToken)
+    {
+        var headers = origin
+            .Headers.Where(static header => header.Value is not null)
+            .ToDictionary(static header => header.Key, static header => header.Value!, StringComparer.Ordinal);
+
+        if (MessagingClaimCheckView.From(origin.Headers) is { } claim && claim.Length > maxClaimedBodyBytes)
+        {
+            return new DashboardPayload
+            {
+                Content = string.Empty,
+                ContentType = ClaimedBodyTooLargeContentType,
+                Headers = headers,
+            };
+        }
+
+        byte[] body;
+        try
+        {
+            body = await ClaimCheckEnvelope.ReadAsync(claimCheck, origin, cancellationToken).ConfigureAwait(false);
+        }
+        catch (MessageClaimCheckException)
+        {
+            return null;
+        }
+
+        return _TryDecodeUtf8(body) is { } text
+            ? new DashboardPayload
+            {
+                Content = text,
+                ContentType = "application/json",
+                Headers = headers,
+            }
+            : new DashboardPayload
+            {
+                Content = Convert.ToBase64String(body),
+                ContentType = "application/octet-stream",
+                Headers = headers,
+            };
+    }
+
+    private static readonly UTF8Encoding _StrictUtf8 = new(
+        encoderShouldEmitUTF8Identifier: false,
+        throwOnInvalidBytes: true
+    );
+
+    // A serializer other than the default JSON one may write bytes that are not text; those are shown as base64.
+    private static string? _TryDecodeUtf8(byte[] body)
+    {
+        try
+        {
+            return _StrictUtf8.GetString(body);
+        }
+        catch (DecoderFallbackException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

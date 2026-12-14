@@ -257,9 +257,11 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
             );
     }
 
-    // Only the detail route carries both a kind and an id.
+    // The detail route and its claim-check state carry a kind and an id; only the detail holds a payload.
     private static bool _IsMessageDetail(HttpRequest request) =>
-        request.RouteValues.ContainsKey("kind") && request.RouteValues.ContainsKey("id");
+        request.RouteValues.ContainsKey("kind")
+        && request.RouteValues.ContainsKey("id")
+        && request.Path.Value?.EndsWith(MessagingModuleApi.ClaimCheckStateSuffix, StringComparison.Ordinal) != true;
 
     /// <summary>
     /// Reads the body of a read that carries its arguments in one, a search; <see langword="null"/> when the body is

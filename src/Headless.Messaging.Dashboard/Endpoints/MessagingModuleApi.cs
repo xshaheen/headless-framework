@@ -65,6 +65,8 @@ internal sealed class MessagingModuleApi(
         routes.MapPost("/published/search", _SearchPublishedAsync).WithMetadata(DashboardReadEndpoint.Instance);
         routes.MapPost("/received/search", _SearchReceivedAsync).WithMetadata(DashboardReadEndpoint.Instance);
         routes.MapGet("/messages/{kind}/{id}", _GetMessageAsync);
+        // Gated by the view permission only: it says whether a claimed body still exists and returns none of it.
+        routes.MapGet("/messages/{kind}/{id}" + ClaimCheckStateSuffix, _GetClaimCheckStateAsync);
         routes.MapGet("/received/generations", _ListGenerationsAsync);
         routes.MapGet("/scheduled", _ListScheduledAsync);
         routes.MapGet("/receipts", _ListReceiptsAsync);
@@ -410,6 +412,86 @@ internal sealed class MessagingModuleApi(
         }
 
         return reasons;
+    }
+
+    /// <summary>The path segment that turns a message detail route into its claim-check state.</summary>
+    internal const string ClaimCheckStateSuffix = "/claim-check";
+
+    /// <summary>
+    /// The longest a claim-check state read waits on the claim check: under the forwarding read timeout, so a slow store
+    /// answers as unknown instead of failing the whole read.
+    /// </summary>
+    internal static readonly TimeSpan ClaimCheckProbeTimeout = TimeSpan.FromSeconds(1);
+
+    private async Task<Results<JsonHttpResult<MessagingClaimCheckState>, NotFound>> _GetClaimCheckStateAsync(
+        string kind,
+        string id,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !MessagingViews.TryParseKind(kind, out var type)
+            || !MessagingObjectId.TryParse(id, out var objectId)
+            || await _sources.FindAsync(type, objectId, cancellationToken).ConfigureAwait(false) is not { } found
+            || MessagingClaimCheckView.From(found.Message.Origin.Headers) is not { } claim
+        )
+        {
+            return TypedResults.NotFound();
+        }
+
+        return TypedResults.Json(
+            new MessagingClaimCheckState(
+                await _ProbeClaimCheckAsync(found.Message.Origin.Name, claim.Location, cancellationToken)
+                    .ConfigureAwait(false)
+            ),
+            MessagingDashboardJsonContext.Default.MessagingClaimCheckState
+        );
+    }
+
+    // One existence read, bounded on the registered clock as the shell bounds its module calls. A node without a claim
+    // check, a store that fails, and one that does not answer in time all read as unknown, never as missing.
+    private async Task<string> _ProbeClaimCheckAsync(
+        string messageName,
+        string location,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_services.GetService<IMessageClaimCheck>() is not { } claimCheck)
+        {
+            return MessagingClaimCheckState.Unknown;
+        }
+
+        using var timeout = new CancellationTokenSource(
+            ClaimCheckProbeTimeout,
+            _services.GetService<TimeProvider>() ?? TimeProvider.System
+        );
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+
+        try
+        {
+            var exists = await claimCheck
+                .ExistsAsync(messageName, location, linked.Token)
+                .AsTask()
+                .WaitAsync(linked.Token)
+                .ConfigureAwait(false);
+
+            return exists ? MessagingClaimCheckState.Exists : MessagingClaimCheckState.Missing;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return MessagingClaimCheckState.Unknown;
+        }
+        catch (MessageClaimCheckException)
+        {
+            // A location outside the message's own folder is never read, so its body cannot be shown either.
+            return MessagingClaimCheckState.Missing;
+        }
+#pragma warning disable CA1031 // One store's failure stays in this one field instead of failing the detail page.
+        catch (Exception exception) when (exception is not OperationCanceledException)
+#pragma warning restore CA1031
+        {
+            return MessagingClaimCheckState.Unknown;
+        }
     }
 
     private async Task<Results<JsonHttpResult<MessagingMessageDetail>, NotFound>> _GetMessageAsync(

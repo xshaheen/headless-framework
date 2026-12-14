@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Dashboard;
+using Headless.Messaging.Internal;
 
 namespace Headless.Messaging.Dashboard;
 
@@ -490,6 +491,13 @@ internal sealed record MessagingMessageDetail(
     // A peer's answer read back without headers leaves them null, so the read is guarded.
     public string? CorrelationId { get; init; } = Headers?.GetValueOrDefault(Messaging.Headers.CorrelationId);
 
+    /// <summary>
+    /// The claim-check reference of a message whose body is held in the claim check, or <see langword="null"/> for a
+    /// message carried inline. It is served apart from the headers, because a user who may not read the body may still
+    /// see where it is and how large it is.
+    /// </summary>
+    public MessagingClaimCheckView? ClaimCheck { get; init; } = MessagingClaimCheckView.From(Headers);
+
     /// <summary>Whether the headers and content were withheld from a user without the payload permission.</summary>
     public bool PayloadWithheld { get; init; }
 
@@ -504,8 +512,41 @@ internal sealed record MessagingMessageDetail(
             // Read back from a peer's JSON, an absent correlation id arrives as null rather than the headers' value, and
             // a peer on an older build sends it only inside the headers.
             CorrelationId = CorrelationId ?? Headers?.GetValueOrDefault(Messaging.Headers.CorrelationId),
+            // A peer on an older build sends the reference only inside the headers.
+            ClaimCheck = ClaimCheck ?? MessagingClaimCheckView.From(Headers),
             PayloadWithheld = true,
         };
+}
+
+/// <summary>Where a claimed message's body is held and how many bytes it is, read from its header with no I/O.</summary>
+/// <param name="Location">The location the claim check returned for the body.</param>
+/// <param name="Length">The body's length in bytes.</param>
+internal sealed record MessagingClaimCheckView(string Location, long Length)
+{
+    /// <summary>Reads the reference from <paramref name="headers"/>, or <see langword="null"/> when there is none.</summary>
+    public static MessagingClaimCheckView? From(IReadOnlyDictionary<string, string?>? headers) =>
+        _FromHeader(headers?.GetValueOrDefault(Messaging.Headers.ClaimCheck));
+
+    /// <inheritdoc cref="From(IReadOnlyDictionary{string, string?}?)"/>
+    public static MessagingClaimCheckView? From(IDictionary<string, string?> headers) =>
+        _FromHeader(headers.TryGetValue(Messaging.Headers.ClaimCheck, out var header) ? header : null);
+
+    private static MessagingClaimCheckView? _FromHeader(string? header) =>
+        ClaimCheckReference.TryParse(header, out var reference)
+            ? new MessagingClaimCheckView(reference.Location, reference.Length)
+            : null;
+}
+
+/// <summary>Whether a claimed message's body is still in the claim check.</summary>
+/// <param name="State">
+/// <see cref="Exists"/>, <see cref="Missing"/>, or <see cref="Unknown"/> when the check failed, ran out of time, or this
+/// node has no claim check.
+/// </param>
+internal sealed record MessagingClaimCheckState(string State)
+{
+    public const string Exists = "exists";
+    public const string Missing = "missing";
+    public const string Unknown = "unknown";
 }
 
 /// <summary>
@@ -777,6 +818,7 @@ internal sealed record MessagingListScope
 )]
 [JsonSerializable(typeof(MessagingRowView))]
 [JsonSerializable(typeof(MessagingMessageDetail))]
+[JsonSerializable(typeof(MessagingClaimCheckState))]
 [JsonSerializable(typeof(MessagingRowList))]
 [JsonSerializable(typeof(MessagingGenerationList))]
 [JsonSerializable(typeof(MessagingScheduledList))]
