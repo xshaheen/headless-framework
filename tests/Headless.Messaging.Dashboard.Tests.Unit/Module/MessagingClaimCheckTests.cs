@@ -136,6 +136,32 @@ public sealed class MessagingClaimCheckTests : TestBase
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_answer_a_claimed_body_this_node_cannot_read_now_as_unavailable_not_gone(bool registered)
+    {
+        // given: a node with no claim check, or one whose store fails
+        if (registered)
+        {
+            _claimCheck.Fault = new TimeoutException("The blob store timed out.");
+        }
+
+        await using var app = await _StartAsync(registerClaimCheck: registered);
+        var stored = await _StoreClaimedAsync(app);
+        using var client = MessagingCommandHost.Client(app);
+        var ops = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(client, _PayloadPath(stored), ops, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var payload = await MessagingCommandHost.ReadAsync(response, AbortToken);
+        payload.GetProperty("contentType").GetString().Should().Be(MessagingSources.ClaimedBodyUnavailableContentType);
+        payload.GetProperty("content").GetString().Should().BeEmpty();
+    }
+
+    [Theory]
     [InlineData(true, MessagingClaimCheckState.Exists)]
     [InlineData(false, MessagingClaimCheckState.Missing)]
     public async Task should_report_whether_the_claimed_body_exists_to_a_viewer(bool exists, string state)

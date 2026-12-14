@@ -53,6 +53,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import {
   claimCheckOf,
   claimedBodyTooLargeContentType,
+  claimedBodyUnavailableContentType,
   countMessages,
   fetchClaimCheckState,
   fetchClaimedBody,
@@ -793,6 +794,11 @@ function ClaimedBody({
         ) : (
           <LoadError message={body.error.message} onRetry={() => void body.refetch()} />
         )
+      ) : body.data.contentType === claimedBodyUnavailableContentType ? (
+        <LoadError
+          message="This node could not read the body from the claim-check store."
+          onRetry={() => void body.refetch()}
+        />
       ) : body.data.contentType === claimedBodyTooLargeContentType ? (
         <EmptyState title="Body too large to show">
           {`The ${size} body is over the dashboard's response limit. Read it from the store at its location.`}

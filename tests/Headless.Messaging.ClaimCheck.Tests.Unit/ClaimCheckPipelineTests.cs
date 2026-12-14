@@ -140,11 +140,31 @@ public sealed class ClaimCheckPipelineTests : TestBase
         window.Should().Be(TimeSpan.FromDays(45) + TimeSpan.FromHours(2));
     }
 
+    // The publisher declares the threshold, so a consumer-only host declares no claimed route, yet its inbox rows
+    // refer to claimed bodies its cleanup pass could delete.
+    [Fact]
+    public async Task should_count_the_inbox_retention_of_a_consumer_whose_route_this_host_does_not_claim()
+    {
+        // given
+        await using var host = await _StartAsync(
+            configure: static setup =>
+                setup.Tune(ReportConsumer.Identity, static consumer => consumer.InboxRetention(TimeSpan.FromDays(45))),
+            claimed: false
+        );
+
+        // when
+        var window = host.GetRequiredService<ClaimCheckReplayWindow>().Value;
+
+        // then
+        window.Should().Be(TimeSpan.FromDays(45));
+    }
+
     private Task<SimulationHost> _StartAsync(
         Action<IServiceCollection>? configureServices = null,
         Action<MessagingSetupBuilder>? configure = null,
         int threshold = _Threshold,
-        TimeSpan? deliverWithin = null
+        TimeSpan? deliverWithin = null,
+        bool claimed = true
     )
     {
         return SimulationHost.StartAsync(
@@ -163,7 +183,7 @@ public sealed class ClaimCheckPipelineTests : TestBase
             {
                 services.AddSingleton<IBlobStorage>(_storage);
                 services.AddSingleton(_probe);
-                services.ConfigureMessaging(messaging => _Declare(messaging, threshold, deliverWithin));
+                services.ConfigureMessaging(messaging => _Declare(messaging, threshold, deliverWithin, claimed));
                 configureServices?.Invoke(services);
             },
             broker: null,
@@ -171,7 +191,12 @@ public sealed class ClaimCheckPipelineTests : TestBase
         );
     }
 
-    private static void _Declare(MessagingContributionBuilder messaging, int threshold, TimeSpan? deliverWithin = null)
+    private static void _Declare(
+        MessagingContributionBuilder messaging,
+        int threshold,
+        TimeSpan? deliverWithin = null,
+        bool claimed = true
+    )
     {
         var contract = messaging.Message<Report>(Report.Name);
         if (deliverWithin is { } deadline)
@@ -179,7 +204,10 @@ public sealed class ClaimCheckPipelineTests : TestBase
             contract.DeliverWithin(deadline);
         }
 
-        contract.OnQueue(queue => queue.ClaimCheck(threshold));
+        if (claimed)
+        {
+            contract.OnQueue(queue => queue.ClaimCheck(threshold));
+        }
     }
 
     private static async Task _EnqueueAsync(SimulationHost host, string id, string content)

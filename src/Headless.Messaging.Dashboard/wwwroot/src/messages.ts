@@ -119,6 +119,12 @@ export async function fetchClaimCheckState(
 /** The content type the payload endpoint answers, with no content, for a claimed body over the relay's size cap. */
 export const claimedBodyTooLargeContentType = 'application/vnd.headless.claim-check.too-large'
 
+/**
+ * The content type the payload endpoint answers, with no content, for a claimed body the node could not read now: it
+ * has no claim check, or its store failed. The blob may still exist, so it is not a not-found answer.
+ */
+export const claimedBodyUnavailableContentType = 'application/vnd.headless.claim-check.unavailable'
+
 /** A claimed body, as the payload endpoint serves it after verifying it against its reference. */
 export interface ClaimedBody {
   content: string

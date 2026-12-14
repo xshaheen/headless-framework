@@ -20,8 +20,8 @@ public sealed class ClaimCheckOptions
 
     /// <summary>
     /// Gets or sets how long a claimed body is kept after it is written. Required, and at least the longest replay
-    /// window of the host's claimed messages: the longest of the failed-message expiry and the inbox retention of their
-    /// consumers, plus the longest delivery deadline of their lanes. Startup fails when it is shorter.
+    /// window of the host's claimed messages: the longest of the failed-message expiry and the inbox retention of the
+    /// host's consumers, plus the longest delivery deadline of its claimed lanes. Startup fails when it is shorter.
     /// </summary>
     /// <remarks>
     /// A publish whose delay or scheduled time, added to that window, would outlive the retention is refused before

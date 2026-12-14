@@ -36,7 +36,7 @@ internal sealed class ClaimCheckStartupValidator(
         if (settings.Retention < window)
         {
             errors.Add(
-                $"ClaimCheckOptions.Retention ({settings.Retention}) is shorter than the replay window of this host's claimed messages ({window}): the longest of MessagingOptions.FailedMessageExpiredAfter and the inbox retention of their consumers, plus the longest DeliverWithin of their routes. A replayed message would find its body deleted. Raise the retention."
+                $"ClaimCheckOptions.Retention ({settings.Retention}) is shorter than the replay window of this host's claimed messages ({window}): the longest of MessagingOptions.FailedMessageExpiredAfter and the inbox retention of this host's consumers, plus the longest DeliverWithin of its claimed routes. A replayed message would find its body deleted. Raise the retention."
             );
         }
 

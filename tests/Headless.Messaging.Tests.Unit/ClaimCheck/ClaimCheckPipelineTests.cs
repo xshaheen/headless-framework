@@ -138,6 +138,24 @@ public sealed class ClaimCheckPipelineTests : TestBase
         row.Content.Should().Contain(MessagingHeaders.ClaimCheck).And.NotContain(_OrderId);
     }
 
+    // The resolved body goes to the handler only, so the failure write after it stores the reference, not the body.
+    [Fact]
+    [Guarantee("MSG-PUB-12")]
+    public async Task should_keep_a_failed_received_row_reference_only_after_the_handler_throws()
+    {
+        // given: a handler that throws once it has the whole message
+        _probe.Behavior = static (_, _, _) => throw new InvalidOperationException("The handler failed.");
+        await using var host = await _StartAsync(thresholdBytes: 1);
+
+        // when
+        await host.EnqueueAsync(_OrderId, AbortToken);
+        var row = await host.WaitForRowAsync(static row => row.StatusName == StatusName.Failed, AbortToken);
+
+        // then
+        _probe.Attempts(_OrderId).Should().BeGreaterThanOrEqualTo(1);
+        row.Content.Should().Contain(MessagingHeaders.ClaimCheck).And.NotContain(_OrderId);
+    }
+
     [Fact]
     public async Task should_refuse_a_publish_that_sets_the_claim_check_header()
     {

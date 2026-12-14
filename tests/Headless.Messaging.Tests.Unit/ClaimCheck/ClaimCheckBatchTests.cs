@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Messaging.Internal;
+using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
@@ -94,6 +96,41 @@ public sealed class ClaimCheckBatchTests : TestBase
         (await _RowsAsync(host)).Should().OnlyContain(static row => row.StatusName == StatusName.Succeeded);
     }
 
+    [Fact]
+    public async Task should_release_every_row_uncharged_when_the_host_stops_during_a_claimed_read()
+    {
+        // given: the host starts stopping while the second body is read
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _claimCheck.ReadFault = read =>
+        {
+            if (read != 2)
+            {
+                return null;
+            }
+
+            stopping.Cancel();
+            return new OperationCanceledException(stopping.Token);
+        };
+        await using var host = await _StartAsync(maxSize: 3);
+        var rows = await _AdmitClaimedAsync(host, 3);
+        var descriptor = _Descriptor(host);
+
+        // when
+        await host.GetRequiredService<BatchSubscribeExecutor>()
+            .ExecuteAsync(
+                new ClosedConsumeBatch(descriptor, rows, TenantId: null, ConsumeBatchCompletion.Size),
+                stopping.Token
+            );
+
+        // then: a shutdown is no failure, so nothing ran, nothing was charged, and every lease was let go
+        _probe.Calls.Should().BeEmpty();
+        _probe.Terminal.Should().BeEmpty();
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(static row => row.Retries == 0 && row.LockedUntil == null);
+    }
+
     private Task<SimulationHost> _StartAsync(int maxSize)
     {
         return SimulationHost.StartAsync(
@@ -131,6 +168,64 @@ public sealed class ClaimCheckBatchTests : TestBase
             broker: null,
             AbortToken
         );
+    }
+
+    private static ConsumerExecutorDescriptor _Descriptor(SimulationHost host) =>
+        host.GetRequiredService<MethodMatcherCache>()
+            .GetCandidatesBySubscriptionName()
+            .Values.SelectMany(static descriptors => descriptors)
+            .Single(static descriptor =>
+                string.Equals(descriptor.ConsumerIdentity, BatchExecutionConsumer.Identity, StringComparison.Ordinal)
+            );
+
+    // Rows stored straight in the inbox with their bodies claimed, so the test hands them to the executor itself.
+    private async Task<List<MediumMessage>> _AdmitClaimedAsync(SimulationHost host, int count)
+    {
+        var descriptor = _Descriptor(host);
+        var serializer = host.GetRequiredService<IMessageSerializer>();
+        var rows = new List<MediumMessage>(count);
+        for (var i = 1; i <= count; i++)
+        {
+            var id = $"m-{i}";
+            var message = new Message(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [Headers.MessageId] = id,
+                    [Headers.MessageName] = descriptor.MessageName,
+                    [Headers.ConsumerIdentity] = descriptor.ConsumerIdentity,
+                },
+                new BatchExecutionOrder(id)
+            );
+            var transport = await serializer.SerializeToTransportMessageAsync(message, AbortToken);
+            var (origin, _) = await ClaimCheckEnvelope.ClaimAsync(
+                _claimCheck,
+                thresholdBytes: 1,
+                message,
+                descriptor.MessageName,
+                descriptor.Lane,
+                notBefore: null,
+                transport,
+                AbortToken
+            );
+            var admitted = await host.Storage.AdmitReceivedMessageAsync(
+                descriptor.MessageName,
+                descriptor.ConsumerIdentity!,
+                descriptor.MessageContractVersion!,
+                new MediumMessage
+                {
+                    StorageId = Guid.Empty,
+                    Origin = origin,
+                    Content = string.Empty,
+                    Lane = descriptor.Lane,
+                },
+                cancellationToken: AbortToken
+            );
+
+            admitted.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
+            rows.Add(admitted.Message);
+        }
+
+        return rows;
     }
 
     private static async Task _EnqueueAndRunAsync(SimulationHost host, params string[] ids)

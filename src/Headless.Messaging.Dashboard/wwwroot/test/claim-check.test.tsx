@@ -170,6 +170,44 @@ describe('claimed message', () => {
     await waitFor(() => expect(body.textContent).toContain('QZX-7'))
   })
 
+  it('offers a retry, and keeps the blob state, when the node cannot read the body now', async () => {
+    const row = message('received', 'Succeeded', { name: 'a.done' })
+    let unavailable = true
+    const { actor, panel } = await openClaimed(row, {
+      payload: () =>
+        unavailable
+          ? { content: '', contentType: 'application/vnd.headless.claim-check.unavailable' }
+          : { content: '{"orderId":"QZX-7"}', contentType: 'application/json' },
+    })
+    const group = await within(panel).findByRole('region', { name: 'Claim check' })
+    await within(group).findByText('Stored')
+
+    await actor.click(within(panel).getByRole('tab', { name: 'Body' }))
+    const body = within(panel).getByRole('region', { name: 'Body' })
+    await actor.click(within(body).getByRole('button', { name: 'Show body' }))
+    const retry = await within(body).findByRole('button', { name: /Retry/ })
+    expect(within(body).queryByText('Blob no longer exists')).toBeNull()
+    unavailable = false
+    await actor.click(retry)
+
+    await waitFor(() => expect(body.textContent).toContain('QZX-7'))
+    await actor.click(within(panel).getByRole('tab', { name: 'Overview' }))
+    expect(within(within(panel).getByRole('region', { name: 'Claim check' })).getByText('Stored')).toBeTruthy()
+  })
+
+  it('reads could not check when the blob state read fails', async () => {
+    const row = message('received', 'Succeeded', { name: 'a.done' })
+    const { panel } = await openClaimed(row, {
+      state: () => {
+        throw new DashboardApiError(500, 'Store unavailable')
+      },
+    })
+
+    const group = await within(panel).findByRole('region', { name: 'Claim check' })
+
+    expect(await within(group).findByText('Could not check')).toBeTruthy()
+  })
+
   it('reads could not check when the node cannot say whether the blob exists', async () => {
     const row = message('received', 'Succeeded', { name: 'a.done' })
     const { panel } = await openClaimed(row, { state: () => ({ state: 'unknown' }) })
@@ -191,6 +229,41 @@ describe('claimed message', () => {
     expect(within(panel).getByText('Needs payload permission')).toBeTruthy()
     expect(within(panel).queryByRole('button', { name: 'Show body' })).toBeNull()
     expect(payloadReads(view.requests)).toHaveLength(0)
+  })
+
+  it('keeps a blob state that answers after another row opened on the row that asked for it', async () => {
+    const actor = user()
+    const first = message('received', 'Succeeded', { name: 'a.done.first' })
+    const second = message('received', 'Succeeded', { name: 'a.done.second' })
+    let answerFirst: (value: unknown) => void = () => {}
+    open(
+      {
+        received: [first, second],
+        extra: (request) => {
+          if (request.path === `messaging/messages/received/${encodeURIComponent(first.id)}/claim-check`) {
+            return new Promise((resolve) => {
+              answerFirst = resolve
+            })
+          }
+
+          return claimed([first, second], {})(request)
+        },
+      },
+      { path: 'received' },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /a\.done\.first/ }))
+    await within(screen.getByRole('region', { name: `Message ${first.id}` })).findByRole('region', {
+      name: 'Claim check',
+    })
+    await actor.click(screen.getByRole('row', { name: /a\.done\.second/ }))
+    const secondPanel = await screen.findByRole('region', { name: `Message ${second.id}` })
+    const group = await within(secondPanel).findByRole('region', { name: 'Claim check' })
+    await within(group).findByText('Stored')
+    answerFirst({ state: 'missing' })
+
+    await waitFor(() => expect(within(group).getByText('Stored')).toBeTruthy())
+    expect(within(group).queryByText('Blob no longer exists')).toBeNull()
   })
 
   it('keeps a body that answers after another row opened on the row that asked for it', async () => {

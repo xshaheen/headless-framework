@@ -451,6 +451,14 @@ internal sealed class BatchSubscribeExecutor(
                     )
                 );
             }
+            catch (Exception exception) when (RetryHelper.IsCancellation(exception, run.CancellationToken))
+            {
+                // A shutdown is not the rows' failure: release every lease, read or not, and charge nothing, as an
+                // attempt cancelled mid-run does.
+                logger.StoredMessageExecutionCanceled(row.StorageId);
+                await _AbandonAsync(run, rows, exception).ConfigureAwait(false);
+                return ([], []);
+            }
             catch (Exception exception)
             {
                 // Only claimed rows do I/O here, so this is a claimed body that cannot be read now. Leaving it uncaught
@@ -461,9 +469,12 @@ internal sealed class BatchSubscribeExecutor(
                     row.StorageId,
                     row.Origin.GetExecutionInstanceId()
                 );
-                var retryable =
-                    RetryHelper.IsCancellation(exception, run.CancellationToken)
-                    || _outcomes.IsRetryable(exception, run.Budget.Policy, row.StorageId, run.CancellationToken);
+                var retryable = _outcomes.IsRetryable(
+                    exception,
+                    run.Budget.Policy,
+                    row.StorageId,
+                    run.CancellationToken
+                );
                 var decision = retryable
                     ? run.Budget.Decide(row.Retries, ConsumeOutcomes.InlineRetriesCompleted(row))
                     : MessagingRetryDecision.Exhausted;

@@ -30,6 +30,12 @@ internal sealed class MessagingSources(
     /// </summary>
     internal const string ClaimedBodyTooLargeContentType = "application/vnd.headless.claim-check.too-large";
 
+    /// <summary>
+    /// The content type of a claimed body this node could not read now: it has no claim check, names another
+    /// container, or its store failed. Not a not-found answer, which the screen reads as a gone blob.
+    /// </summary>
+    internal const string ClaimedBodyUnavailableContentType = "application/vnd.headless.claim-check.unavailable";
+
     /// <summary>The most rows one message id lookup lists per store and table.</summary>
     internal const int LookupPageSize = 20;
 
@@ -231,6 +237,18 @@ internal sealed class MessagingSources(
         catch (MessageClaimCheckException)
         {
             return null;
+        }
+#pragma warning disable CA1031 // Any store failure is an unreadable-now answer to the operator, never a server error.
+        catch (Exception exception)
+            when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            return new DashboardPayload
+            {
+                Content = string.Empty,
+                ContentType = ClaimedBodyUnavailableContentType,
+                Headers = headers,
+            };
         }
 
         return _TryDecodeUtf8(body) is { } text

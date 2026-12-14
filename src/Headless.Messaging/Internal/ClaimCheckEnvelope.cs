@@ -13,9 +13,6 @@ internal static class ClaimCheckEnvelope
     // The JSON null literal, not an empty body: some brokers (Amazon SNS) refuse an empty message body.
     private static readonly byte[] _Placeholder = "null"u8.ToArray();
 
-    /// <summary>The body a claimed message carries in place of its real body.</summary>
-    public static ReadOnlyMemory<byte> PlaceholderBody => _Placeholder;
-
     public static bool IsClaimed(IDictionary<string, string?> headers)
     {
         return headers.ContainsKey(Headers.ClaimCheck);
