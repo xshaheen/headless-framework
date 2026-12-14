@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Blobs;
 using Headless.Caching;
 using Headless.Cluster;
 using Headless.Coordination;
@@ -142,6 +143,12 @@ builder.Services.AddHeadlessSequences(setup =>
     setup.ConfigureOptions(SandboxSequences.Configure);
 });
 
+// Claimed message bodies live in files under the checkout's sandbox folder, so a tester can delete one and see the
+// Messaging module say its blob is gone. The deploy steps below create the claim-check container as the host starts.
+builder.Services.AddHeadlessBlobs(setup =>
+    setup.UseFileSystem(options => options.BaseDirectoryPath = sandbox.ClaimCheckDirectoryPath())
+);
+
 builder.Services.AddHeadlessJobs(options =>
 {
     options.AddModule<Headless.Dashboards.Sandbox.JobsModule>();
@@ -208,6 +215,13 @@ builder.Services.AddHeadlessMessaging(setup =>
     }
 
     setup.UseInMemory();
+    // Only the documents lane opts in, below. Retention covers the longest replay window: the 30-day inbox retention
+    // a received row keeps by default, which the claim check refuses to start under.
+    setup.UseClaimCheck(options =>
+    {
+        options.Container = "claims";
+        options.Retention = TimeSpan.FromDays(45);
+    });
 });
 
 // The Contracts view lists declared contracts only. Each keeps the name its type already publishes under by
@@ -218,6 +232,9 @@ builder.Services.ConfigureMessaging(messaging =>
     messaging.Message<SandboxPaymentCaptured>(nameof(SandboxPaymentCaptured));
     messaging.Message<SandboxShipmentRequested>(nameof(SandboxShipmentRequested));
     messaging.Message<SandboxStockCounted>(nameof(SandboxStockCounted));
+    messaging
+        .Message<SandboxDocumentAttached>(nameof(SandboxDocumentAttached))
+        .OnBus(bus => bus.ClaimCheck(SandboxDocumentAttached.ClaimCheckThresholdBytes));
 });
 
 // The host start only verifies its tables and queues, so this demo creates them as it starts; a deployed app runs
