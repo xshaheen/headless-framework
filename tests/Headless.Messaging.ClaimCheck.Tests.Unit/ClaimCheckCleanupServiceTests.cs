@@ -147,7 +147,7 @@ public sealed class ClaimCheckCleanupServiceTests : TestBase
 
         // when: the host starts, and its loop waits on the interval timer
         await service.StartAsync(AbortToken);
-        await _kit.Clock.WhenTimerCreatedAsync().WaitAsync(AbortToken);
+        await _kit.Clock.WhenTimerCreated(_kit.Options.Cleanup.Interval).WaitAsync(AbortToken);
 
         // then: nothing ran at start
         _kit.Storage.ListCalls.Should().Be(0);

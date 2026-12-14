@@ -5,6 +5,7 @@ using Headless.Messaging;
 using Headless.Messaging.ClaimCheck;
 using Headless.Messaging.ClaimCheck.Internal;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -15,7 +16,7 @@ internal sealed class ClaimCheckTestKit
 {
     public const string Container = "claims";
 
-    public SignalingTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 3, 1, 0, 0, 0, TimeSpan.Zero));
+    public TimerSignalingFakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 3, 1, 0, 0, 0, TimeSpan.Zero));
 
     public InMemoryBlobStorage Storage { get; } = new();
 
