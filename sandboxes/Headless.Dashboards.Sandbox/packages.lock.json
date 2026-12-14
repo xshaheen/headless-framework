@@ -246,6 +246,28 @@
           "Headless.Extensions": "[1.0.0, )"
         }
       },
+      "headless.blobs": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Blobs.Abstractions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )"
+        }
+      },
+      "headless.blobs.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Extensions": "[1.0.0, )",
+          "Headless.Serializer.Json": "[1.0.0, )"
+        }
+      },
+      "headless.blobs.filesystem": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Blobs": "[1.0.0, )",
+          "Headless.Blobs.Abstractions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )"
+        }
+      },
       "headless.caching": {
         "type": "Project",
         "dependencies": {
@@ -658,6 +680,13 @@
         "type": "Project",
         "dependencies": {
           "Headless.Messaging.Abstractions": "[1.0.0, )"
+        }
+      },
+      "headless.messaging.claimcheck": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Blobs.Abstractions": "[1.0.0, )",
+          "Headless.Messaging": "[1.0.0, )"
         }
       },
       "headless.messaging.dashboard": {

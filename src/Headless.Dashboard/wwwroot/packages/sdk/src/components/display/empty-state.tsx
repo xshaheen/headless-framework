@@ -45,7 +45,11 @@ export function EmptyState({ icon: Icon, title, children, action, placement = 'r
         {/* The explanation can hold a block, such as a note with its own Retry, so it is a `div`: a `p` may not hold
             one. */}
         {children != null ? <div className="hd-hint text-pretty">{children}</div> : null}
-        {action != null ? <div className="mt-1.5 flex flex-wrap items-center justify-center gap-2">{action}</div> : null}
+        {action != null ? (
+          <div className="mt-1.5 flex flex-wrap items-center justify-center gap-2 max-sm:[&_.hd-btn]:h-11 max-sm:[&_.hd-btn]:px-4">
+            {action}
+          </div>
+        ) : null}
       </div>
     </div>
   )

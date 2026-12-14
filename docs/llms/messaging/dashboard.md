@@ -80,6 +80,16 @@ An empty `PayloadPolicy` uses the module's view policy, so every viewer reads pa
 
 **Verify:** sign in as a user who passes the view policy but not `PayloadPolicy`, open a message, and confirm the Headers and Body tabs read `Needs payload permission`; a `POST {base}/api/messaging/published/search` with `{ "content": "x" }` answers `403`.
 
+### Claimed messages
+
+A message whose body the [claim check](claim-check.md#headlessmessagingclaimcheck) stored in blob storage keeps only a reference in its row. The module shows it this way:
+
+- **Overview.** Every user who may open the message sees a **Claim check** group: the body's location, its size, and whether the blob exists. The reference is not the body, so a user without the payload permission sees it too. The blob state reads `Stored`, `Blob no longer exists`, or `Could not check` when the node has no claim check or the store did not answer within 1 second.
+- **Body.** The tab never shows the stored placeholder. A user with the payload permission presses **Show body**, which reads the body from the store, verifies its length and SHA-256, and shows it as an inline body. A gone blob reads `Blob no longer exists`. A body the node cannot read now (no claim check on this node, another container, or a store error) reads `This node could not read the body from the claim-check store` with **Retry**, and the Overview's blob state stays as it was read. A body over `Forwarding.MaxResponseBytes` (4 MiB by default) reads `Body too large to show` with its size, and the module does not read it.
+- **Search.** A `content` search never matches text inside a claimed body.
+
+**Verify:** open a claimed message and confirm the **Claim check** group reads `Stored`; delete its blob and confirm the group and the Body tab read `Blob no longer exists`.
+
 ### Security
 
 - The module shows every stored payload in full to anyone who passes `PayloadPolicy`, which is the view policy unless you set it. This is one reason a payload must never carry a secret; see [Agent Rules](../messaging.md#agent-rules). Give payload access only to users who may read what messages say.

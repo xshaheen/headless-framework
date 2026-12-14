@@ -60,6 +60,17 @@ internal sealed partial class ConsumerRegister
     {
         _ValidateMessageContractVersion(currentHeaders, executor);
 
+        // A claimed body is read when the message executes, not here: retries and replays run from the stored row,
+        // which keeps only the reference, and a download failure must reach the consumer's failure policy rather
+        // than poison the message on arrival.
+        if (ClaimCheckEnvelope.IsClaimed(currentHeaders))
+        {
+            var claimed = new Message(currentHeaders, value: null);
+            claimed.RemoveException();
+            claimed.Headers[Headers.ExecutionInstanceId] = _hostName;
+            return claimed;
+        }
+
         var effectiveTransport = new TransportMessage(currentHeaders, currentBody);
         Message deserialized;
 

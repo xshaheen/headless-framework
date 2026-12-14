@@ -454,6 +454,7 @@
         <Project Path="src/Headless.Messaging.AzureServiceBus/Headless.Messaging.AzureServiceBus.csproj" />
         <Project Path="src/Headless.Messaging.Bus.Abstractions/Headless.Messaging.Bus.Abstractions.csproj" />
         <Project Path="src/Headless.Messaging/Headless.Messaging.csproj" />
+        <Project Path="src/Headless.Messaging.ClaimCheck/Headless.Messaging.ClaimCheck.csproj" />
         <Project Path="src/Headless.Dashboard.Consul/Headless.Dashboard.Consul.csproj" />
         <Project Path="src/Headless.Dashboard.Coordination/Headless.Dashboard.Coordination.csproj" />
         <Project Path="src/Headless.Dashboard.K8s/Headless.Dashboard.K8s.csproj" />
@@ -488,6 +489,7 @@
         <Project Path="tests/Headless.Messaging.Kafka.Tests.Unit/Headless.Messaging.Kafka.Tests.Unit.csproj" />
         <Project Path="benchmarks/Headless.Messaging.Benchmarks/Headless.Messaging.Benchmarks.csproj" />
         <Project Path="tests/Headless.Messaging.Abstractions.Tests.Unit/Headless.Messaging.Abstractions.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Messaging.ClaimCheck.Tests.Unit/Headless.Messaging.ClaimCheck.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Messaging.Aws.Tests.Integration/Headless.Messaging.Aws.Tests.Integration.csproj" />
         <Project Path="tests/Headless.Messaging.Aws.Tests.Unit/Headless.Messaging.Aws.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Messaging.AzureServiceBus.Tests.Integration/Headless.Messaging.AzureServiceBus.Tests.Integration.csproj" />

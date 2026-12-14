@@ -182,6 +182,7 @@ The fingerprint comes from `Headless.FailureFingerprint.Compute`: the innermost 
 | `v1:expired` | A publish or consume whose `DeliverWithin` deadline, or a request's deadline, passed before it ran |
 | `v1:deserialization` | A received payload that could not be deserialized |
 | `v1:poison` | A message rejected on arrival (no subscriber, contract version mismatch, receive-middleware reject), or a stored row a retry cannot deserialize |
+| `v1:claim-check-missing` | A [claimed](claim-check.md#consume-behavior) body that is gone, or does not match its reference |
 
 Group by the fingerprint plus a hash of the consumer identity, never by the raw identity or text: SQL Server ignores trailing spaces when it compares strings.
 

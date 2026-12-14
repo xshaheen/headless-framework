@@ -182,6 +182,36 @@ public sealed class ForwardingRelayTests : TestBase
         detail.RootElement.GetProperty("exceptionInfo").GetString().Should().Be("boom");
     }
 
+    // The state carries no payload, so it is served as node B answers it rather than read back as a detail.
+    [Fact]
+    public async Task should_relay_a_claim_check_state_read_to_node_b_and_serve_it_as_is_to_a_viewer()
+    {
+        // given
+        await using var nodeA = await _StartAAsync(payloadPolicy: "MessagingOperators");
+        using var client = MessagingCommandHost.Client(nodeA);
+        var viewer = await MessagingCommandHost.SignInAsync(client, "viewer", AbortToken);
+        const string id = "node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f";
+        _network.Answer("node-b", _ => _Json(HttpStatusCode.OK, """{"state":"missing"}"""));
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(
+            client,
+            $"{_Api}/messages/published/{id}{MessagingModuleApi.ClaimCheckStateSuffix}",
+            viewer,
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        _network
+            .Calls.Should()
+            .ContainSingle()
+            .Which.Uri.AbsolutePath.Should()
+            .EndWith($"/messages/published/{id}{MessagingModuleApi.ClaimCheckStateSuffix}");
+        using var state = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+        state.RootElement.GetProperty("state").GetString().Should().Be("missing");
+    }
+
     [Fact]
     public async Task should_send_the_payload_permission_to_node_b_and_serve_its_detail_as_is_for_an_operator()
     {

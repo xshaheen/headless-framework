@@ -26,7 +26,8 @@ internal interface ISubscribeInvoker
 internal sealed class SubscribeInvoker(
     IMessageSerializer serializer,
     IConsumeMiddlewarePipeline executionPipeline,
-    IOptions<MessagingOptions> messagingOptionsAccessor
+    IOptions<MessagingOptions> messagingOptionsAccessor,
+    IMessageClaimCheck? claimCheck = null
 ) : ISubscribeInvoker
 {
     // A string payload is decoded here rather than by the serializer, so it must use the host's JSON options;
@@ -61,13 +62,63 @@ internal sealed class SubscribeInvoker(
                 $"Consumer {descriptor.ConsumerType.Name} of message '{descriptor.MessageName}' declares no message type."
             );
 
-        var messageInstance = DeserializeMessage(serializer, _jsonOptions, mediumMessage.Origin, messageType);
+        var messageInstance = await ResolveMessageAsync(
+                serializer,
+                _jsonOptions,
+                claimCheck,
+                mediumMessage.Origin,
+                messageType,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         return services is null
             ? await executionPipeline.ExecuteAsync(context, messageInstance, cancellationToken).ConfigureAwait(false)
             : await executionPipeline
                 .ExecuteInScopeAsync(context, messageInstance, services, cancellationToken)
                 .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Turns a stored envelope into the consumer's message type, first reading a claimed body back through the claim
+    /// check. The read payload is handed to the consumer only and never written back to <paramref name="origin"/>, so a
+    /// later failure write stores the reference, not the body.
+    /// </summary>
+    /// <exception cref="MessageDeserializationException">The body is empty or cannot be read as <paramref name="messageType"/>.</exception>
+    /// <exception cref="MessageClaimCheckException">The claimed body is missing or does not match its header.</exception>
+    /// <exception cref="MessageClaimCheckUnavailableException">No claim check is registered on this host.</exception>
+    internal static async ValueTask<object> ResolveMessageAsync(
+        IMessageSerializer serializer,
+        JsonSerializerOptions jsonOptions,
+        IMessageClaimCheck? claimCheck,
+        Message origin,
+        Type messageType,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!ClaimCheckEnvelope.IsClaimed(origin.Headers))
+        {
+            return DeserializeMessage(serializer, jsonOptions, origin, messageType);
+        }
+
+        var body = await ClaimCheckEnvelope.ReadAsync(claimCheck, origin, cancellationToken).ConfigureAwait(false);
+
+        Message resolved;
+        try
+        {
+            resolved = await serializer
+                .DeserializeAsync(new TransportMessage(origin.Headers, body), messageType, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new MessageDeserializationException(
+                $"Failed to deserialize the claimed body of message type {messageType.Name}.",
+                ex
+            );
+        }
+
+        return DeserializeMessage(serializer, jsonOptions, resolved, messageType);
     }
 
     /// <summary>

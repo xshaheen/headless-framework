@@ -40,6 +40,7 @@
     <ProjectReference Include="..\..\src\Headless.Encryption.EntityFramework\Headless.Encryption.EntityFramework.csproj" />
     <ProjectReference Include="..\..\src\Headless.Encryption.PostgreSql\Headless.Encryption.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Encryption.SqlServer\Headless.Encryption.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Messaging.ClaimCheck\Headless.Messaging.ClaimCheck.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Dashboard\Headless.Messaging.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Dashboard.Consul\Headless.Dashboard.Consul.csproj" />
     <ProjectReference Include="..\..\src\Headless.Dashboard.K8s\Headless.Dashboard.K8s.csproj" />

@@ -27,12 +27,18 @@ internal static class DirectPublisherCore
         TimeSpan transportPublishTimeout,
         TimeProvider timeProvider,
         TimeProvider backoffClock,
+        Func<TransportMessage, CancellationToken, ValueTask<TransportMessage>>? prepareTransport,
         CancellationToken cancellationToken
     )
     {
         var transportMsg = await serializer
             .SerializeToTransportMessageAsync(message, cancellationToken)
             .ConfigureAwait(false);
+
+        if (prepareTransport is not null)
+        {
+            transportMsg = await prepareTransport(transportMsg, cancellationToken).ConfigureAwait(false);
+        }
 
         // A Direct send has no relay to catch an expired message later, so the last instant before the broker call is
         // where its delivery deadline is enforced.

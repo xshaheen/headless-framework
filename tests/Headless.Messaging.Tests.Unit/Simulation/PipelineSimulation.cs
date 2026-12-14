@@ -311,12 +311,13 @@ internal static class PipelineHosts
         CancellationToken cancellationToken,
         Action<MessagingSetupBuilder>? configure = null,
         SimulatedBroker? broker = null,
-        Action<IServiceCollection>? configureServices = null
+        Action<IServiceCollection>? configureServices = null,
+        Action<IMessageContractBuilder<PipelineOrder>>? contract = null
     )
     {
         return SimulationHost.StartAsync(
             setup => _Configure(setup, probe, configure),
-            services => _ConfigureServices(services, probe, configureServices),
+            services => _ConfigureServices(services, probe, configureServices, contract),
             broker,
             cancellationToken
         );
@@ -338,7 +339,8 @@ internal static class PipelineHosts
     private static void _ConfigureServices(
         IServiceCollection services,
         PipelineProbe probe,
-        Action<IServiceCollection>? configureServices
+        Action<IServiceCollection>? configureServices,
+        Action<IMessageContractBuilder<PipelineOrder>>? contract = null
     )
     {
         services.AddSingleton(probe);
@@ -347,7 +349,13 @@ internal static class PipelineHosts
         services.AddSingleton<ICircuitStateObserver>(static provider =>
             provider.GetRequiredService<PipelineCircuitChanges>()
         );
-        services.ConfigureMessaging(messaging => messaging.Message<PipelineOrder>(PipelineOrder.Name));
+        // A message has one contract per host, so a test that needs route settings passes them here instead of
+        // declaring the message a second time.
+        services.ConfigureMessaging(messaging =>
+        {
+            var builder = messaging.Message<PipelineOrder>(PipelineOrder.Name);
+            contract?.Invoke(builder);
+        });
         configureServices?.Invoke(services);
     }
 

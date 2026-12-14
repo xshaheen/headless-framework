@@ -368,6 +368,7 @@ internal sealed class Bootstrapper(
 
         _CheckMessageNameCollisions();
         _CheckReplyNamespaceIsFree();
+        _CheckClaimCheckRoutes();
         var capabilities = serviceProvider.GetRequiredService<MessagingCapabilityModel>();
         capabilities.ValidateRoutingAffinityStartup(
             serviceProvider
@@ -546,6 +547,37 @@ internal sealed class Bootstrapper(
             {
                 throw new MessagingConfigurationException(
                     $"Message name '{route.MessageName}' of {route.ContractType.FullName ?? route.ContractType.Name} on lane {route.Lane} is inside the reserved reply namespace '{ReplyAddresses.Prefix}'. Rename the message, or change {nameof(MessagingOptions.MessageNamePrefix)} if it adds the reserved prefix."
+                );
+            }
+        }
+    }
+
+    /// <summary>
+    /// Rejects a route that opted into the claim check when no claim check is registered, or when the route accepts raw
+    /// payloads, whose producers send no envelope that could carry the reference.
+    /// </summary>
+    private void _CheckClaimCheckRoutes()
+    {
+        var claimCheckRegistered = serviceProvider.GetService<IMessageClaimCheck>() is not null;
+        foreach (var route in serviceProvider.GetRequiredService<IMessageMetadataRegistry>().GetAll())
+        {
+            if (!route.ProviderConfigs.Values.Any(static config => config is IMessageClaimCheckContract))
+            {
+                continue;
+            }
+
+            var name = $"'{route.Route.MessageName}' ({route.Route.Lane})";
+            if (route.RawPayload)
+            {
+                throw new MessagingConfigurationException(
+                    $"Message {name} declares both RawPayload() and a claim check. A raw payload carries no envelope for the claim-check reference, so a foreign producer could never send one; remove one of the two."
+                );
+            }
+
+            if (!claimCheckRegistered)
+            {
+                throw new MessagingConfigurationException(
+                    $"Message {name} declares a claim check, but no {nameof(IMessageClaimCheck)} is registered. Call UseClaimCheck(...) from Headless.Messaging.ClaimCheck."
                 );
             }
         }

@@ -9,6 +9,7 @@ using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Tests.ClaimCheck;
 using Tests.Guarantees;
 using Tests.Helpers;
 
@@ -246,6 +247,35 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessMessaging*");
     }
 
+    [Fact]
+    [Guarantee("MSG-PUB-12")]
+    public async Task should_store_only_the_claim_check_reference_of_an_enlisted_publish_over_the_threshold()
+    {
+        // given: a lane whose bodies over one byte are claimed
+        var claimCheck = new FakeMessageClaimCheck();
+        await using var host = _CreateHost(claimCheck: claimCheck);
+        await using var scope = host.Provider.CreateAsyncScope();
+        var unitOfWork = await scope
+            .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
+            .BeginAsync(cancellationToken: AbortToken);
+
+        // when
+        var receipt = await unitOfWork.Outbox.PublishAsync(new Placed("claimed-in-a-unit"), AbortToken);
+        await unitOfWork.CompleteAsync(AbortToken);
+
+        // then: the body went to the claim check before the row, and the row and its dispatch keep only the reference
+        claimCheck.Stores.Should().ContainSingle();
+        claimCheck.Bodies.Values.Single().Should().NotBeEmpty();
+        var stored = await host.Monitoring.GetPublishedMessageAsync(receipt.StorageId!.Value, AbortToken);
+        stored!.Origin.Headers.Should().ContainKey(Headers.ClaimCheck);
+        stored.Origin.Value.Should().BeNull();
+        stored.Content.Should().NotContain("claimed-in-a-unit");
+        host.Dispatcher.CommittedMessages.Should()
+            .ContainSingle()
+            .Which.Origin.Headers.Should()
+            .ContainKey(Headers.ClaimCheck);
+    }
+
     private static async Task<int> _CountPublishedAsync(OutboxHost host)
     {
         var page = await host.Monitoring.GetMessagesAsync(
@@ -256,7 +286,10 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         return page.TotalItems;
     }
 
-    private static OutboxHost _CreateHost(bool removeCoordinationResolver = false)
+    private static OutboxHost _CreateHost(
+        bool removeCoordinationResolver = false,
+        FakeMessageClaimCheck? claimCheck = null
+    )
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -266,7 +299,22 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         // Registered before AddHeadlessMessaging so it wins the TryAddSingleton: the committed-dispatch hand-off
         // is what distinguishes "buffered on the unit" from "written and dispatched immediately".
         services.AddSingleton<IDispatcher>(dispatcher);
-        services.ConfigureMessaging(messaging => messaging.Message<Placed>("tests.unit-of-work-outbox.placed"));
+        if (claimCheck is null)
+        {
+            services.ConfigureMessaging(messaging => messaging.Message<Placed>("tests.unit-of-work-outbox.placed"));
+        }
+        else
+        {
+            services.AddSingleton<IMessageClaimCheck>(claimCheck);
+            services.ConfigureMessaging(messaging =>
+                messaging
+                    .Message<Placed>("tests.unit-of-work-outbox.placed")
+                    .OnBus(static bus =>
+                        ((IMessageProviderConfigBuilder<Placed>)bus).SetMessageProviderConfig(new TestClaimCheckLane(1))
+                    )
+            );
+        }
+
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();

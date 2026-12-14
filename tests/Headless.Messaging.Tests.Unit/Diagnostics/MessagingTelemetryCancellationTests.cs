@@ -58,6 +58,7 @@ public sealed class MessagingTelemetryCancellationTests : TestBase
                 TimeSpan.FromSeconds(10),
                 TimeProvider.System,
                 backoffClock: TimeProvider.System,
+                prepareTransport: null,
                 AbortToken
             );
 

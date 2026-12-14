@@ -142,6 +142,7 @@ Headless.Messaging.Abstractions
 Headless.Messaging.Aws
 Headless.Messaging.AzureServiceBus
 Headless.Messaging.Bus.Abstractions
+Headless.Messaging.ClaimCheck
 Headless.Messaging.Dashboard
 Headless.Messaging.InMemory
 Headless.Messaging.Kafka

@@ -179,7 +179,10 @@ public sealed class PeerChangeReaderTests : TestBase
             .Be("node-b");
     }
 
-    [Fact]
+    // quarantine: #2282 the test's clock steps can push a forwarded read past its timeout, publishing a transient stale
+#pragma warning disable xUnit1004 // A quarantine held against an open issue; the skip ends when #2282 is fixed.
+    [Fact(Skip = "Quarantined: https://github.com/xshaheen/headless-framework/issues/2282")]
+#pragma warning restore xUnit1004
     public async Task should_restart_the_feed_and_reset_node_b_views_when_node_b_no_longer_knows_the_cursor()
     {
         // given

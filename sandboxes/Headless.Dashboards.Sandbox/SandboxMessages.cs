@@ -234,6 +234,28 @@ public sealed class SandboxFulfilmentConsumer(IJobScheduler jobs) : IConsume<San
     }
 }
 
+/// <summary>
+/// A message whose body the host stores in the claim-check store when it is over 1 KiB, so its published and received
+/// rows keep only a reference.
+/// </summary>
+/// <param name="DocumentId">Sequence number, visible in the message content.</param>
+/// <param name="Text">The document's text; its length decides whether the body is claimed.</param>
+public sealed record SandboxDocumentAttached(int DocumentId, string Text)
+{
+    /// <summary>The body size over which the host claims a document's body.</summary>
+    public const int ClaimCheckThresholdBytes = 1024;
+}
+
+/// <summary>Consumes <see cref="SandboxDocumentAttached"/> and does nothing: its received row is the claimed one.</summary>
+[BusConsumer(SandboxConsumerIds.Documents)]
+public sealed class SandboxDocumentAttachedConsumer : IConsume<SandboxDocumentAttached>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<SandboxDocumentAttached> context, CancellationToken cancellationToken)
+    {
+        return ValueTask.CompletedTask;
+    }
+}
+
 /// <summary>The stable consumer identities the host tunes and the scenarios name.</summary>
 public static class SandboxConsumerIds
 {
@@ -245,4 +267,5 @@ public static class SandboxConsumerIds
     public const string StockLevels = "sandbox.stock-levels";
     public const string Invoices = "sandbox.invoices";
     public const string Fulfilment = "sandbox.fulfilment";
+    public const string Documents = "sandbox.documents";
 }

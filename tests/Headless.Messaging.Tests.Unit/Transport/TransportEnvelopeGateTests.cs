@@ -96,6 +96,42 @@ public sealed class TransportEnvelopeGateTests : TestBase
     }
 
     [Fact]
+    public void should_reject_a_claim_check_header_on_a_raw_route()
+    {
+        // given
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageId] = "m-1",
+            [Headers.ClaimCheck] = "v1;length=4;sha256=00;location=elsewhere",
+        };
+
+        // when
+        var admit = () => _gate.Admit(headers, _Arrival(_RawName));
+
+        // then
+        admit.Should().Throw<InvalidDataException>().WithMessage($"*'{_RawName}'*claim-check header*");
+    }
+
+    [Fact]
+    public void should_keep_a_claim_check_header_on_a_route_that_is_not_raw()
+    {
+        // given
+        const string reference = "v1;length=4;sha256=00;location=claims/m-1";
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageName] = _StrictName,
+            [Headers.MessageId] = "m-1",
+            [Headers.ClaimCheck] = reference,
+        };
+
+        // when
+        _gate.Admit(headers, _Arrival(_StrictName));
+
+        // then
+        headers[Headers.ClaimCheck].Should().Be(reference);
+    }
+
+    [Fact]
     public void should_reject_a_raw_delivery_the_broker_gives_no_identity()
     {
         // given

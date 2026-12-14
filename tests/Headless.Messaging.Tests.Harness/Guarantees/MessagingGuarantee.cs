@@ -145,6 +145,12 @@ public static class MessagingGuarantees
             realSystem: true,
             "A durable publish retried with its message id after the store lost the reply to a committed write runs a durable consumer's handler once."
         ),
+        _Bound(
+            "MSG-PUB-12",
+            GuaranteeArea.Publish,
+            realSystem: false,
+            "A body over its route's claim-check threshold is stored before the outbox write, the stored rows and the wire carry only its reference, and the consumer receives the whole message."
+        ),
         // Dispatch and retry
         _Bound(
             "MSG-RETRY-01",
@@ -291,6 +297,12 @@ public static class MessagingGuarantees
             GuaranteeArea.Consume,
             "A batch consumer receives a batch once it holds its maximum size, or fewer once its maximum wait passes, and handles each message once across its batches.",
             TransportConformanceScenario.BatchConsume
+        ),
+        _Bound(
+            "MSG-CONSUME-11",
+            GuaranteeArea.Consume,
+            realSystem: false,
+            "A claimed body that is missing, malformed, or does not match its recorded length and SHA-256 ends the message without running the handler or spending a retry; a body read that fails is retried."
         ),
         // Settlement
         _Bound(
@@ -660,6 +672,12 @@ public static class MessagingGuarantees
             GuaranteeArea.Registration,
             realSystem: false,
             "Startup rejects a dispatch timeout that does not exceed the worst-case inline publish burst."
+        ),
+        _Bound(
+            "MSG-REG-02",
+            GuaranteeArea.Registration,
+            realSystem: false,
+            "Startup rejects a claim-check route when no claim check is registered or the route takes raw payloads."
         ),
         // Observability
         _Bound(

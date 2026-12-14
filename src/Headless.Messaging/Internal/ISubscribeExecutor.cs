@@ -624,7 +624,8 @@ internal sealed class SubscribeExecutor(
 
             return MessagingRetryAttempt.Completed(OperateResult.Failed(ex));
         }
-        catch (Exception ex) when (_HasCause<MessageDeserializationException>(ex))
+        catch (Exception ex)
+            when (_HasCause<MessageDeserializationException>(ex) || _HasCause<MessageClaimCheckException>(ex))
         {
             logger.ConsumerExecuteFailed(
                 ex,

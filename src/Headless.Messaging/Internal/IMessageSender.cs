@@ -223,9 +223,11 @@ internal sealed class MessageSender : IMessageSender
 
         var transportMsg =
             _TryReusePreparedTransport(message)
-            ?? await _serializer
-                .SerializeToTransportMessageAsync(message.Origin, cancellationToken)
-                .ConfigureAwait(false);
+            ?? ClaimCheckEnvelope.WithPlaceholder(
+                await _serializer
+                    .SerializeToTransportMessageAsync(message.Origin, cancellationToken)
+                    .ConfigureAwait(false)
+            );
         var selected = await _ResolveTransportAsync(message, dispatchServices, executionState).ConfigureAwait(false);
         if (selected.Result is { } failure)
         {
