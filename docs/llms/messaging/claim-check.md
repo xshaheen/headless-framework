@@ -65,7 +65,7 @@ dotnet MyApp.dll resources provision -k MessagingClaimCheck
 
 A claimed body must outlive every row that can still replay it. The **replay window** is the longest of `MessagingOptions.FailedMessageExpiredAfter` (15 days by default) and the inbox retention of every consumer on the host (30 days by default), plus the longest `DeliverWithin` of claimed lanes. Every consumer counts, because the publisher declares the threshold: a consumer-only host sees no claimed lane, yet its inbox rows refer to claimed bodies, and its cleanup pass shares the container. With the defaults, set `Retention` to more than 30 days.
 
-- **At startup**, the host fails when `Retention` is shorter than the replay window, naming both. It also fails when no `IBlobStorage` (or no storage under `StorageKey`) is registered, when a lane declares `ClaimCheck` but `UseClaimCheck` was not called, and when a lane declares both `ClaimCheck` and `RawPayload()`.
+- **At startup**, the host fails when `Retention` is shorter than the replay window, naming both. It also fails when no `IBlobStorage` (or no storage under `StorageKey`) is registered, when a lane declares `ClaimCheck` but `UseClaimCheck` was not called, and when a lane declares both `ClaimCheck` and `RawPayload()`. A consumer on a `RawPayload()` lane refuses any delivery that carries the claim-check header, so a publisher on another host must not claim a message it sends to a raw lane.
 - **At publish**, a claimed message whose `Delay` or `ScheduledAt` plus the replay window outlives `Retention` throws `InvalidOperationException` before anything is uploaded or stored. Send it sooner, or raise `Retention`.
 
 These windows are not computable, so `Retention` does not cover them. Size it with margin for each one that applies:
