@@ -135,6 +135,25 @@ public sealed class MessagingClaimCheckTests : TestBase
         _claimCheck.Calls.Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_answer_a_body_whose_escaped_form_is_over_the_forwarding_cap_as_too_large()
+    {
+        // given: a cap the raw body fits, but its quotes escaped in the answer do not
+        await using var app = await _StartAsync(maxResponseBytes: _Body.Length);
+        var stored = await _StoreClaimedAsync(app);
+        using var client = MessagingCommandHost.Client(app);
+        var ops = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(client, _PayloadPath(stored), ops, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var payload = await MessagingCommandHost.ReadAsync(response, AbortToken);
+        payload.GetProperty("contentType").GetString().Should().Be(MessagingSources.ClaimedBodyTooLargeContentType);
+        payload.GetProperty("content").GetString().Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

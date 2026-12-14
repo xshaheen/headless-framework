@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text;
+using System.Text.Json;
 using Headless.Checks;
 using Headless.Dashboard;
 using Headless.Messaging.Internal;
@@ -13,8 +14,9 @@ namespace Headless.Messaging.Dashboard;
 /// <param name="metrics">This node's realtime metrics.</param>
 /// <param name="claimCheck">The claim check that holds claimed bodies, or <see langword="null"/> on a node without one.</param>
 /// <param name="maxClaimedBodyBytes">
-/// The longest claimed body a payload read returns; a longer one is answered as too large to show without being read,
-/// because a forwarded answer over the forwarding response cap fails as a node that is not answering.
+/// The longest claimed body a payload read returns, measured as the answer encodes it; a body recorded as longer is
+/// answered as too large to show without being read, and so is one whose escaped or base64 form grows past it, because
+/// a forwarded answer over the forwarding response cap fails as a node that is not answering.
 /// </param>
 internal sealed class MessagingSources(
     MessagingStores stores,
@@ -221,12 +223,7 @@ internal sealed class MessagingSources(
 
         if (MessagingClaimCheckView.From(origin.Headers) is { } claim && claim.Length > maxClaimedBodyBytes)
         {
-            return new DashboardPayload
-            {
-                Content = string.Empty,
-                ContentType = ClaimedBodyTooLargeContentType,
-                Headers = headers,
-            };
+            return _TooLarge(headers);
         }
 
         byte[] body;
@@ -251,20 +248,30 @@ internal sealed class MessagingSources(
             };
         }
 
-        return _TryDecodeUtf8(body) is { } text
-            ? new DashboardPayload
-            {
-                Content = text,
-                ContentType = "application/json",
-                Headers = headers,
-            }
-            : new DashboardPayload
-            {
-                Content = Convert.ToBase64String(body),
-                ContentType = "application/octet-stream",
-                Headers = headers,
-            };
+        var text = _TryDecodeUtf8(body);
+        var content = text ?? Convert.ToBase64String(body);
+
+        // JSON escaping, or base64 for a body that is not text, can grow a body the length check passed past the cap.
+        if (JsonEncodedText.Encode(content).EncodedUtf8Bytes.Length > maxClaimedBodyBytes)
+        {
+            return _TooLarge(headers);
+        }
+
+        return new DashboardPayload
+        {
+            Content = content,
+            ContentType = text is null ? "application/octet-stream" : "application/json",
+            Headers = headers,
+        };
     }
+
+    private static DashboardPayload _TooLarge(Dictionary<string, string> headers) =>
+        new()
+        {
+            Content = string.Empty,
+            ContentType = ClaimedBodyTooLargeContentType,
+            Headers = headers,
+        };
 
     private static readonly UTF8Encoding _StrictUtf8 = new(
         encoderShouldEmitUTF8Identifier: false,

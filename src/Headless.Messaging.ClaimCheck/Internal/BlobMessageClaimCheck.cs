@@ -73,7 +73,15 @@ internal sealed class BlobMessageClaimCheck(
             await using (buffer.ConfigureAwait(false))
             {
                 await download.Stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
-                return buffer.ToArray();
+
+                // A buffer sized from the reported length holds exactly the body once full, so it is returned as is
+                // instead of copied a second time.
+                return
+                    buffer.TryGetBuffer(out var written)
+                    && written.Offset == 0
+                    && written.Count == written.Array!.Length
+                    ? written.Array
+                    : buffer.ToArray();
             }
         }
     }
