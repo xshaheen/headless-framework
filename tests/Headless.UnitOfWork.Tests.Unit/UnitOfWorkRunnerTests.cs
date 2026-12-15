@@ -37,6 +37,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
                 factory,
                 connection,
                 (_, _) => Task.FromResult(++blockRuns),
+                UnitOfWorkScopeOption.JoinIfActive,
                 IsolationLevel.Unspecified,
                 AbortToken
             );
@@ -152,7 +153,76 @@ public sealed class UnitOfWorkRunnerTests : TestBase
     }
 
     [Fact]
-    public async Task should_refuse_a_block_that_rolled_back_its_own_unit_and_returned()
+    public async Task should_return_the_result_after_rollback_without_committing_or_replaying()
+    {
+        var run = new Run();
+
+        var result = await run.ExecuteAsync(
+            async (unit, _) =>
+            {
+                await unit.RollbackAsync();
+                await unit.RollbackAsync();
+
+                return 7;
+            },
+            new ReplayOnceStrategy(),
+            AbortToken
+        );
+
+        result.Should().Be(7);
+        var resource = run.Resources.Should().ContainSingle().Which;
+        resource.RollbackCalls.Should().Be(1);
+        resource.CommitCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_propagate_a_rollback_fault_without_replaying()
+    {
+        var run = new Run { RollbackFault = new TransientFaultException() };
+
+        var act = () =>
+            run.ExecuteAsync(
+                async (unit, _) =>
+                {
+                    await unit.RollbackAsync();
+
+                    return 1;
+                },
+                new ReplayOnceStrategy(),
+                AbortToken
+            );
+
+        (await act.Should().ThrowAsync<TransientFaultException>()).Which.Should().BeSameAs(run.RollbackFault);
+        run.Resources.Should().ContainSingle().Which.CommitCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_refuse_a_result_after_a_caught_rollback_fault_even_if_rollback_is_called_again()
+    {
+        var run = new Run { RollbackFault = new TransientFaultException() };
+
+        var act = () =>
+            run.ExecuteAsync(
+                async (unit, _) =>
+                {
+                    var rollback = () => unit.RollbackAsync().AsTask();
+                    await rollback.Should().ThrowAsync<TransientFaultException>();
+                    await unit.RollbackAsync();
+
+                    return 1;
+                },
+                new ReplayOnceStrategy(),
+                AbortToken
+            );
+
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage(UnitOfWorkRunner.OwnedBlockEndedUnitMessage);
+        run.Resources.Should().ContainSingle().Which.RollbackCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_refuse_a_block_that_disposed_its_own_unit_and_returned()
     {
         var run = new Run();
         var attempts = 0;
@@ -162,7 +232,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
                 async (unit, _) =>
                 {
                     attempts++;
-                    await unit.RollbackAsync();
+                    await unit.DisposeAsync();
 
                     return 1;
                 },
@@ -302,9 +372,10 @@ public sealed class UnitOfWorkRunnerTests : TestBase
 
         var act = () =>
             UnitOfWorkRunner.RunAsync(
-                () => ValueTask.FromResult<IUnitOfWork?>(owner),
+                _ => ValueTask.FromResult<IUnitOfWork?>(owner),
                 _ => throw new InvalidOperationException("A joined call must not begin a unit."),
                 (_, _) => Task.FromResult(++blockRuns),
+                UnitOfWorkScopeOption.JoinIfActive,
                 IsolationLevel.ReadCommitted,
                 hasReplayPolicy: true,
                 new ReplayOnceStrategy(),
@@ -389,7 +460,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
             var beginFaults = BeginFaults;
 
             return UnitOfWorkRunner.RunAsync(
-                static () => ValueTask.FromResult<IUnitOfWork?>(null),
+                static _ => ValueTask.FromResult<IUnitOfWork?>(null),
                 ct =>
                 {
                     if (beginFaults-- > 0)
@@ -403,6 +474,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
                     return _factory.BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(resource), ct);
                 },
                 operation,
+                UnitOfWorkScopeOption.JoinIfActive,
                 IsolationLevel.ReadCommitted,
                 hasReplayPolicy: false,
                 strategy,

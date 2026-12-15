@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Runtime.ExceptionServices;
+using Headless.Checks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Polly.Retry;
@@ -10,7 +11,7 @@ namespace Headless.UnitOfWork.Internal;
 
 /// <summary>
 /// The one body behind every <c>RunAsync</c> helper, EF and raw ADO alike: join the unit already bound to the
-/// resource when there is one, otherwise run begin → block → complete as one attempt inside the provider's
+/// resource unless the caller requires ownership, otherwise run an owned attempt inside the provider's
 /// <see cref="IUnitOfWorkExecutionStrategy" />. The providers supply only the binding lookup, how their unit
 /// begins, and the strategy; the replay and refusal policy lives here once, so the spellings cannot drift.
 /// </summary>
@@ -40,7 +41,7 @@ internal static partial class UnitOfWorkRunner
         "A block that joined a unit of work through RunAsync completed, rolled back, or disposed it. The owner of the unit decides its outcome: return normally to keep it open, or throw to fault it. If the joined code must decide the outcome itself, hand it the unit's owner instead of the unit.";
 
     public const string OwnedBlockEndedUnitMessage =
-        "A block that owns its unit of work through RunAsync rolled it back or disposed it and then returned a result. RunAsync completes the unit when the block returns and rolls it back when the block throws; throw to fail the block instead of ending the unit yourself.";
+        "The RunAsync block ended its unit without completing or rolling it back successfully. To discard the work and return a result, await unit.RollbackAsync() before returning.";
 
     /// <summary>
     /// The factory's logger keeps runner faults in the unit-of-work category; a foreign factory implementation
@@ -101,6 +102,7 @@ internal static partial class UnitOfWorkRunner
     /// </param>
     /// <param name="begin">Begins a fresh owned unit for one attempt and binds it to the resource.</param>
     /// <param name="operation">The caller's block.</param>
+    /// <param name="scopeOption">Whether the block may join an existing unit.</param>
     /// <param name="isolation">
     /// The isolation level the call asked for. A unit this call begins uses it; a joined unit must already run at
     /// it or at a stronger level, or the call is refused before the block runs.
@@ -113,9 +115,10 @@ internal static partial class UnitOfWorkRunner
     /// <param name="logger">Receives rollback and post-commit drain faults.</param>
     /// <param name="cancellationToken">Forwarded to the strategy, which hands it to each attempt.</param>
     public static async Task<TResult> RunAsync<TResult>(
-        Func<ValueTask<IUnitOfWork?>> findJoined,
+        Func<UnitOfWorkScopeOption, ValueTask<IUnitOfWork?>> findJoined,
         Func<CancellationToken, ValueTask<IUnitOfWork>> begin,
         Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        UnitOfWorkScopeOption scopeOption,
         IsolationLevel isolation,
         bool hasReplayPolicy,
         IUnitOfWorkExecutionStrategy strategy,
@@ -123,8 +126,19 @@ internal static partial class UnitOfWorkRunner
         CancellationToken cancellationToken
     )
     {
-        if (await findJoined().ConfigureAwait(false) is { } joined)
+        Argument.IsInEnum(scopeOption);
+
+        if (await findJoined(scopeOption).ConfigureAwait(false) is { } joined)
         {
+            if (scopeOption == UnitOfWorkScopeOption.RejectAmbient)
+            {
+                const string message =
+                    "RunAsync with RejectAmbient requires its own transaction, but this resource already carries an active unit of work. Use a separate connection or allow the block to join with JoinIfActive.";
+
+                joined.PreventRetry(message);
+                throw new InvalidOperationException(message);
+            }
+
             return await RunJoinedAsync(joined, operation, isolation, hasReplayPolicy, cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -287,8 +301,8 @@ internal static partial class UnitOfWorkRunner
     /// <summary>
     /// The block returned normally after ending its own unit. A unit it completed holds durable work, so the
     /// result is returned and the misuse is logged rather than thrown: an exception here would invite a retry of
-    /// committed work. A unit it rolled back or disposed has no result to stand behind, so that is refused, and
-    /// never replayed, because the block's own verb decided the outcome.
+    /// committed work. Explicit rollback is a normal business outcome. Abandonment and commit failures
+    /// cannot produce a result, even if the block caught the failure.
     /// </summary>
     private static AttemptOutcome<TResult> _EndedByBlock<TResult>(
         IUnitOfWork unitOfWork,
@@ -300,6 +314,14 @@ internal static partial class UnitOfWorkRunner
         {
             LogBlockCompletedOwnUnit(logger);
 
+            return new AttemptOutcome<TResult>(result, Error: null);
+        }
+
+        if (
+            unitOfWork.Failure is { Reason: UnitOfWorkFailureReason.RolledBack }
+            && unitOfWork is not UnitOfWorkHandle { RollbackCompleted: false }
+        )
+        {
             return new AttemptOutcome<TResult>(result, Error: null);
         }
 
