@@ -16,14 +16,23 @@ public sealed class AuditLogWriteRequest
         init => field = Argument.IsNotNullOrWhiteSpace(value);
     }
 
+    /// <summary>The event instant, stored in UTC. When omitted, the writer uses the registered <see cref="TimeProvider"/>.</summary>
+    public DateTimeOffset? CreatedAt { get; init; }
+
     /// <summary>Gets the optional CLR type name of the related entity.</summary>
     public string? EntityType { get; init; }
 
     /// <summary>Gets the optional string representation of the related entity's primary key.</summary>
     public string? EntityId { get; init; }
 
-    /// <summary>Gets the optional payload stored in the audit entry's new values.</summary>
+    /// <summary>Payload stored in the entry's new values after applying <see cref="AuditLogOptions.SensitiveDataKeys"/>.</summary>
     public Dictionary<string, object?>? Data { get; init; }
+
+    /// <summary>
+    /// Metadata for Entity Framework entry enrichers. The writer never stores it in <see cref="Data"/>.
+    /// Raw PostgreSQL and SQL Server storage ignore it.
+    /// </summary>
+    public IReadOnlyDictionary<string, object?>? Properties { get; init; }
 
     /// <summary>Gets whether the audited operation succeeded. The default is <see langword="true"/>.</summary>
     public bool Success { get; init; } = true;

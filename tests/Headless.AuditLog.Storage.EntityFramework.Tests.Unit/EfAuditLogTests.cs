@@ -291,6 +291,122 @@ public sealed class EfAuditLogTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Order")]
+    public async Task should_transform_only_matching_json_values_before_enrichment(string? entityType)
+    {
+        var (db, conn) = AuditStoreDbContext.Create();
+        await using var connection = conn;
+        await using var context = db;
+        var seen = new List<SensitiveValueContext>();
+        var options = new AuditLogOptions
+        {
+            SensitiveDataKeys = { "email" },
+            SensitiveDataStrategy = SensitiveDataStrategy.Transform,
+            SensitiveValueTransformer = value =>
+            {
+                seen.Add(value);
+                return "masked";
+            },
+        };
+        var sut = _CreateSut(db, Options.Create(options));
+        var data = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["Email"] = "original",
+            ["emailCount"] = 2,
+        };
+
+        await sut.LogAsync(
+            new()
+            {
+                Action = "order.read",
+                EntityType = entityType,
+                Data = data,
+            },
+            AbortToken
+        );
+
+        var value = seen.Should().ContainSingle().Which;
+        value.EntityType.Should().Be(entityType ?? "order.read");
+        value.PropertyName.Should().Be("Email");
+        value.PropertyClrType.Should().Be<JsonElement>();
+        value.Value.Should().BeOfType<JsonElement>().Which.GetString().Should().Be("original");
+        data["Email"].Should().Be("original");
+        var values = db.ChangeTracker.Entries<AuditLogEntry>().Single().Entity.NewValues!;
+        values["Email"].Should().Be("masked");
+        values["emailCount"].Should().BeOfType<JsonElement>().Which.GetInt32().Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_exclude_sensitive_subtrees_without_mutating_or_retaining_the_input()
+    {
+        var (db, conn) = AuditStoreDbContext.Create();
+        await using var connection = conn;
+        await using var context = db;
+        var options = new AuditLogOptions
+        {
+            SensitiveDataKeys = { "contact" },
+            SensitiveDataStrategy = SensitiveDataStrategy.Exclude,
+        };
+        var sut = _CreateSut(db, Options.Create(options));
+        var nested = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["Contact"] = new { Email = "private" },
+            ["id"] = 7,
+        };
+        await sut.LogAsync(
+            new()
+            {
+                Action = "order.read",
+                Data = new(StringComparer.Ordinal)
+                {
+                    ["contact"] = null,
+                    ["items"] = new[] { nested },
+                    ["optional"] = null,
+                },
+            },
+            AbortToken
+        );
+        nested.Should().ContainKey("Contact");
+        nested["id"] = 8;
+        nested["contact"] = "late";
+
+        var values = db.ChangeTracker.Entries<AuditLogEntry>().Single().Entity.NewValues;
+        JsonSerializer
+            .Serialize(values, AuditLogJson.SerializerOptions)
+            .Should()
+            .Be("""{"items":[{"id":7}],"optional":null}""");
+    }
+
+    [Fact]
+    public async Task should_leave_no_pending_row_when_the_transformer_throws()
+    {
+        var (db, conn) = AuditStoreDbContext.Create();
+        await using var connection = conn;
+        await using var context = db;
+        var options = new AuditLogOptions
+        {
+            SensitiveDataKeys = { "contact" },
+            SensitiveDataStrategy = SensitiveDataStrategy.Transform,
+            SensitiveValueTransformer = _ => throw new InvalidOperationException("mask failed"),
+        };
+        var sut = _CreateSut(db, Options.Create(options));
+
+        var log = () =>
+            sut.LogAsync(
+                new()
+                {
+                    Action = "order.read",
+                    Data = new(StringComparer.Ordinal) { ["customer"] = new { Contact = "private" } },
+                },
+                AbortToken
+            );
+
+        await log.Should().ThrowAsync<InvalidOperationException>().WithMessage("mask failed");
+        db.ChangeTracker.Entries<AuditLogEntry>().Should().BeEmpty();
+    }
+
     [Fact]
     public void should_not_include_audit_payload_in_request_string()
     {
@@ -299,6 +415,7 @@ public sealed class EfAuditLogTests : TestBase
             Action = "pii.revealed",
             EntityId = "customer-secret",
             Data = new(StringComparer.Ordinal) { ["email"] = "private@example.com" },
+            Properties = new Dictionary<string, object?>(StringComparer.Ordinal) { ["reason"] = "internal" },
         };
 
         request.ToString().Should().Be(nameof(AuditLogWriteRequest));

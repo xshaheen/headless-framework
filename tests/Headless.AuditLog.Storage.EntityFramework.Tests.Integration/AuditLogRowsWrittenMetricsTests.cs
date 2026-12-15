@@ -43,6 +43,7 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
                 await auditLog.LogAsync(new() { Action = "pii.revealed" }, ct);
                 await auditLog.LogAsync(new() { Action = "report.downloaded" }, ct);
                 await db.SaveChangesAsync(ct);
+                _RowsCounted(capture).Should().Be(0);
             },
             AbortToken
         );

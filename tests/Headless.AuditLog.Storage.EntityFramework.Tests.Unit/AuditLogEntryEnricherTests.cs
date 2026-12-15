@@ -52,13 +52,24 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         var auditLog = _CreateAuditLog(context, new CategoryEnricher());
 
         // when
-        await auditLog.LogAsync(new AuditLogWriteRequest { Action = "pii.revealed" }, AbortToken);
+        await auditLog.LogAsync(
+            new AuditLogWriteRequest
+            {
+                Action = "pii.revealed",
+                Properties = new Dictionary<string, object?>(StringComparer.Ordinal) { ["category"] = "review" },
+            },
+            AbortToken
+        );
+        var entry = context.ChangeTracker.Entries<AuditLogEntry>().Single();
+        entry.Entity.Properties.Should().BeNull();
+        entry.Metadata.FindProperty(nameof(AuditLogEntry.Properties)).Should().BeNull();
         await context.SaveChangesAsync(AbortToken);
 
         // then
         (await _CategoriesAsync(context))
             .Should()
-            .Equal("pii");
+            .Equal("review");
+        (await context.Set<AuditLogEntry>().AsNoTracking().SingleAsync(AbortToken)).NewValues.Should().BeNull();
     }
 
     [Fact]
@@ -155,12 +166,13 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         }
     }
 
-    /// <summary>Files a row under the first segment of its action.</summary>
+    /// <summary>Defaults to the first segment of the action when no category was supplied.</summary>
     private sealed class CategoryEnricher : IAuditLogEntryEnricher
     {
         public void Enrich(EntityEntry<AuditLogEntry> entry)
         {
-            entry.Property<string>(ExtendedAuditDbContext.Category).CurrentValue = entry.Entity.Action.Split('.')[0];
+            entry.Property<string>(ExtendedAuditDbContext.Category).CurrentValue =
+                entry.Entity.Properties?.GetValueOrDefault("category") as string ?? entry.Entity.Action.Split('.')[0];
         }
     }
 
