@@ -300,6 +300,73 @@ public sealed class StorageSettlementTests : TestBase
         recorded.Should().BeSameAs(committed);
     }
 
+    [Fact]
+    public async Task wait_for_inbox_committed_completes_for_all_fan_out_consumers_with_default_timeout()
+    {
+        const string orderId = "ORD-FAN-OUT";
+        var allowBilling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var harness = await MessagingTestHarness.CreateAsync(
+            services =>
+            {
+                services.AddHeadlessMessaging(setup =>
+                {
+                    setup.UseInMemory();
+                    setup.UseInMemoryStorage();
+                    setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+                });
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.AddModule<AuditOrderModule>();
+                    messaging.AddModule<BillingOrderModule>();
+                });
+
+                // Gate the second fan-out consumer until the first consumer has already exited
+                // WaitForPublishedRecordAsync and committed, deterministically reproducing sequential fan-out.
+                var originalInvoker = services.Last(d => d.ServiceType == typeof(ISubscribeInvoker));
+                services.Remove(originalInvoker);
+                services.AddSingleton<ISubscribeInvoker>(sp =>
+                {
+                    var inner = (ISubscribeInvoker)
+                        ActivatorUtilities.CreateInstance(sp, originalInvoker.ImplementationType!);
+                    return new GatedSubscribeInvoker(inner, BillingOrderModule.Identity, allowBilling.Task);
+                });
+            },
+            AbortToken
+        );
+
+        var auditTask = harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(
+            consumerIdentity: AuditOrderModule.Identity,
+            cancellationToken: AbortToken
+        );
+        var billingTask = harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(
+            consumerIdentity: BillingOrderModule.Identity,
+            cancellationToken: AbortToken
+        );
+
+        await harness.Publisher.PublishAsync(new OrderCreatedEvent(orderId, 42m), cancellationToken: AbortToken);
+
+        RecordedStorageTransition audit;
+        try
+        {
+            audit = await auditTask;
+        }
+        finally
+        {
+            allowBilling.TrySetResult();
+        }
+
+        var billing = await billingTask;
+
+        audit.MessageId.Should().Be(billing.MessageId);
+        audit.StorageId.Should().NotBe(billing.StorageId);
+        audit.Headers[Headers.ConsumerIdentity].Should().Be(AuditOrderModule.Identity);
+        billing.Headers[Headers.ConsumerIdentity].Should().Be(BillingOrderModule.Identity);
+        audit.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be(orderId);
+        billing.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be(orderId);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -698,6 +765,76 @@ public sealed class StorageSettlementTests : TestBase
                 everyInstance: false,
                 TestDispatch.FromServices<GatedOrderConsumer, OrderCreatedEvent>()
             );
+    }
+
+    private sealed class AuditOrderConsumer : IConsume<OrderCreatedEvent>
+    {
+        public ValueTask ConsumeAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+    }
+
+    private sealed class AuditOrderModule : IMessagingModule
+    {
+        public const string Identity = "tests.messaging-testing.orders.audit";
+
+        public static void Register(MessagingCatalogBuilder catalog) =>
+            catalog.AddBusConsumer<AuditOrderConsumer, OrderCreatedEvent>(
+                Identity,
+                everyInstance: false,
+                TestDispatch.FromServices<AuditOrderConsumer, OrderCreatedEvent>()
+            );
+    }
+
+    private sealed class BillingOrderConsumer : IConsume<OrderCreatedEvent>
+    {
+        public ValueTask ConsumeAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+    }
+
+    private sealed class BillingOrderModule : IMessagingModule
+    {
+        public const string Identity = "tests.messaging-testing.orders.billing";
+
+        public static void Register(MessagingCatalogBuilder catalog) =>
+            catalog.AddBusConsumer<BillingOrderConsumer, OrderCreatedEvent>(
+                Identity,
+                everyInstance: false,
+                TestDispatch.FromServices<BillingOrderConsumer, OrderCreatedEvent>()
+            );
+    }
+
+    private sealed class GatedSubscribeInvoker(ISubscribeInvoker inner, string gatedConsumerIdentity, Task gate)
+        : ISubscribeInvoker
+    {
+        public async Task<ConsumerExecutedResult> InvokeAsync(
+            ConsumerContext context,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await _WaitIfGatedAsync(context, cancellationToken).ConfigureAwait(false);
+            return await inner.InvokeAsync(context, cancellationToken).ConfigureAwait(false);
+        }
+
+        public async Task<ConsumerExecutedResult> InvokeInScopeAsync(
+            ConsumerContext context,
+            IServiceProvider services,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await _WaitIfGatedAsync(context, cancellationToken).ConfigureAwait(false);
+            return await inner.InvokeInScopeAsync(context, services, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task _WaitIfGatedAsync(ConsumerContext context, CancellationToken cancellationToken)
+        {
+            if (
+                context.MediumMessage.Origin.Headers.TryGetValue(Headers.ConsumerIdentity, out var identity)
+                && string.Equals(identity, gatedConsumerIdentity, StringComparison.Ordinal)
+            )
+            {
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     private sealed class GatedInboxTransactionRunner(
