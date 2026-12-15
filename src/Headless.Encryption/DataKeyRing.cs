@@ -26,6 +26,64 @@ internal sealed class DataKeyRing(
     // Concurrent misses for one key share one unwrap, so a burst of requests for a cold tenant costs one KMS call.
     private readonly ConcurrentDictionary<Guid, Lazy<Task<StoredDataKey>>> _loading = new();
 
+    public async ValueTask<int?> GetActiveVersionAsync(
+        string scope,
+        DataKeyKind kind,
+        CancellationToken cancellationToken
+    )
+    {
+        var stored = await store.GetActiveAsync(scope, kind, cancellationToken).ConfigureAwait(false);
+
+        return stored?.Version;
+    }
+
+    public async ValueTask<DataKeyLease?> TryGetVersionAsync(
+        string scope,
+        DataKeyKind kind,
+        int version,
+        CancellationToken cancellationToken
+    )
+    {
+        for (var round = 0; round < _MaxAcquireRounds; round++)
+        {
+            // Check membership on every call. Another host can retire a version while its key is still cached here.
+            var generation = cache.Generation;
+            var stored = await store.GetVersionAsync(scope, kind, version, cancellationToken).ConfigureAwait(false);
+
+            if (stored is null)
+            {
+                return null;
+            }
+
+            var lease =
+                cache.TryAcquire(stored.KeyId)
+                ?? await _LoadAsync(stored, generation, cancellationToken).ConfigureAwait(false);
+
+            if (lease is null)
+            {
+                continue;
+            }
+
+            // A cached key id must not authenticate a row moved or renumbered since it was unwrapped.
+            if (
+                lease.Version != version
+                || lease.Kind != kind
+                || !string.Equals(lease.Scope, scope, StringComparison.Ordinal)
+            )
+            {
+                lease.Dispose();
+
+                throw new CryptographicException(
+                    "The cached key does not match the requested scope, kind and version."
+                );
+            }
+
+            return lease;
+        }
+
+        throw new InvalidOperationException("The requested key was repeatedly evicted while it was being read.");
+    }
+
     /// <summary>
     /// Leases the active key of a scope and kind, creating version 1 when the scope has none. A shredded scope is
     /// reopened only when <paramref name="reopenShreddedScope" /> is set; otherwise it throws

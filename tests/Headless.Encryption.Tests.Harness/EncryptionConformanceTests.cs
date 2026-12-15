@@ -2,6 +2,7 @@
 
 using Headless.Encryption;
 using Headless.Hosting;
+using Headless.Hosting.Schema;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -38,6 +39,9 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
 
         var hostKeys = await host.Store.ListScopeAsync(FieldContext.HostScope, AbortToken);
         hostKeys.Select(k => k.Kind).Should().BeEquivalentTo([DataKeyKind.Data, DataKeyKind.Lookup]);
+        var schema = host.Services.GetServices<SchemaContribution>().Single();
+        schema.HostStateTables.Should().Contain(_SharedTable).And.HaveCount(2);
+        schema.HostStateTables.Should().BeEquivalentTo(schema.Objects.Select(o => o.Name));
 
         using (host.CurrentTenant.Change(_Scope("round-trip")))
         {
@@ -118,6 +122,28 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
 
         await _ShouldBeMissingAsync(hostB, gone, shreddedContext);
         (await hostB.Encryptor.DecryptStringAsync(stays, keptContext, AbortToken)).Should().Be(_NationalId);
+    }
+
+    [Fact]
+    public virtual async Task should_reload_replaced_keys_on_a_reused_host_even_when_the_version_starts_over()
+    {
+        await using var host = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
+        await using var other = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
+        var scope = _Scope("reset");
+        var field = new FieldContext(_Purpose) { Scope = scope };
+        var lookup = new BlindIndexContext(_Purpose) { Scope = scope };
+        var encrypted = await host.Encryptor.EncryptAsync(_NationalId, field, AbortToken);
+        var original = await host.BlindIndexer.ComputeAsync(lookup, _NationalId, AbortToken);
+
+        await other.Manager.ShredAsync(scope, AbortToken);
+        await other.Manager.EnsureAsync(scope, AbortToken);
+        var replacement = await other.BlindIndexer.ComputeAsync(lookup, _NationalId, AbortToken);
+        replacement.KeyVersion.Should().Be(original.KeyVersion);
+        replacement.Hash.Should().NotEqual(original.Hash);
+        host.Services.GetRequiredService<IDataKeyCacheInvalidator>().Clear();
+
+        await _ShouldBeMissingAsync(host, encrypted, field);
+        (await host.BlindIndexer.ComputeAsync(lookup, _NationalId, AbortToken)).Should().Be(replacement);
     }
 
     [Fact]
@@ -255,10 +281,16 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         var context = new BlindIndexContext(_Purpose) { Scope = scope };
 
         (await reader.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken)).Should().BeEmpty();
+        (await reader.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken)).Should().BeNull();
+        await writer.Manager.RotateAsync(scope, DataKeyKind.Data, AbortToken);
+        (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().BeNull();
         var first = await writer.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
 
         await writer.Manager.RotateAsync(scope, DataKeyKind.Lookup, AbortToken);
         var second = await writer.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
+        (await reader.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken)).Should().Be(2);
+        (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().Be(first);
+        (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 2, AbortToken)).Should().Be(second);
         var both = await reader.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
 
         both.Select(c => c.KeyVersion).Should().Equal(2, 1);
@@ -267,6 +299,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         (await reader.BlindIndexer.RehashAsync(context, _NationalId, first.KeyVersion, AbortToken)).Should().Be(second);
 
         (await writer.Manager.RetireAsync(scope, DataKeyKind.Lookup, 1, AbortToken)).Should().BeTrue();
+        (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().BeNull();
         var remaining = await reader.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
 
         remaining.Should().ContainSingle().Which.Hash.Should().Equal(second.Hash);

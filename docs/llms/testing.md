@@ -325,7 +325,7 @@ On start, the server does these steps in order:
 | `ConnectionProvider` | `null` | Required for `ResetDatabaseAsync()`. Returns an unopened `DbConnection` to the test database. |
 | `DbAdapter` | `DbAdapter.Postgres` | The Respawn adapter for the database engine. On PostgreSQL, `HeadlessDbAdapter.PostgresDirtyTables` truncates only the tables that hold rows. See [Reset only the tables a test wrote](#reset-only-the-tables-a-test-wrote). |
 | `TablesToPreserve` | empty | Your tables whose rows survive a reset, such as reference data seeded once at startup. A `Table` without a schema matches the name in every schema. |
-| `PreserveHostStateTables` | `true` | Also keeps the host-state tables framework features declare. Set `false` only for a test that re-runs the startup work that writes them. |
+| `PreserveHostStateTables` | `true` | Also keeps the host-state tables framework features declare. Disable only when the test restores host state and clears cached encryption keys before reuse. |
 | `AdditionalTransientExceptionFilter` | `null` | Adds a provider-specific transient exception, such as a bare `InvalidOperationException`, to the retry set. |
 
 ### Database reset
@@ -365,7 +365,7 @@ On a local PostgreSQL 18 server with a 150-table schema, `DbAdapter.Postgres` ta
 | Tables | Kept | Why |
 | --- | --- | --- |
 | `__EFMigrationsHistory`, `headless_schema_history` in every schema, and each registered feature's history table under the name its dialect uses (on SQLite, `<schema>_headless_schema_history`) | Always | They record schema work the reset leaves in place. Without `headless_schema_history`, the next host on the database (a `DeriveAsync` variant) replays every schema step against existing tables. |
-| Host-state tables that framework features declare | When `PreserveHostStateTables` is `true` (default) | The host writes them at startup or keeps them live. Today: the feature, permission, and setting definition tables, including the feature and permission group tables, and the coordination membership tables (on PostgreSQL `coordination_node_generation`, `coordination_descriptor`, and `coordination_liveness`; on SQLite the same names with the schema prefix). Deleting membership rows makes the next heartbeat report the membership as lost. |
+| Host-state tables that framework features declare | When `PreserveHostStateTables` is `true` (default) | The host depends on feature, permission and setting definitions, feature and permission groups, [Encryption keys and scopes](encryption.md#headlessencryption), and coordination membership (on PostgreSQL `coordination_node_generation`, `coordination_descriptor`, and `coordination_liveness`, on SQLite the same names with the schema prefix). Deleting membership rows makes the next heartbeat report the membership as lost. |
 | `TablesToPreserve` | Always | Your own tables. |
 
 Everything else is cleared, including Messaging's outbox and inbox, Jobs, idempotency, audit, and sequence tables. Jobs keeps its tables in your `DbContext` and declares no host-state table, so the cron definitions its seeder writes from `[Job(Cron = ...)]` are cleared too. A test that relies on them adds the cron-job table to `TablesToPreserve`. Host-state tables are matched by their configured names, so a renamed table stays preserved.

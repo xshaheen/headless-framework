@@ -81,6 +81,7 @@ public static class SetupEncryption
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<IOptions<EncryptionOptions>>().Value
             ));
+            services.TryAddSingleton<IDataKeyCacheInvalidator>(static sp => sp.GetRequiredService<DataKeyCache>());
             services.TryAddSingleton(static sp => new KeyEncryptionKeyProviders(
                 sp.GetRequiredService<IKeyEncryptionKeyProvider>(),
                 sp.GetServices<PreviousKeyEncryptionKeyProvider>()
