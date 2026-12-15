@@ -331,14 +331,35 @@ To start at a specific instant, use `new HeadlessTestServer<Program> { InitialTi
 | `DbAdapter` | `DbAdapter.Postgres` | The Respawn adapter for the database engine. On PostgreSQL, `HeadlessDbAdapter.PostgresDirtyTables` truncates only the tables that hold rows. See [Reset only the tables a test wrote](#reset-only-the-tables-a-test-wrote). |
 | `TablesToPreserve` | empty | Your tables whose rows survive a reset, such as reference data seeded once at startup. A `Table` without a schema matches the name in every schema. |
 | `PreserveHostStateTables` | `true` | Also keeps the host-state tables framework features declare. Disable only when the test restores host state and clears cached encryption keys before reuse. |
+| `MaxAttempts` | `3` | Total attempts per reset, including the first. Set to `1` to disable retries. |
+| `RetryDelay` | 100 ms | Returns the real-time wait after a failed attempt, numbered from 1. Return `TimeSpan.Zero` to retry immediately. Negative delays are rejected. |
 | `AdditionalTransientExceptionFilter` | `null` | Adds a provider-specific transient exception, such as a bare `InvalidOperationException`, to the retry set. |
 
 ### Database reset
 
 - `ResetDatabaseAsync()` defaults to the running test's cancellation token.
-- It retries `DbException`, `IOException`, `SocketException`, and any exception wrapping one of them up to three times, replacing the reset connection between attempts. Other exceptions fail at once.
+- The first connection open and Respawn setup run once. If either fails, the next call tries setup again.
+- The server retries `DbException`, `IOException`, `SocketException`, their wrappers and failures accepted by `AdditionalTransientExceptionFilter`. Cancellation and other failures propagate immediately.
+- Each retry opens a fresh connection. A failed replacement open counts as an attempt. After the last transient failure, `InvalidOperationException` reports the attempt count and carries that failure as its inner exception.
 - Respawn's own commands take no cancellation token. On cancellation, the server closes the reset connection and holds the next reset until Respawn unwinds. A cancelled reset on a connection you own leaves that connection closed.
 - On PostgreSQL, `DbAdapter.Postgres` runs one `TRUNCATE ... CASCADE` over every table the reset owns, in one transaction. It does not restart sequences, so identity values keep counting across resets.
+
+#### Allow more time for contention
+
+If locks routinely outlast the two default waits, allow up to eight attempts and increase the delay by 100 ms after each failure.
+
+```csharp
+App.ConfigureDatabaseReset(options =>
+{
+    options.ConnectionProvider = _ => new NpgsqlConnection(connectionString);
+    options.MaxAttempts = 8;
+    options.RetryDelay = failedAttempt => TimeSpan.FromMilliseconds(100 * failedAttempt);
+});
+```
+
+**Verify:** on the fourth attempt, a reset that failed transiently three times can now clear the test rows. The server waits 100, 200 and 300 ms without advancing the test clock.
+
+Standalone `DatabaseReset.ResetAsync` uses your open connection once. To retry, wrap connection creation, opening and reset in `Headless.Threading.TransientRetry.RunAsync` so each attempt owns a fresh connection.
 
 #### Reset only the tables a test wrote
 
