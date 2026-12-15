@@ -4,11 +4,10 @@ using Headless.Checks;
 
 namespace Headless.RateLimiting;
 
-/// <summary>A fixed-window quota: at most <see cref="Limit"/> attempts per <see cref="Window"/>.</summary>
+/// <summary>A budget admitting at most <see cref="Limit"/> attempts per <see cref="Window"/>.</summary>
 /// <remarks>
-/// The window is counted in whole seconds and aligned to absolute time, so every process agrees on the same bucket
-/// without coordinating. Changing <see cref="Limit"/> applies to the running window on the next attempt; changing
-/// <see cref="Window"/> starts every subject on a fresh counter, because the window length is part of the key.
+/// Windows align to Unix time unless <see cref="Lockout"/> is set. Changing the window length or switching
+/// between fixed and rolling windows selects a separate budget. An active lockout retains its limit and duration.
 /// </remarks>
 [PublicAPI]
 public sealed record AttemptQuota
@@ -42,4 +41,23 @@ public sealed record AttemptQuota
 
     /// <summary>The window length.</summary>
     public TimeSpan Window { get; }
+
+    /// <summary>
+    /// When set, the window starts with the first attempt. The last allowed attempt starts this lockout,
+    /// replacing the window's remaining time. Refused attempts do not extend it.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The specified duration is not positive.</exception>
+    public TimeSpan? Lockout
+    {
+        get;
+        init
+        {
+            if (value is { } duration)
+            {
+                Argument.IsPositive(duration, paramName: nameof(Lockout));
+            }
+
+            field = value;
+        }
+    }
 }

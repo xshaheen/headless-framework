@@ -2,18 +2,13 @@
 
 using Headless.Caching;
 using Headless.Checks;
-using Microsoft.Extensions.Options;
 
 namespace Headless.RateLimiting;
 
-internal sealed class CacheAttemptLimiter(
-    ICache cache,
-    TimeProvider timeProvider,
-    AttemptSubjectFingerprinter fingerprinter,
-    IOptions<AttemptLimiterOptions> options
-) : IAttemptLimiter
+internal sealed class CacheAttemptLimiter(IAttemptLimiterStore store, TimeProvider timeProvider, IGuidGenerator guids)
+    : IAttemptLimiter
 {
-    private readonly string _keyPrefix = options.Value.KeyPrefix;
+    private readonly ICache _cache = store.Cache;
 
     public async ValueTask<AttemptResult> AcquireAsync(
         string purpose,
@@ -24,18 +19,22 @@ internal sealed class CacheAttemptLimiter(
     {
         var counter = _Locate(purpose, subject, quota);
 
-        // The expiry only reclaims memory: the window number in the key is what closes the window, so the store
-        // re-arming the TTL on every increment cannot stretch it. Expiring when the window closes keeps each
-        // counter alive no longer than it can be read.
         long count;
 
         try
         {
-            count = await cache
+            if (quota.Lockout is { } lockout)
+            {
+                return await _ChargeRollingAsync(purpose, counter.Key, quota, lockout, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            // Fixed windows end when the key changes. The expiry only reclaims the previous bucket.
+            count = await _cache
                 .IncrementAsync(counter.Key, 1L, counter.RetryAfter, cancellationToken)
                 .ConfigureAwait(false);
         }
-#pragma warning disable CA1031 // Any store failure leaves the attempt uncounted; it is rethrown as one typed, scrubbed exception.
+#pragma warning disable CA1031 // A missing response leaves the charge unknown, so it is rethrown as one typed, scrubbed exception.
         catch (Exception exception) when (_IsStoreFailure(exception, cancellationToken))
 #pragma warning restore CA1031
         {
@@ -60,7 +59,25 @@ internal sealed class CacheAttemptLimiter(
 
         try
         {
-            stored = await cache.GetAsync<long>(counter.Key, cancellationToken).ConfigureAwait(false);
+            if (quota.Lockout.HasValue)
+            {
+                var entry = await _cache.GetAsync<RollingAttempt>(counter.Key, cancellationToken).ConfigureAwait(false);
+                var now = timeProvider.GetUtcNow();
+                var active = entry.Value is { } state && state.EndsAt > now ? state : null;
+                var end = active?.EndsAt ?? now.SafeAdd(quota.Window);
+
+                return new AttemptSnapshot(
+                    purpose,
+                    counter.Fingerprint,
+                    active?.Count ?? 0,
+                    active?.LockedLimit ?? quota.Limit,
+                    active?.StartedAt ?? now,
+                    end,
+                    end - now
+                );
+            }
+
+            stored = await _cache.GetAsync<long>(counter.Key, cancellationToken).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // Any store failure leaves the count unknown; it is rethrown as one typed, scrubbed exception.
         catch (Exception exception) when (_IsStoreFailure(exception, cancellationToken))
@@ -84,6 +101,12 @@ internal sealed class CacheAttemptLimiter(
     {
         Argument.IsNotNull(attempt);
 
+        // A fail-open attempt has no confirmed charge. In particular it cannot safely clear a late write.
+        if (attempt.IsFailOpen)
+        {
+            return;
+        }
+
         // A result without a token was built by hand (a test stub) or by another limiter; removing nothing would
         // report a reset that never happened.
         if (attempt.ResetToken is not { } cacheKey)
@@ -91,7 +114,9 @@ internal sealed class CacheAttemptLimiter(
             throw new ArgumentException("The attempt carries no reset token from this limiter.", nameof(attempt));
         }
 
-        await _RemoveAsync(attempt.Purpose, cacheKey, cancellationToken).ConfigureAwait(false);
+        var rolling = attempt.RollingReset;
+        await _RemoveAsync(attempt.Purpose, rolling?.Key ?? cacheKey, rolling?.State, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public ValueTask<bool> ResetAsync(
@@ -103,21 +128,83 @@ internal sealed class CacheAttemptLimiter(
     {
         var counter = _Locate(purpose, subject, quota);
 
-        return _RemoveAsync(purpose, counter.Key, cancellationToken);
+        return _RemoveAsync(purpose, counter.Key, expected: null, cancellationToken);
     }
 
-    private async ValueTask<bool> _RemoveAsync(string purpose, string cacheKey, CancellationToken cancellationToken)
+    private async ValueTask<bool> _RemoveAsync(
+        string purpose,
+        string cacheKey,
+        RollingAttempt? expected,
+        CancellationToken cancellationToken
+    )
     {
         try
         {
-            return await cache.RemoveAsync(cacheKey, cancellationToken).ConfigureAwait(false);
+            return expected is null
+                ? await _cache.RemoveAsync(cacheKey, cancellationToken).ConfigureAwait(false)
+                : await _cache.RemoveIfEqualAsync(cacheKey, expected, cancellationToken).ConfigureAwait(false);
         }
-#pragma warning disable CA1031 // Any store failure leaves the counter in place; it is rethrown as one typed, scrubbed exception.
+#pragma warning disable CA1031 // A missing response leaves the removal unknown, so it is rethrown as one typed, scrubbed exception.
         catch (Exception exception) when (_IsStoreFailure(exception, cancellationToken))
 #pragma warning restore CA1031
         {
             throw new AttemptLimiterUnavailableException(purpose, exception);
         }
+    }
+
+    private async ValueTask<AttemptResult> _ChargeRollingAsync(
+        string purpose,
+        string key,
+        AttemptQuota quota,
+        TimeSpan lockout,
+        CancellationToken cancellationToken
+    )
+    {
+        // A cache may also refuse a write (for example, an entry size limit). Never spin forever on a refusal.
+        const int maxAttempts = 128;
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var stored = await _cache.GetAsync<RollingAttempt>(key, cancellationToken).ConfigureAwait(false);
+            var now = timeProvider.GetUtcNow();
+            var previous = stored.Value;
+            var active = previous is not null && previous.EndsAt > now ? previous : null;
+            var count = checked((active?.Count ?? 0) + 1);
+            var lockedLimit = active?.LockedLimit;
+            var endsAt = active?.EndsAt ?? now.SafeAdd(quota.Window);
+
+            if (lockedLimit is null && count >= quota.Limit)
+            {
+                lockedLimit = quota.Limit;
+                endsAt = now.SafeAdd(lockout);
+            }
+
+            var next = new RollingAttempt(
+                active?.Generation ?? guids.Create(),
+                count,
+                active?.StartedAt ?? now,
+                endsAt,
+                lockedLimit
+            );
+            var remaining = endsAt - now;
+            var written = previous is null
+                ? await _cache.TryInsertAsync(key, next, remaining, cancellationToken).ConfigureAwait(false)
+                : await _cache
+                    .TryReplaceIfEqualAsync(key, previous, next, remaining, cancellationToken)
+                    .ConfigureAwait(false);
+
+            if (written)
+            {
+                // A token copied onto a hand-built result must never turn into an unconditional delete of the key.
+                var token = string.Create(CultureInfo.InvariantCulture, $"{next.Generation:N}:{count}");
+                return new AttemptResult(purpose, count, lockedLimit ?? quota.Limit, remaining, token)
+                {
+                    RollingReset = (key, next),
+                };
+            }
+        }
+
+        throw new InvalidOperationException("The cache repeatedly refused to update the rolling attempt budget.");
     }
 
     /// <summary>
@@ -130,18 +217,28 @@ internal sealed class CacheAttemptLimiter(
         Argument.IsNotNullOrEmpty(subject);
         Argument.IsNotNull(quota);
 
-        var now = timeProvider.GetUtcNow().ToUnixTimeSeconds();
+        var fingerprint = store.Fingerprinter.Compute(purpose, subject);
         var windowSeconds = (long)quota.Window.TotalSeconds;
+        if (quota.Lockout.HasValue)
+        {
+            // Place the discriminator where a fixed key always has a numeric window id, even for colon-separated purposes.
+            var key = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{store.KeyPrefix}:{AttemptSubjectFingerprinter.KeyVersion}:{purpose}:{windowSeconds}:rolling:{fingerprint}"
+            );
+            return new CounterLocation(key, fingerprint, default, default, default);
+        }
+
+        var now = timeProvider.GetUtcNow().ToUnixTimeSeconds();
         var windowId = now / windowSeconds;
         var windowStart = windowId * windowSeconds;
         var windowEnd = windowStart + windowSeconds;
-        var fingerprint = fingerprinter.Compute(purpose, subject);
 
         // The window length is in the key so a changed window starts fresh rather than reinterpreting a bucket
         // numbered for another length.
         var cacheKey = string.Create(
             CultureInfo.InvariantCulture,
-            $"{_keyPrefix}:{AttemptSubjectFingerprinter.KeyVersion}:{purpose}:{windowSeconds}:{windowId}:{fingerprint}"
+            $"{store.KeyPrefix}:{AttemptSubjectFingerprinter.KeyVersion}:{purpose}:{windowSeconds}:{windowId}:{fingerprint}"
         );
 
         return new CounterLocation(
@@ -170,3 +267,12 @@ internal sealed class CacheAttemptLimiter(
         TimeSpan RetryAfter
     );
 }
+
+// Count fences later attempts in the same window. Generation also fences a reset and reinsert at the same instant.
+internal sealed record RollingAttempt(
+    Guid Generation,
+    long Count,
+    DateTimeOffset StartedAt,
+    DateTimeOffset EndsAt,
+    int? LockedLimit
+);

@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Caching;
 using Headless.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,7 +9,7 @@ using Microsoft.Extensions.Options;
 namespace Headless.RateLimiting;
 
 /// <summary>
-/// Service-collection extensions that register <see cref="IAttemptLimiter"/> and
+/// Service-collection extensions that register <see cref="IAttemptLimiter"/>, <see cref="IAttemptLimiterStore"/> and
 /// <see cref="AttemptSubjectFingerprinter"/>.
 /// </summary>
 [PublicAPI]
@@ -78,18 +77,19 @@ public static class SetupAttemptLimiter
             services.TryAddSingleton(provider => new AttemptSubjectFingerprinter(
                 provider.GetRequiredService<IOptions<AttemptLimiterOptions>>()
             ));
-            services.TryAddSingleton<IAttemptLimiter>(provider =>
+            services.AddHeadlessGuidGenerator();
+            services.TryAddSingleton<IAttemptLimiterStore>(provider =>
             {
                 var options = provider.GetRequiredService<IOptions<AttemptLimiterOptions>>();
                 var cache = AttemptLimiterCacheStartupValidator.ResolveCache(provider, options.Value);
 
-                return new CacheAttemptLimiter(
+                return new AttemptLimiterStore(
                     cache,
-                    provider.GetRequiredService<TimeProvider>(),
-                    provider.GetRequiredService<AttemptSubjectFingerprinter>(),
-                    options
+                    options.Value.KeyPrefix,
+                    provider.GetRequiredService<AttemptSubjectFingerprinter>()
                 );
             });
+            services.TryAddSingleton<IAttemptLimiter, CacheAttemptLimiter>();
 
             return services;
         }

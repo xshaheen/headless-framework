@@ -75,12 +75,12 @@ public sealed class AttemptSnapshot
     /// </summary>
     public bool IsLockedOut => Count >= Limit;
 
-    /// <summary>When the current window opened, aligned to absolute time.</summary>
+    /// <summary>When the window opened, or the read time for an unseen rolling subject.</summary>
     public DateTimeOffset WindowStartsAt { get; }
 
     /// <summary>When the current window closes and the budget reopens.</summary>
     public DateTimeOffset WindowEndsAt { get; }
 
-    /// <summary>How long until the current window closes; at least one second.</summary>
+    /// <summary>Time left until the window or lockout expires.</summary>
     public TimeSpan RetryAfter { get; }
 }

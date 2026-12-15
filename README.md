@@ -584,7 +584,7 @@ Exact attempt quotas per phone number, email address, IP address, or card, share
 
 | Package | Description |
 |---------|-------------|
-| [Headless.RateLimiting](src/Headless.RateLimiting/README.md) | Fixed-window attempt limiter over `ICache` with pseudonymised subject keys |
+| [Headless.RateLimiting](src/Headless.RateLimiting/README.md) | Fixed windows and rolling lockouts over `ICache` with pseudonymised subject keys |
 | [Headless.RateLimiting.Dashboard](src/Headless.RateLimiting.Dashboard/README.md) | Rate limits module of the Headless dashboard: look up a subject's attempts and reset a lockout |
 
 ### Coordination

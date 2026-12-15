@@ -1,6 +1,6 @@
 <Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
-    <Description>Distributed attempt limiting for Headless: fixed-window quotas over ICache with pseudonymised subject keys.</Description>
+    <Description>Distributed attempt limiting for Headless: fixed windows and rolling lockouts over ICache with pseudonymised subject keys.</Description>
     <PackageTags>headless;rate-limiting;attempts;otp;dotnet</PackageTags>
     <RootNamespace>Headless.RateLimiting</RootNamespace>
   </PropertyGroup>

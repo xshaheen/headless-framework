@@ -99,6 +99,7 @@ public sealed class AttemptLimiterConfigurationTests : TestBase
                     ["SubjectKey"] = _SubjectKey,
                     ["Purposes:otp.verify:Limit"] = "5",
                     ["Purposes:otp.verify:Window"] = "00:10:00",
+                    ["Purposes:otp.verify:Lockout"] = "00:15:00",
                 }
             )
             .Build();
@@ -111,7 +112,9 @@ public sealed class AttemptLimiterConfigurationTests : TestBase
 
         // then
         purposes.Should().ContainKey("otp.verify");
-        purposes["otp.verify"].Should().Be(new AttemptQuota(5, TimeSpan.FromMinutes(10)));
+        purposes["otp.verify"]
+            .Should()
+            .Be(new AttemptQuota(5, TimeSpan.FromMinutes(10)) { Lockout = TimeSpan.FromMinutes(15) });
     }
 
     [Theory]
@@ -221,6 +224,15 @@ public sealed class AttemptLimiterConfigurationTests : TestBase
         var act = () => new AttemptResult(purpose, count, limit, TimeSpan.FromSeconds(retryAfterSeconds));
 
         act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_reject_invalid_lockout_and_store_timer_durations()
+    {
+        var lockout = () => new AttemptQuota(1, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.Zero };
+        var timeout = () => new AttemptAcquireOptions { StoreTimeout = TimeSpan.MaxValue };
+        lockout.Should().Throw<ArgumentOutOfRangeException>();
+        timeout.Should().Throw<ArgumentOutOfRangeException>();
     }
 
     [Fact]
