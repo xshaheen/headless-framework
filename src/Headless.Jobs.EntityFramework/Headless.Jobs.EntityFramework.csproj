@@ -28,6 +28,5 @@
     <ProjectReference Include="..\Headless.Sql\Headless.Sql.csproj" />
     <ProjectReference Include="..\Headless.Sql.PostgreSql\Headless.Sql.PostgreSql.csproj" />
     <ProjectReference Include="..\Headless.Sql.Sqlite\Headless.Sql.Sqlite.csproj" />
-    <ProjectReference Include="..\Headless.Sql.SqlServer\Headless.Sql.SqlServer.csproj" />
   </ItemGroup>
 </Project>

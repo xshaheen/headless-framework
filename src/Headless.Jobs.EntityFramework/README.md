@@ -12,6 +12,8 @@ Provides persistence of time jobs and cron occurrences across restarts and acros
 dotnet add package Headless.Jobs.EntityFramework
 ```
 
+For SQL Server, install `Headless.Jobs.EntityFramework.SqlServer` for native claims or `Headless.Sql.SqlServer` for portable claims. The base store and `Headless.Jobs.EntityFramework.PostgreSql` do not install SqlClient.
+
 ## Documentation
 
 - [Headless Framework](https://github.com/xshaheen/headless-framework#readme)

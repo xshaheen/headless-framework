@@ -16,7 +16,7 @@ Without a store package, `AddHeadlessJobs` keeps jobs in memory: one process, lo
 | In-memory (default) | Tests, local development, one process that may lose jobs | Jobs must survive a restart or run on several nodes | No setup, nothing durable |
 | `UsePostgreSql<TContext>` | The application database is PostgreSQL 14 or later | The database is not PostgreSQL | `FOR UPDATE SKIP LOCKED` claims let nodes take disjoint due rows in one round trip |
 | `UseSqlServer<TContext>` | The application database is SQL Server 2019 or later, or Azure SQL | Page-lock contention or escalation dominates and you cannot address it operationally | `READPAST` skips row locks, but page locks can still block |
-| EF optimistic CAS (`UseEntityFramework` with no claim package) | PostgreSQL, SQL Server, or SQLite with low contention, or claim SQL must stay portable | Many workers race for the same due rows, or any job sets `ClusterMaxConcurrency` | No extra package, but losing claimers waste a compare-and-swap round trip |
+| EF optimistic CAS (`UseEntityFramework` with no claim package) | PostgreSQL, SQL Server, or SQLite with low contention, or claim SQL must stay portable | Many workers race for the same due rows, or any job sets `ClusterMaxConcurrency` | Losing claimers waste a compare-and-swap round trip |
 
 The PostgreSQL and SQL Server packages extend the EF store. They replace how rows are claimed and fix the row-id ordering for their database. They do not change the scheduler, leases, retries, or the persistence contract.
 
@@ -38,6 +38,8 @@ The durable, multi-node Jobs store on Entity Framework Core. It persists time jo
 ```bash
 dotnet add package Headless.Jobs.EntityFramework
 ```
+
+The base store and the PostgreSQL provider do not install `Microsoft.Data.SqlClient`. For SQL Server, install `Headless.Jobs.EntityFramework.SqlServer` for native claims. For portable claims, make sure the host and any design-time context project reference `Headless.Sql.SqlServer` directly or transitively. It supplies the SQL Server dialect for job leases. Without it, building the Jobs model throws `InvalidOperationException`.
 
 Prefer the application-context path in [Headless.Jobs.EntityFramework.PostgreSql](#headlessjobsentityframeworkpostgresql) or [Headless.Jobs.EntityFramework.SqlServer](#headlessjobsentityframeworksqlserver). Use `UseEntityFramework` directly for a dedicated Jobs context, a separately configured coordination store, custom entities, or custom pool and model settings. On this path, register coordination first:
 

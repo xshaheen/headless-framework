@@ -19,6 +19,21 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
     private const string _CustomSchema = "jobs_custom";
 
     [Fact]
+    public void sql_server_model_uses_the_database_lease_clock_without_native_claim_registration()
+    {
+        using var provider = new ServiceCollection().AddSingleton(new JobsStorageOptions()).BuildServiceProvider();
+        var options = new DbContextOptionsBuilder<JobsDbContext>()
+            .UseSqlServer("Server=localhost;Database=model_only")
+            .UseApplicationServiceProvider(provider)
+            .Options;
+        using var context = new JobsDbContext(options);
+
+        var sql = context.Set<TimeJobEntity>().WhereLeaseLive(job => job.Lease).ToQueryString();
+
+        sql.Should().Contain("TODATETIMEOFFSET(SYSUTCDATETIME(), 0)");
+    }
+
+    [Fact]
     public void customizer_maps_the_reservation_table_into_the_configured_schema()
     {
         using var context = _CreateCustomizedContext(_CustomSchema);

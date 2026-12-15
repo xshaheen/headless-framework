@@ -3,7 +3,6 @@
 using Headless.Sql;
 using Headless.Sql.PostgreSql;
 using Headless.Sql.Sqlite;
-using Headless.Sql.SqlServer;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -23,6 +22,18 @@ internal static class JobsSqlDialects
     private const string _SqlServerProvider = "Microsoft.EntityFrameworkCore.SqlServer";
     private const string _SqliteProvider = "Microsoft.EntityFrameworkCore.Sqlite";
 
+    // A design-time context or a portable claim can build the model without running the native claims setup.
+    // Bind the optional dialect once, only for SQL Server, so other hosts never need SqlClient.
+    private static readonly Lazy<ISqlDialect> _SqlServer = new(static () =>
+        Type.GetType("Headless.Sql.SqlServer.SqlServerDialect, Headless.Sql.SqlServer")
+            ?.GetProperty("Instance")
+            ?.GetValue(null) as ISqlDialect
+        ?? throw new InvalidOperationException(
+            "SQL Server job leases require Headless.Sql.SqlServer. Reference Headless.Jobs.EntityFramework.SqlServer "
+                + "for native claims or Headless.Sql.SqlServer for portable claims."
+        )
+    );
+
     /// <summary>The dialect of <paramref name="context"/>'s database.</summary>
     /// <exception cref="NotSupportedException">The context's provider is not PostgreSQL, SQL Server, or SQLite.</exception>
     internal static ISqlDialect Resolve(DbContext context) => Resolve(context.Database.ProviderName);
@@ -33,7 +44,7 @@ internal static class JobsSqlDialects
         providerName switch
         {
             _NpgsqlProvider => PostgreSqlDialect.Instance,
-            _SqlServerProvider => SqlServerDialect.Instance,
+            _SqlServerProvider => _SqlServer.Value,
             _SqliteProvider => SqliteDialect.Instance,
             _ => throw new NotSupportedException(
                 $"Headless Jobs on Entity Framework Core supports PostgreSQL ('{_NpgsqlProvider}'), SQL Server "
