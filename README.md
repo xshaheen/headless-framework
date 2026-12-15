@@ -156,7 +156,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Domain | Entry point | Providers you pick from |
 |--------|-------------|-------------------------|
 | Caching | `AddHeadlessCaching` | `UseInMemory`, `UseRedis`, `UseHybrid` (L1+L2, with `UseRedisBackplane`, `UseMessagingBackplane`, or `UseSingleInstanceBackplane`) |
-| Blob storage | `AddHeadlessBlobs` | `UseS3`, `UseS3Compatible`, `UseAzure`, `UseCloudflareR2`, `UseFileSystem`, `UseRedis`, `UseSsh` |
+| Blob storage | `AddHeadlessBlobs` | `UseS3`, `UseS3Compatible`, `UseAzure`, `UseCloudflareR2`, `UseFileSystem`, `UseRedis`, `UseSsh` (optional `AddS3BucketProvisioner` for S3 and R2) |
 | Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`, `UseCloudflareR2`, `UseS3`, `UseFileSystem`, `UseStore` (any other `ITusStore`) |
 | Email | `AddHeadlessEmails` | `UseAwsSes`, `UseAzure`, `UseMailkit`, `UseDevelopment`, `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`, `UseAwsSns`, `UseInfobip`, `UseCequens`, `UseConnekio`, `UseVictoryLink`, `UseVodafone`, `UseDevelopment` |
@@ -584,7 +584,7 @@ Exact attempt quotas per phone number, email address, IP address, or card, share
 
 | Package | Description |
 |---------|-------------|
-| [Headless.RateLimiting](src/Headless.RateLimiting/README.md) | Fixed-window attempt limiter over `ICache` with pseudonymised subject keys |
+| [Headless.RateLimiting](src/Headless.RateLimiting/README.md) | Fixed windows and rolling lockouts over `ICache` with pseudonymised subject keys |
 | [Headless.RateLimiting.Dashboard](src/Headless.RateLimiting.Dashboard/README.md) | Rate limits module of the Headless dashboard: look up a subject's attempts and reset a lockout |
 
 ### Coordination

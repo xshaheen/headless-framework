@@ -982,6 +982,7 @@
         "dependencies": {
           "Headless.Extensions": "[1.0.0, )",
           "Microsoft.Data.SqlClient": "[8.0.0, )",
+          "Microsoft.Extensions.TimeProvider.Testing": "[10.11.1, )",
           "Npgsql": "[10.0.4, )",
           "RabbitMQ.Client": "[7.3.0, )",
           "Testcontainers": "[4.17.0, )",

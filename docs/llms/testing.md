@@ -31,7 +31,7 @@ The default integration setup is one xUnit collection fixture that owns a `Headl
 - To control the app clock, use `FakeTimeProvider`. In a container, call `services.AddTestTimeProvider()`. In a `HeadlessTestServer`, call `App.AdvanceTime(...)` or `App.SetTime(...)`. Do not write a clock wrapper: `TimeProvider` is the abstraction.
 - Resolve the fake clock as `TimeProvider`, not as `FakeTimeProvider`: `(FakeTimeProvider)provider.GetRequiredService<TimeProvider>()`. The concrete type is not registered.
 - When the code under test waits on the clock from another thread or loop, advance only after its timer exists: use `TimerSignalingFakeTimeProvider` and await `WaitForTimerAsync(...)` or `WhenTimerCreated(...)` before `Advance(...)`. Do not write a local `FakeTimeProvider` subclass that overrides `CreateTimer` to signal.
-- A `FakeTimeProvider` does not move lease, lock, or TTL expiry that PostgreSQL, SQL Server, or Redis decides, and it does not drive retry back-offs, reconnects, or I/O timeouts, which wait real time. Test those with a real wait in an integration test.
+- A `FakeTimeProvider` alone cannot move a database or Redis clock. For PostgreSQL Jobs and Messaging, opt in to the [PostgreSQL test clock](#postgresql-test-clock). Keep real time for reconnects, I/O timeouts and store expiry tests that need the actual server clock.
 - For ASP.NET Core integration tests, use `HeadlessTestServer<TProgram>`, not a hand-wired `WebApplicationFactory<TProgram>`. Wrap it for project helpers. Do not reimplement its clock, database reset, or scope execution.
 - To run a test against a host configured differently, call `await using var variant = await App.DeriveAsync(...)`. Never call `App.Factory.WithWebHostBuilder(...)`: that host skips the warm-up wait, readiness checks, shared clock, own host name, and database reset, and stays alive until the fixture is disposed.
 - To run code as a tenant in an integration test, call `App.ExecuteScopeAsync(sp => ..., tenantId: "t1")`. Do not open `ICurrentTenant.Change(...)` by hand around a scope: a throwing action then leaks the tenant into the next test unless you add the `try`/`finally` yourself.
@@ -289,7 +289,7 @@ public abstract class IntegrationTestBase(TestFixture fixture) : TestBase
 
 On start, the server does these steps in order:
 
-1. Registers a `FakeTimeProvider` as the host's `TimeProvider`, then runs `configureTestServices`.
+1. Runs `configureTestServices` with a default fake clock unless you supplied `InitialTimeProvider`. An explicit clock takes precedence over both service and host configuration.
 2. Runs the deploy steps that `AddDeployStepsOnStartup` runs: it provisions every resource and runs every seeder, through `TryAddDeployStepsOnStartup`. Pass `setupResources: false` or `seed: false` to skip either step. An application that registers the startup deploy steps itself keeps its own choice. To provision only some kinds, such as the broker topology of a host whose login may not create the other resources, configure the steps in `configureTestServices`, which runs after the default: `services.AddDeployStepsOnStartup(o => { o.Resources = ResourceStartupAction.Provision; o.ResourceKinds = ["NatsJetStream"]; o.Seed = false; })`. Set every option there, because each one it leaves keeps the value from `setupResources` and `seed`, or the default when both are `false`. See [utilities.md](utilities.md#resource-provisioning) and [utilities.md](utilities.md#database-seeders).
 3. Waits for every warm-up that gates readiness, up to `warmupTimeout` (default 60 seconds). See [utilities.md](utilities.md#warm-up).
 4. Runs each `AddReadinessCheck` probe in registration order, each under its own timeout (default 30 seconds). A probe that times out throws `TimeoutException`.
@@ -298,7 +298,8 @@ On start, the server does these steps in order:
 
 | Member | Behavior |
 | --- | --- |
-| `TimeProvider` | The clock the host resolves: the `FakeTimeProvider`, unless `configureTestServices` registered another one. |
+| `InitialTimeProvider` | Set in the object initializer to start on a specific clock, including during provisioning and seeding. The default fake starts at 2000-01-01 UTC. |
+| `TimeProvider` | The clock the host resolves after initialization. |
 | `AdvanceTime(TimeSpan)`, `SetTime(DateTimeOffset)` | Move the fake clock and return the resulting UTC time. Both throw `InvalidOperationException` when the host runs on another clock. |
 | `ExecuteScopeAsync(...)` | Runs a delegate in a new DI scope, optionally with a `ClaimsPrincipal` or as a tenant (`tenantId:`). Returns the delegate's result when it has one. See [Running a scope as a tenant](#running-a-scope-as-a-tenant). |
 | `CreateClient()` | An `HttpClient` to the in-memory server. |
@@ -311,7 +312,7 @@ On start, the server does these steps in order:
 
 ### Configuration
 
-`HeadlessTestServer<TProgram>` takes no options class. Configure it through its constructor and the methods above.
+To start at a specific instant, use `new HeadlessTestServer<Program> { InitialTimeProvider = new FakeTimeProvider(start) }`. A derived server shares that clock unless you pass `timeProvider:` to `DeriveAsync`.
 
 | Constructor parameter | Default | Effect |
 | --- | --- | --- |
@@ -329,7 +330,7 @@ On start, the server does these steps in order:
 | `ConnectionProvider` | `null` | Required for `ResetDatabaseAsync()`. Returns an unopened `DbConnection` to the test database. |
 | `DbAdapter` | `DbAdapter.Postgres` | The Respawn adapter for the database engine. On PostgreSQL, `HeadlessDbAdapter.PostgresDirtyTables` truncates only the tables that hold rows. See [Reset only the tables a test wrote](#reset-only-the-tables-a-test-wrote). |
 | `TablesToPreserve` | empty | Your tables whose rows survive a reset, such as reference data seeded once at startup. A `Table` without a schema matches the name in every schema. |
-| `PreserveHostStateTables` | `true` | Also keeps the host-state tables framework features declare. Set `false` only for a test that re-runs the startup work that writes them. |
+| `PreserveHostStateTables` | `true` | Also keeps the host-state tables framework features declare. Disable only when the test restores host state and clears cached encryption keys before reuse. |
 | `AdditionalTransientExceptionFilter` | `null` | Adds a provider-specific transient exception, such as a bare `InvalidOperationException`, to the retry set. |
 
 ### Database reset
@@ -369,7 +370,7 @@ On a local PostgreSQL 18 server with a 150-table schema, `DbAdapter.Postgres` ta
 | Tables | Kept | Why |
 | --- | --- | --- |
 | `__EFMigrationsHistory`, `headless_schema_history` in every schema, and each registered feature's history table under the name its dialect uses (on SQLite, `<schema>_headless_schema_history`) | Always | They record schema work the reset leaves in place. Without `headless_schema_history`, the next host on the database (a `DeriveAsync` variant) replays every schema step against existing tables. |
-| Host-state tables that framework features declare | When `PreserveHostStateTables` is `true` (default) | The host writes them at startup or keeps them live. Today: the feature, permission, and setting definition tables, including the feature and permission group tables, and the coordination membership tables (on PostgreSQL `coordination_node_generation`, `coordination_descriptor`, and `coordination_liveness`; on SQLite the same names with the schema prefix). Deleting membership rows makes the next heartbeat report the membership as lost. |
+| Host-state tables that framework features declare | When `PreserveHostStateTables` is `true` (default) | The host depends on feature, permission and setting definitions, feature and permission groups, [Encryption keys and scopes](encryption.md#headlessencryption), and coordination membership (on PostgreSQL `coordination_node_generation`, `coordination_descriptor`, and `coordination_liveness`, on SQLite the same names with the schema prefix). Deleting membership rows makes the next heartbeat report the membership as lost. |
 | `TablesToPreserve` | Always | Your own tables. |
 
 Everything else is cleared, including Messaging's outbox and inbox, Jobs, idempotency, audit, and sequence tables. Jobs keeps its tables in your `DbContext` and declares no host-state table, so the cron definitions its seeder writes from `[Job(Cron = ...)]` are cleared too. A test that relies on them adds the cron-job table to `TablesToPreserve`. Host-state tables are matched by their configured names, so a renamed table stays preserved.
@@ -589,6 +590,18 @@ Other types:
 - For a second database, take its name from `DerivedDatabaseName("suffix")` and create it with `CreateDatabaseAsync`, so it carries the owner's id and is cleaned up with it.
 - A fixture drops its own databases or virtual host on dispose. Every fixture start also drops those left by a dead test process: a database whose owner's session lock (`sp_getapplock`, `pg_try_advisory_lock`) is free, and a RabbitMQ virtual host with no connection that is at least two minutes old.
 - A RabbitMQ fixture on a private container (`ShareContainer => false`, or sharing off) skips the virtual host delete and removes the container. Each `rabbitmqctl` command the fixture runs has a one-minute bound. A command that does not return in time fails the fixture's start or dispose with `TimeoutException` instead of holding the test run. A virtual host whose delete timed out is swept by the next fixture start.
+
+### PostgreSQL test clock
+
+Use one clock per dedicated `HeadlessPostgreSqlFixture` database. After the fixture starts and before the host starts:
+
+1. Create a `TimerSignalingFakeTimeProvider` named `fake` at the desired UTC instant. Leave `AutoAdvanceAmount` at zero.
+2. Call `var clock = await PostgreSqlTestClock.CreateAsync(fixture, fake, cancellationToken);`. Pass `clock.ConnectionString` to the Jobs context and Messaging storage. Give every host that uses these rows the same connection string and set `InitialTimeProvider = fake`.
+3. Wait for the relevant timer or persisted state. Call `await clock.AdvanceAsync(delta, cancellationToken);` to move the database before firing application timers. Calling `fake.Advance`, `App.AdvanceTime` or `App.SetTime` directly moves only the application.
+
+**Verify:** on a connection opened with `clock.ConnectionString`, `SELECT now(), clock_timestamp()` returns the fake instant to microsecond precision, including in an open transaction. The original fixture connection string keeps the server clock.
+
+The connection searches the fixture's `headless_test_clock` schema before `pg_catalog` and `public`. Qualify application tables because unqualified creates land in the first schema. All unqualified calls to those two functions on that connection follow the test clock. PostgreSQL timeouts, `CURRENT_TIMESTAMP` and calls qualified with `pg_catalog` still use real time. Use the original connection string to test clock skew or transaction-start semantics. Disposing the fixture removes the clock with its database.
 
 ### Template databases
 

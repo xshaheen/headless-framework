@@ -31,6 +31,23 @@ public abstract class TusS3AppendTestsBase(IS3TestBackend backend) : TestBase
     }
 
     [Fact]
+    public virtual async Task should_round_trip_an_r2_upload_over_loopback_http()
+    {
+        // A real R2 bucket is provisioned out of band. Create the emulator bucket before switching presets.
+        var options = _Options();
+        await new TusS3BucketProvisioner(_client.S3, options, LoggerFactory).ProvisionAsync(AbortToken);
+        options.Provider = TusS3Provider.R2;
+        var store = new TusS3Store(_client.S3, options, loggerFactory: LoggerFactory);
+        var content = "local R2"u8.ToArray();
+        var fileId = await store.CreateFileAsync(content.Length, string.Empty, AbortToken);
+        await _AppendAsync(store, fileId, content[..2], pipe: false);
+        await _AppendAsync(store, fileId, content[2..], pipe: false);
+
+        var raw = new TusS3RawObjects(_client, options);
+        (await raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
+    }
+
+    [Fact]
     public virtual Task should_store_every_received_byte_when_the_client_disconnects_mid_chunk_through_a_stream()
     {
         return _DisconnectMidChunkAndResumeAsync(pipe: false);

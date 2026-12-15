@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.MultiTenancy;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using tusdotnet.FileLocks;
@@ -155,25 +156,31 @@ internal sealed class TusUploads(
         return endpoint;
     }
 
-    private async Task<TusUpload?> _FindForCallerAsync(
-        string fileId,
-        string endpointName,
-        CancellationToken cancellationToken
-    )
+    private async ValueTask<TusUploadStamp?> _ResolveCallerAsync(string endpointName)
     {
         var endpoint = _RequireEndpoint(endpointName);
 
         var httpContext =
             httpContextAccessor.HttpContext
             ?? throw new InvalidOperationException(
-                $"{nameof(ITusUploads)}.{nameof(ITusUploads.FindAsync)} compares an upload with the caller of the "
+                $"{nameof(ITusUploads)} compares an upload with the caller of the "
                     + "current HTTP request, and there is no current request. Outside a request, call "
                     + $"{nameof(ITusUploads.FindUncheckedAsync)} and compare the upload's owner in the application."
             );
 
         var caller = await TusUploadBinding.ResolveCallerAsync(httpContext, endpoint).ConfigureAwait(false);
 
-        if (caller is null || !binding.CanHaveUploads(caller, endpoint.AllowsTenantless))
+        return caller is not null && binding.CanHaveUploads(caller, endpoint.AllowsTenantless) ? caller : null;
+    }
+
+    private async Task<TusUpload?> _FindForCallerAsync(
+        string fileId,
+        string endpointName,
+        CancellationToken cancellationToken
+    )
+    {
+        var caller = await _ResolveCallerAsync(endpointName).ConfigureAwait(false);
+        if (caller is null)
         {
             return null;
         }
@@ -184,6 +191,144 @@ internal sealed class TusUploads(
         {
             return await _FindFinishedAsync(fileId, stamp => stamp == caller, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    public async Task<bool> TryConsumeAsync(
+        string fileId,
+        Func<TusUpload, Stream, CancellationToken, Task> consume,
+        TusConsumeOptions options,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(fileId);
+        Argument.IsNotNull(consume);
+        Argument.IsNotNull(options);
+        Argument.IsNotNull(options.EndpointName);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var caller = await _ResolveCallerAsync(options.EndpointName).ConfigureAwait(false);
+        if (caller is null)
+        {
+            return false;
+        }
+
+        // Keep malformed and foreign ids out of the lock provider's resource names.
+        using (tenantScope.Bind(caller.TenantId))
+        {
+            if (
+                TusUploadStamp.Read(await binding.ReadMetadataAsync(fileId, cancellationToken).ConfigureAwait(false))
+                != caller
+            )
+            {
+                return false;
+            }
+        }
+
+        var fileLock = await _fileLockProvider.AquireLock(fileId).ConfigureAwait(false);
+        if (!await fileLock.Lock().ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        try
+        {
+            var upload = await _ClaimAsync(fileId, caller, cancellationToken).ConfigureAwait(false);
+            if (upload is null)
+            {
+                return false;
+            }
+
+            try
+            {
+                await _ProcessAsync(upload, consume, options.RequireSeekable, cancellationToken).ConfigureAwait(false);
+                // The consumer has accepted or refused the bytes even if its client disconnects now.
+                await upload.DeleteAsync(CancellationToken.None).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception failure)
+                when (upload.ExpiresAt is { } deadline && store is ITusUploadLifecycleStore lifecycle)
+            {
+                using (tenantScope.Bind(caller.TenantId))
+                {
+                    try
+                    {
+                        await lifecycle
+                            .SetRetentionDeadlineAsync(fileId, deadline, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception restoreFailure)
+                    {
+                        throw new AggregateException(failure, restoreFailure);
+                    }
+                }
+
+                throw;
+            }
+        }
+        finally
+        {
+            await fileLock.ReleaseIfHeld().ConfigureAwait(false);
+        }
+    }
+
+    private async Task<TusUpload?> _ClaimAsync(
+        string fileId,
+        TusUploadStamp caller,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = tenantScope.Bind(caller.TenantId);
+        var upload = await _FindFinishedAsync(fileId, stamp => stamp == caller, cancellationToken, lockHeld: true)
+            .ConfigureAwait(false);
+        if (upload is null)
+        {
+            return null;
+        }
+
+        if (store is not (ITusTerminationStore and ITusReadableStore))
+        {
+            throw new NotSupportedException("Consuming an upload requires a readable store with termination support.");
+        }
+
+        // Finished-upload cleanup claims a deadline independently of tusdotnet's file lock.
+        if (
+            upload.ExpiresAt.HasValue
+            && store is ITusUploadLifecycleStore lifecycle
+            && !await lifecycle
+                .SetRetentionDeadlineAsync(fileId, expiresAt: null, cancellationToken)
+                .ConfigureAwait(false)
+        )
+        {
+            return null;
+        }
+
+        return upload;
+    }
+
+    private static async Task _ProcessAsync(
+        TusUpload upload,
+        Func<TusUpload, Stream, CancellationToken, Task> consume,
+        bool requireSeekable,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var content = await upload.OpenContentAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!requireSeekable || content.CanSeek)
+        {
+            await consume(upload, content, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await using var buffer = new FileBufferingReadStream(content, 64 * 1024, upload.Length, Path.GetTempPath);
+        await buffer.CopyToAsync(Stream.Null, cancellationToken).ConfigureAwait(false);
+        if (buffer.Length != upload.Length)
+        {
+            throw new EndOfStreamException("The upload ended before its declared length.");
+        }
+
+        buffer.Position = 0;
+        await consume(upload, buffer, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -197,6 +342,12 @@ internal sealed class TusUploads(
         bool lockHeld = false
     )
     {
+        if (lockHeld)
+        {
+            // The previous holder could have removed or replaced this id after the first read.
+            (store as ITusRequestSnapshotStore)?.ForgetRequestSnapshot(fileId);
+        }
+
         var rawMetadata = await binding.ReadMetadataAsync(fileId, cancellationToken).ConfigureAwait(false);
         var stamp = TusUploadStamp.Read(rawMetadata);
 
@@ -206,7 +357,7 @@ internal sealed class TusUploads(
         }
 
         var length = lockHeld
-            ? await binding.ReadFinishedLengthAsync(fileId, cancellationToken).ConfigureAwait(false)
+            ? await binding.ReadCurrentFinishedLengthAsync(fileId, cancellationToken).ConfigureAwait(false)
             : await _GetFinishedLengthAsync(fileId, cancellationToken).ConfigureAwait(false);
 
         if (length is null)

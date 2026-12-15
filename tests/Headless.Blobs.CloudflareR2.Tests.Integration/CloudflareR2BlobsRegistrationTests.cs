@@ -72,6 +72,15 @@ public sealed class CloudflareR2BlobsRegistrationTests
         services.AddHeadlessBlobs(blobs =>
         {
             blobs.AddNamed("r2store", instance => instance.UseCloudflareR2(_ConfigureR2));
+            blobs.AddNamed(
+                "local",
+                instance =>
+                    instance.UseCloudflareR2(options =>
+                    {
+                        _ConfigureR2(options);
+                        options.EndpointUrl = "http://[::1]:9000";
+                    })
+            );
             blobs.AddNamed("awsstore", instance => instance.UseS3(options => options.DisablePayloadSigning = false));
         });
         await using var sp = services.BuildServiceProvider();
@@ -79,6 +88,7 @@ public sealed class CloudflareR2BlobsRegistrationTests
 
         // then — R2 forces DisablePayloadSigning on its own named options; the AWS store keeps its own value
         monitor.Get("r2store").DisablePayloadSigning.Should().BeTrue();
+        monitor.Get("local").DisablePayloadSigning.Should().BeFalse();
         monitor.Get("awsstore").DisablePayloadSigning.Should().BeFalse();
 
         // and — a named-only (no default) setup leaks no unkeyed presigned alias

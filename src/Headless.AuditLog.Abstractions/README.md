@@ -1,6 +1,6 @@
 # Headless.AuditLog.Abstractions
 
-Defines the property-level audit log contracts for tracking entity mutations and explicit business events.
+Defines the audit log contracts for tracking entity changes and recording business events with their original timestamps, structured payloads and optional enrichment metadata.
 
 ## Why use this package
 

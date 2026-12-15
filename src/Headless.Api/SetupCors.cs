@@ -157,14 +157,19 @@ public static class SetupCors
         // may still change.
         services
             .AddOptions<CorsOptions>()
-            .Configure<IOptionsMonitor<HeadlessCorsOptions>>(
-                (cors, headless) => cors.AddPolicy(policyName, policy => _Build(policy, headless.Get(policyName)))
+            .Configure<IOptionsMonitor<HeadlessCorsOptions>, IEnumerable<CorsExposedHeaders>>(
+                (cors, headless, headers) =>
+                    cors.AddPolicy(policyName, policy => _Build(policy, headless.Get(policyName), headers))
             );
 
         return services.AddCors().AddOptions<HeadlessCorsOptions, HeadlessCorsOptionsValidator>(policyName);
     }
 
-    private static void _Build(CorsPolicyBuilder policy, HeadlessCorsOptions settings)
+    private static void _Build(
+        CorsPolicyBuilder policy,
+        HeadlessCorsOptions settings,
+        IEnumerable<CorsExposedHeaders> headers
+    )
     {
         if (settings.AllowAnyOrigin)
         {
@@ -200,7 +205,7 @@ public static class SetupCors
 
         IEnumerable<string> exposed = settings.ExposeFrameworkHeaders
             ? settings.ExposedHeaders.Union(
-                HeadlessCorsOptions.FrameworkExposedHeaders,
+                HeadlessCorsOptions.FrameworkExposedHeaders.Concat(headers.SelectMany(static h => h.Names)),
                 StringComparer.OrdinalIgnoreCase
             )
             : settings.ExposedHeaders;

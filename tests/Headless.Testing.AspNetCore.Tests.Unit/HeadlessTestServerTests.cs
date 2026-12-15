@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Globalization;
 using Headless.Hosting;
 using Headless.MultiTenancy;
 using Headless.Testing;
@@ -51,6 +52,30 @@ public sealed class HeadlessTestServerTests : TestBase
 
         resolved.Should().BeOfType<FakeTimeProvider>();
         resolved.Should().BeSameAs(_server.TimeProvider);
+        resolved.GetUtcNow().Should().Be(new FakeTimeProvider().Start);
+    }
+
+    [Fact]
+    public async Task should_start_and_derive_hosts_on_the_supplied_clock()
+    {
+        var start = new DateTimeOffset(1998, 12, 31, 23, 59, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(start);
+        _server = new HeadlessTestServer<Program>(configureHost: builder =>
+            builder.ConfigureServices(services => services.AddSingleton(TimeProvider.System))
+        )
+        {
+            InitialTimeProvider = clock,
+        };
+        await _server.InitializeAsync();
+        using var client = _server.CreateClient();
+        (await client.GetStringAsync("/time", AbortToken))
+            .Should()
+            .Be(start.ToString("O", CultureInfo.InvariantCulture));
+
+        await using var variant = await _server.DeriveAsync();
+        variant.TimeProvider.Should().BeSameAs(clock);
+        _server.AdvanceTime(TimeSpan.FromMinutes(1));
+        variant.TimeProvider.GetUtcNow().Should().Be(start.AddMinutes(1));
     }
 
     [Fact]

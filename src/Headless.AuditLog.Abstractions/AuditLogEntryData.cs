@@ -81,6 +81,6 @@ public sealed record AuditLogEntryData
     public string? ErrorCode { get; init; }
 
     // Metadata
-    /// <summary>UTC timestamp when the entry was captured.</summary>
+    /// <summary>UTC event timestamp, which an explicit write can supply for a historical event.</summary>
     public required DateTimeOffset CreatedAt { get; init; }
 }

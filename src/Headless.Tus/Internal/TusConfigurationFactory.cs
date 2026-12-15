@@ -58,6 +58,29 @@ internal sealed class TusConfigurationFactory(
             {
                 metrics.UploadCreated(endpoint.Name);
 
+                // tusdotnet copies Location from its own response after this event. Leave the request path
+                // untouched for authorization, finish handlers, and link generation elsewhere in the host.
+                var prefix = endpointOptions.Prefix;
+                if (
+                    prefix.HasValue
+                    && !context.Request.PathBase.StartsWithSegments(prefix, StringComparison.OrdinalIgnoreCase)
+                )
+                {
+                    context.Response.OnStarting(() =>
+                    {
+                        var response = context.Response;
+                        if (
+                            response.StatusCode == StatusCodes.Status201Created
+                            && response.Headers.Location.ToString() is ['/', ..] location
+                        )
+                        {
+                            response.Headers.Location = prefix.Value + location;
+                        }
+
+                        return Task.CompletedTask;
+                    });
+                }
+
                 return Task.CompletedTask;
             },
             OnFileCompleteAsync = complete =>

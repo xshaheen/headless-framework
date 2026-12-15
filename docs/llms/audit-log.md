@@ -61,7 +61,7 @@ Inject `IAuditLog<TContext>`, `IAuditLogWriter<TContext>`, and `IReadAuditLog<TC
 - **Entity.** `EntityType` is the full CLR type name. `EntityId` is a plain string for a single-column key and a JSON array for a composite key.
 - **Change data.** `OldValues` and `NewValues` as `Dictionary<string, object?>`, and `ChangedFields` as `List<string>`.
 - **Outcome.** `Success` and an optional `ErrorCode`.
-- **Time.** `CreatedAt`, in UTC.
+- **Time.** Both explicit writers store `AuditLogWriteRequest.CreatedAt` in UTC. Leave it null to use `TimeProvider.GetUtcNow()`. For historical imports, use a trusted event time. It determines query order and retention eligibility. On a monthly partitioned PostgreSQL table, the partition for that UTC month must already exist.
 
 ### Sensitive data handling
 
@@ -74,6 +74,12 @@ A property marked `IsAuditSensitive()` gets a strategy at capture time:
 | `Transform` | The value passes through `AuditLogOptions.SensitiveValueTransformer` (hash, mask, tokenize). The transformer receives a `SensitiveValueContext` (`EntityType`, `PropertyName`, `PropertyClrType`, `Value`) and must be pure and synchronous. Startup validation fails when `Transform` is in effect and no transformer is set. |
 
 An explicitly excluded property or a `PropertyFilter` veto is never treated as sensitive, because exclusion runs first.
+
+For explicit events, register the JSON names to protect with `setup.ConfigureOptions(o => o.SensitiveDataKeys.Add("email"))`. EF model annotations do not apply to `Data`. Both writers match whole names ignoring case at every depth, including objects in arrays. A match applies the strategy to the entire value. JSON embedded in a string stays opaque.
+
+With any keys configured, the writer snapshots `Data` in the audit JSON format before enrichment. For `Transform`, the callback receives the matched `JsonElement` (including JSON null), the original property name, and the request's `EntityType` or, when absent, its `Action`. Return a safe replacement. A thrown exception aborts the explicit write. With no keys configured, the payload passes through unchanged.
+
+**Verify:** log an event containing a nested `Email` and a sibling `EmailCount`. With the rule above and the default strategy, read back `"***"` for `Email` and the original number for `EmailCount`.
 
 ### Testing audit coverage
 
@@ -316,6 +322,7 @@ public sealed class AuditLogPartitionsJob(IAuditLogPartitions<AppDbContext> part
 - **Partition horizon health check.** Register `healthChecks.AddPostgreSqlAuditLogPartitions()` (raw storage) or `healthChecks.AddPostgreSqlAuditLogPartitions<TContext>()` (EF storage) to monitor the monthly partition horizon on `pg_inherits` and `pg_class`. It reports `Healthy` when the current month and the configured months ahead exist (with a 24-hour rollover grace window on the first day of a month when the next month is not yet required), `Degraded` when future months are missing or when the current month is missing while a `DEFAULT` partition exists, and `Unhealthy` (or the configured `failureStatus`) when the current month is missing without a `DEFAULT` partition.
 - **EF write-failure critical log.** `UsePostgreSqlEntityFramework<TContext>()` automatically registers a `SaveChangesInterceptor` that emits a `LogLevel.Critical` log entry (`EventName = "AuditWriteFailed"`) whenever `SaveChanges` fails with a `PostgresException` targeting the configured audit table or one of its partitions (for example `23514` from a missing monthly partition or `P0001` from the append-only trigger), before the exception propagates.
 - **No default partition.** A row whose `created_at` falls in no partition fails its insert with `23514`. With EF storage that fails the `SaveChanges` that produced it. Keep the horizon at one month or more, and run the job.
+- **Testing with a fake clock.** Set `HeadlessTestServer<TProgram>.InitialTimeProvider` before starting the host. Raw PostgreSQL provisioning creates partitions for that clock. EF migrations create the initial months on PostgreSQL's real clock. After migrating, call `IAuditLogPartitions<TContext>.EnsureAsync` before the first audited save if the fake month is outside that range. On either path, call it again after advancing beyond the provisioned months.
 - **`EnsureAsync`** returns how many partitions it created. A second call returns 0. It measures the current month by the registered `TimeProvider`. On an append-only table it also adds the `TRUNCATE` guard to every partition that lacks one.
 - **`DropExpiredAsync(olderThan)`** drops every partition whose whole range ended more than `olderThan` ago and returns the count. A month with one day still inside the period stays. `PurgeAsync` still deletes single rows on a partitioned table.
 - **Least privilege.** Both members call `SECURITY DEFINER` functions closed to `PUBLIC`: `{schema}.{table}_ensure_partitions(from, months_ahead)` and `{schema}.{table}_drop_partitions(cutoff)`. A login with no DDL rights keeps the partitions once granted `EXECUTE`. `PostgreSqlAuditLogPartitionFunctions.GrantExecuteStatement(role, table, schema)` (`Headless.AuditLog.Storage.PostgreSql`) returns that grant for both functions. Run it as their owner in a migration or a deploy step. The framework runs it for nobody. `MinimumRetention` (or the helper's `minimumRetention:`) puts the same floor under the drop function.
@@ -392,7 +399,7 @@ The audit log contracts. It registers no services.
 - `IReadAuditLog<TContext>`: keyset-paged queries returning `ContinuationPage<AuditLogEntryData>`. See [Paging audit history](#paging-audit-history).
 - `IAuditLogRetention<TContext>`: `PurgeAsync(olderThan, limit)`, the only sanctioned delete. See [Retention and append-only storage](#retention-and-append-only-storage).
 - `IAuditLogPartitions<TContext>`: `EnsureAsync()` and `DropExpiredAsync(olderThan)`, PostgreSQL only. See [Monthly partitions (PostgreSQL)](#monthly-partitions-postgresql).
-- `AuditLogWriteRequest`: required `Action`, optional `EntityType`, `EntityId`, `Data`, `Success` (default `true`), `ErrorCode`, `IpAddress`, and `UserAgent`.
+- `AuditLogWriteRequest`: required `Action`, optional `CreatedAt`, `EntityType`, `EntityId`, `Data`, `Properties`, `Success` (default `true`), `ErrorCode`, `IpAddress`, and `UserAgent`.
 - `AuditLogQuery`: the filters, `Direction` (`AuditLogSortDirection.NewestFirst` or `OldestFirst`), `Size` (default 100), and `ContinuationToken`.
 - `AuditLogEntryData`: the stored entry. `OldValues` and `NewValues` are `Dictionary<string, object?>`.
 - `AuditLogOptions`, `SensitiveDataStrategy`, `SensitiveValueContext`, `AuditChangeType`, and `MissingTransactionStrategy`.
@@ -445,7 +452,8 @@ var page = await readAuditLog.QueryAsync(
 |---|---|---|
 | `IsEnabled` | `true` | Master switch. `false` disables capture and explicit writes. |
 | `AuditByDefault` | `false` | Policy for entities with no explicit `IsAudited()` or `ExcludeFromAudit()`. |
-| `SensitiveDataStrategy` | `Redact` | Global strategy for properties marked `IsAuditSensitive()`. |
+| `SensitiveDataStrategy` | `Redact` | Strategy for `SensitiveDataKeys` and default for properties marked `IsAuditSensitive()`. |
+| `SensitiveDataKeys` | Empty | JSON property names to protect in explicit `Data` on every provider. |
 | `SensitiveValueTransformer` | `null` | Required when the effective strategy is `Transform`. Pure and synchronous. |
 | `EntityFilter` | `null` | Returns `true` to exclude a type. Cached per type. |
 | `PropertyFilter` | `null` | Returns `true` to exclude a property. Receives the dotted path for a complex type's property. Cached per `(Type, propertyName)`. |
@@ -609,7 +617,8 @@ public sealed class AuditCategoryEnricher : IAuditLogEntryEnricher
 {
     public void Enrich(EntityEntry<AuditLogEntry> entry)
     {
-        entry.Property<string>("Category").CurrentValue = entry.Entity.Action.Split('.')[0];
+        entry.Property<string>("Category").CurrentValue =
+            entry.Entity.Properties?.GetValueOrDefault("category") as string ?? entry.Entity.Action.Split('.')[0];
     }
 }
 
@@ -618,9 +627,10 @@ services.AddSingleton<IAuditLogEntryEnricher, AuditCategoryEnricher>();
 
 - **When it runs.** Once per row, when the row is added to its `DbContext` and before it is saved. This covers change capture, `IAuditLog<TContext>.LogAsync`, and `IAuditLogWriter<TContext>.WriteAsync`, on all three EF registrations. Enrichers run in registration order, at any lifetime.
 - **What it reads.** The row's own fields are set. The `EntityId` of an entity with a database-generated key is not known yet.
+- **Event metadata.** `entry.Entity.Properties` holds the explicit request's metadata only while enrichers run. It is null for automatic changes. The writer never adds it to `NewValues`. Only copy safe values into mapped columns, since the sensitive key policy covers `Data` alone.
 - **Failure.** An enricher exception fails the write and removes the row from the context, so a caller that catches it and saves anyway writes no half-filled row.
 - **Reading.** `AuditLogEntryData` does not carry added columns. Query `DbSet<AuditLogEntry>` and read them with `EF.Property<T>(entry, "Category")`, which also translates in a `Where`.
-- **Raw storage.** `UsePostgreSql` and `UseSqlServer` have a fixed table and call no enricher.
+- **Raw storage.** `UsePostgreSql` and `UseSqlServer` have a fixed table, ignore `Properties` and call no enricher.
 
 #### Explicit event logging
 
@@ -630,6 +640,7 @@ await auditLog.LogAsync(new AuditLogWriteRequest
     Action = "pii.revealed",
     EntityType = typeof(Patient).FullName,
     EntityId = id.ToString(),
+    Properties = new Dictionary<string, object?> { ["category"] = "review" },
 });
 ```
 

@@ -40,11 +40,12 @@ internal sealed class EfAuditLogWriter<TContext>(
             currentTenant,
             correlationIdProvider,
             timeProvider,
+            options.Value,
             clientInfo
         );
 
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        enrichers.Enrich(context.Set<AuditLogEntry>().Add(entry));
+        enrichers.Enrich(context.Set<AuditLogEntry>().Add(entry), request.Properties);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         // The context is this writer's own, so its save commits before it returns.

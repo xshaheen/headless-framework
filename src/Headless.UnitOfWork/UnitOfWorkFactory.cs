@@ -217,16 +217,18 @@ internal sealed partial class UnitOfWorkFactory(
     }
 
     /// <summary>Rolls a unit back explicitly: claim Failed(RolledBack), roll the owned resource back, drain.</summary>
-    internal async ValueTask RollbackAsync(Internal.UnitOfWork unit)
+    internal async ValueTask<bool> RollbackAsync(Internal.UnitOfWork unit)
     {
         var failure = new UnitOfWorkFailure(UnitOfWorkFailureReason.RolledBack);
 
         if (!unit.TryClaimFailed(failure, out var claim))
         {
-            return; // Idempotent: another lifecycle call already claimed the unit.
+            return false; // Another lifecycle call already claimed the unit.
         }
 
         await _RollBackAndDrainAsync(unit, claim, failure, propagateFaults: true).ConfigureAwait(false);
+
+        return true;
     }
 
     /// <summary>

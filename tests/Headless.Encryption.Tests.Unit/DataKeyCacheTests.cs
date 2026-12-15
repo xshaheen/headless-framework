@@ -111,6 +111,41 @@ public sealed class DataKeyCacheTests : TestBase
         other.Should().NotBeNull("only the shredded scope is refused");
     }
 
+    [Fact]
+    public void should_clear_every_scope_and_refuse_late_fills_without_disturbing_leases_or_new_entries()
+    {
+        using var cache = _Cache(size: 10);
+        var before = cache.Generation;
+        var first = _Stored("a");
+        var second = _Stored("b");
+        var leased = Enumerable.Repeat((byte)7, 32).ToArray();
+        var idle = Enumerable.Repeat((byte)8, 32).ToArray();
+        var lease = cache.Add(first, leased, before)!;
+        cache.Add(second, idle, before)!.Dispose();
+        cache.SetActive(first.Scope, first.Kind, first.KeyId, before);
+        cache.SetActive(second.Scope, second.Kind, second.KeyId, before);
+
+        cache.Clear();
+
+        cache.Count.Should().Be(0);
+        cache.GetActive(first.Scope, first.Kind).Should().BeNull();
+        cache.GetActive(second.Scope, second.Kind).Should().BeNull();
+        idle.Should().OnlyContain(b => b == 0);
+        lease.Key.ToArray().Should().OnlyContain(b => b == 7);
+        lease.Dispose();
+        leased.Should().OnlyContain(b => b == 0);
+
+        var fresh = _Stored("a");
+        cache.Add(fresh, new byte[32], cache.Generation)!.Dispose();
+        cache.SetActive(fresh.Scope, fresh.Kind, fresh.KeyId, cache.Generation);
+        var late = Enumerable.Repeat((byte)9, 32).ToArray();
+        cache.Add(first, late, before).Should().BeNull();
+        cache.SetActive(first.Scope, first.Kind, first.KeyId, before);
+        late.Should().OnlyContain(b => b == 0);
+        cache.GetActive(first.Scope, first.Kind).Should().Be(fresh.KeyId);
+        cache.Count.Should().Be(1);
+    }
+
     private DataKeyCache _Cache(int size) =>
         new(_clock, new EncryptionOptions { KeyCacheDuration = TimeSpan.FromMinutes(1), KeyCacheSize = size });
 

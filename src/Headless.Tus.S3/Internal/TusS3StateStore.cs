@@ -311,7 +311,7 @@ internal sealed class TusS3StateStore(
             request.IfMatch = condition.ETag;
         }
 
-        TusS3RequestPresets.Apply(request, options.Provider);
+        TusS3RequestPresets.Apply(request, options.Provider, s3.Config?.ServiceURL);
 
         var response = await s3.PutObjectAsync(request, cancellationToken).ConfigureAwait(false);
 

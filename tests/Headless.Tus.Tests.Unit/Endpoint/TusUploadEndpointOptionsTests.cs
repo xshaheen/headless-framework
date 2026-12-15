@@ -142,6 +142,36 @@ public sealed class TusUploadEndpointOptionsTests : TestBase
         failure.Failures.Should().ContainSingle().Which.Should().Contain(nameof(TusUploadEndpointOptions.MaxSize));
     }
 
+    [Theory]
+    [InlineData("api")]
+    [InlineData("//example.com")]
+    [InlineData("/a/../b")]
+    [InlineData("/a?query")]
+    [InlineData("/a#fragment")]
+    [InlineData("/a\\b")]
+    [InlineData("/a\r\n")]
+    [InlineData("/a/%2e%2e")]
+    public async Task should_reject_unsafe_public_prefixes(string prefix)
+    {
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureTus = (tus, store) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint(options =>
+                    {
+                        options.MaxSize = 10;
+                        options.PublicPathPrefix = prefix;
+                    }),
+        };
+        var act = () => TusEndpointTestHost.StartAsync(setup, AbortToken);
+        var failure = (await act.Should().ThrowAsync<OptionsValidationException>()).Which;
+        failure
+            .Failures.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Contain(nameof(TusUploadEndpointOptions.PublicPathPrefix));
+    }
+
     [Fact]
     public async Task should_fail_startup_when_a_named_endpoint_is_invalid_beside_a_valid_one()
     {

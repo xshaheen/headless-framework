@@ -72,6 +72,7 @@ public sealed class UnitOfWorkBindingTests : TestBase
                     factory,
                     connection,
                     (_, _) => Task.FromResult(true),
+                    UnitOfWorkScopeOption.JoinIfActive,
                     IsolationLevel.Unspecified,
                     AbortToken
                 );

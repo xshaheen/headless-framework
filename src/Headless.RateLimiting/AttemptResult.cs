@@ -7,14 +7,26 @@ namespace Headless.RateLimiting;
 
 /// <summary>The outcome of charging one attempt against a subject's budget.</summary>
 /// <remarks>
-/// A result names the exact window it was charged to rather than describing it, so
-/// <see cref="IAttemptLimiter.ResetAsync(AttemptResult, CancellationToken)"/> clears that budget even when the window has since rolled over.
+/// Pass the original result to <see cref="IAttemptLimiter.ResetAsync(AttemptResult, CancellationToken)"/>.
+/// A rolling reset only clears the exact state written by this attempt.
 /// It holds no resource and needs no disposal. Construct one directly to stub <see cref="IAttemptLimiter"/> in tests,
 /// or to return results from a custom limiter.
 /// </remarks>
 [PublicAPI]
 public sealed class AttemptResult
 {
+    internal AttemptResult(string purpose, int limit)
+    {
+        Purpose = purpose;
+        Limit = limit;
+        IsFailOpen = true;
+    }
+
+    internal (string Key, RollingAttempt State)? RollingReset { get; init; }
+
+    /// <summary>Whether a store failure admitted this attempt with an unknown charge and no reset token.</summary>
+    public bool IsFailOpen { get; }
+
     /// <summary>Initializes a result.</summary>
     /// <param name="purpose">The purpose the attempt was charged to.</param>
     /// <param name="count">The attempts charged in the window, including this one; at least one.</param>
@@ -54,7 +66,7 @@ public sealed class AttemptResult
     public string Purpose { get; }
 
     /// <summary>
-    /// The attempts charged in the current window, including this one and any that were refused.
+    /// The attempts charged in the current window, including this one and any that were refused. Zero on fail-open.
     /// </summary>
     public long Count { get; }
 
@@ -64,13 +76,11 @@ public sealed class AttemptResult
     /// <summary>Whether the attempt fits within the budget and the guarded work may proceed.</summary>
     public bool IsAllowed => Count <= Limit;
 
-    /// <summary>The attempts still admitted in the current window after this one.</summary>
-    public long Remaining => Math.Max(0, Limit - Count);
+    /// <summary>The attempts still admitted in the current window after this one, or zero on fail-open.</summary>
+    public long Remaining => IsFailOpen ? 0 : Math.Max(0, Limit - Count);
 
     /// <summary>
-    /// How long until the current window closes and the budget reopens; the built-in limiter reports at least one
-    /// second. It is the wait a
-    /// caller needs only once <see cref="Remaining"/> reaches zero; a fixed window imposes no spacing before that.
+    /// Time until the budget reopens, or zero on fail-open. Only wait when the budget is exhausted.
     /// </summary>
     public TimeSpan RetryAfter { get; }
 

@@ -26,6 +26,7 @@ internal sealed class RelationalDataKeyStore : IDataKeyStore
     private readonly TimeProvider _timeProvider;
     private readonly string _getSql;
     private readonly string _getActiveSql;
+    private readonly string _getVersionSql;
     private readonly string _listScopeSql;
     private readonly string _listFirstSql;
     private readonly string _listAfterSql;
@@ -57,6 +58,7 @@ internal sealed class RelationalDataKeyStore : IDataKeyStore
         _getSql = $"{select} WHERE {c.KeyId} = @KeyId;";
         _getActiveSql =
             $"{select} WHERE {c.Scope} = @Scope AND {c.Kind} = @Kind ORDER BY {c.Version} DESC {dialect.Limit("Limit")};";
+        _getVersionSql = $"{select} WHERE {c.Scope} = @Scope AND {c.Kind} = @Kind AND {c.Version} = @Version;";
         _listScopeSql = $"{select} WHERE {c.Scope} = @Scope;";
         _listFirstSql = $"{select} ORDER BY {c.KeyId} {dialect.Limit("Limit")};";
         _listAfterSql = $"{select} WHERE {c.KeyId} > @After ORDER BY {c.KeyId} {dialect.Limit("Limit")};";
@@ -113,6 +115,28 @@ internal sealed class RelationalDataKeyStore : IDataKeyStore
                 _AddScope(command, scope);
                 _dialect.AddParameter(command, "Kind", SqlColumnType.Int16, (short)kind);
                 _dialect.AddParameter(command, "Limit", SqlColumnType.Int32, 1);
+
+                return await _ReadSingleAsync(command, ct).ConfigureAwait(false);
+            },
+            cancellationToken
+        );
+    }
+
+    public Task<StoredDataKey?> GetVersionAsync(
+        string scope,
+        DataKeyKind kind,
+        int version,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunReadAsync(
+            "encryption.get_version",
+            async (connection, ct) =>
+            {
+                await using var command = _Command(connection, transaction: null, _getVersionSql);
+                _AddScope(command, scope);
+                _dialect.AddParameter(command, "Kind", SqlColumnType.Int16, (short)kind);
+                _dialect.AddParameter(command, "Version", SqlColumnType.Int32, version);
 
                 return await _ReadSingleAsync(command, ct).ConfigureAwait(false);
             },

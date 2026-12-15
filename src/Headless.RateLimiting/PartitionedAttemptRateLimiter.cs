@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging;
 namespace Headless.RateLimiting;
 
 /// <summary>
-/// Adapts <see cref="IAttemptLimiter" /> to <see cref="PartitionedRateLimiter{TResource}" /> so distributed fixed-window
+/// Adapts <see cref="IAttemptLimiter" /> to <see cref="PartitionedRateLimiter{TResource}" /> so distributed attempt
 /// budgets can be plugged directly into ASP.NET Core's rate-limiting middleware (or any other consumer of
 /// <see cref="System.Threading.RateLimiting" />) with optional bounded store waits and fail-open load shedding.
 /// </summary>
@@ -40,9 +40,7 @@ public sealed class PartitionedAttemptRateLimiter<TResource> : PartitionedRateLi
 
     private readonly IAttemptLimiter _attemptLimiter;
     private readonly Func<TResource, AttemptPartition?> _partitionSelector;
-    private readonly AttemptStoreFailureBehavior _storeFailureBehavior;
-    private readonly TimeSpan? _storeTimeout;
-    private readonly Action<AttemptStoreFailureContext>? _onStoreUnavailable;
+    private readonly AttemptAcquireOptions _options;
     private readonly ILogger? _logger;
 
     /// <summary>Initializes a new <see cref="PartitionedAttemptRateLimiter{TResource}" />.</summary>
@@ -64,16 +62,12 @@ public sealed class PartitionedAttemptRateLimiter<TResource> : PartitionedRateLi
         _partitionSelector = Argument.IsNotNull(partitionSelector);
 
         var resolved = options ?? new PartitionedAttemptRateLimiterOptions();
-        Argument.IsInEnum(resolved.StoreFailureBehavior);
-
-        if (resolved.StoreTimeout is { } timeout)
+        _options = new AttemptAcquireOptions
         {
-            Argument.IsPositive(timeout);
-        }
-
-        _storeFailureBehavior = resolved.StoreFailureBehavior;
-        _storeTimeout = resolved.StoreTimeout;
-        _onStoreUnavailable = resolved.OnStoreUnavailable;
+            StoreFailureBehavior = resolved.StoreFailureBehavior,
+            StoreTimeout = resolved.StoreTimeout,
+            OnStoreUnavailable = resolved.OnStoreUnavailable,
+        };
         _logger = logger;
     }
 
@@ -104,55 +98,17 @@ public sealed class PartitionedAttemptRateLimiter<TResource> : PartitionedRateLi
             return _Admitted;
         }
 
-        Task<AttemptResult>? charge = null;
-        AttemptResult attempt;
-
-        try
-        {
-            if (_storeTimeout is { } timeout)
-            {
-                charge = _attemptLimiter
-                    .AcquireAsync(partition.Purpose, partition.Subject, partition.Quota, cancellationToken)
-                    .AsTask();
-                attempt = await charge.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                attempt = await _attemptLimiter
-                    .AcquireAsync(partition.Purpose, partition.Subject, partition.Quota, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            _ObserveAbandoned(charge);
-            throw;
-        }
-        catch (TimeoutException exception)
-        {
-            _ObserveAbandoned(charge);
-            _ReportStoreUnavailable(partition.Purpose, isTimeout: true, exception);
-
-            if (_storeFailureBehavior == AttemptStoreFailureBehavior.FailOpen)
-            {
-                return _Admitted;
-            }
-
-            throw new AttemptLimiterUnavailableException(partition.Purpose, exception);
-        }
-#pragma warning disable CA1031 // Fail-open boundary catches any counter-store fault when opted in, and rethrows in fail-closed mode.
-        catch (Exception exception)
-#pragma warning restore CA1031
-        {
-            _ReportStoreUnavailable(partition.Purpose, isTimeout: false, exception);
-
-            if (_storeFailureBehavior == AttemptStoreFailureBehavior.FailOpen)
-            {
-                return _Admitted;
-            }
-
-            throw;
-        }
+        var attempt = await _options
+            .ChargeAsync(
+                _attemptLimiter,
+                partition.Purpose,
+                partition.Subject,
+                partition.Quota,
+                partitioned: true,
+                _logger,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         return attempt.IsAllowed
             ? _Admitted
@@ -171,34 +127,6 @@ public sealed class PartitionedAttemptRateLimiter<TResource> : PartitionedRateLi
                 "PartitionedAttemptRateLimiter charges exactly one attempt per acquisition."
             );
         }
-    }
-
-    private void _ReportStoreUnavailable(string purpose, bool isTimeout, Exception exception)
-    {
-        _onStoreUnavailable?.Invoke(new AttemptStoreFailureContext(purpose, isTimeout, exception));
-
-        _logger?.LogAttemptStoreUnavailable(
-            isTimeout ? "timeout" : "error",
-            purpose,
-            exception.GetType().FullName ?? exception.GetType().Name
-        );
-    }
-
-    // WaitAsync leaves the underlying cache call running; observe any eventual exception so it never escalates to
-    // TaskScheduler.UnobservedTaskException.
-    private static void _ObserveAbandoned(Task? task)
-    {
-        if (task is null)
-        {
-            return;
-        }
-
-        _ = task.ContinueWith(
-            static t => _ = t.Exception,
-            CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default
-        );
     }
 
     private sealed class AttemptRateLimitLease : RateLimitLease

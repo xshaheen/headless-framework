@@ -74,7 +74,23 @@ public sealed class SqlServerUnitOfWorkFixture
         CancellationToken cancellationToken
     )
     {
-        return factory.RunAsync((SqlConnection)connection, operation, cancellationToken);
+        return factory.RunAsync(
+            (SqlConnection)connection,
+            operation,
+            UnitOfWorkScopeOption.JoinIfActive,
+            cancellationToken
+        );
+    }
+
+    public Task<TResult> RunOnAsync<TResult>(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        UnitOfWorkScopeOption scopeOption,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqlConnection)connection, operation, scopeOption, cancellationToken);
     }
 
     public Task InsertProbeRowAsync(IUnitOfWork unitOfWork, string name, CancellationToken cancellationToken)

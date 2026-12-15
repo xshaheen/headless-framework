@@ -185,7 +185,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | الـ Feature | نقطة الدخول | الـ Providers المتاحة |
 |------------|------------|---------------------|
 | Caching | `AddHeadlessCaching` | `UseInMemory`، `UseRedis`، `UseHybrid` (L1+L2، مع `UseRedisBackplane` أو `UseMessagingBackplane` أو `UseSingleInstanceBackplane`) |
-| Blob storage | `AddHeadlessBlobs` | `UseS3`، `UseS3Compatible`، `UseAzure`، `UseCloudflareR2`، `UseFileSystem`، `UseRedis`، `UseSsh` |
+| Blob storage | `AddHeadlessBlobs` | `UseS3`، `UseS3Compatible`، `UseAzure`، `UseCloudflareR2`، `UseFileSystem`، `UseRedis`، `UseSsh` (تقدر تضيف `AddS3BucketProvisioner` مع S3 وR2) |
 | Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`، `UseCloudflareR2`، `UseS3`، `UseFileSystem`، `UseStore` (لأي `ITusStore` تاني) |
 | Emails | `AddHeadlessEmails` | `UseAwsSes`، `UseAzure`، `UseMailkit`، `UseDevelopment`، `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`، `UseAwsSns`، `UseInfobip`، `UseCequens`، `UseConnekio`، `UseVictoryLink`، `UseVodafone`، `UseDevelopment` |
@@ -623,7 +623,7 @@ Firebase Cloud Messaging خلف abstraction واضحة، ومعاه dev provider
 
 | Package | الوصف |
 |---------|-------|
-| [Headless.RateLimiting](src/Headless.RateLimiting/README.md) | Attempt limiter بـ fixed window فوق `ICache`، ومفاتيح الـ subject متخزّنة pseudonymised |
+| [Headless.RateLimiting](src/Headless.RateLimiting/README.md) | بيدعم fixed windows وrolling lockouts باستخدام `ICache` وبيخفي هوية الـ subject في المفاتيح |
 | [Headless.RateLimiting.Dashboard](src/Headless.RateLimiting.Dashboard/README.md) | الـ Rate limits module بتاع الـ Headless dashboard: تشوف محاولات subject واحد وتعمل reset للـ lockout |
 
 ### Coordination

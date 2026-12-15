@@ -19,14 +19,16 @@ public sealed class RedisAttemptLimiterTests(RedisAttemptLimiterFixture fixture)
     private readonly List<IHost> _hosts = [];
     private readonly List<ConnectionMultiplexer> _connections = [];
 
-    [Fact]
-    public async Task should_admit_exactly_the_limit_across_two_processes_sharing_redis()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_admit_exactly_the_limit_across_two_processes_sharing_redis(bool rolling)
     {
         // given - two hosts with their own connections stand in for two replicas
         await _FlushAsync();
         var first = await _StartLimiterAsync();
         var second = await _StartLimiterAsync();
-        var quota = new AttemptQuota(20, TimeSpan.FromHours(1));
+        var quota = new AttemptQuota(20, TimeSpan.FromHours(1)) { Lockout = rolling ? TimeSpan.FromMinutes(5) : null };
         var subject = Faker.Phone.PhoneNumber("+2010########");
 
         // when - 40 concurrent attempts, split between the replicas
@@ -38,6 +40,61 @@ public sealed class RedisAttemptLimiterTests(RedisAttemptLimiterFixture fixture)
         // then
         results.Count(r => r.IsAllowed).Should().Be(20);
         results.Select(r => r.Count).Should().BeEquivalentTo(Enumerable.Range(1, 40).Select(i => (long)i));
+    }
+
+    [Fact]
+    public async Task should_guard_rolling_resets_and_expire_the_lockout_across_replicas()
+    {
+        await _FlushAsync();
+        var first = await _StartLimiterAsync();
+        var second = await _StartLimiterAsync();
+        var quota = new AttemptQuota(2, TimeSpan.FromHours(1)) { Lockout = TimeSpan.FromMinutes(10) };
+        const string subject = "person@example.com";
+
+        var earlier = await first.AcquireAsync("verify", subject, quota, AbortToken);
+        var last = await second.AcquireAsync("verify", subject, quota, AbortToken);
+        await first.ResetAsync(earlier, AbortToken);
+        var locked = await second.PeekAsync("verify", subject, quota, AbortToken);
+        locked.IsLockedOut.Should().BeTrue();
+        locked.Count.Should().Be(2);
+        last.RetryAfter.Should().Be(quota.Lockout!.Value);
+        var key = (await _ScanKeysAsync()).Should().ContainSingle().Which;
+        key.Should().NotContain(subject);
+        var database = _Server().Multiplexer.GetDatabase();
+        var ttl = await database.KeyTimeToLiveAsync(key);
+        ttl.Should().NotBeNull();
+        ttl!.Value.Should().BeGreaterThan(TimeSpan.Zero).And.BeLessThanOrEqualTo(last.RetryAfter);
+
+        await first.ResetAsync(last, AbortToken);
+        (await second.PeekAsync("verify", subject, quota, AbortToken)).Count.Should().Be(0);
+        var fresh = await first.AcquireAsync("verify", subject, quota, AbortToken);
+        fresh.Count.Should().Be(1);
+        await second.AcquireAsync("verify", subject, quota, AbortToken);
+
+        // Expire the fixture's key on the server without waiting for a wall-clock deadline.
+        (await database.KeyExpireAsync(key, TimeSpan.Zero))
+            .Should()
+            .BeTrue();
+        (await first.AcquireAsync("verify", subject, quota, AbortToken)).Count.Should().Be(1);
+        await second.ResetAsync(fresh, AbortToken);
+        (await first.PeekAsync("verify", subject, quota, AbortToken)).Count.Should().Be(1);
+        (await second.ResetAsync("verify", subject, quota, AbortToken)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_fail_open_only_for_the_selected_call_when_redis_is_unavailable()
+    {
+        var limiter = await _StartLimiterAsync();
+        await _connections.Single().CloseAsync();
+        var quota = new AttemptQuota(1, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.FromMinutes(5) };
+        var options = new AttemptAcquireOptions { StoreFailureBehavior = AttemptStoreFailureBehavior.FailOpen };
+
+        var attempt = await limiter.AcquireAsync("upload", "subject", quota, options, AbortToken);
+
+        attempt.IsAllowed.Should().BeTrue();
+        attempt.IsFailOpen.Should().BeTrue();
+        var closed = async () => await limiter.AcquireAsync("upload", "subject", quota, AbortToken);
+        await closed.Should().ThrowAsync<AttemptLimiterUnavailableException>();
     }
 
     [Fact]

@@ -26,10 +26,10 @@ public sealed class DatabaseResetOptions
 
     /// <summary>
     /// Whether the reset also preserves the host-state tables that framework features declare
-    /// (<c>SchemaContribution.HostStateTables</c>): feature, permission, and setting definitions, which the host writes
-    /// once at startup, and cluster membership rows, which the running host keeps heartbeating. Defaults to
-    /// <see langword="true"/>. Set it to <see langword="false"/> only for a test that re-runs the startup work that
-    /// writes them. It applies to <see cref="HeadlessTestServer{TProgram}.ResetDatabaseAsync"/> and to the
+    /// (<c>SchemaContribution.HostStateTables</c>), including definitions, cluster membership, encryption keys and
+    /// scope markers. Defaults to <see langword="true"/>. A test that disables preservation must restore the state
+    /// the running host depends on and clear any cached keys before reuse.
+    /// It applies to <see cref="HeadlessTestServer{TProgram}.ResetDatabaseAsync"/> and to the
     /// <see cref="DatabaseReset.CreateAsync(DbConnection, IServiceProvider, DatabaseResetOptions?, CancellationToken)"/>
     /// overload that takes the host's service provider; the overload without one has no declarations to read.
     /// </summary>

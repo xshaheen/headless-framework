@@ -4,7 +4,9 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using Headless.Jobs.Infrastructure;
 using Headless.Testing;
+using Headless.Testing.Testcontainers;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 
 namespace Tests;
@@ -23,6 +25,17 @@ public sealed class PostgreSqlKeyLockTests(JobsKeyLockPostgreSqlFixture fixture)
     protected override string ProbeTable => "jobs_key_lock_probe";
 
     protected override object LockResource(byte[] digest) => BinaryPrimitives.ReadInt64LittleEndian(digest);
+
+    [Fact]
+    public async Task a_future_test_clock_should_not_exhaust_the_lock_budget()
+    {
+        var fake = new FakeTimeProvider(new DateTimeOffset(2200, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var clock = await PostgreSqlTestClock.CreateAsync(fixture, fake, AbortToken);
+        var options = new DbContextOptionsBuilder().UseNpgsql(clock.ConnectionString).Options;
+        await using var context = new DbContext(options);
+        await using var transaction = await context.Database.BeginTransactionAsync(AbortToken);
+        await JobsKeyLock.AcquireRunsAsync(context, [Guid.NewGuid()], AbortToken);
+    }
 
     [Theory]
     [InlineData(false)]

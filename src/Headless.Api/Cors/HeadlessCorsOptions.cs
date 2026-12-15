@@ -91,7 +91,8 @@ public sealed class HeadlessCorsOptions
     public List<string> ExposedHeaders { get; set; } = [];
 
     /// <summary>
-    /// Whether the policy also exposes <see cref="FrameworkExposedHeaders"/>. Default <see langword="true"/>. This is
+    /// Whether the policy also exposes <see cref="FrameworkExposedHeaders"/> and the response headers of registered
+    /// features such as TUS. Default <see langword="true"/>. This is
     /// a switch rather than a pre-filled <see cref="ExposedHeaders"/> list because configuration binding appends to a
     /// list and could never remove a default entry.
     /// </summary>

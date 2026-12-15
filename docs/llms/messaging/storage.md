@@ -154,6 +154,8 @@ services.AddHeadlessMessaging(setup =>
 
 ## Storage clock and leases
 
+In integration tests, the [PostgreSQL test clock](../testing.md#postgresql-test-clock) lets you advance scheduled delivery, `InitialDispatchGrace`, retry deadlines and row leases with the host's fake clock.
+
 On PostgreSQL and SQL Server the database clock decides due times and lease ownership. Retry pickup compares `NextRetryAt`, and the delayed claim compares each scheduled time, against the database clock, and the store stamps added times, retry due times, and lease expiry from it. A retry delay is added to the database clock in the statement that writes it, so application clock skew never moves a retry. A scheduled publish time is the instant you chose, compared against the database clock. Retention stays on the application clock. In-memory storage uses the registered `TimeProvider` for all of these.
 
 - **Leases are per row.** A dispatch leases its row for `RetryPolicy.DispatchTimeout` and renews it every `RetryPolicy.LeaseRenewalInterval` (default a third of `DispatchTimeout`; an explicit value is above zero and below `DispatchTimeout`) while the handler or send runs. `DispatchTimeout` bounds how long a stalled or crashed attempt keeps its row, not how long a healthy one runs.

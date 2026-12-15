@@ -358,7 +358,7 @@ var productId = await unitOfWork.RunAsync(
 
 `RunAsync(db, …)` begins a unit of work on the context inside the execution strategy and passes it to the operation as `unit`. Work enlisted on `unit` (outbox rows, job writes, `OnCompleted` registrations) commits with the entity rows and runs or sends after commit. It works the same for a `HeadlessDbContext`, a `HeadlessIdentityDbContext`, and a plain `DbContext`, and `RunAsync(connection, …)` covers `SqlConnection` and `NpgsqlConnection`.
 
-`RunAsync(db, …)` on a context that already carries a live unit joins that unit, so a service can wrap itself and still compose under a caller's transaction. Code that receives only the context reads the unit with `db.UnitOfWork()`. A raw-ADO helper that receives `db.Database.GetDbConnection()` joins the same unit through `RunAsync(connection, …)`. Replay rules are in [Retry and replay](#retry-and-replay); the full contract is in [Unit of Work](unit-of-work.md).
+`RunAsync(db, …)` joins a live unit by default. Pass `UnitOfWorkScopeOption.RejectAmbient` when a service needs to own the transaction, for example to call `await unit.RollbackAsync()` and return a validation result. Code that receives only the context reads the unit with `db.UnitOfWork()`. A raw-ADO helper that receives `db.Database.GetDbConnection()` joins the same unit through `RunAsync(connection, …)`. Replay rules are in [Retry and replay](#retry-and-replay); the full contract is in [Unit of Work](unit-of-work.md).
 
 **Verify:** in an integration test, throw inside the operation after `SaveChangesAsync` and assert that the row is absent afterward.
 

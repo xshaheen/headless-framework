@@ -86,11 +86,18 @@ internal sealed class UnitOfWorkHandle(Internal.UnitOfWork unit, UnitOfWorkFacto
         return factory.FailObservedCommitAsync(unit, commitFault, cancelledBeforeCommit);
     }
 
-    public ValueTask RollbackAsync()
+    // The failure reason is published before the provider rolls back. A second (no-op) rollback
+    // cannot turn a failed or still-running rollback into a successful RunAsync result.
+    internal bool RollbackCompleted { get; private set; }
+
+    public async ValueTask RollbackAsync()
     {
         _ThrowIfDisposed();
 
-        return factory.RollbackAsync(unit);
+        if (await factory.RollbackAsync(unit).ConfigureAwait(false))
+        {
+            RollbackCompleted = true;
+        }
     }
 
     public void Dispose()

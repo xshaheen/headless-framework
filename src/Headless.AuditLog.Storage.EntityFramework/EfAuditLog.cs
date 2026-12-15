@@ -42,13 +42,14 @@ internal sealed class EfAuditLog<TContext>(
                     currentTenant,
                     correlationIdProvider,
                     timeProvider,
+                    options.Value,
                     clientInfo
                 )
             );
 
         try
         {
-            enrichers.Enrich(entry);
+            enrichers.Enrich(entry, request.Properties);
         }
         catch
         {
