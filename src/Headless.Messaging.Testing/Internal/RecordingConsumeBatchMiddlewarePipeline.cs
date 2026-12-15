@@ -71,30 +71,33 @@ internal sealed class RecordingConsumeBatchMiddlewarePipeline(
     }
 
     /// <summary>
-    /// Waits for every message's Published record at once, skipping the ones already recorded: a batch that runs again
-    /// after a failure would otherwise wait out the whole budget for records that arrived before its first attempt.
+    /// Waits for every message's Published record at once so no message in the batch is observed Consumed before
+    /// Published.
     /// </summary>
-    private async Task _WaitForPublishedRecordsAsync(
+    private Task _WaitForPublishedRecordsAsync(
         ConsumeBatchExecution execution,
         List<int> recorded,
         CancellationToken cancellationToken
     )
     {
-        var published = store.Published.Select(static message => message.MessageId).ToHashSet(StringComparer.Ordinal);
-        var waits = new List<Task>(recorded.Count);
+        List<Task>? waits = null;
         foreach (var index in recorded)
         {
             if (
                 execution.Rows[index].Origin.Headers.TryGetValue(MsgHeaders.MessageId, out var messageId)
                 && !string.IsNullOrEmpty(messageId)
-                && !published.Contains(messageId)
             )
             {
-                waits.Add(store.WaitForPublishedRecordAsync(messageId, _publishedRecordTimeout, cancellationToken));
+                var wait = store.WaitForPublishedRecordAsync(messageId, _publishedRecordTimeout, cancellationToken);
+                if (!wait.IsCompletedSuccessfully)
+                {
+                    waits ??= new List<Task>(recorded.Count);
+                    waits.Add(wait);
+                }
             }
         }
 
-        await Task.WhenAll(waits).ConfigureAwait(false);
+        return waits is null ? Task.CompletedTask : Task.WhenAll(waits);
     }
 
     // A reset that lands while the handler runs moves the batch into a cleared round as well.
