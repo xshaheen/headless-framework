@@ -770,7 +770,7 @@ internal sealed class BatchSubscribeExecutor(
         batch.UnitOfWork = unitOfWork;
 
         var messagingSystem = _MessagingSystem(descriptor.Lane);
-        var activity = MessagingDiagnostics.IsEnabled
+        var activity = _telemetry.IsEnabled
             ? _telemetry.ConsumeBatchStart(descriptor, rows, run.TenantId, run.Completion, messagingSystem)
             : null;
         var startedAt = Stopwatch.GetTimestamp();
@@ -790,7 +790,7 @@ internal sealed class BatchSubscribeExecutor(
         }
         catch (Exception exception)
         {
-            MessagingTelemetry.ConsumeBatchError(
+            _telemetry.ConsumeBatchError(
                 activity,
                 descriptor,
                 messagingSystem,
@@ -807,7 +807,7 @@ internal sealed class BatchSubscribeExecutor(
             batch.Seal();
         }
 
-        MessagingTelemetry.ConsumeBatchStop(
+        _telemetry.ConsumeBatchStop(
             activity,
             descriptor,
             contexts,

@@ -102,6 +102,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
     // Resolved lazily, like the instrumentation above, so only the recovery and rebase paths that record a metric need
     // it; AddHeadlessJobs always registers the host's bound.
+    private readonly JobsMetrics _metrics = serviceProvider.GetService<JobsMetrics>() ?? JobsMetrics.Default;
     private JobsFunctionTagBound? _functionTags;
 
     private JobsFunctionTagBound _ResolveFunctionTags()
@@ -854,7 +855,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 recovery.SkippedOccurrenceCount
             );
 
-        JobsMetrics.CronOccurrencesSkipped(
+        _metrics.CronOccurrencesSkipped(
             _ResolveFunctionTags(),
             JobsMetrics.SkipReasonMissedRun,
             candidate.FunctionName,
@@ -865,7 +866,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         {
             // The coalesced run was established and then recorded as skipped: an earlier occurrence is still
             // unfinished and the definition forbids overlap. Nothing is left to claim.
-            JobsMetrics.CronOccurrencesSkipped(
+            _metrics.CronOccurrencesSkipped(
                 _ResolveFunctionTags(),
                 JobsMetrics.SkipReasonOverlap,
                 candidate.FunctionName,
@@ -997,7 +998,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         {
             // The skipped row already accounts for the instant and the position moved past it; the claim path must
             // never see it.
-            JobsMetrics.CronOccurrencesSkipped(
+            _metrics.CronOccurrencesSkipped(
                 _ResolveFunctionTags(),
                 JobsMetrics.SkipReasonOverlap,
                 candidate.FunctionName,

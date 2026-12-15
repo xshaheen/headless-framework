@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
@@ -21,6 +22,20 @@ public sealed class MessagingInstrumentationDiTests : TestBase
 {
     private const string _NationalId = "29001011234567";
     private static readonly BrokerAddress _Broker = new("Test", "localhost");
+
+    [Fact]
+    public void should_share_the_versioned_messaging_meter_with_custom_transports()
+    {
+        using var host = new ServiceCollection().AddMetrics().BuildServiceProvider();
+        var factory = host.GetRequiredService<IMeterFactory>();
+        var meter = MessagingDiagnostics.MeterFor(factory);
+
+        meter.Scope.Should().BeSameAs(factory);
+        meter.Name.Should().Be(MessagingDiagnostics.SourceName);
+        meter.Version.Should().Be(MessagingDiagnostics.Meter.Version);
+        MessagingDiagnostics.MeterFor(factory).Should().BeSameAs(meter);
+        MessagingDiagnostics.MeterFor(factory: null).Should().BeSameAs(MessagingDiagnostics.Meter);
+    }
 
     [Fact]
     public void should_reach_di_resolved_messaging_telemetry_when_enricher_registered_via_setup_instrumentation()
@@ -45,7 +60,7 @@ public sealed class MessagingInstrumentationDiTests : TestBase
         // then — the enricher captured at setup time reached the DI-resolved MessagingTelemetry instance.
         publish.Should().NotBeNull();
         publish!.GetTagItem("app.custom").Should().Be("from-di");
-        MessagingTelemetry.PublishStop(publish, message, _Broker, 100, 120);
+        telemetry.PublishStop(publish, message, _Broker, 100, 120);
     }
 
     [Fact]
@@ -69,7 +84,7 @@ public sealed class MessagingInstrumentationDiTests : TestBase
         // then
         publish.Should().NotBeNull();
         publish!.GetTagItem("app.custom").Should().BeNull();
-        MessagingTelemetry.PublishStop(publish, message, _Broker, 100, 120);
+        telemetry.PublishStop(publish, message, _Broker, 100, 120);
     }
 
     [Fact]
@@ -86,7 +101,7 @@ public sealed class MessagingInstrumentationDiTests : TestBase
         activity.Start();
 
         // when
-        MessagingTelemetry.ConsumeError(
+        telemetry.ConsumeError(
             activity,
             _CreateTransportMessage("orders.placed"),
             _Broker,
@@ -121,7 +136,7 @@ public sealed class MessagingInstrumentationDiTests : TestBase
         activity.Start();
 
         // when
-        MessagingTelemetry.ConsumeError(
+        telemetry.ConsumeError(
             activity,
             _CreateTransportMessage("orders.placed"),
             _Broker,

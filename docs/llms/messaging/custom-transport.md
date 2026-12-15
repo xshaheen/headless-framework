@@ -37,7 +37,7 @@ A transport written outside the framework reaches parity with the shipped ones t
 | `RedeliveryBackoff`, `DeliverByEnvelope`, `TransportBody` | Delay a redelivery, read the `DeliverWithin` deadline (`DeliverByEnvelope.GetTimeToLive` gives a broker with a per-message TTL the time left until the earlier of that deadline and a request's reply deadline), and hand a body to a client that takes only arrays |
 | `LogSanitizer` (namespace `Headless`, package `Headless.Extensions`) | Sanitize every broker-supplied value before it reaches a log or an exception message (see [extensions.md](../extensions.md#design-and-runtime-behavior)) |
 | `ReplyListenerSupervisor`, `ReplyAddressGate`, `ReplyHandlerInvoker` | Keep a request/reply channel open across broker outages and hand replies to the core one at a time |
-| `TransportMetrics`, `MessagingDiagnostics.Meter` | Record settlement failures and transport-side every-instance drops on the core's instruments, and add broker instruments to the messaging meter |
+| `TransportMetrics`, `MessagingDiagnostics.MeterFor` | Pass the host's services first to `RecordSettlementFailure` and `RecordEveryInstanceDrop`. Create broker instruments once per host on `MessagingDiagnostics.MeterFor(factory)`. The overloads without services and `MessagingDiagnostics.Meter` use the process-wide fallback. |
 
 Each provider interface states its evolution policy in its XML docs. An interface grows through optional capability interfaces the core discovers by a type check, or through default interface members with a behavior-preserving fallback. Existing members never gain parameters. The helper classes are sealed or static.
 

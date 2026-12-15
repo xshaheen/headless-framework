@@ -4,6 +4,9 @@ using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using Headless.Messaging;
 using Headless.Messaging.Transport;
+using Headless.Testing;
+using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Transport;
 
@@ -11,8 +14,55 @@ namespace Tests.Transport;
 /// A transport outside this repository records what only it can see on the core's instruments, with the same tags the
 /// built-in transports use.
 /// </summary>
-public sealed class TransportMetricsTests
+public sealed class TransportMetricsTests : TestBase
 {
+    [Fact]
+    public void should_ignore_late_broker_callbacks_after_the_host_shuts_down()
+    {
+        var provider = new ServiceCollection().BuildServiceProvider();
+        provider.Dispose();
+        var system = Guid.NewGuid().ToString("N");
+        using var recorder = new TelemetryRecorder(MessagingDiagnostics.SourceName, spans: false);
+
+        TransportMetrics.RecordSettlementFailure(provider, system, "ack", "closed");
+        TransportMetrics.RecordEveryInstanceDrop(provider, system, "overflow");
+
+        recorder.Measurements.Should().NotContain(m => m.Tags.Values.Contains(system));
+    }
+
+    [Fact]
+    public void should_record_only_failures_and_drops_of_the_subscribed_host()
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessMessaging(_ => { });
+        using var first = services.BuildServiceProvider();
+        using var second = services.BuildServiceProvider();
+        using var recorder = TelemetryRecorder.ForMeterFactory(
+            first.GetRequiredService<IMeterFactory>(),
+            MessagingDiagnostics.SourceName
+        );
+
+        TransportMetrics.RecordSettlementFailure(first, "one", "ack", "closed");
+        TransportMetrics.RecordSettlementFailure(second, "two", "ack", "closed");
+        TransportMetrics.RecordEveryInstanceDrop(first, "mine", "overflow");
+        TransportMetrics.RecordEveryInstanceDrop(second, "other", "overflow");
+
+        recorder
+            .Of(MessagingMetrics.SettlementFailuresName)
+            .Should()
+            .ContainSingle()
+            .Which.Tags[MessagingMetrics.TagSystem]
+            .Should()
+            .Be("one");
+        recorder
+            .Of(MessagingMetrics.EveryInstanceDeliveriesName)
+            .Should()
+            .ContainSingle()
+            .Which.Tags[MessagingMetrics.TagConsumerGroupName]
+            .Should()
+            .Be("mine");
+    }
+
     [Fact]
     public void should_record_a_settlement_failure_tagged_with_system_operation_and_error_type()
     {

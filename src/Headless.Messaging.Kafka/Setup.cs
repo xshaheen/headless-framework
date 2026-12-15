@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.Metrics;
 using Headless.Checks;
 using Headless.Hosting;
 using Headless.Messaging.Internal;
@@ -153,6 +154,14 @@ public static class SetupMessagingKafka
             );
 
             services.AddSingleton<IQueueTransport, KafkaTransport>();
+            services.TryAddSingleton(sp =>
+            {
+#pragma warning disable CA2000 // The host's factory owns and disposes its meters.
+                return sp.GetService<IMeterFactory>() is { } factory
+                    ? new KafkaConsumerLagMetrics(MessagingDiagnostics.MeterFor(factory))
+                    : KafkaConsumerLagMetrics.Default;
+#pragma warning restore CA2000
+            });
             services.AddSingleton<IConsumerClientFactory, KafkaConsumerClientFactory>();
             services.AddSingleton<IKafkaProducerProvider, KafkaProducerProvider>();
 

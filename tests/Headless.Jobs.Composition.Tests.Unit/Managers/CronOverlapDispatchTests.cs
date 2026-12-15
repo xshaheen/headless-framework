@@ -157,7 +157,7 @@ public sealed class CronOverlapDispatchTests : TestBase
             _listener.InstrumentPublished = (instrument, listener) =>
             {
                 if (
-                    ReferenceEquals(instrument.Meter, JobsDiagnostics.Meter)
+                    string.Equals(instrument.Meter.Name, JobsDiagnostics.SourceName, StringComparison.Ordinal)
                     && string.Equals(instrument.Name, JobsMetrics.CronOccurrencesSkippedName, StringComparison.Ordinal)
                 )
                 {

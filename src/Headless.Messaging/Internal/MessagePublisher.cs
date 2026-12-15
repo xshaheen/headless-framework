@@ -277,7 +277,7 @@ internal sealed class MessagePublisher(
                         // same way the relay's is.
                         if (!sent)
                         {
-                            MessagingMetrics.RecordSendExpired(lane);
+                            _telemetry.Metrics.RecordSendExpired(lane);
                             if (_logger.IsEnabled(LogLevel.Information))
                             {
                                 _logger.DirectSendDeliverByExceeded(

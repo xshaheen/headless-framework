@@ -61,6 +61,8 @@ A scheduling-only host (`DisableBackgroundServices()`) gets only the storage che
 
 Tracing and metrics are built into `Headless.Jobs`. There is no separate instrumentation package and no options. The spans and the meter share one name, `JobsDiagnostics.SourceName` (`"Headless.Jobs"`). Job code needs no changes.
 
+Jobs uses the host's `IMeterFactory` when registered. In a test with a bare `ServiceCollection`, call `services.AddMetrics()` and pass that provider's factory and `JobsDiagnostics.SourceName` to `TelemetryRecorder.ForMeterFactory`. Without a factory, Jobs uses a process-wide meter that a name-based listener can collect.
+
 ```csharp
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;

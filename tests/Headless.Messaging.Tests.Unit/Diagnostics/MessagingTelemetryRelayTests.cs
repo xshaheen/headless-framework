@@ -243,12 +243,12 @@ public sealed class MessagingTelemetryRelayTests : TestBase
     }
 
     // (c) Fully unobserved: with no listeners at all attached to the messaging scope, the caller gate
-    //     (MessagingDiagnostics.IsEnabled) is false, so the emission sites are never invoked and headers stay
+    //     (MessagingTelemetry.Default.IsEnabled) is false, so the emission sites are never invoked and headers stay
     //     untouched. Runs in the isolated collection so no foreign listener flips IsEnabled.
     [Fact]
     public void should_report_disabled_when_fully_unobserved()
     {
-        MessagingDiagnostics.IsEnabled.Should().BeFalse();
+        MessagingTelemetry.Default.IsEnabled.Should().BeFalse();
     }
 
     // (d) Tracing enabled: the relay path is NOT taken. The publish span continues the incoming trace but injects
@@ -280,7 +280,7 @@ public sealed class MessagingTelemetryRelayTests : TestBase
         message.Headers["traceparent"].Should().Contain(publish.SpanId.ToHexString());
         message.Headers["traceparent"].Should().NotContain(spanId.ToHexString());
 
-        MessagingTelemetry.PublishStop(publish, message, _Broker, 100, 120);
+        telemetry.PublishStop(publish, message, _Broker, 100, 120);
     }
 
     // --- Helpers --------------------------------------------------------------------------------------------

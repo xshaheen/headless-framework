@@ -6,6 +6,7 @@ using Confluent.Kafka;
 using Headless.Messaging;
 using Headless.Messaging.Kafka;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -231,6 +232,31 @@ public sealed class KafkaConsumerLagMetricsTests : TestBase
 
         // then
         _Collect().Should().ContainSingle().Which.Value.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task should_isolate_lag_for_the_same_group_and_partition_by_host()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(setup => setup.UseKafka("localhost:9092"));
+        await using var first = services.BuildServiceProvider();
+        await using var second = services.BuildServiceProvider();
+        var options = Options.Create(new KafkaMessagingOptions { Servers = "localhost:9092" });
+        await using var firstClient = new KafkaConsumerClient(_groupId, 1, options, first);
+        await using var secondClient = new KafkaConsumerClient(_groupId, 1, options, second);
+        firstClient.PartitionsAssigned([new TopicPartition("orders", 0)]);
+        secondClient.PartitionsAssigned([new TopicPartition("orders", 0)]);
+        firstClient.OnStatistics(_Statistics(("orders", 0, 3)));
+        secondClient.OnStatistics(_Statistics(("orders", 0, 7)));
+
+        using var recorder = TelemetryRecorder.ForMeterFactory(
+            first.GetRequiredService<IMeterFactory>(),
+            MessagingDiagnostics.SourceName
+        );
+        recorder.Observe();
+
+        recorder.Of(KafkaConsumerLagMetrics.InstrumentName).Should().ContainSingle().Which.Value.Should().Be(3);
     }
 
     private KafkaConsumerClient _CreateClient()

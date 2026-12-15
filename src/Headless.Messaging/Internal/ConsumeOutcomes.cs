@@ -205,7 +205,7 @@ internal sealed class ConsumeOutcomes(
             InboxMetricKind.Terminal,
             write.Decision.IsSilentExpiry ? InboxMetricOutcome.FailedExpired : InboxMetricOutcome.FailedExhausted
         );
-        MessagingMetrics.RecordConsumeTerminal(
+        telemetry.Metrics.RecordConsumeTerminal(
             ConsumerIdentityOf(message),
             message.Lane,
             MessagingTelemetry.ErrorTypeOf(write.Exception)
@@ -240,7 +240,7 @@ internal sealed class ConsumeOutcomes(
             return;
         }
 
-        MessagingMetrics.RecordInbox(
+        telemetry.Metrics.RecordInbox(
             kind,
             key.ConsumerIdentity,
             key.Lane,

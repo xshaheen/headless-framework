@@ -25,9 +25,12 @@ internal sealed class JobsFallbackBackgroundService(
     JobsDeadOwnerReclaimer? deadOwnerReclaimer = null,
     IOptions<CoordinationOptions>? coordinationOptions = null,
     JobsFallbackWake? wake = null,
-    IClusterDutyElection? dutyElection = null
+    IClusterDutyElection? dutyElection = null,
+    JobsMetrics? metrics = null
 ) : BackgroundService
 {
+    private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
+
     internal const string StallReclaimDuty = "jobs.stall-reclaim";
     internal const string OrphanReclaimDuty = "jobs.orphan-reclaim";
     internal const string ReservationsDuty = "jobs.reservations";
@@ -314,13 +317,13 @@ internal sealed class JobsFallbackBackgroundService(
         try
         {
             var reclaimed = await internalJobsManager.ReclaimStalledResources(cancellationToken).ConfigureAwait(false);
-            JobsMetrics.Reclaims(JobsMetrics.ReclaimReasonLeaseExpired, reclaimed);
+            _metrics.Reclaims(JobsMetrics.ReclaimReasonLeaseExpired, reclaimed);
             _stallDuty?.RecordProgress();
         }
         catch (JobReclaimException exception)
         {
             // The rows that moved before the failure stay moved, and no retry finds them again, so count them now.
-            JobsMetrics.Reclaims(JobsMetrics.ReclaimReasonLeaseExpired, exception.Reclaimed);
+            _metrics.Reclaims(JobsMetrics.ReclaimReasonLeaseExpired, exception.Reclaimed);
             throw;
         }
     }
@@ -447,13 +450,13 @@ internal sealed class JobsFallbackBackgroundService(
             var reclaimed = await internalJobsManager
                 .ReleaseDeadNodeResources(orphanedOwners, CancellationToken.None)
                 .ConfigureAwait(false);
-            JobsMetrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, reclaimed);
+            _metrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, reclaimed);
             _orphanDuty?.RecordProgress();
         }
         catch (JobReclaimException exception)
         {
             // The rows that moved before the failure stay moved, and no retry finds them again, so count them now.
-            JobsMetrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, exception.Reclaimed);
+            _metrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, exception.Reclaimed);
             throw;
         }
     }

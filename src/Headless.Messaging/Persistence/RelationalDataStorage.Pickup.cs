@@ -664,7 +664,7 @@ internal sealed partial class RelationalDataStorage
 
         foreach (var row in deleted.Where(static row => row.IsInbox))
         {
-            MessagingMetrics.RecordInbox(
+            _metrics.RecordInbox(
                 InboxMetricKind.Retention,
                 row.ConsumerIdentity,
                 row.Lane,

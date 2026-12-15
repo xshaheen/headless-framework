@@ -32,6 +32,7 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
     private readonly ICircuitBreakerStateManager? _circuitBreakerStateManager;
     private readonly MethodMatcherCache? _consumerResolver;
     private readonly IMessagingCapabilityModel? _capabilityModel;
+    private readonly MessagingMetrics _metrics;
     private readonly InboxMetricPolicy _inboxMetricPolicy;
     private readonly IConsumerHostOwnership? _hostOwnership;
     private readonly ConsumerRateLimiters? _rateLimiters;
@@ -60,7 +61,8 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         InboxMetricPolicy? inboxMetricPolicy = null,
         MessagingOutboxes? outboxes = null,
         IConsumerHostOwnership? hostOwnership = null,
-        ConsumerRateLimiters? rateLimiters = null
+        ConsumerRateLimiters? rateLimiters = null,
+        MessagingMetrics? metrics = null
     )
     {
         _options = options;
@@ -73,6 +75,7 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         _circuitBreakerStateManager = circuitBreakerStateManager;
         _consumerResolver = consumerResolver;
         _capabilityModel = capabilityModel;
+        _metrics = metrics ?? MessagingMetrics.Default;
         _inboxMetricPolicy = inboxMetricPolicy ?? new InboxMetricPolicy(TenantTagName: null);
         _hostOwnership = hostOwnership;
         _rateLimiters = rateLimiters;
@@ -895,7 +898,7 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
             return;
         }
 
-        MessagingMetrics.RecordInbox(
+        _metrics.RecordInbox(
             InboxMetricKind.Recovery,
             key.ConsumerIdentity,
             key.Lane,
