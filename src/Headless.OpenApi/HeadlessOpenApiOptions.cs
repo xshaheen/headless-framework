@@ -88,10 +88,11 @@ public sealed class HeadlessOpenApiOptions
     /// returned name becomes a separate security requirement, so a client may satisfy any one of them.
     /// </summary>
     /// <remarks>
-    /// The selector runs only for operations whose endpoint metadata requires an authenticated user and does not
-    /// allow anonymous access. When it is <see langword="null"/>, every registered scheme is offered. Returning a
-    /// name that no registered scheme carries fails document generation, because the requirement would reference
-    /// a missing component.
+    /// The selector runs only for protected operations. Read the combined policy with
+    /// <c>description.GetProperty&lt;AuthorizationPolicy&gt;()</c> to map authentication schemes to component names
+    /// or narrow the alternatives based on the policy's requirements. Returning an unknown name fails generation.
+    /// Without a selector, the operation offers the published credentials of the policy's authentication schemes,
+    /// or every registered component when the policy specifies no schemes.
     /// </remarks>
     public Func<ApiDescription, IEnumerable<string>>? SecuritySchemeSelector { get; set; }
 

@@ -22,7 +22,8 @@ internal sealed class SecuritySchemesTransformer : IOpenApiDocumentTransformer
         CancellationToken cancellationToken
     )
     {
-        foreach (var (name, scheme) in await SecuritySchemeCatalog.GetAsync(context.ApplicationServices))
+        var catalog = await SecuritySchemeCatalog.GetAsync(context.ApplicationServices).ConfigureAwait(false);
+        foreach (var (name, scheme) in catalog.Schemes)
         {
             document.AddComponent(name, scheme);
         }

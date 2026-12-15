@@ -188,7 +188,13 @@ The document publishes these security schemes under `components.securitySchemes`
 - `SecuritySchemes` adds any number of named schemes.
 - Each registered authentication scheme whose options implement `IHttpCredentialSchemeOptions` publishes one scheme per credential: the first under the authentication scheme's name, each further one under that name plus its location. The `Headless.Api.Identity` handlers implement it. `AddApiKey()` publishes `ApiKey` (the configured `ApiKeyHeaderName` header) and, with `AllowApiKeyInQueryString`, `ApiKeyQuery` (the `ApiKeyParamName` query parameter). `AddBasicSchema()` publishes `Basic` (HTTP `basic`).
 
-Leave `AddApiKeySecurity` off when you use those handlers. A configured scheme wins over a discovered one with the same name. Every operation that requires authentication gets one security requirement per accepted scheme, so a client may satisfy any one of them. `SecuritySchemeSelector` chooses the accepted schemes per operation. Without it, every registered scheme is accepted.
+Leave `AddApiKeySecurity` off when you use those handlers. A configured scheme wins over a discovered one with the same name. Each entry in an operation's `security` array is an alternative.
+
+For MVC and Minimal APIs, Headless combines named policies, explicit authentication schemes and inline policies through ASP.NET Core's `AuthorizationPolicy.CombineAsync`. It uses your application's `IAuthorizationPolicyProvider`, including its default and fallback policies. An unknown policy on a protected endpoint fails generation. `AllowAnonymous` skips policy lookup and scheme selection.
+
+- When the policy names authentication schemes, the operation offers matching components by exact name and any additional credentials discovered on those handlers. An unmapped scheme adds no entry, even if that leaves the operation without `security`.
+- When the policy names no schemes, the operation offers every registered component.
+- Set `SecuritySchemeSelector` to override both rules. Read the combined `AuthorizationPolicy` from the selector's `ApiDescription` to map a handler to a component alias or check whether another requirement rules out delegated credentials. The selector changes only the document.
 
 ```csharp
 builder.Services.ConfigureHeadlessOpenApi(options =>
@@ -207,16 +213,18 @@ builder.Services.ConfigureHeadlessOpenApi(options =>
         Scheme = "bearer",
         BearerFormat = "JWT",
     };
+    // The application registers authentication handlers named Tenant and Admin.
     options.SecuritySchemeSelector = description =>
-        description
-            .ActionDescriptor.EndpointMetadata.OfType<IAuthorizeData>()
-            .Any(data => data.Policy?.StartsWith("Administrator", StringComparison.Ordinal) == true)
-            ? ["AdministratorBearer"]
-            : ["TenantBearer"];
+        description.GetProperty<AuthorizationPolicy>()!.AuthenticationSchemes.Select(name => name switch
+        {
+            "Admin" => "AdministratorBearer",
+            "Tenant" => "TenantBearer",
+            _ => name,
+        });
 });
 ```
 
-**Verify:** the document's `components.securitySchemes` lists each scheme name, and an operation that requires authentication carries a `security` entry for each scheme the selector accepts. A selector that returns an unregistered name fails document generation.
+**Verify:** check that an operation whose policy specifies only `Admin` lists only `AdministratorBearer` in `security`. An anonymous operation has no generated security requirement. A selector that returns an unregistered name fails document generation.
 
 `HeadlessOpenApiOptions`:
 
@@ -226,7 +234,7 @@ builder.Services.ConfigureHeadlessOpenApi(options =>
 | `AddApiKeySecurity` | `false` | Publishes the `ApiKey` header scheme |
 | `ApiKeyHeaderName` | `"X-Api-Key"` | Header the built-in `ApiKey` scheme reads, the `Headless.Api.Identity` handler's default |
 | `SecuritySchemes` | empty | Additional schemes by component name |
-| `SecuritySchemeSelector` | `null` | Per-operation accepted scheme names. `null` accepts every registered scheme |
+| `SecuritySchemeSelector` | `null` | Overrides the policy's scheme selection with OpenAPI component names |
 | `FluentValidationRules` | empty | Rules that add to or replace `FluentValidationRule.DefaultRules` by `RuleName` |
 | `ThrowOnSchemaProcessingError` | `false` | Fail generation when a FluentValidation rule throws, instead of logging and skipping it |
 | `ErrorCodeAssemblies` | empty | Additional assemblies whose generated resource catalogs and public `*ErrorCodes` classes join the root `x-headless-error-codes` and `x-headless-message-codes` tables, for an external package or unloaded assembly outside the application's dependency graph |
@@ -237,10 +245,10 @@ Startup validation fails the host on an empty `ApiKeyHeaderName` while the API-k
 
 **Authorization responses follow the policies the middleware applies.**
 
-- 401 and the security requirement need one of these: `[Authorize]` or `RequireAuthorization()` data, an `AuthorizationPolicy` or `IAuthorizationRequirementData` in the metadata, an MVC authorization filter that denies anonymous users, or a `FallbackPolicy` (which applies to every endpoint with no authorization data or policy). `[AllowAnonymous]` removes them.
+- Headless adds 401 and selects security schemes for `[Authorize]` or `RequireAuthorization()` data, an `AuthorizationPolicy` or `IAuthorizationRequirementData` in the metadata, an MVC `AuthorizeFilter`, or a `FallbackPolicy` (which applies to every endpoint with no authorization data or policy). `[AllowAnonymous]` suppresses both additions.
 - 403 also needs a named policy, roles, an effective `RequireTenant`, or a claims, name, operation, roles, assertion, or `TenantRequirement` requirement in an applied policy or requirement data.
 - A bare `[Authorize]` or `RequireAuthorization()` applies `DefaultPolicy`. With the default `DefaultPolicy` it only authenticates, so it produces 401 but not 403. A `DefaultPolicy` or `FallbackPolicy` that holds `TenantRequirement` adds 403 and the `tenantRequired` example, unless the endpoint's later tenancy metadata is `AllowMissingTenant`.
-- Policies come from `AuthorizationOptions`. Named policies are not resolved and always count as able to refuse. A custom `IAuthorizationPolicyProvider` that builds its default or fallback policy elsewhere is not seen.
+- A named policy always counts as able to refuse. Its requirements also contribute to the tenant header and the `tenantRequired` example.
 - The roles of `[Authorize(Roles = ...)]` become the requirement's scopes, which OpenAPI 3.1 allows for any scheme type.
 - A selector that returns an unregistered scheme name fails generation, because the requirement would reference a missing component.
 
