@@ -230,6 +230,98 @@ public sealed class EmailCaptureStoreTests : TestBase
     }
 
     [Fact]
+    public async Task should_return_the_oldest_retained_match_without_consuming_it()
+    {
+        var store = new EmailCaptureStore(3, _time);
+        store.Add(_Draft("Welcome"));
+        store.Add(_Draft("Unrelated"));
+        var first = store.Add(_Draft("Welcome"));
+        store.Add(_Draft("Welcome"));
+
+        var email = await store.WaitForEmailAsync(
+            x => x.Subject.Equals("Welcome", StringComparison.Ordinal),
+            TimeSpan.Zero,
+            AbortToken
+        );
+
+        email.Should().BeSameAs(first);
+        store.Get(email.Id).Should().BeSameAs(first);
+    }
+
+    [Fact]
+    public async Task should_find_an_email_captured_during_the_predicate_without_another_change()
+    {
+        var store = new EmailCaptureStore(1, _time);
+        store.Add(_Draft("Unrelated"));
+
+        var email = await store.WaitForEmailAsync(
+            item =>
+            {
+                if (item.Subject.Equals("Welcome", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                store.Add(_Draft("Welcome"));
+                return false;
+            },
+            TimeSpan.FromSeconds(5),
+            AbortToken
+        );
+
+        email.Subject.Should().Be("Welcome");
+    }
+
+    [Fact]
+    public async Task should_cancel_even_when_every_scan_changes_the_version()
+    {
+        var store = new EmailCaptureStore(1, _time);
+        store.Add(_Draft("initial"));
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+
+        var wait = store.WaitForEmailAsync(
+            item =>
+            {
+                store.Add(_Draft("next"));
+                if (item.Sequence == 2)
+                {
+                    cancellation.Cancel();
+                }
+
+                return item.Sequence > 2;
+            },
+            TimeSpan.FromSeconds(5),
+            cancellation.Token
+        );
+
+        var error = await FluentActions.Awaiting(() => wait).Should().ThrowAsync<OperationCanceledException>();
+        error.Which.CancellationToken.Should().Be(cancellation.Token);
+        store.Version.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task should_time_out_with_a_frozen_capture_clock()
+    {
+        var store = new EmailCaptureStore(1, _time);
+        var wait = store.WaitForEmailAsync(_ => true, TimeSpan.FromMilliseconds(10), AbortToken);
+
+        await FluentActions.Awaiting(() => wait).Should().ThrowAsync<TimeoutException>();
+    }
+
+    [Theory]
+    [InlineData(-1L)]
+    [InlineData(4294967295L)]
+    public async Task should_reject_an_invalid_timeout_even_with_an_existing_match(long milliseconds)
+    {
+        var store = new EmailCaptureStore(1, _time);
+        store.Add(_Draft("Welcome"));
+
+        var act = () => store.WaitForEmailAsync(_ => true, TimeSpan.FromMilliseconds(milliseconds), AbortToken);
+
+        await act.Should().ThrowAsync<ArgumentOutOfRangeException>().WithParameterName("timeout");
+    }
+
+    [Fact]
     public void should_reject_a_non_positive_capacity()
     {
         var act = () => new EmailCaptureStore(0, _time);
