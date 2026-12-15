@@ -156,7 +156,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Domain | Entry point | Providers you pick from |
 |--------|-------------|-------------------------|
 | Caching | `AddHeadlessCaching` | `UseInMemory`, `UseRedis`, `UseHybrid` (L1+L2, with `UseRedisBackplane`, `UseMessagingBackplane`, or `UseSingleInstanceBackplane`) |
-| Blob storage | `AddHeadlessBlobs` | `UseS3`, `UseS3Compatible`, `UseAzure`, `UseCloudflareR2`, `UseFileSystem`, `UseRedis`, `UseSsh` |
+| Blob storage | `AddHeadlessBlobs` | `UseS3`, `UseS3Compatible`, `UseAzure`, `UseCloudflareR2`, `UseFileSystem`, `UseRedis`, `UseSsh` (optional `AddS3BucketProvisioner` for S3 and R2) |
 | Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`, `UseCloudflareR2`, `UseS3`, `UseFileSystem`, `UseStore` (any other `ITusStore`) |
 | Email | `AddHeadlessEmails` | `UseAwsSes`, `UseAzure`, `UseMailkit`, `UseDevelopment`, `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`, `UseAwsSns`, `UseInfobip`, `UseCequens`, `UseConnekio`, `UseVictoryLink`, `UseVodafone`, `UseDevelopment` |

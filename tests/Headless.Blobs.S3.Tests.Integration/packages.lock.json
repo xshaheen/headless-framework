@@ -569,6 +569,16 @@
           "Headless.Serializer.Json": "[1.0.0, )"
         }
       },
+      "headless.blobs.cloudflarer2": {
+        "type": "Project",
+        "dependencies": {
+          "AWSSDK.S3": "[4.1.4.3, )",
+          "Headless.Blobs": "[1.0.0, )",
+          "Headless.Blobs.Abstractions": "[1.0.0, )",
+          "Headless.Blobs.S3": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )"
+        }
+      },
       "headless.blobs.s3": {
         "type": "Project",
         "dependencies": {

@@ -55,6 +55,34 @@ public sealed class R2BlobStorageOptionsTests : TestBase
     }
 
     [Theory]
+    [InlineData("http://{0}:9000", "localhost", true)]
+    [InlineData("http://{0}:9000", "storage.example.com", false)]
+    [InlineData("http://localhost.example.com", "account", false)]
+    [InlineData("http://127.0.0.1@remote.example.com", "account", false)]
+    [InlineData("http://10.0.0.1:9000", "account", false)]
+    [InlineData("ftp://localhost", "account", false)]
+    [InlineData("relative", "account", false)]
+    public void validator_checks_the_effective_endpoint(string endpoint, string account, bool valid)
+    {
+        var options = new R2BlobStorageOptions
+        {
+            AccountId = account,
+            AccessKeyId = "key",
+            SecretAccessKey = "secret",
+            EndpointUrl = endpoint,
+        };
+
+        var result = new R2BlobStorageOptionsValidator().Validate(options);
+        result.IsValid.Should().Be(valid);
+        if (!valid)
+        {
+            result
+                .Errors.Should()
+                .ContainSingle(error => error.PropertyName == nameof(R2BlobStorageOptions.EndpointUrl));
+        }
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("../assets")]
