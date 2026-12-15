@@ -214,4 +214,46 @@ public interface IPermissionManager
     /// <paramref name="providerName"/> or <paramref name="providerKey"/> is text some provider would not keep unchanged as a key.
     /// </exception>
     Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Removes every permission grant (both grants and explicit prohibitions) recorded for all specified
+    /// <paramref name="providerKeys"/> of <paramref name="providerName"/> in the current tenant, updating the grant
+    /// cache and announcing each affected subject.
+    /// </summary>
+    /// <param name="providerName">The grant provider name.</param>
+    /// <param name="providerKeys">The provider-specific subject keys to delete. An empty collection does nothing.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="providerName"/> or <paramref name="providerKeys"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName"/> or any key in <paramref name="providerKeys"/> is empty or text some provider
+    /// would not keep unchanged as a key.
+    /// </exception>
+    Task DeleteAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Removes every permission grant (both grants and explicit prohibitions) whose provider key starts with
+    /// <paramref name="providerKeyPrefix"/> for <paramref name="providerName"/> in the current tenant, updating the
+    /// grant cache and announcing each affected subject. Typically used for composite provider keys such as
+    /// <c>"{workspaceId}:{userId}"</c> when the owning scope is deleted.
+    /// </summary>
+    /// <param name="providerName">The grant provider name.</param>
+    /// <param name="providerKeyPrefix">
+    /// The literal provider-key prefix to match. SQL <c>LIKE</c> wildcard characters (<c>%</c>, <c>_</c>, <c>[</c>,
+    /// <c>\</c>) are matched literally. Must not be empty or whitespace.
+    /// </param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="providerName"/> or <paramref name="providerKeyPrefix"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName"/> or <paramref name="providerKeyPrefix"/> is empty, whitespace, or text some
+    /// provider would not keep unchanged as a key.
+    /// </exception>
+    Task DeleteByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    );
 }

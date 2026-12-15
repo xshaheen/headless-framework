@@ -37,7 +37,7 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an 
 - Check one permission with `GetAsync(name, currentUser)` and read `result.IsGranted`, or call `IsGrantedAsync(currentUser, name)` for a `bool`. An undefined or disabled permission returns not granted. It does not throw.
 - Define permissions in an `IPermissionDefinitionProvider` with `context.AddGroup("Orders").AddChild("Orders.Edit")`. The method is `AddChild`. There is no `AddPermission`.
 - Register each definition provider with `services.AddPermissionDefinitionProvider<T>()`.
-- Grant with `GrantToUserAsync` or `GrantToRoleAsync`. Deny explicitly with `RevokeFromUserAsync` or `RevokeFromRoleAsync`. Remove every record of a user or role with `DeleteAsync(providerName, providerKey)`.
+- Grant with `GrantToUserAsync` or `GrantToRoleAsync`. Deny explicitly with `RevokeFromUserAsync` or `RevokeFromRoleAsync`. Remove every record of a user or role with `DeleteAsync(providerName, providerKey)`, several subjects in one batch with `DeleteAsync(providerName, providerKeys)`, or every composite key sharing a literal prefix (such as `"{workspaceId}:"`) with `DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix)`.
 - Pass `PermissionGrantProviderNames.User` or `PermissionGrantProviderNames.Role` as `providerName`, not a string literal.
 - To make a grant, revoke, or delete atomic with your other writes, call it on the unit you hold: `unit.Permissions.GrantToRoleAsync(...)`. An injected `IPermissionManager` write never joins a unit. It commits before it returns. See [Writing grants inside a unit of work](#writing-grants-inside-a-unit-of-work).
 - An explicit prohibition from any provider denies, whatever the other providers grant. With no record anywhere, the answer is deny.
@@ -206,7 +206,7 @@ app.MapPut("/roles/{role}/permissions/orders", async (string role, Dictionary<st
 
 ### Writing grants inside a unit of work
 
-`unit.Permissions` (namespace `Headless.UnitOfWork`) writes grants inside the unit you hold. It offers `SetAsync` (single or batch), `UnsetAsync` (single or batch — removes only the named local grant or prohibition records without touching other permissions on that target), `DeleteAsync(providerName, providerKey)`, `GrantToUserAsync`, `RevokeFromUserAsync`, `UnsetForUserAsync`, `GrantToRoleAsync`, `RevokeFromRoleAsync`, and `UnsetForRoleAsync`. Each call runs on the unit's connection and transaction, so the grant commits or rolls back with your other writes:
+`unit.Permissions` (namespace `Headless.UnitOfWork`) writes grants inside the unit you hold. It offers `SetAsync` (single or batch), `UnsetAsync` (single or batch — removes only the named local grant or prohibition records without touching other permissions on that target), `DeleteAsync(providerName, providerKey)`, `DeleteAsync(providerName, providerKeys)`, `DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix)`, `GrantToUserAsync`, `RevokeFromUserAsync`, `UnsetForUserAsync`, `GrantToRoleAsync`, `RevokeFromRoleAsync`, and `UnsetForRoleAsync`. Each call runs on the unit's connection and transaction, so the grant commits or rolls back with your other writes:
 
 ```csharp
 await factory.RunAsync(db, async (unit, ct) =>
@@ -272,7 +272,7 @@ dotnet add package Headless.Permissions.Abstractions
 
 ### API and behavior
 
-- `IPermissionManager`: `GetAsync` (one name), `GetAllAsync` (all, or by names), `SetAsync` (grant or prohibit, one name or a batch), `UnsetAsync` (remove one name or a batch of local records for a target without deleting its other records), and `DeleteAsync` (every record of one user or role). `GetAsync` and `GetAllAsync` take an optional `providerName` that limits resolution to one provider.
+- `IPermissionManager`: `GetAsync` (one name), `GetAllAsync` (all, or by names), `SetAsync` (grant or prohibit, one name or a batch), `UnsetAsync` (remove one name or a batch of local records for a target without deleting its other records), `DeleteAsync` (every record of one subject or a batch of subjects), and `DeleteByProviderKeyPrefixAsync` (every record whose provider key starts with a literal prefix, escaping SQL `LIKE` wildcards). `GetAsync` and `GetAllAsync` take an optional `providerName` that limits resolution to one provider.
 - `PermissionManagerExtensions`: `IsGrantedAsync` (one name returns `bool`, several return `MultiplePermissionGrantResult`), `GrantToUserAsync`, `RevokeFromUserAsync`, `SetToUserAsync`, `GrantToRoleAsync`, `RevokeFromRoleAsync`, `SetToRoleAsync`, `UnsetForUserAsync`, and `UnsetForRoleAsync`.
 - `unit.Permissions`: the unit-bound writer. See [Writing grants inside a unit of work](#writing-grants-inside-a-unit-of-work).
 - `IPermissionDefinitionProvider` and `IPermissionDefinitionContext`: `AddGroup(name, displayName)`, `GetGroup`, `GetGroupOrDefault`, `RemoveGroup`, and `GetPermissionOrDefault`. Create groups only through `AddGroup`.

@@ -122,6 +122,49 @@ public sealed class UnitOfWorkPermissions
         return _permissions.DeleteAsync(_unitOfWork, providerName, providerKey, cancellationToken);
     }
 
+    /// <summary>
+    /// Deletes every grant and denial of all specified <paramref name="providerKeys" /> inside the bound unit's
+    /// transaction.
+    /// </summary>
+    /// <param name="providerName">The grant provider name.</param>
+    /// <param name="providerKeys">The provider-specific subject keys to delete.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    public Task DeleteAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _permissions.DeleteAsync(_unitOfWork, providerName, providerKeys, cancellationToken);
+    }
+
+    /// <summary>
+    /// Deletes every grant and denial whose provider key starts with <paramref name="providerKeyPrefix" /> inside the
+    /// bound unit's transaction.
+    /// </summary>
+    /// <param name="providerName">The grant provider name.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    public Task DeleteByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _permissions.DeleteByProviderKeyPrefixAsync(
+            _unitOfWork,
+            providerName,
+            providerKeyPrefix,
+            cancellationToken
+        );
+    }
+
     /// <summary>Grants a permission to a user inside the bound unit's transaction.</summary>
     /// <param name="permissionName">The permission name.</param>
     /// <param name="userId">The user id.</param>
