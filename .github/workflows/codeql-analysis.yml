@@ -1,22 +1,9 @@
 name: "CodeQL"
 
 on:
-  push:
-    branches: [ main ]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/*.md'
-      - 'tests/**'
-      - 'benchmarks/**'
-      - 'demo/**'
-      - 'sandboxes/**'
-      - 'test-assets/**'
-      - 'scripts/**'
   schedule:
-    # Weekly rescan picks up improvements to CodeQL queries even without a push.
-    - cron: "0 8 * * 4"
+    # Daily scan keeps security analysis off the per-push main and release critical path.
+    - cron: "0 4 * * *"
   workflow_dispatch:
 
 permissions:

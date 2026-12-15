@@ -148,6 +148,8 @@ public sealed class EndToEndTests : TestBase
         await using var harness = await _CreateHarnessAsync(
             (services, setup) =>
             {
+                // Disable retries so a background retry cannot record a second fault before harness.Faulted is read.
+                setup.DefaultFailurePolicy(static _ => { });
                 services.ConfigureMessaging(messaging =>
                 {
                     messaging.Message<OrderCreatedEvent>("order-created");
