@@ -2,7 +2,6 @@
 
 using System.Runtime.CompilerServices;
 using Amazon.S3;
-using Amazon.S3.Model;
 using Headless.Blobs.CloudflareR2;
 using Headless.Blobs.S3;
 using Headless.Checks;
@@ -76,13 +75,14 @@ public static class SetupCloudflareR2Blob
         // installing the package standalone (no ServiceDefaults, no sibling that happens to register it) throws
         // 'No service for type TimeProvider' at resolve time.
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton<S3ClientHolder>(serviceProvider => new S3ClientHolder(
-            R2ClientFactory.Create(serviceProvider.GetRequiredService<IOptions<R2BlobStorageOptions>>().Value)
+        services.TryAddSingleton<S3BlobClient>(serviceProvider => new S3BlobClient(
+            R2ClientFactory.Create(serviceProvider.GetRequiredService<IOptions<R2BlobStorageOptions>>().Value),
+            _Normalizer
         ));
         services.AddSingleton<IBlobStorage>(serviceProvider =>
             _CreateR2Storage(
                 serviceProvider,
-                serviceProvider.GetRequiredService<S3ClientHolder>().Client,
+                serviceProvider.GetRequiredService<S3BlobClient>().Client,
                 serviceProvider.GetRequiredService<IOptions<R2BlobStorageOptions>>().Value
             )
         );
@@ -108,15 +108,20 @@ public static class SetupCloudflareR2Blob
 
         // R2-safe behavior bound per-instance (named S3BlobStorageOptions) so coexisting AWS stores are
         // never affected by R2's forced defaults.
-        services.Configure<S3BlobStorageOptions>(name, _ApplyR2ForcedDefaults);
+        services
+            .AddOptions<S3BlobStorageOptions>(name)
+            .Configure<IOptionsMonitor<R2BlobStorageOptions>>(
+                (options, monitor) => _ApplyR2ForcedDefaults(options, monitor.Get(name).GetEffectiveEndpointUrl())
+            );
 
-        services.TryAddKeyedSingleton<S3ClientHolder>(
+        services.TryAddKeyedSingleton<S3BlobClient>(
             name,
             (serviceProvider, _) =>
-                new S3ClientHolder(
+                new S3BlobClient(
                     R2ClientFactory.Create(
                         serviceProvider.GetRequiredService<IOptionsMonitor<R2BlobStorageOptions>>().Get(name)
-                    )
+                    ),
+                    _Normalizer
                 )
         );
 
@@ -125,7 +130,7 @@ public static class SetupCloudflareR2Blob
             (serviceProvider, _) =>
                 _CreateR2Storage(
                     serviceProvider,
-                    serviceProvider.GetRequiredKeyedService<S3ClientHolder>(name).Client,
+                    serviceProvider.GetRequiredKeyedService<S3BlobClient>(name).Client,
                     serviceProvider.GetRequiredService<IOptionsMonitor<R2BlobStorageOptions>>().Get(name)
                 )
         );
@@ -162,7 +167,8 @@ public static class SetupCloudflareR2Blob
                 StringComparer.OrdinalIgnoreCase
             ),
         };
-        _ApplyR2ForcedDefaults(awsOptions);
+        // A named client can outlive a configuration reload before the storage is first resolved.
+        _ApplyR2ForcedDefaults(awsOptions, s3Client.Config.ServiceURL);
 
         var wrappedOptions = Options.Create(awsOptions);
 
@@ -260,21 +266,17 @@ public static class SetupCloudflareR2Blob
         }
 
         var bucket = BlobLocationResolver.ResolveContainer(containerName, _Normalizer);
-        var holder = storeKey is null
-            ? services.GetRequiredService<S3ClientHolder>()
-            : services.GetRequiredKeyedService<S3ClientHolder>(storeKey);
+        var store = services.GetRequiredKeyedService<S3BlobClient>(storeKey);
 
-        await holder
-            .Client.ListObjectsV2Async(new ListObjectsV2Request { BucketName = bucket, MaxKeys = 1 }, cancellationToken)
-            .ConfigureAwait(false);
+        await store.ProbeBucketAsync(bucket, cancellationToken).ConfigureAwait(false);
     }
 
-    private static void _ApplyR2ForcedDefaults(S3BlobStorageOptions options)
+    private static void _ApplyR2ForcedDefaults(S3BlobStorageOptions options, string? endpoint)
     {
-        // R2 has no ACLs and rejects chunked/payload signing.
+        // The SDK rejects UNSIGNED-PAYLOAD over HTTP.
         options.CannedAcl = null;
         options.UseChunkEncoding = false;
-        options.DisablePayloadSigning = true;
+        options.DisablePayloadSigning = !R2ClientFactory.IsLoopbackHttp(endpoint);
     }
 }
 
