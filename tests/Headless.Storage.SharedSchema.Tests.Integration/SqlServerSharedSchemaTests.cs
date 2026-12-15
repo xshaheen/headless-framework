@@ -12,6 +12,7 @@ using Headless.Permissions;
 using Headless.Sequences;
 using Headless.Settings;
 using Headless.Sql;
+using Headless.Sql.SqlServer;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -126,6 +127,8 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
     {
         setup.UseSqlServer();
     }
+
+    protected override ISqlDialect JobsDialect => SqlServerDialect.Instance;
 
     protected override void UseJobsStore(DbContextOptionsBuilder db, string connectionString)
     {

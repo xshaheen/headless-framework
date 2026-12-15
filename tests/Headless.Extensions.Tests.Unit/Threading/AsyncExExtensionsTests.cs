@@ -176,6 +176,7 @@ public sealed class AsyncExExtensionsTests : TestBase
 
         // when
         var waiter = countdownEvent.WaitAsync(TimeSpan.FromSeconds(30), clock, AbortToken);
+        // real-wait: the test proves that real time passing does not complete a timeout scheduled on the fake clock
         await Task.Delay(TimeSpan.FromMilliseconds(50), AbortToken);
 
         // then — neither signalled nor advanced, so the wait is still pending

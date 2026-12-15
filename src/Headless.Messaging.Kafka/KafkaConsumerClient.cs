@@ -34,9 +34,15 @@ internal sealed class KafkaConsumerClient : IConsumerClient
     // callbacks run inside Consume and Close, so they always execute while this lock is held.
     private readonly Lock _consumeLock = new();
     private readonly KafkaMessagingOptions _kafkaOptions;
-    private readonly ConsumerPauseGate _pauseGate = new();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly SemaphoreSlim? _semaphore;
+
+    // How many handlers may run at once. Every record runs off the poll loop, so the loop keeps calling Consume while
+    // handlers run, and max.poll.interval.ms never counts a handler's duration.
+    private readonly int _concurrency;
+
+    // The handlers running now, guarded by _lock. A record that finds every slot busy is sought back and the assignment
+    // paused until a handler finishes, instead of the poll loop waiting for a slot.
+    private int _handlersInFlight;
     private readonly IServiceProvider _serviceProvider;
     private readonly KafkaConsumerConfig? _consumerConfig;
     private readonly Func<ConsumerConfig, IConsumer<string, byte[]>> _consumerFactory;
@@ -44,8 +50,14 @@ internal sealed class KafkaConsumerClient : IConsumerClient
 
     // Whether this client creates the topics it subscribes to: only for a subscription added at run time.
     private readonly bool _provisionsTopology;
-    private readonly KafkaOffsetCommitTracker? _offsetCommitTracker;
+    private readonly KafkaOffsetCommitTracker _offsetCommitTracker = new();
     private readonly HashSet<TopicPartition> _ownedPartitions = [];
+
+    // Kafka keeps no delivery count, so the client counts the records the transport itself failed. Every pause reason (the
+    // circuit, busy handler slots, and a failed record's redelivery delay) lives in _partitionPauses. Both are guarded by
+    // _lock.
+    private readonly KafkaDeliveryBudget _deliveryBudget = new();
+    private readonly KafkaPartitionPauses _partitionPauses;
     private readonly KafkaConsumerLagTracker _lagTracker;
     private readonly TransportEnvelopeGate _envelopeGate;
     private readonly ILogger _logger;
@@ -85,11 +97,7 @@ internal sealed class KafkaConsumerClient : IConsumerClient
     {
         _kafkaOptions = Argument.IsNotNull(options.Value);
         _groupId = GroupId(subscriptionName, _kafkaOptions.HostPrefix);
-        if (groupConcurrent > 1)
-        {
-            _semaphore = new SemaphoreSlim(groupConcurrent, groupConcurrent);
-            _offsetCommitTracker = new KafkaOffsetCommitTracker();
-        }
+        _concurrency = Math.Max((int)groupConcurrent, 1);
 
         _serviceProvider = serviceProvider;
         _envelopeGate = serviceProvider.GetService<TransportEnvelopeGate>() ?? TransportEnvelopeGate.Strict;
@@ -99,6 +107,16 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         _consumerFactory = consumerFactory ?? _BuildConsumer;
         _adminClientFactory = adminClientFactory ?? KafkaTopics.BuildAdminClient;
         _provisionsTopology = provisionsTopology;
+
+        // The redelivery delay waits for a failing dependency, so it runs on the messaging back-off clock: real time
+        // unless a test host registers a clock it steps.
+        _partitionPauses = new KafkaPartitionPauses(
+            serviceProvider is IKeyedServiceProvider keyed
+            && keyed.GetKeyedService(typeof(TimeProvider), MessagingOptions.BackoffClockServiceKey)
+                is TimeProvider clock
+                ? clock
+                : TimeProvider.System
+        );
 
         // Lag is reported under the group the consumer actually joins, which MainConfig may override.
         _lagTracker = new KafkaConsumerLagTracker(
@@ -259,8 +277,8 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         // callbacks, and a record that arrives anyway is rewound below.
         while (!cancellationToken.IsCancellationRequested)
         {
-            // A background handler left its record unsettled. Failing the listener, as an inline handler's throw
-            // does, makes the consumer register rebuild the client, which reads again from the last committed offset.
+            // A handler left its record unsettled. Failing the listener makes the consumer register rebuild the client,
+            // which reads again from the last committed offset.
             Volatile.Read(ref _handlerFailure)?.Throw();
 
             // A subscribed topic was deleted: fail the listener as a missing topic at subscribe time does, so the
@@ -269,6 +287,8 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             {
                 throw topicFault;
             }
+
+            _ResumeDueRedeliveries();
 
             ConsumeResult<string, byte[]>? consumerResult;
 
@@ -312,17 +332,9 @@ internal sealed class KafkaConsumerClient : IConsumerClient
                     continue;
                 }
 
-                if (_pauseGate.IsPaused)
-                {
-                    // PauseAsync does not wait for a Consume already in progress, and a partition assigned during the
-                    // pause is not paused, so a record can still arrive. Rewind to it instead of dispatching it; the
-                    // poll resumes there.
-                    _RewindUndispatched(consumerResult);
+                var admission = _Admit(consumerResult, out var delivery);
 
-                    continue;
-                }
-
-                if (consumerResult.Message.Value == null)
+                if (admission is Admission.Tombstone)
                 {
                     OnLogCallback?.Invoke(
                         new LogMessageEventArgs
@@ -335,65 +347,41 @@ internal sealed class KafkaConsumerClient : IConsumerClient
                     continue;
                 }
 
-                var delivery = _TrackDelivery(consumerResult);
-
-                if (_semaphore is not null)
+                if (admission is not Admission.Dispatch)
                 {
-                    try
-                    {
-                        await _semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (Exception e) when (e is ObjectDisposedException or OperationCanceledException)
-                    {
-                        // Shutdown raced the concurrency-gate wait: stop cleanly. The offset for this
-                        // delivery is never committed, so Kafka redelivers it to a replacement
-                        // consumer. Mirrors the ObjectDisposedException guard already on
-                        // _semaphore.Release() in _ReleaseSemaphore.
-                        OnLogCallback?.Invoke(
-                            new LogMessageEventArgs
-                            {
-                                LogType = MqLogType.ConsumeError,
-                                Reason = $"Consumer stopped during shutdown before dispatch: {e.Message}",
-                            }
-                        );
-
-                        return;
-                    }
-
-                    var handlerTask = Task.Run(
-                        async () =>
-                        {
-                            try
-                            {
-                                await _ConsumeAsync(delivery).ConfigureAwait(false);
-                            }
-                            catch (Exception e)
-                            {
-                                Interlocked.CompareExchange(
-                                    ref _handlerFailure,
-                                    ExceptionDispatchInfo.Capture(e),
-                                    comparand: null
-                                );
-
-                                throw;
-                            }
-                            finally
-                            {
-                                _ReleaseSemaphore();
-                            }
-                        },
-                        CancellationToken.None
-                    );
-
-                    _inFlightHandlers.Track(handlerTask, consumerResult.TopicPartition);
-                    _ObserveBackgroundHandler(handlerTask);
-
                     continue;
                 }
 
-                var inlineTask = _ConsumeAsync(delivery);
-                _inFlightHandlers.Track(inlineTask, consumerResult.TopicPartition);
-                await inlineTask.ConfigureAwait(false);
+                // Every handler runs off the poll loop, the only one at concurrency 1 included, so the loop calls Consume
+                // again at once and a handler of any duration never counts toward max.poll.interval.ms. At concurrency 1
+                // the next record still waits for this one to settle, because it finds no free slot.
+                var handlerTask = Task.Run(
+                    async () =>
+                    {
+                        try
+                        {
+                            await _ConsumeAsync(delivery!).ConfigureAwait(false);
+                        }
+                        catch (Exception e)
+                        {
+                            Interlocked.CompareExchange(
+                                ref _handlerFailure,
+                                ExceptionDispatchInfo.Capture(e),
+                                comparand: null
+                            );
+
+                            throw;
+                        }
+                        finally
+                        {
+                            _ReleaseSlot();
+                        }
+                    },
+                    CancellationToken.None
+                );
+
+                _inFlightHandlers.Track(handlerTask, consumerResult.TopicPartition);
+                _ObserveBackgroundHandler(handlerTask);
             }
             catch (ConsumeException e) when (_kafkaOptions.RetriableErrorCodes.Contains((int)e.Error.Code))
             {
@@ -445,16 +433,8 @@ internal sealed class KafkaConsumerClient : IConsumerClient
 
             // Only stores the offset: the background auto-commit sends it to the broker, and a revoke or shutdown
             // commits it synchronously, so a handler never waits on a commit round trip.
-            if (_offsetCommitTracker is null)
-            {
-                var consumerResult = delivery.ConsumerResult;
-                _StoreOffsets(
-                    consumerClient,
-                    [new TopicPartitionOffset(consumerResult.TopicPartition, consumerResult.Offset + 1)]
-                );
-
-                return ValueTask.CompletedTask;
-            }
+            var consumerResult = delivery.ConsumerResult;
+            _deliveryBudget.Forget(consumerResult.TopicPartition, consumerResult.Offset.Value);
 
             if (delivery.IsTracked)
             {
@@ -487,54 +467,65 @@ internal sealed class KafkaConsumerClient : IConsumerClient
                 return ValueTask.CompletedTask;
             }
 
-            if (_offsetCommitTracker is not null && delivery.IsTracked)
+            if (delivery.IsTracked && !_offsetCommitTracker.MarkRejected(delivery))
             {
-                if (!_offsetCommitTracker.MarkRejected(delivery))
-                {
-                    return ValueTask.CompletedTask;
-                }
+                return ValueTask.CompletedTask;
             }
 
-            consumerClient.Seek(delivery.ConsumerResult.TopicPartitionOffset);
+            try
+            {
+                consumerClient.Seek(delivery.ConsumerResult.TopicPartitionOffset);
+            }
+            catch (KafkaException e)
+            {
+                // The tracker already waits for a replay this seek never started, and on a partition that receives
+                // nothing more no later record arrives to repair it. Failing the listener rebuilds the client, which
+                // reads again from the last committed offset, at or below the rejected record.
+                Interlocked.CompareExchange(ref _handlerFailure, ExceptionDispatchInfo.Capture(e), comparand: null);
+
+                throw;
+            }
         }
 
         return ValueTask.CompletedTask;
     }
 
-    public async ValueTask PauseAsync(CancellationToken cancellationToken = default)
+    public ValueTask PauseAsync(CancellationToken cancellationToken = default)
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
-            return;
-        }
-
-        if (!await _pauseGate.PauseAsync().ConfigureAwait(false))
-        {
-            return;
+            return ValueTask.CompletedTask;
         }
 
         lock (_lock)
         {
-            _consumerClient?.Pause(_consumerClient.Assignment);
+            if (_partitionPauses.OpenCircuit() && _consumerClient is { } consumerClient)
+            {
+                consumerClient.Pause(consumerClient.Assignment);
+            }
         }
+
+        return ValueTask.CompletedTask;
     }
 
-    public async ValueTask ResumeAsync(CancellationToken cancellationToken = default)
+    public ValueTask ResumeAsync(CancellationToken cancellationToken = default)
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
-            return;
-        }
-
-        if (!await _pauseGate.ResumeAsync().ConfigureAwait(false))
-        {
-            return;
+            return ValueTask.CompletedTask;
         }
 
         lock (_lock)
         {
-            _consumerClient?.Resume(_consumerClient.Assignment);
+            // A partition still waiting to redeliver a failed record stays paused until its own delay ends, and every
+            // partition stays paused while all handler slots are busy.
+            if (_partitionPauses.CloseCircuit() && _consumerClient is { } consumerClient)
+            {
+                consumerClient.Resume(_partitionPauses.Resumable(consumerClient.Assignment));
+            }
         }
+
+        return ValueTask.CompletedTask;
     }
 
     public ValueTask DisposeAsync()
@@ -549,7 +540,6 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             return;
         }
 
-        _pauseGate.Release();
         _ready.TrySetCanceled(CancellationToken.None);
 
         // Drain in-flight handlers while the consumer is still open, so each one can store its offset and the final
@@ -607,7 +597,6 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             }
         }
 
-        _semaphore?.Dispose();
         _lagTracker.Dispose();
     }
 
@@ -658,16 +647,98 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         return config;
     }
 
-    private KafkaDelivery _TrackDelivery(ConsumeResult<string, byte[]> consumerResult)
+    /// <summary>
+    /// Decides what the poll loop does with a record, in one step under the lock a finishing handler takes to free its
+    /// slot, so a slot freed between the check and the pause is never missed. A record is dispatched only when nothing
+    /// pauses its partition and a handler slot is free; otherwise it is sought back and its partition paused, and the
+    /// loop keeps calling Consume until the reason ends.
+    /// </summary>
+    private Admission _Admit(ConsumeResult<string, byte[]> consumerResult, out KafkaDelivery? delivery)
     {
-        if (_offsetCommitTracker is null)
-        {
-            return new KafkaDelivery(consumerResult, KafkaDelivery.UntrackedId);
-        }
+        delivery = null;
+        var partition = consumerResult.TopicPartition;
 
         lock (_lock)
         {
-            return _offsetCommitTracker.Track(consumerResult);
+            var consumerClient = _consumerClient;
+
+            if (consumerClient is null)
+            {
+                return Admission.Skipped;
+            }
+
+            // A handler's reject sought this partition back below the record, and the replay has not arrived. The
+            // record may have left the fetch queue before that seek, so dispatching it, or seeking to it, would run it
+            // ahead of the rejected record or skip that record. Seeking back to the replay start instead is safe either
+            // way; a record above it that still comes after this seek proves the rejected record no longer exists.
+            if (_offsetCommitTracker.FenceReplay(partition, consumerResult.Offset.Value) is { } replayFrom)
+            {
+                if (_OwnsPartition(partition))
+                {
+                    consumerClient.Seek(new TopicPartitionOffset(partition, new Offset(replayFrom)));
+                }
+
+                return Admission.Skipped;
+            }
+
+            // PauseAsync does not wait for a Consume already in progress, and a partition assigned during a pause is
+            // not paused, so a record can still arrive; so can one fetched before a redelivery hold paused its
+            // partition. Rewind to it instead of dispatching it; the poll resumes there.
+            if (_partitionPauses.IsPaused(partition))
+            {
+                _RewindUndispatched(consumerClient, consumerResult, pauseAssignment: false);
+
+                return Admission.Skipped;
+            }
+
+            if (consumerResult.Message.Value is null)
+            {
+                return Admission.Tombstone;
+            }
+
+            if (_handlersInFlight >= _concurrency)
+            {
+                // Backpressure: every slot is busy. Waiting here for a slot would stop the Consume calls that keep this
+                // member in its group, so the record goes back and the assignment pauses until a handler finishes.
+                _RewindUndispatched(
+                    consumerClient,
+                    consumerResult,
+                    pauseAssignment: _partitionPauses.StartBackpressure()
+                );
+
+                return Admission.Skipped;
+            }
+
+            _handlersInFlight++;
+            delivery = _offsetCommitTracker.Track(consumerResult);
+
+            return Admission.Dispatch;
+        }
+    }
+
+    private void _ReleaseSlot()
+    {
+        lock (_lock)
+        {
+            _handlersInFlight--;
+
+            // Resumes only what no other reason still pauses: an open circuit keeps the whole assignment paused, and a
+            // redelivery hold keeps its own partition paused.
+            if (!_partitionPauses.EndBackpressure() || _consumerClient is not { } consumerClient)
+            {
+                return;
+            }
+
+            try
+            {
+                consumerClient.Resume(_partitionPauses.Resumable(consumerClient.Assignment));
+            }
+            catch (KafkaException e)
+            {
+                // Nothing else would resume the assignment, so the listener fails and the consumer register rebuilds
+                // the client, which reads again from the last committed offset.
+                Interlocked.CompareExchange(ref _handlerFailure, ExceptionDispatchInfo.Capture(e), comparand: null);
+            }
         }
     }
 
@@ -682,50 +753,127 @@ internal sealed class KafkaConsumerClient : IConsumerClient
                 return;
             }
 
-            List<TopicPartitionOffset> committableOffsets;
-
-            if (_offsetCommitTracker is null)
-            {
-                var offset = consumerResult.TopicPartitionOffset.Offset.Value;
-
-                if (offset < 0)
-                {
-                    return;
-                }
-
-                var nextOffset = consumerResult.IsPartitionEOF ? offset : offset + 1;
-                committableOffsets = [new TopicPartitionOffset(consumerResult.TopicPartition, new Offset(nextOffset))];
-            }
-            else
-            {
-                committableOffsets = _offsetCommitTracker.MarkObserved(consumerResult);
-            }
-
-            _StoreOffsets(consumerClient, committableOffsets);
+            _StoreOffsets(consumerClient, _offsetCommitTracker.MarkObserved(consumerResult));
         }
     }
 
-    private void _RewindUndispatched(ConsumeResult<string, byte[]> consumerResult)
+    /// <summary>
+    /// Seeks a record the poll loop will not dispatch back, and pauses its partition, or the whole assignment when
+    /// <paramref name="pauseAssignment"/> is set, so the loop does not fetch and rewind the same record on every poll.
+    /// Runs under <c>_lock</c>, which every resume takes, so a resume that already ran is never undone.
+    /// </summary>
+    private void _RewindUndispatched(
+        IConsumer<string, byte[]> consumerClient,
+        ConsumeResult<string, byte[]> consumerResult,
+        bool pauseAssignment
+    )
     {
+        var partition = consumerResult.TopicPartition;
+
+        if (!_OwnsPartition(partition))
+        {
+            return;
+        }
+
+        // A held partition was already sought back to its failed record, which is at or below any record fetched
+        // before the hold paused it; seeking to this record would skip the failed one and every record between.
+        if (!_partitionPauses.IsHeld(partition))
+        {
+            consumerClient.Seek(consumerResult.TopicPartitionOffset);
+        }
+
+        // A partition assigned during a pause starts unpaused, so its first record pauses it here.
+        consumerClient.Pause(pauseAssignment ? consumerClient.Assignment : [partition]);
+    }
+
+    // Runs on the poll loop, which keeps calling Consume while partitions are paused, so a hold ends within one poll
+    // timeout of its delay. While the circuit is open or every handler slot is busy the partition stays paused, and the
+    // resume that ends that reason takes it.
+    private void _ResumeDueRedeliveries()
+    {
+        lock (_lock)
+        {
+            var due = _partitionPauses.ReleaseDue();
+            if (due.Count > 0)
+            {
+                _consumerClient?.Resume(due);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Handles a record the transport itself failed, before the core took it in: a custom headers builder or a message
+    /// callback that threw. Below the delivery budget, it seeks back and pauses only the record's partition for the
+    /// redelivery delay; the poll loop keeps running, and no handler slot waits. Once the record has failed
+    /// <see cref="KafkaMessagingOptions.MaxDeliveryCount"/> times, it is committed as a handled record is, which never
+    /// moves the commit past a lower record still in flight. A core reject never comes through here: it describes the
+    /// consumer's state, such as a store outage, not the record, and a record past the budget is skipped for good.
+    /// </summary>
+    private async Task _RedeliverOrGiveUpAsync(KafkaDelivery delivery, string failure)
+    {
+        var consumerResult = delivery.ConsumerResult;
+        var partition = consumerResult.TopicPartition;
+        int failures;
+        TimeSpan? redeliveryDelay = null;
+
         lock (_lock)
         {
             var consumerClient = _consumerClient;
 
-            if (consumerClient is null || !_OwnsPartition(consumerResult.TopicPartition))
+            if (consumerClient is null || !_OwnsPartition(partition))
             {
                 return;
             }
 
-            consumerClient.Seek(consumerResult.TopicPartitionOffset);
-
-            // A partition assigned during the pause fetches until paused itself; without this the loop would fetch
-            // and rewind the same record on every poll. Checked under the lock ResumeAsync takes, so a resume that
-            // already ran is never undone.
-            if (_pauseGate.IsPaused)
+            // A copy the tracker no longer holds is settled by its replay, which is counted when it fails in turn.
+            if (delivery.IsTracked && !_offsetCommitTracker.Holds(delivery))
             {
-                consumerClient.Pause([consumerResult.TopicPartition]);
+                return;
+            }
+
+            failures = _deliveryBudget.RecordFailure(partition, consumerResult.Offset.Value);
+
+            if (_kafkaOptions.MaxDeliveryCount is not { } maxDeliveryCount || failures < maxDeliveryCount)
+            {
+                redeliveryDelay = RedeliveryBackoff.RedeliveryDelay(failures, Random.Shared);
+
+                // The tracker says no seek is needed when an earlier seek back to a lower offset already replays it.
+                if (!delivery.IsTracked || _offsetCommitTracker.MarkRejected(delivery))
+                {
+                    // Paused before the seek, so the poll thread cannot fetch the record again in between.
+                    _partitionPauses.HoldForRedelivery(partition, redeliveryDelay.Value);
+                    consumerClient.Pause([partition]);
+                    consumerClient.Seek(consumerResult.TopicPartitionOffset);
+                }
             }
         }
+
+        var attempts = failures.ToString(CultureInfo.InvariantCulture);
+
+        if (redeliveryDelay is { } delay)
+        {
+            _Log(
+                new LogMessageEventArgs
+                {
+                    LogType = MqLogType.ConsumeError,
+                    Reason =
+                        $"{failure}; the record at {consumerResult.TopicPartitionOffset} failed {attempts} times and is redelivered after {delay}.",
+                }
+            );
+
+            return;
+        }
+
+        await CommitAsync(delivery).ConfigureAwait(false);
+
+        _Log(
+            new LogMessageEventArgs
+            {
+                LogType = MqLogType.ConsumeError,
+                Reason =
+                    $"{failure}; the record at {consumerResult.TopicPartitionOffset} failed {attempts} times, reaching MaxDeliveryCount, so its offset was committed without a handler running.",
+            }
+        );
     }
 
     private static void _StoreOffsets(IConsumer<string, byte[]> consumerClient, List<TopicPartitionOffset> offsets)
@@ -798,15 +946,8 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             }
             catch (Exception ex)
             {
-                OnLogCallback?.Invoke(
-                    new LogMessageEventArgs
-                    {
-                        LogType = MqLogType.ConsumeError,
-                        Reason = $"Kafka custom headers builder failed; seeking offset for retry: {ex.GetType().Name}",
-                    }
-                );
-
-                await RejectAsync(delivery).ConfigureAwait(false);
+                await _RedeliverOrGiveUpAsync(delivery, $"Kafka custom headers builder failed: {ex.GetType().Name}")
+                    .ConfigureAwait(false);
                 return;
             }
         }
@@ -839,15 +980,7 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         {
             // The core settles handler failures itself, so a throw here means nothing else will settle the record.
             // Seeking back redelivers it and releases its pending offset; a seek that throws fails the listener.
-            OnLogCallback?.Invoke(
-                new LogMessageEventArgs
-                {
-                    LogType = MqLogType.ConsumeError,
-                    Reason = $"Kafka message callback failed; seeking offset for retry: {ex}",
-                }
-            );
-
-            await RejectAsync(delivery).ConfigureAwait(false);
+            await _RedeliverOrGiveUpAsync(delivery, $"Kafka message callback failed: {ex}").ConfigureAwait(false);
         }
     }
 
@@ -949,7 +1082,9 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             foreach (var partition in partitions)
             {
                 _ownedPartitions.Add(partition);
-                _offsetCommitTracker?.Reset(partition);
+                _offsetCommitTracker.Reset(partition);
+                _deliveryBudget.Reset(partition);
+                _partitionPauses.Remove(partition);
             }
         }
     }
@@ -1028,7 +1163,9 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             foreach (var partition in partitions)
             {
                 _ownedPartitions.Remove(partition);
-                _offsetCommitTracker?.Reset(partition);
+                _offsetCommitTracker.Reset(partition);
+                _deliveryBudget.Reset(partition);
+                _partitionPauses.Remove(partition);
                 _lagTracker.Remove(partition);
             }
         }
@@ -1056,27 +1193,6 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default
         );
-    }
-
-    private void _ReleaseSemaphore()
-    {
-        if (_semaphore is null)
-        {
-            return;
-        }
-
-        try
-        {
-            _semaphore.Release();
-        }
-        catch (SemaphoreFullException)
-        {
-            // Defensive: ignore over-release
-        }
-        catch (ObjectDisposedException)
-        {
-            // Shutdown in progress — semaphore already disposed
-        }
     }
 
     private void _ConsumerClientOnConsumeError(IConsumer<string, byte[]> consumer, Error e)
@@ -1154,6 +1270,18 @@ internal sealed class KafkaConsumerClient : IConsumerClient
 
                 return false;
         }
+    }
+
+    private enum Admission
+    {
+        /// <summary>A handler slot was taken for the record; the poll loop dispatches it.</summary>
+        Dispatch,
+
+        /// <summary>The record was rewound or is replayed later; the poll loop polls again.</summary>
+        Skipped,
+
+        /// <summary>The record has no value; the poll loop commits past it without a handler.</summary>
+        Tombstone,
     }
 
     internal sealed class KafkaDelivery(ConsumeResult<string, byte[]> consumerResult, long trackingId)
@@ -1250,17 +1378,45 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             return [new TopicPartitionOffset(consumerResult.TopicPartition, new Offset(candidate))];
         }
 
-        public void Reset(TopicPartition partition)
+        /// <summary>
+        /// Decides a record handed out above a reject's pending replay. The first such record may have been fetched
+        /// before the reject's seek, so this returns the replay start for the caller to seek back to. A record above it
+        /// that arrives after that seek proves the replay start no longer exists (compacted, or deleted by retention),
+        /// so the replay ends and this returns <see langword="null"/>, as it does for any record outside a replay.
+        /// </summary>
+        public long? FenceReplay(TopicPartition partition, long offset)
         {
-            if (!_partitions.TryGetValue(partition, out var state))
+            if (
+                !_partitions.TryGetValue(partition, out var state)
+                || !state.IsReplaying
+                || offset <= state.NextObservedOffset
+            )
             {
-                return;
+                return null;
             }
 
-            state.NextCommitOffset = null;
-            state.NextObservedOffset = 0;
+            if (!state.IsReplayFenced)
+            {
+                state.IsReplayFenced = true;
+
+                return state.NextObservedOffset;
+            }
+
             state.IsReplaying = false;
-            state.PendingOffsets.Clear();
+
+            return null;
+        }
+
+        /// <summary>Whether <paramref name="delivery"/> is the copy of its offset that settles it.</summary>
+        public bool Holds(KafkaDelivery delivery) => _TryGetPendingState(delivery, out _);
+
+        /// <summary>
+        /// Forgets <paramref name="partition"/>. Tracking ids stay unique across resets, so a late handler from an
+        /// earlier assignment never settles a delivery of the next one.
+        /// </summary>
+        public void Reset(TopicPartition partition)
+        {
+            _partitions.Remove(partition);
         }
 
         public List<TopicPartitionOffset> MarkCommitted(KafkaDelivery delivery)
@@ -1332,6 +1488,7 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             // replay actually delivers it.
             state.NextObservedOffset = offset;
             state.IsReplaying = true;
+            state.IsReplayFenced = false;
 
             if (state.NextCommitOffset is null || offset < state.NextCommitOffset.Value)
             {
@@ -1408,6 +1565,9 @@ internal sealed class KafkaConsumerClient : IConsumerClient
 
             /// <summary>Whether a reject seeked back and the replay has not reached that offset yet.</summary>
             public bool IsReplaying { get; set; }
+
+            /// <summary>Whether the poll loop sought back to the replay start since the last reject.</summary>
+            public bool IsReplayFenced { get; set; }
 
             /// <summary>
             /// Tracked deliveries that have not been committed yet, by offset, with the tracking id of the copy

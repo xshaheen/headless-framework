@@ -24,7 +24,8 @@ public sealed class EncryptionTestHost : IDisposable
         Action<LocalKeyEncryptionKeyOptions>? keys = null,
         Action<EncryptionOptions>? options = null,
         Action<HeadlessEncryptionSetupBuilder>? keyEncryptionKeys = null,
-        ILoggerProvider? logs = null
+        ILoggerProvider? logs = null,
+        Action<IServiceCollection>? configureServices = null
     )
     {
         var services = new ServiceCollection();
@@ -53,6 +54,8 @@ public sealed class EncryptionTestHost : IDisposable
                 setup.ConfigureOptions(options);
             }
         });
+
+        configureServices?.Invoke(services);
 
         _services = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }

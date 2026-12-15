@@ -269,7 +269,7 @@ public sealed class FeatureManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ConflictException">The feature named <paramref name="name"/> is not defined (<c>FeatureIsNotDefined</c>), the provider named <paramref name="providerName"/> is not registered (<c>ProviderNotFound</c>), the provider is read-only (<c>ProviderIsReadonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>features:provider-not-allowed</c>).</exception>
+    /// <exception cref="ConflictException">The feature named <paramref name="name"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
     public Task SetAsync(
         string name,
         string? value,
@@ -288,7 +288,7 @@ public sealed class FeatureManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ConflictException">A feature in <paramref name="values"/> is not defined (<c>FeatureIsNotDefined</c>), the provider named <paramref name="providerName"/> is not registered (<c>ProviderNotFound</c>), the provider is read-only (<c>ProviderIsReadonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>features:provider-not-allowed</c>).</exception>
+    /// <exception cref="ConflictException">A feature in <paramref name="values"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
     public Task SetAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
@@ -565,7 +565,7 @@ public sealed class FeatureManager(
                 }
                 catch (DBConcurrencyException exception)
                 {
-                    throw new ConflictException(errorsDescriptor.VersionMismatch(providerName), exception);
+                    throw new VersionMismatchException(errorsDescriptor.VersionMismatch(providerName), exception);
                 }
             }
             else if (unitOfWork is null)

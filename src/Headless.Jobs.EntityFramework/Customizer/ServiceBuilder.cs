@@ -146,6 +146,13 @@ internal static class ServiceBuilder
         where TTimeJob : TimeJobEntity<TTimeJob>, new()
         where TCronJob : CronJobEntity, new()
     {
+        services.AddSingleton(
+            builder.Dialect
+                ?? throw new InvalidOperationException(
+                    "Select a Jobs EF claim strategy with UsePortableClaims(dialect), UsePostgreSqlClaims(), or UseSqlServerClaims()."
+                )
+        );
+
         // Defensive: this package RESOLVES TimeProvider, so it must also guarantee one exists. Without this,
         // installing the package standalone (no ServiceDefaults, no sibling that happens to register it) throws
         // 'No service for type TimeProvider' at resolve time.

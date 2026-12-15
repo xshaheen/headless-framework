@@ -50,7 +50,7 @@ public sealed class ConflictExceptionTests
 
         // then
         exception.Errors.Should().ContainSingle();
-        exception.Errors[0].Code.Should().Be(ApiResultErrorCodes.Default);
+        exception.Errors[0].Code.Should().Be("g:conflict");
         exception.Errors[0].Description.Should().Be("An error occurred");
         exception.Message.Should().Be("Conflict: An error occurred");
     }
@@ -67,6 +67,7 @@ public sealed class ConflictExceptionTests
 
         // then
         exception.Errors.Should().ContainSingle();
+        exception.Errors[0].Code.Should().Be("g:conflict");
         exception.Errors[0].Description.Should().Be("An error occurred");
         exception.Message.Should().Be("Conflict: An error occurred");
         exception.InnerException.Should().Be(innerException);

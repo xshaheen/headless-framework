@@ -127,8 +127,8 @@ public sealed class ProblemDetailsTransformerTests : TestBase
                 "428",
                 $$"""
                     {
-                      "type": "about:blank",
-                      "title": "Precondition Required",
+                      "type": "https://datatracker.ietf.org/doc/html/rfc6585#section-3",
+                      "title": "precondition-required",
                       "status": 428,
                       "detail": "A strong If-Match entity tag is required.",
                       "instance": "/public/some-endpoint",

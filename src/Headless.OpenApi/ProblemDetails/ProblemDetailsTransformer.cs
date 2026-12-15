@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Http;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.AspNetCore.WebUtilities;
@@ -15,13 +16,13 @@ using Constants = Headless.Api.HeadlessProblemDetailsConstants;
 namespace Headless.OpenApi;
 
 /// <summary>
-/// Describes the body of each known error response (400, 401, 403, 404, 408, 409, 413, 422, 428, 429, 500, 501, 503)
+/// Describes the body of each known error response (400, 401, 403, 404, 408, 409, 412, 413, 422, 428, 429, 500, 501, 503)
 /// with its typed Headless problem-details schema and a worked example under <c>application/problem+json</c>, and the
 /// <c>Retry-After</c> header of 429 and 503.
 /// </summary>
 /// <remarks>
 /// It types only responses the operation already declares, so it runs after the transformers that add responses: the
-/// 401, 403, 400, 409, 413, 428, and 429 ones and those of <see cref="Headless.Api.HttpContractMetadata"/>; a
+/// 401, 403, 400, 409, 412, 413, 428, and 429 ones and those of <see cref="Headless.Api.HttpContractMetadata"/>; a
 /// transformer that adds a response after it, such as <see cref="TenantResolutionTransformer"/>, calls
 /// <see cref="DescribeAsync"/>. The problem types are registered as shared components, so every operation
 /// references one schema per status. A 400 the endpoint declared as <see cref="HttpValidationProblemDetails"/> gets
@@ -33,8 +34,6 @@ namespace Headless.OpenApi;
 /// </remarks>
 internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
 {
-    private const string _RetryAfterHeader = "Retry-After";
-
     public async Task TransformAsync(
         OpenApiOperation operation,
         OpenApiOperationTransformerContext context,
@@ -199,12 +198,16 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
 
         var headers = response.Headers ??= new Dictionary<string, IOpenApiHeader>(StringComparer.OrdinalIgnoreCase);
 
-        if (headers.Keys.Any(name => string.Equals(name, _RetryAfterHeader, StringComparison.OrdinalIgnoreCase)))
+        if (
+            headers.Keys.Any(name =>
+                string.Equals(name, HttpHeaderNames.RetryAfter, StringComparison.OrdinalIgnoreCase)
+            )
+        )
         {
             return;
         }
 
-        headers[_RetryAfterHeader] = new OpenApiHeader
+        headers[HttpHeaderNames.RetryAfter] = new OpenApiHeader
         {
             Description = "The number of seconds to wait before retrying the request.",
             Required = required,
@@ -289,15 +292,30 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 )
             )
         ),
-        // The runtime 428 (IfMatchRequestValidator) has no type or title constant, so this mirrors its literals.
+        [OpenApiStatusCodes.PreconditionFailed] = (
+            typeof(PreconditionFailedProblemDetails),
+            _Example(
+                Constants.Types.PreconditionFailed,
+                Constants.Titles.PreconditionFailed,
+                StatusCodes.Status412PreconditionFailed,
+                "The resource no longer matches the precondition the request sent. Read it again, then retry.",
+                (
+                    "error",
+                    Error(
+                        ApiResultErrorCodes.PreconditionFailed,
+                        "The resource no longer matches the precondition the request sent. Read it again, then retry."
+                    )
+                )
+            )
+        ),
         [OpenApiStatusCodes.PreconditionRequired] = (
             typeof(PreconditionRequiredProblemDetails),
             _Example(
-                "about:blank",
-                "Precondition Required",
+                Constants.Types.PreconditionRequired,
+                Constants.Titles.PreconditionRequired,
                 StatusCodes.Status428PreconditionRequired,
                 "A strong If-Match entity tag is required.",
-                ("error", Error(GeneralErrorCodes.IfMatchRequired, "A strong If-Match entity tag is required."))
+                ("error", Error(GeneralErrors.Codes.IfMatchRequired, "A strong If-Match entity tag is required."))
             )
         ),
         [OpenApiStatusCodes.TooManyRequests] = (

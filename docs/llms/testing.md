@@ -15,7 +15,7 @@ Pick the package by the kind of test you write:
 | --- | --- | --- |
 | `Headless.Testing` | Unit tests | `TestBase`, `Bounded()`, `Eventually`, `AddTestTimeProvider()`, `TimerSignalingFakeTimeProvider`, `TestCurrentUser`, `TestCurrentTenant`, `TelemetryRecorder`, `RecordingLoggerProvider`, `StubHttpMessageHandler`, `ProblemDetailsHttpAssertions`, `TenantWorld`, `TenantIsolationHttpAssertions` |
 | `Headless.Testing.AspNetCore` | Integration tests of an ASP.NET Core host | `HeadlessTestServer<TProgram>`, `DatabaseReset` |
-| `Headless.Testing.Testcontainers` | Integration tests that need a real database, cache, broker, or blob store | `HeadlessPostgreSqlFixture`, `HeadlessSqlServerFixture`, `HeadlessRedisFixture`, `HeadlessRabbitMqFixture`, and the other fixtures |
+| `Headless.Testing.Testcontainers` | Integration tests that need a real database, cache, broker, or blob store | `HeadlessPostgreSqlFixture`, `HeadlessSqlServerFixture`, `HeadlessRedisFixture`, `HeadlessRabbitMqFixture`, the other fixtures, and `SqlServerQueryStore` |
 | `Headless.EntityFramework.Testing` | EF Core tenant-isolation assertions and deterministic command/race/fault test interceptors | `TenantIsolationDbAssertions`, `DbCommandRecorderInterceptor`, `RecordedDbCommand`, `SaveChangesRaceInterceptor`, `DbCommandRaceInterceptor`, `SaveChangesFailureInterceptor`, `DbCommandFailureInterceptor`, `DbTransactionFailureInterceptor` |
 | `Headless.Messaging.Testing` | Asserting published, consumed, and faulted messages | `MessagingTestHarness`, documented in [messaging.md](messaging/test-harness.md#headlessmessagingtesting) |
 
@@ -44,6 +44,7 @@ The default integration setup is one xUnit collection fixture that owns a `Headl
 - Use `MessagingTestHarness` to assert messages. Do not query the outbox table: a direct-published message never enters it.
 - For tenant isolation, use `TenantWorld`, `TenantIsolationDbAssertions`, and `TenantIsolationHttpAssertions`. Do not hand-roll a forged-claim test: tenant resolution already rejects a principal whose tenant claim disagrees with the resolved tenant.
 - Use `Headless.Testing.Testcontainers` only in integration tests. It needs a running Docker engine.
+- To assert the SQL or plan SQL Server ran, read the test database's Query Store with `SqlServerQueryStore`. Do not query `sys.dm_exec_query_stats`, `sys.dm_exec_sql_text`, or `sys.dm_exec_query_plan`: they scan every database on the server, and on a shared container they fail while another test process's database goes offline or is dropped.
 
 ---
 
@@ -95,6 +96,7 @@ public sealed class OrderServiceTests : TestBase
 | `TestHelpers` | `Headless.Testing` | `CreateXUnitLoggerFactory(...)`, a shared `JsonSerializerOptions`, and `PrettyPrintJson()`. |
 | `RecordedTestActivity.Start()` | `Headless.Testing` | Starts a fully recorded `Activity` on a private source and makes it `Activity.Current`, so a test asserts span tags without an OpenTelemetry pipeline. Dispose it to stop it. |
 | `TelemetryRecorder(sourceName, spans, metrics)` | `Headless.Testing` | Records the stopped activities and meter measurements of one named source through `Activities`, `Measurements`, and `Of(instrument)`. See [Telemetry assertions](#telemetry-assertions). |
+| `TelemetryRecorder.ForMeterFactory(meterFactory, meterName)` | `Headless.Testing` | Records only the measurements of the meter named `meterName` that `meterFactory` created, such as one host's `IMeterFactory`. It records no spans. See [Counting one host's measurements](#counting-one-hosts-measurements). |
 | `RecordingLoggerProvider` | `Headless.Testing` | Thread-safe in-memory `ILoggerProvider` capturing `RecordedLogEntry` items (structured `Properties`, `OriginalFormat`, `Rendered` text, and async-local `Scopes` tracked across categories and shared hosts), with `CreateLogger<T>()` for direct unit tests. `Dispose()` is a no-op so shared hosts keep recording; `Clear()` resets entries. `WaitForEntryAsync(predicate, timeout, cancellationToken)` returns the first entry that matches. See [Waiting for a log entry](#waiting-for-a-log-entry). |
 | `StubHttpMessageHandler` / `RecordedHttpRequest` | `Headless.Testing` | Thread-safe `HttpMessageHandler` that eagerly captures every request (method, URI, case-insensitive request/content headers, and buffered text body before disposal without consuming the stream for the handler) and answers via a sync/async delegate, canned status/body, `FromException(...)`, or `FromSequence(...)`. Exposes `CallCount`, `Requests`, and `Clear()`. |
 | `ThrowConflictExceptionAsync()`, `ThrowEntityNotFoundExceptionAsync()` | `AwesomeAssertions.Specialized` | Assert an async call throws `ConflictException` or `EntityNotFoundException`. |
@@ -186,7 +188,35 @@ await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
 
 ### Telemetry assertions
 
-Use `TelemetryRecorder` instead of a hand-written `ActivityListener` that appends to a `List`. Listeners are process-wide, so tests running in parallel fire the callback on their own threads, and the recorder's queues are safe for that. The recorder still receives those tests' telemetry for the same source name. Filter assertions by a tag unique to the test, or run the class in a non-parallel collection.
+Use `TelemetryRecorder` instead of a hand-written `ActivityListener` that appends to a `List`. Listeners are process-wide, so tests running in parallel fire the callback on their own threads, and the recorder's queues are safe for that. The recorder still receives those tests' telemetry for the same source name. Filter assertions by a tag unique to the test, or run the class in a non-parallel collection. To count one host's measurements, use `TelemetryRecorder.ForMeterFactory` instead.
+
+#### Counting one host's measurements
+
+Use `TelemetryRecorder.ForMeterFactory` when a test asserts a total, such as rows written or requests denied, and other tests or hosts in the process emit the same meter. Framework packages create their meters through the host's `IMeterFactory`, so the host's factory tells its measurements apart from every other host's. Do not write a `MeterListener` that filters on `Meter.Scope` yourself.
+
+```csharp
+using System.Diagnostics.Metrics;
+using Headless.AuditLog;
+using Headless.Testing;
+
+using var host = await StartHostAsync(); // the host under test
+using var capture = TelemetryRecorder.ForMeterFactory(
+    host.Services.GetRequiredService<IMeterFactory>(),
+    AuditLogDiagnostics.MeterName
+);
+
+await writer.WriteAsync(new AuditLogWriteRequest { Action = "orders.shipped" }, AbortToken);
+
+capture.Of("headless.audit_log.rows.written").Sum(m => m.Value).Should().Be(1);
+```
+
+- Create the recorder before the code under test runs. A measurement recorded before it starts is not captured.
+- A meter with the same name that another `IMeterFactory` created, or that code constructed with `new Meter(...)`, is not recorded.
+- The recorder records no spans, because an `ActivitySource` has no owning host. Use the constructor to record spans.
+- Every instrument value type is recorded as a `double` in `Measurement.Value`. A `decimal` with more than about 15 significant digits, or a `long` beyond 2^53, is rounded, so assert such a value with a tolerance.
+- Dispose the recorder to stop listening.
+
+**Verify:** the total matches the work the test did while another test emits the same instrument on its own host.
 
 ### Configuration
 
@@ -365,7 +395,7 @@ Clear this state in `ResetStateAsync()`, or observations from one test leak into
 
 - **Distributed caches.** Register `Headless.Caching.InMemory` for integration tests so the cache dies with the host. When a test needs Redis, clear it explicitly (`HeadlessRedisFixture.FlushAllAsync()`).
 - **Singleton state.** Caches, registries, and schedulers held by singletons survive. Reset them, or seed them through the public API.
-- **`MessagingTestHarness` observations.** Call `await App.Services.ResetMessagingHarnessAsync()`. Otherwise `WaitForPublishedAsync<T>()` can match a message from an earlier test.
+- **`MessagingTestHarness` observations.** Call `await App.Services.ResetMessagingHarnessAsync()` so `WaitForPublishedAsync<T>()` starts with a clean history. When several hosts share the test database, use `await App.Services.ResetMessagingHarnessAsync(StorageWaitScope.ThisHost)`. See [Share a database across hosts](messaging/test-harness.md#share-a-database-across-hosts).
 - **Ambient `ICurrentTenant` and `ICurrentUser` scopes.** Close each scope inside the test that opened it.
 - **External fakes** such as WireMock. Reset their recorded requests and stubs.
 
@@ -388,9 +418,10 @@ public async Task should_limit_attempts_with_redis_cache()
 - It waits for warm-ups, runs the server's readiness checks, and supports `ResetDatabaseAsync()` with the server's reset configuration.
 - It shares the server's `TimeProvider`, so `App.AdvanceTime(...)` moves both clocks. Pass `timeProvider:` to run it on its own clock instead, such as a second `FakeTimeProvider` for a node whose time must not move with the server's. The clock you pass wins over any clock your delegates register.
 - It always gets its own host name: the server's `IHostIdentityAccessor.HostName` followed by `-variant-` and a number, with the server's `ApplicationName`. Coordination treats two hosts with one host name as one cluster node, so a variant on the server's name would take over its membership. A host name your delegates set is replaced too.
-- It is a separate host with its own background services and connection pools. Dispose it at the end of the test. Disposing it never stops the shared server. Disposing the server disposes every variant still running, and still stops the server when a variant fails to stop; it then throws `AggregateException` with each variant's failure.
+- It is a separate host with its own background services and connection pools. Dispose it at the end of the test. Disposing it never stops the shared server. Disposing the server disposes every variant still running, and still stops the server when a variant fails to stop; it then throws `AggregateException` with each variant's failure, followed by the server's own failure when the server also failed to stop.
+- Each host is disposed once. A `DisposeAsync()` call that overlaps a disposal in progress, such as yours on a variant while the server disposes it, waits for that disposal to finish and does not repeat its failure.
 - Each variant costs a host start. Put additive settings, such as an extra test controller, in the shared server's configuration instead.
-- `DeriveAsync` throws `InvalidOperationException` when the server is not initialized.
+- `DeriveAsync` throws `InvalidOperationException` when the server is not initialized. It throws `ObjectDisposedException` once the server's disposal has begun, including when the disposal begins while the variant starts; that variant is disposed before the exception is thrown.
 
 To run two cluster nodes on separate clocks:
 
@@ -529,6 +560,7 @@ Other types:
 - `HeadlessRustFsFixture` runs a plain `ContainerBuilder` container. Build a client from its `ConnectionString` and its `AccessKey` and `SecretKey` constants, not from `Container`.
 - `HeadlessResourceReaperFixture` starts Testcontainers' resource reaper (Ryuk) before any test runs and retries the start once. See [Resource reaper start](#resource-reaper-start).
 - `TestContextMessageSink` forwards Testcontainers diagnostics to xUnit v3.
+- `SqlServerQueryStore` captures the statements one SQL Server database runs, with their plans. See [SQL Server Query Store](#sql-server-query-store).
 
 ### Redis Cluster
 
@@ -633,15 +665,8 @@ The SQL Server, PostgreSQL, and RabbitMQ fixtures (and subclasses of the five pr
 - Override `ShareContainer => false` for a fixture that stops, pauses, or restarts its server, changes server-wide settings, creates logins or roles, or asserts on server-wide views (`pg_stat_activity`, `sys.dm_exec_sessions`).
 - Do not use Testcontainers' `WithReuse`: a reused container keeps one run's schema and rows for the next. The shared fixtures already reuse the server with isolation around it.
 - Every test process that uses a shared container holds a lease on it while it runs: a Docker volume labelled `org.headless.testing.shared.lease=<container name>` (`SharedTestContainers.LeaseLabel`). Ryuk removes the lease a few seconds after the process ends, even after a crash. With Ryuk disabled, the process removes its leases on a normal exit, and a killed process leaves them behind, which keeps the container.
-- Ryuk never removes a shared container. Remove one yourself only when no lease names it. Never remove shared containers by the `org.headless.testing.shared` label alone: that kills the server under every run attached to it, in this checkout or another, and its tests fail with refused or reset connections. A CI runner discarded after the job needs nothing.
-
-```bash
-docker ps -a --filter label=org.headless.testing.shared=true --format '{{.Names}}' | while read -r name; do
-  if [ -z "$(docker volume ls -q --filter "label=org.headless.testing.shared.lease=$name")" ]; then
-    docker rm -f -v "$name"
-  fi
-done
-```
+- Ryuk leaves shared servers running. For automated local cleanup on macOS or Linux, set `HEADLESS_TESTCONTAINERS_LEASE_DIR` to a stable absolute directory shared by the test processes and cleanup job on one host. This selects a separate server namespace. Leave it unset for the original Docker-only leases. Use a local filesystem with .NET file locking enabled.
+- The container's `org.headless.testing.shared.protocol` is `v2-` followed by the lowercase SHA-256 hex digest of the UTF-8 machine name, LF and directory path. A local cleanup job must match that value, hold an exclusive flock on `<directory>/<container name>/gate` throughout inspection and removal, and skip any live or uncertain Docker lease. Each process creates a session subdirectory (32 hex digits) under that lock before attachment and removes it on exit. The parent directory's modification time starts the idle interval. When no leases remain, remove orphaned empty session directories and start a fresh interval. Keep the gate inode stable. Remove only the inspected container ID after the interval expires.
 
 **Verify:** while a suite runs, `docker volume ls --filter label=org.headless.testing.shared.lease` lists one volume per test process and shared container, and the list empties within seconds of the run's end.
 
@@ -687,6 +712,41 @@ HEADLESS_SQLSERVER_IMAGE=mcr.microsoft.com/mssql/server:2022-latest dotnet test
 ```
 
 Emulated startup is slower. The fixture still waits for the "SQL Server is now ready" log line and a successful login.
+
+### SQL Server Query Store
+
+Use `SqlServerQueryStore` when a test asserts what SQL Server ran: the parameter declarations a command sent, or the plan it compiled. It reads only the connection's own database, so another test process's database cannot fail the read.
+
+```csharp
+await using var connection = new SqlConnection(fixture.ConnectionString);
+await connection.OpenAsync(AbortToken);
+
+try
+{
+    await SqlServerQueryStore.EnableAsync(connection, AbortToken);
+    await repository.FindAsync("Name", "Tenant", key, AbortToken);
+
+    var captured = await SqlServerQueryStore.ReadAsync(connection, "[MySchema].[Values]", AbortToken);
+    captured.Should().Contain(plan => plan.QueryText.Contains("@Name nvarchar(128)", StringComparison.Ordinal));
+}
+finally
+{
+    await SqlServerQueryStore.DisableAsync(connection, CancellationToken.None);
+}
+```
+
+- `EnableAsync` turns the database's Query Store on, capturing every statement, empties it, and clears that database's plan cache, so each statement compiles again and is captured. Call it before the code under test runs.
+- A Query Store just turned on reports itself on before it records statements. `EnableAsync` returns only once the store records a probe statement, usually within 100 ms. It throws `TimeoutException` when that takes more than ten seconds, probes and reads included, and `OperationCanceledException` when your token is cancelled. Turning the store on with your own `ALTER DATABASE` loses the first statements after it now and then.
+- When `EnableAsync` fails or is cancelled, it turns the store back off before it throws. If that also fails, it throws `AggregateException` holding both errors. Call it inside the `try` anyway, so the `finally` covers every later step.
+- `ReadAsync(connection, textContains, ct)` returns one `SqlServerQueryStorePlan` (`QueryText`, `Plan`) per captured plan, the most recently run first. Pass `null` to read every statement. `textContains` is compared under the database's collation.
+- The Query Store records a statement it has not seen before in the background. `ReadAsync` flushes the store first, so it sees a statement that ran just before it. A query of the `sys.query_store_*` views without `EXEC sys.sp_query_store_flush_db` first can miss it.
+- Each statement of a batch is its own entry. A parameterized statement's text starts with its parameter declarations: `(@Name nvarchar(128))SELECT …`.
+- A comment before a statement's first keyword is dropped from `QueryText`. Put a marker that tags your own probe queries after the keyword: `SELECT /* probe */ …`.
+- `Plan` is the compiled showplan XML, without actual row counts. To assert rows read, run the captured statement again under `SET STATISTICS XML ON`.
+- `DisableAsync` empties the store and turns it off, and does nothing when it is already off, so call it from a `finally` or the test's teardown. Its command stops after 30 seconds on its own. Pass it `CancellationToken.None` rather than the test's token, which may already be cancelled when the cleanup runs.
+- Tests that share one database must not capture at the same time.
+
+**Verify:** `ReadAsync` returns the statement the code under test ran, with its parameter declarations, and after `DisableAsync` `SELECT desired_state FROM sys.database_query_store_options` returns `0`.
 
 ### Configuration
 

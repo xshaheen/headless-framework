@@ -2,7 +2,6 @@
 
 using System.Net;
 using Headless.Payments.Paymob.CashOut.Internal;
-using Headless.Payments.Paymob.Resources;
 using Headless.Primitives;
 using Microsoft.Extensions.Logging;
 
@@ -101,10 +100,7 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
 
             // Paymob accepted the payout, so the money is committed even though the recipient has no reference to
             // collect it with. A second payout would pay twice; the caller must look the first one up instead.
-            return CashOutResult.Unknown<KioskCashOutResponse>(
-                PaymobMessageDescriptor.CashOut.OutcomeUnknown(),
-                result.Response
-            );
+            return CashOutResult.Unknown<KioskCashOutResponse>(PaymobErrors.CashOut.OutcomeUnknown(), result.Response);
         }
 
         var status = result.Data.IsSuccess() ? CashOutResponseStatus.Success : CashOutResponseStatus.Pending;
@@ -144,32 +140,29 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
 
             logger.LogCashOutRejected(result.Error.Exception, result.Error.StatusCode, result.Error.Message);
 
-            return CashOutResult.Rejected<CashOutTransaction>(
-                PaymobMessageDescriptor.CashOut.ProviderConnectionFailed(),
-                json
-            );
+            return CashOutResult.Rejected<CashOutTransaction>(PaymobErrors.CashOut.ProviderConnectionFailed(), json);
         }
 
         logger.LogCashOutOutcomeUnknown(result.Error.Exception, result.Error.StatusCode, result.Error.Message);
 
-        return CashOutResult.Unknown<CashOutTransaction>(PaymobMessageDescriptor.CashOut.OutcomeUnknown(), json);
+        return CashOutResult.Unknown<CashOutTransaction>(PaymobErrors.CashOut.OutcomeUnknown(), json);
     }
 
     private ErrorDescriptor _GetError(CashOutTransaction result)
     {
         if (result.IsProviderDownError())
         {
-            return PaymobMessageDescriptor.CashOut.ProviderIsDown();
+            return PaymobErrors.CashOut.ProviderDown();
         }
 
         if (result.IsNotHaveVodafoneCashError())
         {
-            return PaymobMessageDescriptor.General.NoVodafoneCash();
+            return PaymobErrors.Cash.NoVodafoneCash();
         }
 
         if (result.IsNotHaveEtisalatCashError())
         {
-            return PaymobMessageDescriptor.General.NoEtisalatCash();
+            return PaymobErrors.Cash.NoEtisalatCash();
         }
 
         if (result.IsRequestValidationError())
@@ -184,13 +177,13 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
             if (_DescribesBudgetExceeded(result.StatusDescription))
             {
                 logger.LogCashOutBudgetExceeded(result);
-                return PaymobMessageDescriptor.CashOut.ProviderConnectionFailed();
+                return PaymobErrors.CashOut.ProviderConnectionFailed();
             }
 
-            return PaymobMessageDescriptor.CashOut.InvalidRequest();
+            return PaymobErrors.CashOut.InvalidRequest();
         }
 
-        return PaymobMessageDescriptor.CashOut.ProviderConnectionFailed();
+        return PaymobErrors.CashOut.ProviderConnectionFailed();
     }
 
     private static bool _DescribesBudgetExceeded(object? statusDescription)

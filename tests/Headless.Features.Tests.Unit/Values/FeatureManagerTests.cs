@@ -89,7 +89,7 @@ public sealed class FeatureManagerTests : TestBase
             );
         if (stale)
         {
-            var exception = (await save.Should().ThrowExactlyAsync<ConflictException>()).Which;
+            var exception = (await save.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
             exception.Errors.Should().ContainSingle().Which.Code.Should().Be("g:feature_version_mismatch");
             await _bus.DidNotReceive()
                 .PublishAsync(
@@ -643,7 +643,7 @@ public sealed class FeatureManagerTests : TestBase
 
         // then the error is about the provider, not whichever feature happened to come first
         var error = (await act.Should().ThrowAsync<ConflictException>()).Which.Errors.Should().ContainSingle().Which;
-        error.Code.Should().Be("features:provider-not-found");
+        error.Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotFound);
         error.Params.Should().NotBeNull();
         error.Params!.Should().ContainKey("providerName").WhoseValue.Should().Be("Unregistered");
         error.Params.Should().NotContainKey("featureName");
@@ -808,7 +808,7 @@ public sealed class FeatureManagerTests : TestBase
             .Which.Errors.Should()
             .ContainSingle()
             .Which;
-        error.Code.Should().Be("features:provider-not-allowed");
+        error.Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotAllowed);
         await tenant.DidNotReceiveWithAnyArgs().SetAsync(default!, default!, default, AbortToken);
     }
 

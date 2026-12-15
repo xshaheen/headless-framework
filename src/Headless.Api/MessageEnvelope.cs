@@ -18,21 +18,6 @@ public sealed record MessageEnvelope(MessageDescriptor Message) : IMessageEnvelo
 
     /// <summary>Implicitly wraps a <see cref="MessageDescriptor"/> in a <see cref="MessageEnvelope"/>.</summary>
     public static implicit operator MessageEnvelope(MessageDescriptor operand) => new(operand);
-
-    /// <summary>
-    /// Wraps a plain string message. The string is implicitly converted to a
-    /// <see cref="MessageDescriptor"/> before wrapping.
-    /// </summary>
-    public static MessageEnvelope FromString(string operand)
-    {
-        return new(operand);
-    }
-
-    /// <summary>
-    /// Implicitly wraps a plain string message. The string is implicitly converted to a
-    /// <see cref="MessageDescriptor"/> before wrapping.
-    /// </summary>
-    public static implicit operator MessageEnvelope(string operand) => new(operand);
 }
 
 /// <summary>Marker contract for response envelopes that carry a human-readable status message.</summary>

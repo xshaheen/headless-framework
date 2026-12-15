@@ -17,11 +17,14 @@ namespace Headless.Api;
 /// Every single-error factory takes its type-specific arguments first, then an optional
 /// <c>detail</c> that overrides the default <c>Detail</c> text, then an optional
 /// <see cref="ErrorDescriptor"/> written to <c>Extensions["error"]</c> as a machine-readable
-/// discriminator. <see cref="Conflict"/> and <see cref="UnprocessableEntity"/> carry a collection
-/// of descriptors instead and keep the default <c>Detail</c>.
+/// discriminator. When <c>detail</c> is <see langword="null"/> and an <see cref="ErrorDescriptor"/>
+/// is supplied, <c>Detail</c> carries that descriptor's localized <see cref="ErrorDescriptor.Description"/>;
+/// when both are omitted, <c>Detail</c> falls back to the status's localized default message.
+/// <see cref="Conflict"/> and <see cref="UnprocessableEntity"/> carry a collection of descriptors
+/// instead and keep their summary <c>Detail</c>.
 /// </para>
 /// <para>
-/// The default <c>Detail</c> is resolved per call under
+/// Default details are resolved per call under
 /// <see cref="System.Globalization.CultureInfo.CurrentUICulture"/> (English and Arabic ship with the
 /// framework; an application without request localization gets English). A caller-supplied
 /// <c>detail</c> is written exactly as given. <c>Type</c>, <c>Status</c>, <c>Title</c>, and error
@@ -89,7 +92,24 @@ public interface IProblemDetailsCreator
     /// <param name="error">
     /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>.
     /// </param>
-    ProblemDetails TooManyRequests(int retryAfterSeconds, string? detail = null, ErrorDescriptor? error = null);
+    /// <param name="limit">
+    /// Optional maximum number of permits allowed per window. Written to <c>Extensions["limit"]</c> when supplied;
+    /// must be positive.
+    /// </param>
+    /// <param name="windowSeconds">
+    /// Optional length of the rate-limit window in whole seconds. Written to <c>Extensions["windowSeconds"]</c> when
+    /// supplied; must be positive.
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="limit"/> or <paramref name="windowSeconds"/> is supplied and not positive.
+    /// </exception>
+    ProblemDetails TooManyRequests(
+        int retryAfterSeconds,
+        string? detail = null,
+        ErrorDescriptor? error = null,
+        int? limit = null,
+        int? windowSeconds = null
+    );
 
     /// <summary>
     /// Builds a normalized 503 <see cref="ProblemDetails"/> for a dependency the request cannot
@@ -183,6 +203,33 @@ public interface IProblemDetailsCreator
     ProblemDetails RequestTimeout(string? detail = null, ErrorDescriptor? error = null);
 
     /// <summary>
+    /// Builds a normalized 412 <see cref="ProblemDetails"/> when a precondition the request sent
+    /// evaluated to false (for example a stale <c>If-Match</c> tag or <c>If-None-Match: *</c> on an
+    /// existing resource).
+    /// </summary>
+    /// <param name="detail">
+    /// Optional detail message. Defaults to the localized <paramref name="error"/> description when
+    /// supplied, otherwise the framework's generic precondition-failed message.
+    /// </param>
+    /// <param name="error">
+    /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>.
+    /// </param>
+    ProblemDetails PreconditionFailed(string? detail = null, ErrorDescriptor? error = null);
+
+    /// <summary>
+    /// Builds a normalized 428 <see cref="ProblemDetails"/> when the operation requires a conditional
+    /// request header (such as <c>If-Match</c>) that the request omitted.
+    /// </summary>
+    /// <param name="detail">
+    /// Optional detail message. Defaults to the localized <paramref name="error"/> description when
+    /// supplied, otherwise the framework's generic precondition-required message.
+    /// </param>
+    /// <param name="error">
+    /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>.
+    /// </param>
+    ProblemDetails PreconditionRequired(string? detail = null, ErrorDescriptor? error = null);
+
+    /// <summary>
     /// Builds a normalized 501 <see cref="ProblemDetails"/> for unimplemented-functionality
     /// responses (typically mapped from <see cref="System.NotImplementedException"/>).
     /// </summary>
@@ -207,10 +254,10 @@ public interface IProblemDetailsCreator
     /// <remarks>
     /// Resolves <c>Title</c>/<c>Type</c> from <see cref="Microsoft.AspNetCore.Mvc.ApiBehaviorOptions.ClientErrorMapping"/>,
     /// then fills missing <c>Title</c>/<c>Type</c> for status codes the framework cares about
-    /// (404, 408, 413, 500, 501) from <see cref="HeadlessProblemDetailsConstants"/> and a missing
-    /// <c>Detail</c> from the localized defaults. Passes every <see cref="ErrorDescriptor"/> in the
-    /// <c>error</c> and <c>errors</c> extensions through <see cref="IErrorDescriptionLocalizer"/>,
-    /// replacing a descriptor with a localized copy rather than mutating it.
+    /// (404, 408, 412, 413, 428, 500, 501) from <see cref="HeadlessProblemDetailsConstants"/> and a missing
+    /// <c>Detail</c> from the localized defaults (or from a single <c>error</c> descriptor when present). Passes every
+    /// <see cref="ErrorDescriptor"/> in the <c>error</c> and <c>errors</c> extensions through
+    /// <see cref="IErrorDescriptionLocalizer"/>, replacing a descriptor with a localized copy rather than mutating it.
     /// Always stamps <c>traceId</c>, <c>buildNumber</c>, <c>commitNumber</c>, and <c>timestamp</c>
     /// extensions, plus <c>Instance</c> from the current request path. Idempotent: existing values
     /// are preserved.

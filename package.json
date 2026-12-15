@@ -2,23 +2,10 @@
   "name": "headless-framework",
   "version": "0.0.0",
   "private": true,
+  "packageManager": "pnpm@10.33.0",
   "engines": {
     "node": ">=22.18"
   },
-  "workspaces": [
-    "src/Headless.Dashboard/wwwroot",
-    "src/Headless.Dashboard/wwwroot/packages/sdk",
-    "src/Headless.Dashboard/wwwroot/packages/vite",
-    "src/Headless.Dashboard/wwwroot/apps/shell",
-    "src/Headless.DevInbox.Dashboard/wwwroot",
-    "src/Headless.Jobs.Dashboard/wwwroot",
-    "src/Headless.Cluster.Dashboard/wwwroot",
-    "src/Headless.Idempotency.Dashboard/wwwroot",
-    "src/Headless.Leases.Dashboard/wwwroot",
-    "src/Headless.Messaging.Dashboard/wwwroot",
-    "src/Headless.RateLimiting.Dashboard/wwwroot",
-    "src/Headless.Sequences.Dashboard/wwwroot"
-  ],
   "scripts": {
     "format": "prettier --write src/Headless.Dashboard/wwwroot src/Headless.DevInbox.Dashboard/wwwroot src/Headless.Jobs.Dashboard/wwwroot src/Headless.Messaging.Dashboard/wwwroot src/Headless.RateLimiting.Dashboard/wwwroot src/Headless.Cluster.Dashboard/wwwroot src/Headless.Idempotency.Dashboard/wwwroot src/Headless.Leases.Dashboard/wwwroot src/Headless.Sequences.Dashboard/wwwroot",
     "format:check": "prettier --check src/Headless.Dashboard/wwwroot src/Headless.DevInbox.Dashboard/wwwroot src/Headless.Jobs.Dashboard/wwwroot src/Headless.Messaging.Dashboard/wwwroot src/Headless.RateLimiting.Dashboard/wwwroot src/Headless.Cluster.Dashboard/wwwroot src/Headless.Idempotency.Dashboard/wwwroot src/Headless.Leases.Dashboard/wwwroot src/Headless.Sequences.Dashboard/wwwroot"
@@ -26,16 +13,12 @@
   "devDependencies": {
     "prettier": "3.10.2"
   },
-  "overrides": {
-    "@eslint/config-array": {
-      "minimatch": "11.0.10"
-    },
-    "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.10"
-    },
-    "eslint": {
-      "cross-spawn": "8.0.0",
-      "minimatch": "11.0.10"
+  "pnpm": {
+    "overrides": {
+      "@eslint/config-array>minimatch": "11.0.10",
+      "@typescript-eslint/typescript-estree>minimatch": "11.0.10",
+      "eslint>cross-spawn": "8.0.0",
+      "eslint>minimatch": "11.0.10"
     }
   }
 }

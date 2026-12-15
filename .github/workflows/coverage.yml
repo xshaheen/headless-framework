@@ -1,16 +1,11 @@
 name: "Coverage"
 
-# Coverage is reported, never gated, so it runs beside CI instead of inside the required "CI status" check:
-# instrumenting every unit-test module slowed the main-push suite by about four minutes. Each push to main still
-# gets a report; a newer push cancels an older run because only the latest main matters.
+# Coverage is reported, never gated, so it runs weekly and on demand instead of on every push to main:
+# PR local gates already enforce changed-line coverage floors, while a weekly whole-solution run tracks
+# repository-wide trends without burning runner minutes on every merge.
 on:
-  push:
-    branches: [ main ]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/*.md'
+  schedule:
+    - cron: "0 4 * * 0"
   workflow_dispatch:
 
 concurrency:
@@ -32,20 +27,42 @@ env:
   TEST_RESULTS_DIR: ./artifacts/test-results
 
 jobs:
-  coverage:
-    name: ".NET · Unit-test coverage"
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: read
+  scope:
+    name: "Select coverage shards"
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      unit-shards: ${{ steps.scope.outputs.unit_shards }}
     steps:
       - name: "Check out repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: false
-          # MinVer derives the version from tags and commit height.
-          fetch-depth: 0
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: "Select unit-test shards"
+        id: scope
+        run: make ci-scope >> "$GITHUB_OUTPUT"
+
+  coverage:
+    name: ".NET · Unit-test coverage (${{ matrix.shard }})"
+    needs: scope
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.scope.outputs.unit-shards) }}
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: false
+          fetch-depth: 1
           persist-credentials: false
 
       - name: "Set up .NET SDK"
@@ -53,38 +70,128 @@ jobs:
         with:
           global-json-file: "./global.json"
 
-      - name: "Set up Node.js"
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
-
       # CI's primary build leg owns the cache writes; this workflow only reads.
       - name: "Restore NuGet cache"
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/packages.lock.json', 'global.json', 'dotnet-tools.json') }}
+          key: ${{ runner.os }}-nuget-v2-${{ hashFiles('**/packages.lock.json', 'global.json') }}
           restore-keys: |
-            ${{ runner.os }}-nuget-
+            ${{ runner.os }}-nuget-v2-
 
-      # Built in its own step, so the .NET build below only embeds wwwroot/dist.
+      - name: "Select shard metadata"
+        id: scope
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          make ci-scope >> "$GITHUB_OUTPUT"
+          cat "artifacts/ci-scope/shards/unit-shard-${SHARD}.meta.env" >> "$GITHUB_OUTPUT"
+
+      - name: "Restore dashboard SPA dist cache"
+        id: spa-cache
+        if: steps.scope.outputs.SHARD_SPA == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            src/Headless.Dashboard/wwwroot/dist
+            src/Headless.DevInbox.Dashboard/wwwroot/dist
+            src/Headless.Jobs.Dashboard/wwwroot/dist
+            src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.RateLimiting.Dashboard/wwwroot/dist
+            src/Headless.Cluster.Dashboard/wwwroot/dist
+            src/Headless.Idempotency.Dashboard/wwwroot/dist
+            src/Headless.Leases.Dashboard/wwwroot/dist
+            src/Headless.Sequences.Dashboard/wwwroot/dist
+          key: spa-dist-v1-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'pnpm-workspace.yaml', '.npmrc', 'eng/DashboardSpa.targets', 'src/Headless.*Dashboard/wwwroot/package.json', 'src/Headless.*Dashboard/wwwroot/index.html', 'src/Headless.*Dashboard/wwwroot/vite.config.*', 'src/Headless.*Dashboard/wwwroot/tsconfig*.json', 'src/Headless.*Dashboard/wwwroot/src/**', 'src/Headless.*Dashboard/wwwroot/public/**', 'src/Headless.Dashboard/wwwroot/packages/**') }}
+
+      - name: "Set up pnpm"
+        if: steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: "Set up Node.js"
+        if: steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      # Built in its own step on cache miss, so the .NET build below only embeds wwwroot/dist.
       - name: "Build dashboard SPAs"
-        run: make -j2 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
+        if: steps.scope.outputs.SHARD_SPA == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        run: make -j4 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
 
-      - name: "Build solution"
+      - name: "Build shard"
         env:
           BuildDashboardSpa: "false"
-        run: make rebuild MSBUILD_ARGS=-p:RunAnalyzers=false
+          SCOPE_SOLUTION: ${{ steps.scope.outputs.SHARD_SOLUTION }}
+        run: make rebuild SOLUTION="$SCOPE_SOLUTION" MSBUILD_ARGS="-p:RunAnalyzers=false -p:MinVerSkip=true -p:GenerateSBOM=false -p:EnableSourceLink=false -p:PublishRepositoryUrl=false"
 
       - name: "Run unit tests with coverage"
         env:
           CI_COVERAGE: "true"
+          CI_TEST_SOLUTION: ${{ steps.scope.outputs.SHARD_SOLUTION }}
+          TEST_MAX_PARALLEL: "4"
         run: make ci-test
 
-      - name: "Generate coverage report"
+      - name: "Upload shard coverage"
         if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-shard-${{ matrix.shard }}
+          path: |
+            artifacts/test-results/**/*.cobertura.xml
+            artifacts/test-results/**/*.coverage
+          if-no-files-found: warn
+          retention-days: 1
+
+  report:
+    name: ".NET · Merge coverage report"
+    needs: [scope, coverage]
+    if: always() && needs.scope.result == 'success'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: "Check out repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: "Set up .NET SDK"
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: "./global.json"
+
+      - name: "Restore ReportGenerator tool cache"
+        id: tool-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.nuget/packages/dotnet-reportgenerator-globaltool
+            ~/.nuget/packages/.tools
+          key: ${{ runner.os }}-${{ runner.arch }}-reportgenerator-v1-${{ hashFiles('dotnet-tools.json') }}
+
+      - name: "Restore .NET tools"
+        run: make tools
+
+      - name: "Save ReportGenerator tool cache"
+        if: steps.tool-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.nuget/packages/dotnet-reportgenerator-globaltool
+            ~/.nuget/packages/.tools
+          key: ${{ steps.tool-cache.outputs.cache-primary-key }}
+
+      - name: "Download shard coverage results"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: coverage-shard-*
+          path: artifacts/test-results
+
+      - name: "Generate coverage report"
         run: |
           set -euo pipefail
 
@@ -93,7 +200,6 @@ jobs:
             exit 0
           fi
 
-          dotnet tool restore
           dotnet reportgenerator \
             -reports:"${TEST_RESULTS_DIR}/**/*.cobertura.xml" \
             -targetdir:"./artifacts/coverage/report" \

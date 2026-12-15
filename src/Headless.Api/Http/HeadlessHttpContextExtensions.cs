@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using Headless.Api;
 using Headless.Checks;
 using Headless.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -23,11 +24,18 @@ public static class HeadlessHttpContextExtensions
     private const string _PublicMaxAge = "public,max-age=";
     private const string _PrivateMaxAge = "private,max-age=";
 
-    /// <summary>Adds the Cache-Control and Pragma HTTP headers by applying the specified cache profile to the HTTP context.</summary>
+    /// <summary>
+    /// Adds the Cache-Control and Pragma HTTP headers by applying the specified cache profile to the HTTP context, and
+    /// adds the profile's <see cref="CacheProfile.VaryByHeader"/> names to the response's <c>Vary</c> header.
+    /// </summary>
     /// <param name="context">The HTTP context.</param>
     /// <param name="cacheProfile">The cache profile.</param>
     /// <returns>The same HTTP context.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="context"/> or <paramref name="cacheProfile"/> is <see langword="null"/>.</exception>
+    /// <remarks>
+    /// <see cref="CacheProfile.VaryByHeader"/> may list several comma-separated names. Each one is appended after the
+    /// names the response already lists, and a name already listed (case-insensitively) is not added again.
+    /// </remarks>
     public static HttpContext ApplyCacheProfile(this HttpContext context, CacheProfile cacheProfile)
     {
         Argument.IsNotNull(context);
@@ -37,7 +45,18 @@ public static class HeadlessHttpContextExtensions
 
         if (!string.IsNullOrEmpty(cacheProfile.VaryByHeader))
         {
-            headers.Vary = cacheProfile.VaryByHeader;
+            // Append, never assign: earlier middleware (tenant header source, CORS, language) has already listed the
+            // request headers the body depends on, and dropping them lets a shared cache serve one caller's response
+            // to another.
+            foreach (
+                var name in cacheProfile.VaryByHeader.Split(
+                    ',',
+                    StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
+                )
+            )
+            {
+                ResponseVary.Append(context.Response, name);
+            }
         }
 
         if (cacheProfile.NoStore == true)
@@ -101,6 +120,36 @@ public static class HeadlessHttpContextExtensions
         headers[HeaderNames.Pragma] = "no-cache";
         headers[HeaderNames.Expires] = "-1";
         headers.Remove(HttpHeaderNames.ETag);
+    }
+
+    /// <summary>
+    /// Sets the RFC 9213 <c>CDN-Cache-Control</c> header the response gets when it starts, over any endpoint convention
+    /// or attribute. See <see cref="CdnCacheControlOptions"/> for when the directives apply.
+    /// </summary>
+    /// <param name="context">The HTTP context.</param>
+    /// <param name="options">The directives to write.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="context"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">The response has already started.</exception>
+    public static void SetCdnCacheControl(this HttpContext context, CdnCacheControlOptions options)
+    {
+        Argument.IsNotNull(context);
+        Argument.IsNotNull(options);
+
+        CdnCacheControl.Writer.Set(context, options);
+    }
+
+    /// <summary>
+    /// Tells CDNs never to store this response, with <c>CDN-Cache-Control: no-store</c>, over any endpoint convention or
+    /// attribute.
+    /// </summary>
+    /// <param name="context">The HTTP context.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="context"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">The response has already started.</exception>
+    public static void SetNoCdnCache(this HttpContext context)
+    {
+        Argument.IsNotNull(context);
+
+        CdnCacheControl.Writer.Set(context, CdnCacheControlOptions.NoStoreOptions);
     }
 
     /// <summary>

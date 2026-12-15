@@ -357,6 +357,9 @@ public sealed class ApiResultHttpResultExecutionTests : TestBase
             ValidationError.FromFields(("name", "Name is required")),
             new ForbiddenError(new ErrorDescriptor("item:locked", "Locked.")),
             UnauthorizedError.Instance,
+            PreconditionFailedError.Instance,
+            new TooManyRequestsError(TimeSpan.FromSeconds(5)),
+            ServiceUnavailableError.Instance,
             new ConflictError("item:taken", "Taken."),
             ApiResultError.Custom("item:custom", "Custom."),
         ];
@@ -366,7 +369,29 @@ public sealed class ApiResultHttpResultExecutionTests : TestBase
 
         // then - an error the framework does not know reports no status before it executes: the application may map
         // it to another status, and only the request's services can say which
-        statuses.Should().Equal(404, 422, 403, 401, 409, null);
+        statuses.Should().Equal(404, 422, 403, 401, 412, 429, 503, 409, null);
+    }
+
+    [Fact]
+    public async Task should_write_retry_after_and_cache_control_headers_for_429_and_503_results()
+    {
+        // given
+        await using var services = MinimalApiTestHost.CreateServices();
+        var rateLimitedContext = MinimalApiTestHost.CreateHttpContext(services);
+        var unavailableContext = MinimalApiTestHost.CreateHttpContext(services);
+
+        // when
+        await ApiResult.TooManyRequests(TimeSpan.FromSeconds(15)).ToHttpResult().ExecuteAsync(rateLimitedContext);
+        await ApiResult.ServiceUnavailable().ToHttpResult().ExecuteAsync(unavailableContext);
+
+        // then
+        rateLimitedContext.Response.StatusCode.Should().Be(StatusCodes.Status429TooManyRequests);
+        rateLimitedContext.Response.Headers.RetryAfter.ToString().Should().Be("15");
+        rateLimitedContext.Response.Headers.CacheControl.Should().BeEmpty();
+
+        unavailableContext.Response.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+        unavailableContext.Response.Headers.CacheControl.ToString().Should().Be("no-store");
+        unavailableContext.Response.Headers.RetryAfter.Should().BeEmpty();
     }
 
     [Fact]

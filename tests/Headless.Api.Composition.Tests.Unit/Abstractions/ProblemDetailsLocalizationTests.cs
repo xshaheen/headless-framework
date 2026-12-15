@@ -3,6 +3,7 @@
 using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Context;
+using Headless.MultiTenancy;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
@@ -37,13 +38,23 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         ["forbidden"] = (c => c.Forbidden(), "problem:forbidden"),
         ["unauthorized"] = (c => c.Unauthorized(), "problem:unauthorized"),
         ["request-timeout"] = (c => c.RequestTimeout(), "problem:request_timeout"),
+        ["precondition-failed"] = (c => c.PreconditionFailed(), "problem:precondition_failed"),
+        ["precondition-required"] = (c => c.PreconditionRequired(), "problem:precondition_required"),
         ["not-implemented"] = (c => c.NotImplemented(), "problem:not_implemented"),
         ["too-many-requests"] = (c => c.TooManyRequests(retryAfterSeconds: 30), "problem:too_many_requests"),
         ["service-unavailable"] = (c => c.ServiceUnavailable(), "problem:service_unavailable"),
         ["normalize-500"] = (c => _Normalized(c, StatusCodes.Status500InternalServerError), "problem:internal_error"),
         ["normalize-404"] = (c => _Normalized(c, StatusCodes.Status404NotFound), "problem:endpoint_not_found"),
         ["normalize-408"] = (c => _Normalized(c, StatusCodes.Status408RequestTimeout), "problem:request_timeout"),
+        ["normalize-412"] = (
+            c => _Normalized(c, StatusCodes.Status412PreconditionFailed),
+            "problem:precondition_failed"
+        ),
         ["normalize-413"] = (c => _Normalized(c, StatusCodes.Status413PayloadTooLarge), "problem:payload_too_large"),
+        ["normalize-428"] = (
+            c => _Normalized(c, StatusCodes.Status428PreconditionRequired),
+            "problem:precondition_required"
+        ),
         ["normalize-501"] = (c => _Normalized(c, StatusCodes.Status501NotImplemented), "problem:not_implemented"),
     };
 
@@ -59,6 +70,8 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
             ["forbidden"] = (c, d) => c.Forbidden(d),
             ["unauthorized"] = (c, d) => c.Unauthorized(d),
             ["request-timeout"] = (c, d) => c.RequestTimeout(d),
+            ["precondition-failed"] = (c, d) => c.PreconditionFailed(d),
+            ["precondition-required"] = (c, d) => c.PreconditionRequired(d),
             ["not-implemented"] = (c, d) => c.NotImplemented(d),
             ["too-many-requests"] = (c, d) => c.TooManyRequests(30, d),
             ["service-unavailable"] = (c, d) => c.ServiceUnavailable(detail: d),
@@ -145,14 +158,14 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         var creator = _CreateCreator();
 
         // when
-        var english = _InCulture(_English, () => creator.Forbidden(error: GeneralMessageDescriber.TenantRequired()));
-        var arabic = _InCulture(_Arabic, () => creator.Forbidden(error: GeneralMessageDescriber.TenantRequired()));
+        var english = _InCulture(_English, () => creator.Forbidden(error: TenancyErrors.TenantRequired()));
+        var arabic = _InCulture(_Arabic, () => creator.Forbidden(error: TenancyErrors.TenantRequired()));
 
         // then
         var englishError = english.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Subject;
         var arabicError = arabic.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Subject;
-        englishError.Code.Should().Be(GeneralErrorCodes.TenantRequired);
-        arabicError.Code.Should().Be(GeneralErrorCodes.TenantRequired);
+        englishError.Code.Should().Be(TenancyErrors.Codes.TenantRequired);
+        arabicError.Code.Should().Be(TenancyErrors.Codes.TenantRequired);
         arabicError.Description.Should().NotBe(englishError.Description);
     }
 
@@ -167,9 +180,9 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         // given
         Func<ErrorDescriptor> describe = descriptorName switch
         {
-            "tenant-required" => GeneralMessageDescriber.TenantRequired,
-            "cross-tenant-write" => GeneralMessageDescriber.CrossTenantWrite,
-            _ => GeneralMessageDescriber.InvalidRequestType,
+            "tenant-required" => () => TenancyErrors.TenantRequired(),
+            "cross-tenant-write" => () => TenancyErrors.CrossTenantWrite(),
+            _ => () => GeneralErrors.InvalidRequestType(),
         };
 
         // when: the first access runs under English, the second under Arabic
@@ -213,6 +226,7 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         localized.Params.Should().ContainKey("sku").WhoseValue.Should().Be("A-1");
 
         single.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Description.Should().Be("نفدت الكمية");
+        single.Detail.Should().Be("نفدت الكمية");
 
         // the caller's descriptor is copied, never mutated
         error.Description.Should().Be("Out of stock.");
@@ -288,10 +302,32 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
 
     private static string _Expected(string key, CultureInfo culture)
     {
-        var value = Messages.ResourceManager.GetString(key, culture);
-        value.Should().NotBeNull($"resource '{key}' must exist");
-
-        return string.Format(CultureInfo.InvariantCulture, value!, _RequestPath);
+        return key switch
+        {
+            "problem:endpoint_not_found" => ApiMessagesText.Problem.EndpointNotFound(
+                _RequestPath,
+                culture,
+                CultureInfo.InvariantCulture
+            ),
+            "problem:entity_not_found" => ApiMessagesText.Problem.EntityNotFound(culture),
+            "problem:bad_request" => ApiMessagesText.Problem.BadRequest(culture),
+            "problem:unprocessable_entity" => ApiMessagesText.Problem.UnprocessableEntity(culture),
+            "problem:conflict" => ApiMessagesText.Problem.Conflict(culture),
+            "problem:forbidden" => ApiMessagesText.Problem.Forbidden(culture),
+            "problem:unauthorized" => ApiMessagesText.Problem.Unauthorized(culture),
+            "problem:request_timeout" => ApiMessagesText.Problem.RequestTimeout(culture),
+            "problem:precondition_failed" => ApiMessagesText.Problem.PreconditionFailed(culture),
+            "problem:precondition_required" => ApiMessagesText.Problem.PreconditionRequired(culture),
+            "problem:not_implemented" => ApiMessagesText.Problem.NotImplemented(culture),
+            "problem:too_many_requests" => ApiMessagesText.Problem.TooManyRequests(culture),
+            "problem:service_unavailable" => ApiMessagesText.Problem.ServiceUnavailable(culture),
+            "problem:internal_error" => ApiMessagesText.Problem.InternalError(culture),
+            "problem:payload_too_large" => ApiMessagesText.Problem.PayloadTooLarge(culture),
+            "g:tenant_required" => TenancyErrors.TenantRequired(culture).Description,
+            "g:cross_tenant_write" => TenancyErrors.CrossTenantWrite(culture).Description,
+            "g:invalid_request_type" => GeneralErrors.InvalidRequestType(culture).Description,
+            _ => throw new ArgumentOutOfRangeException(nameof(key), key, "Unexpected test resource key."),
+        };
     }
 
     private static T _InCulture<T>(CultureInfo culture, Func<T> action)

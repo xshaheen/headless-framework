@@ -14,6 +14,7 @@ async function bundleReactAriaTable(plugins: Plugin[]) {
   }
 
   const result = await build({
+    root: fileURLToPath(new URL('..', import.meta.url)),
     configFile: false,
     logLevel: 'silent',
     plugins: [entry, ...plugins],

@@ -30,4 +30,17 @@ public sealed record NodeLivenessSnapshot(
     /// </summary>
     public IReadOnlyDictionary<string, string> Endpoints { get; init; } =
         new Dictionary<string, string>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Gets how long ago each maintenance duty the node declared last made progress, keyed by duty name, as the node
+    /// measured it on its own monotonic clock when it sent the heartbeat stamped <see cref="LastHeartbeatAt"/>. Empty
+    /// when the node declares no duty, or registered and has not heartbeated yet.
+    /// </summary>
+    /// <remarks>
+    /// To compare two nodes' ages, anchor each to the same store-clock instant through their
+    /// <see cref="LastHeartbeatAt"/> values: a node's age now is its published age plus the time since its beat. Never
+    /// compare an age with an application-clock reading.
+    /// </remarks>
+    public IReadOnlyDictionary<string, TimeSpan> DutyAges { get; init; } =
+        new Dictionary<string, TimeSpan>(StringComparer.Ordinal);
 }

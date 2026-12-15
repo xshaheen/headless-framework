@@ -41,7 +41,8 @@ public sealed record MessageMetadata
         IReadOnlyDictionary<Type, object> providerConfigs,
         bool requiresRoutingAffinity = false,
         bool rawPayload = false,
-        Func<object, string?>? routingAffinityKeySelector = null
+        Func<object, string?>? routingAffinityKeySelector = null,
+        TimeSpan? deliverWithin = null
     )
     {
         Route = route;
@@ -52,6 +53,7 @@ public sealed record MessageMetadata
         RequiresRoutingAffinity = requiresRoutingAffinity;
         RawPayload = rawPayload;
         RoutingAffinityKeySelector = routingAffinityKeySelector;
+        DeliverWithin = deliverWithin;
     }
 
     /// <summary>Gets the route: contract type, resolved message name, and lane.</summary>
@@ -79,6 +81,12 @@ public sealed record MessageMetadata
 
     /// <summary>Gets whether the route accepts raw payloads from producers that send no Headless envelope.</summary>
     public bool RawPayload { get; }
+
+    /// <summary>
+    /// Gets the default delivery deadline the contract declared, which a publish that sets no
+    /// <see cref="MessageOptions.DeliverWithin" /> applies; <see langword="null" /> when the contract declared none.
+    /// </summary>
+    public TimeSpan? DeliverWithin { get; }
 }
 
 /// <summary>Lane-qualified identity of a declared contract routed by its logical message name.</summary>

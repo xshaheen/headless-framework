@@ -120,7 +120,7 @@ describe('size budgets', () => {
     expect(spawnSync(process.execPath, [cli, 'finalize', passing, passingBudget]).status).toBe(0)
     expect(existsSync(join(passing, '.build-complete'))).toBe(true)
 
-    // A stamp left by an earlier good build must not survive a failed one, or the .NET build would skip npm next time.
+    // A stamp left by an earlier good build must not survive a failed one, or the .NET build would skip pnpm next time.
     const failing = dist({
       'index.html': '<!doctype html>',
       '.build-complete': 'stale\n',

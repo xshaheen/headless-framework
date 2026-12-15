@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Captcha.Abstractions\Headless.Captcha.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Captcha.AspNetCore\Headless.Captcha.AspNetCore.csproj" />
     <ProjectReference Include="..\..\src\Headless.Captcha.ReCaptcha\Headless.Captcha.ReCaptcha.csproj" />
     <ProjectReference Include="..\..\src\Headless.Captcha.Turnstile\Headless.Captcha.Turnstile.csproj" />
     <ProjectReference Include="..\..\src\Headless.Serializer.Json\Headless.Serializer.Json.csproj" />

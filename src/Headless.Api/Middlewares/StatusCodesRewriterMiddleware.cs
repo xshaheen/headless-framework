@@ -1,11 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 
 namespace Headless.Api;
 
 /// <summary>
-/// Middleware that intercepts bare 400, 401, 403, and 404 responses without a body and rewrites them
+/// Middleware that intercepts bare 400, 401, 403, 404, and 413 responses without a body and rewrites them
 /// as structured <c>application/problem+json</c> ProblemDetails responses.
 /// </summary>
 /// <remarks>
@@ -67,6 +68,10 @@ internal sealed class StatusCodesRewriterMiddleware(IProblemDetailsCreator probl
             StatusCodes.Status401Unauthorized => problemDetailsCreator.Unauthorized(),
             StatusCodes.Status403Forbidden => problemDetailsCreator.Forbidden(),
             StatusCodes.Status404NotFound => problemDetailsCreator.EndpointNotFound(),
+            // A body over a size limit that a component answered itself (Kestrel's limit read by a Minimal API form
+            // binding): without this, ASP.NET Core's default writer titles it in its own wording, unlike the 413 the
+            // exception handler writes for the same body.
+            StatusCodes.Status413PayloadTooLarge => _Normalized(StatusCodes.Status413PayloadTooLarge),
             _ => null,
         };
 
@@ -80,5 +85,13 @@ internal sealed class StatusCodesRewriterMiddleware(IProblemDetailsCreator probl
         await TenantCatalogRejectionWriter
             .WriteAsync(context, context.Response.StatusCode, problemDetails)
             .ConfigureAwait(false);
+    }
+
+    private ProblemDetails _Normalized(int statusCode)
+    {
+        var problemDetails = new ProblemDetails { Status = statusCode };
+        problemDetailsCreator.Normalize(problemDetails);
+
+        return problemDetails;
     }
 }

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -22,7 +23,7 @@ namespace Headless.Testing.Testcontainers;
 /// <para>
 /// Sharing is on unless <see cref="Variable"/> is <c>"false"</c>. On, the fixture attaches to (or creates) the container
 /// named <c>headless-testing-{kind}-{hash}</c> and leaves it running for the next run; the resource reaper never removes
-/// it, so remove idle shared containers yourself: those with the <see cref="Label"/> label that no lease names. Off, every fixture starts a fresh container
+/// it. Off, every fixture starts a fresh container
 /// that the resource reaper removes after the run, which suits a host that must leave no container behind.
 /// </para>
 /// <para>
@@ -33,7 +34,9 @@ namespace Headless.Testing.Testcontainers;
 /// Every process that uses a shared container first takes a lease on it: a Docker volume labelled
 /// <see cref="LeaseLabel"/> with the container's name, which the resource reaper removes once the process ends. Docker
 /// itself cannot tell whether a shared container still serves a run, so a cleanup that removes containers by
-/// <see cref="Label"/> alone cuts every run attached to them. Remove a shared container only when no lease names it.
+/// <see cref="Label"/> alone cuts every run attached to them. For concurrent cleanup, set
+/// <c>HEADLESS_TESTCONTAINERS_LEASE_DIR</c> to an absolute local path and hold the server gate while checking leases
+/// and removing the idle server.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -51,6 +54,12 @@ public static class SharedTestContainers
     /// </summary>
     public const string LeaseLabel = "org.headless.testing.shared.lease";
 
+    /// <summary>
+    /// The label recording the host process ID that created a lease volume, so a host cleanup can detect and prune an
+    /// orphaned lease volume left behind if both the test process and its resource reaper die.
+    /// </summary>
+    public const string LeasePidLabel = "org.headless.testing.shared.pid";
+
     // A loser of the create race finds the winner's container only once Docker lists it, which on a host that has
     // just pulled the image can take several seconds: about 23 s of backoff in total before giving up.
     private const int _MaxAttachAttempts = 16;
@@ -64,7 +73,16 @@ public static class SharedTestContainers
     // Part of every shared container's name. Bump it whenever owner naming, locking, or the sweep changes, so a
     // checkout on the new protocol never shares a server with one still running the old, whose locks the new sweep
     // would not recognise.
-    private const string _ProtocolVersion = "v1";
+    private static readonly string? _LeaseDirectory = Environment.GetEnvironmentVariable(
+        "HEADLESS_TESTCONTAINERS_LEASE_DIR"
+    );
+
+    private static readonly string _ProtocolVersion = string.IsNullOrWhiteSpace(_LeaseDirectory)
+        ? "v1"
+        : "v2-"
+            + Convert.ToHexStringLower(
+                SHA256.HashData(Encoding.UTF8.GetBytes(Environment.MachineName + "\n" + _LeaseDirectory))
+            );
 
     /// <summary>Gets whether this process shares server containers across fixtures and processes.</summary>
     public static bool IsEnabled { get; } =
@@ -135,7 +153,11 @@ public static class SharedTestContainers
         // (and so removes idle shared containers itself), and every fixture on the container works in a database or
         // virtual host of its own that it drops on dispose and that a later run sweeps if this process dies first.
 #pragma warning disable RS0030
-        return builder.WithName(name).WithLabel(Label, "true").WithReuse(_ => name);
+        return builder
+            .WithName(name)
+            .WithLabel(Label, "true")
+            .WithLabel(Label + ".protocol", _ProtocolVersion)
+            .WithReuse(_ => name);
 #pragma warning restore RS0030
     }
 
@@ -231,22 +253,28 @@ public static class SharedTestContainers
                 return;
             }
 
-            var reaped = await _StartResourceReaperAsync(cancellationToken).ConfigureAwait(false);
+            _ = await _StartResourceReaperAsync(cancellationToken).ConfigureAwait(false);
 
-            // The volume carries the resource reaper's session label (the builder's default), so Ryuk removes it a
-            // few seconds after this process exits or dies; nothing here has to remove it on the way out.
+            // The volume carries the resource reaper's session label (the builder's default) and this process's PID,
+            // so Ryuk removes it after exit and a host cleanup can detect and prune an orphaned lease if Ryuk dies.
             var lease = new VolumeBuilder()
                 .WithName($"{name}-lease-{ResourceReaper.DefaultSessionId:N}")
                 .WithLabel(LeaseLabel, name)
+                .WithLabel(LeasePidLabel, Environment.ProcessId.ToString(CultureInfo.InvariantCulture))
                 .Build();
 
             await lease.CreateAsync(cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(_LeaseDirectory))
+            {
+                await _RegisterActivityAsync(name, cancellationToken).ConfigureAwait(false);
+            }
+
             _Leases[name] = lease;
 
-            if (!reaped && !_releaseOnExit)
+            if (!_releaseOnExit)
             {
-                // No reaper in this process: release the leases on a normal exit. A killed process leaves its leases
-                // behind, which keeps the containers alive (the safe side) until someone removes the volumes.
+                // Release the leases on normal process exit even when Ryuk is running, so a slow or interrupted reaper
+                // never leaves an orphaned lease behind to pin an idle shared container.
                 _releaseOnExit = true;
                 AppDomain.CurrentDomain.ProcessExit += static (_, _) => _ReleaseLeases();
             }
@@ -254,6 +282,38 @@ public static class SharedTestContainers
         finally
         {
             _LeaseGate.Release();
+        }
+    }
+
+    // The host holds the same exclusive lock through its lease check and removal. If it got there first,
+    // wait until the old server is gone before doing any lookup. The directory mtime records even a short
+    // run between sweeps. A crash leaves a marker for the host to retire after checking the Docker leases.
+    private static async Task _RegisterActivityAsync(string name, CancellationToken cancellationToken)
+    {
+        if (!Path.IsPathFullyQualified(_LeaseDirectory!))
+        {
+            throw new InvalidOperationException("HEADLESS_TESTCONTAINERS_LEASE_DIR requires an absolute path.");
+        }
+
+        var directory = Directory.CreateDirectory(Path.Combine(_LeaseDirectory!, name));
+        var gate = Path.Combine(directory.FullName, "gate");
+
+        for (var attempt = 0; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                using var handle = File.OpenHandle(gate, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                Directory.CreateDirectory(
+                    Path.Combine(directory.FullName, ResourceReaper.DefaultSessionId.ToString("N"))
+                );
+                return;
+            }
+            catch (IOException) when (attempt < 400)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 
@@ -295,19 +355,28 @@ public static class SharedTestContainers
 
     private static void _ReleaseLeases()
     {
-        foreach (var lease in _Leases.Values)
+        foreach (var (name, lease) in _Leases)
         {
             try
             {
 #pragma warning disable VSTHRD002, CA1849 // ProcessExit handlers are synchronous; a bounded wait is the only way to finish the delete before the process ends.
-                _ = lease.DeleteAsync().Wait(TimeSpan.FromSeconds(5));
+                if (lease.DeleteAsync().Wait(TimeSpan.FromSeconds(5)) && !string.IsNullOrWhiteSpace(_LeaseDirectory))
+                {
+                    Directory.Delete(
+                        Path.Combine(_LeaseDirectory!, name, ResourceReaper.DefaultSessionId.ToString("N"))
+                    );
+                }
 #pragma warning restore VSTHRD002, CA1849
             }
-            catch (AggregateException e)
+            catch (DirectoryNotFoundException)
+            {
+                // The host can retire the marker as soon as the Docker lease disappears.
+            }
+            catch (Exception e) when (e is AggregateException or IOException or UnauthorizedAccessException)
             {
                 // Best effort on the way out: a lease left behind only keeps its container alive.
                 Console.Error.WriteLine(
-                    $"Could not release the shared container lease {lease.Name}: {e.InnerException?.Message}"
+                    $"Could not release the shared container lease {lease.Name}: {e.GetBaseException().Message}"
                 );
             }
         }

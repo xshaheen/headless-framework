@@ -1,0 +1,30 @@
+<Project>
+  <PropertyGroup>
+    <HeadlessResourcesAutoInclude Condition="'$(HeadlessResourcesAutoInclude)' == ''"
+      >true</HeadlessResourcesAutoInclude>
+    <HeadlessResourcesNeutralCulture Condition="'$(HeadlessResourcesNeutralCulture)' == ''"
+      >en</HeadlessResourcesNeutralCulture>
+    <HeadlessResourcesCodeSeparator Condition="'$(HeadlessResourcesCodeSeparator)' == ''"
+      >:</HeadlessResourcesCodeSeparator>
+    <HeadlessResourcesVisibility Condition="'$(HeadlessResourcesVisibility)' == ''">public</HeadlessResourcesVisibility>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <CompilerVisibleProperty Include="RootNamespace" />
+    <CompilerVisibleProperty Include="ProjectDir" />
+    <CompilerVisibleProperty Include="HeadlessResourcesNeutralCulture" />
+    <CompilerVisibleProperty Include="HeadlessResourcesCodeSeparator" />
+    <CompilerVisibleProperty Include="HeadlessResourcesVisibility" />
+    <CompilerVisibleProperty Include="HeadlessResourcesAutoInclude" />
+
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="HeadlessResource" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="SkipFile" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="Namespace" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="ClassName" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="Prefix" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="Visibility" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="CodeSeparator" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="NeutralCulture" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="Link" />
+  </ItemGroup>
+</Project>

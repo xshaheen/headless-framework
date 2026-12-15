@@ -119,21 +119,16 @@ public sealed class KafkaFixture : HeadlessKafkaFixture
         CancellationToken cancellationToken
     )
     {
+        // The same create 'resources provision' runs: it returns once the broker serves every partition, so a consumer
+        // that subscribes next finds the topic even when its name was deleted a moment before.
         using var admin = KafkaTopics.BuildAdminClient(new AdminClientConfig { BootstrapServers = options.Servers });
-        await KafkaTopics.CreateAsync(admin, [topic], options.TopicOptions, cancellationToken);
-
-        // The create returns once the controller commits it; the broker serves the topic's metadata a moment later. A
-        // topic deleted and created again under the same name is the case that shows it: a consumer that subscribes in
-        // that gap reads the topic as missing and ends listening, or keeps rebalancing while the metadata settles.
-        await Eventually.UntilAsync(
-            async token => (await KafkaTopics.DescribeAsync(admin, [topic], token))[0],
-            static description =>
-                description.Error.Code is ErrorCode.NoError
-                && description.Partitions.Count > 0
-                && description.Partitions.TrueForAll(static partition => partition.Leader is not null),
-            TimeSpan.FromSeconds(30),
-            TimeSpan.FromMilliseconds(100),
-            cancellationToken: cancellationToken
+        await KafkaTopics.CreateAsync(
+            admin,
+            [topic],
+            options.TopicOptions,
+            KafkaTopics.DescribeSettlingAsync,
+            TimeProvider.System,
+            cancellationToken
         );
     }
 }

@@ -191,7 +191,7 @@ public sealed class PermissionManager(
         }
         catch (DBConcurrencyException exception)
         {
-            throw new ConflictException(errorsDescriptor.VersionMismatch(providerName), exception);
+            throw new VersionMismatchException(errorsDescriptor.VersionMismatch(providerName), exception);
         }
 
         await _PublishChangedAsync([.. grants.Keys], providerName, providerKey).ConfigureAwait(false);
@@ -249,6 +249,47 @@ public sealed class PermissionManager(
         // Every removed name rather than a wildcard: a receiver should be able to match on the names it holds without
         // knowing what else this provider scope contained.
         await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
+    }
+
+    public async Task DeleteAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNullOrWhiteSpace(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKeys);
+
+        foreach (var providerKey in providerKeys)
+        {
+            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
+            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
+        }
+
+        var removedByKey = await grantStore
+            .DeleteAsync(providerName, providerKeys, cancellationToken)
+            .ConfigureAwait(false);
+
+        await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
+    }
+
+    public async Task DeleteByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNullOrWhiteSpace(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        Argument.IsPortableKey(providerKeyPrefix);
+
+        var removedByKey = await grantStore
+            .DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix, cancellationToken)
+            .ConfigureAwait(false);
+
+        await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -354,6 +395,53 @@ public sealed class PermissionManager(
             .ConfigureAwait(false);
 
         _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
+    }
+
+    /// <inheritdoc/>
+    public async Task DeleteAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrWhiteSpace(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKeys);
+
+        foreach (var providerKey in providerKeys)
+        {
+            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
+            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
+        }
+
+        var removedByKey = await grantStore
+            .DeleteEnlistedAsync(unitOfWork, providerName, providerKeys, cancellationToken)
+            .ConfigureAwait(false);
+
+        _PublishChangedBatchAfterCommit(unitOfWork, removedByKey, providerName);
+    }
+
+    /// <inheritdoc/>
+    public async Task DeleteByProviderKeyPrefixAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrWhiteSpace(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        Argument.IsPortableKey(providerKeyPrefix);
+
+        var removedByKey = await grantStore
+            .DeleteByProviderKeyPrefixEnlistedAsync(unitOfWork, providerName, providerKeyPrefix, cancellationToken)
+            .ConfigureAwait(false);
+
+        _PublishChangedBatchAfterCommit(unitOfWork, removedByKey, providerName);
     }
 
     private async Task<(IPermissionGrantProvider Provider, PermissionDefinition Permission)> _ResolveAsync(
@@ -480,6 +568,45 @@ public sealed class PermissionManager(
     /// committed grant; a rolled-back unit announces nothing. The callback restores the write's tenant, which the
     /// announcement carries and the code completing the unit may no longer hold.
     /// </summary>
+    private async Task _PublishChangedBatchAsync(
+        IReadOnlyDictionary<string, IReadOnlyList<string>> removedByKey,
+        string providerName
+    )
+    {
+        if (bus is null || removedByKey.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var (providerKey, removedNames) in removedByKey)
+        {
+            await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
+        }
+    }
+
+    private void _PublishChangedBatchAfterCommit(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> removedByKey,
+        string providerName
+    )
+    {
+        if (bus is null || removedByKey.Count == 0)
+        {
+            return;
+        }
+
+        var tenantId = currentTenant.Id;
+        var tenantName = currentTenant.Name;
+
+        unitOfWork.OnCompleted(async () =>
+        {
+            using (currentTenant.Change(tenantId, tenantName))
+            {
+                await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
+            }
+        });
+    }
+
     private void _PublishChangedAfterCommit(
         IUnitOfWork unitOfWork,
         string[] permissionNames,

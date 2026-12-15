@@ -132,6 +132,25 @@ public sealed class EgyptianNationalIdValidatorTests
     }
 
     [Fact]
+    public void should_parse_port_said_id_with_official_governorate_spelling()
+    {
+        // 29001010312345 = 1990-01-01, Port Said (03)
+        var result = EgyptianNationalIdValidator.TryParse(
+            "29001010312345",
+            out var year,
+            out var month,
+            out var day,
+            out var governorate
+        );
+
+        result.Should().BeTrue();
+        year.Should().Be(1990);
+        month.Should().Be(1);
+        day.Should().Be(1);
+        governorate.Should().Be("بورسعيد");
+    }
+
+    [Fact]
     public void should_return_false_from_try_parse_for_invalid()
     {
         var result = EgyptianNationalIdValidator.TryParse(
@@ -168,8 +187,8 @@ public sealed class EgyptianNationalIdValidatorTests
 
         // Verify key governorates
         map["01"].Should().Be("القاهرة");
-        map["02"].Should().Be("آلإسكندرية");
-        map["03"].Should().Be("بور سعيد");
+        map["02"].Should().Be("الإسكندرية");
+        map["03"].Should().Be("بورسعيد");
         map["04"].Should().Be("السويس");
         map["11"].Should().Be("دمياط");
         map["21"].Should().Be("الجيزة");

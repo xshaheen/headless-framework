@@ -67,4 +67,21 @@ public sealed class UrlValidatorsCorsOriginTests
             .Errors.Single(e => string.Equals(e.PropertyName, nameof(Box<string?>.Value), StringComparison.Ordinal));
         schemeFailure.ErrorMessage.Should().Contain("ftp").And.NotContain("{Scheme}");
     }
+
+    [Fact]
+    public void should_carry_the_scheme_but_not_the_origin_as_params_in_the_converted_error()
+    {
+        var formatError = _Validator
+            .TestValidate(new Box<string?>("not-an-origin"))
+            .Errors.ToErrorDescriptors()["value"]
+            .Single();
+        formatError.Params.Should().BeNull();
+
+        var schemeError = _Validator
+            .TestValidate(new Box<string?>("ftp://example.com"))
+            .Errors.ToErrorDescriptors()["value"]
+            .Single();
+        schemeError.Params.Should().NotBeNull().And.NotContainKey("propertyValue");
+        schemeError.Params.Should().ContainKey("scheme").WhoseValue.Should().Be("ftp");
+    }
 }

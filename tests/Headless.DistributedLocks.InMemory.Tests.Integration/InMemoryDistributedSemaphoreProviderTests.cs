@@ -46,6 +46,7 @@ public sealed class InMemoryDistributedSemaphoreProviderTests : DistributedSemap
             {
                 if (i % 100 is 0)
                 {
+                    // real-wait: timer callbacks run on the thread pool between fake-clock steps, with no signal
                     await TimeProvider.System.Delay(TimeSpan.FromMilliseconds(1), cancellationToken);
                 }
                 else

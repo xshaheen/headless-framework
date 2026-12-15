@@ -4,6 +4,7 @@ using Dapper;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.PostgreSql;
+using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -302,16 +303,22 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
     {
         await using var observer = new NpgsqlConnection(fixture.ConnectionString);
         await observer.OpenAsync(AbortToken);
-        for (var attempt = 0; attempt < 100; attempt++)
+
+        try
         {
-            if (await observer.ExecuteScalarAsync<long>(_Cmd(sql, param)) >= 2)
-            {
-                return true;
-            }
+            await Eventually.UntilAsync(
+                async _ => await observer.ExecuteScalarAsync<long>(_Cmd(sql, param)) >= 2,
+                timeout: TimeSpan.FromSeconds(5),
+                interval: TimeSpan.FromMilliseconds(20),
+                cancellationToken: AbortToken
+            );
 
-            await Task.Delay(TimeSpan.FromMilliseconds(20), AbortToken);
+            return true;
         }
-
-        return false;
+        catch (TimeoutException)
+        {
+            // The caller asserts on the result, so its message carries what was observed instead of the timeout.
+            return false;
+        }
     }
 }

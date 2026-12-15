@@ -116,6 +116,7 @@ A message the policy gives up on is stored as `Failed` with no `NextRetryAt`. Th
 - the budget is spent (`RetriesExhausted`);
 - a fail rule or the built-in permanent set matches (`PermanentFailure`);
 - the payload fails to deserialize at execution (`PermanentFailure`);
+- a [claimed](claim-check.md#consume-behavior) body is gone or does not match its reference (`PermanentFailure`, fingerprint `v1:claim-check-missing`); a store that cannot be reached is retried instead;
 - the stored message's consumer is no longer registered (`PermanentFailure`);
 - the delivery deadline, or a request's response deadline, passed before the attempt (`DeliveryDeadlineExpired`);
 - the message is poisoned on arrival (`PermanentFailure`, no storage id). The transport message is dead-lettered with a reason code where the transport supports it (Azure Service Bus, RabbitMQ with a dead-letter exchange, NATS JetStream `AckTerminate`) and committed elsewhere. The poison row is the record the dashboard shows and re-executes.

@@ -115,6 +115,7 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
         await started.Task.WaitAsync(_waitBudget, AbortToken);
 
         var stop = host.StopAsync(CancellationToken.None);
+        // real-wait: a negative check; nothing signals that the drain reached its wait
         await Task.Delay(200, AbortToken);
         stop.IsCompleted.Should().BeFalse("the drain must still be waiting on the in-flight job");
 
@@ -147,7 +148,9 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
         manager
             .SetTickersInProgress(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(call.Arg<JobExecutionState[]>()));
-        manager.RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(1));
+        manager
+            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
         manager
             .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<bool?>(false));

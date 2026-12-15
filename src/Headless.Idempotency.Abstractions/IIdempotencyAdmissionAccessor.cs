@@ -28,7 +28,10 @@ public interface IIdempotencyAdmissionAccessor
     /// <param name="admission">
     /// The admission to make active, or <see langword="null" /> to clear the ambient admission for the scope.
     /// </param>
-    /// <returns>A disposable handle that restores the prior ambient admission.</returns>
+    /// <returns>
+    /// A disposable handle that ends the scope, so the enclosing scope's admission is current again. Disposing it also
+    /// ends the scope in every task the scope started.
+    /// </returns>
     [MustDisposeResource]
     IDisposable Change(IdempotentAdmission? admission);
 }

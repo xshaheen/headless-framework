@@ -191,144 +191,159 @@ verify_project_manifest() {
     printf 'Verified %s canonical package IDs against evaluated packable projects.\n' "$(wc -l < "$evaluated_ids" | tr -d ' ')"
 }
 
-read_nuspec_metadata() {
-    local -r nuspec_file="$1"
-
-    python3 - "$nuspec_file" <<'PY'
-import sys
-import xml.etree.ElementTree as ET
-
-root = ET.parse(sys.argv[1]).getroot()
-metadata = next((item for item in root.iter() if item.tag.rsplit("}", 1)[-1] == "metadata"), None)
-if metadata is None:
-    raise SystemExit("nuspec metadata element is missing")
-
-def child_text(name: str) -> str:
-    element = next((item for item in metadata if item.tag.rsplit("}", 1)[-1] == name), None)
-    return "" if element is None or element.text is None else element.text.strip()
-
-repository = next((item for item in metadata if item.tag.rsplit("}", 1)[-1] == "repository"), None)
-print(child_text("id"))
-print(child_text("version"))
-print("" if repository is None else repository.attrib.get("url", "").strip())
-print("" if repository is None else repository.attrib.get("commit", "").strip())
-for dependency in metadata.iter():
-    if dependency.tag.rsplit("}", 1)[-1] != "dependency":
-        continue
-    dependency_id = dependency.attrib.get("id", "").strip()
-    if dependency_id.startswith("Headless."):
-        print(f"{dependency_id}\t{dependency.attrib.get('version', '').strip()}")
-PY
-}
-
-verify_sbom() {
-    local -r sbom_file="$1"
-    local -r package_id="$2"
-    local -r package_version="$3"
-
-    jq -e \
-        --arg package_id "$package_id" \
-        --arg package_version "$package_version" '
-            .spdxVersion == "SPDX-2.2"
-            and .SPDXID == "SPDXRef-DOCUMENT"
-            and .dataLicense == "CC0-1.0"
-            and (.documentNamespace | type == "string" and length > 0)
-            and (.creationInfo.creators | type == "array" and length > 0)
-            and (.packages | type == "array")
-            and (.relationships | type == "array")
-            and ([
-                .packages[]
-                | select(
-                    .SPDXID == "SPDXRef-RootPackage"
-                    and .name == $package_id
-                    and .versionInfo == $package_version
-                )
-            ] | length == 1)
-        ' "$sbom_file" >/dev/null || die "Invalid or mismatched SPDX SBOM for $package_id $package_version"
-}
-
 verify_package_archives() {
-    local package
-    local package_index=0
-    local entries_file
-    local nuspec_entry
-    local nuspec_count
-    local sbom_count
-    local nuspec_file
-    local sbom_file
-    local metadata_file
-    local package_id
-    local package_version
-    local repository_url
-    local repository_commit
-    local dependency_id
-    local dependency_version
     local -r actual_ids="$TEMP_DIR/actual-package-ids.txt"
     local -r actual_ids_sorted="$TEMP_DIR/actual-package-ids.sorted.txt"
     local -r actual_identities="$TEMP_DIR/actual-package-identities.txt"
     local -r duplicate_identities="$TEMP_DIR/duplicate-package-identities.txt"
-    local packages=()
+    local package_count
 
-    require_command jq
     require_command python3
-    require_command unzip
 
     [[ -d "$PACKAGES_DIR" ]] || die "Packages directory not found: $PACKAGES_DIR"
     [[ -n "$EXPECTED_VERSION" ]] || die "--expected-version is required when verifying package archives"
     [[ -n "$EXPECTED_REPOSITORY_COMMIT" ]] || die "--repository-commit or GITHUB_SHA is required"
     [[ "$EXPECTED_REPOSITORY_COMMIT" =~ ^[0-9a-fA-F]{40,64}$ ]] || die "Expected repository commit is not a full Git SHA"
 
-    while IFS= read -r -d '' package; do
-        packages+=("$package")
-    done < <(find "$PACKAGES_DIR" -maxdepth 1 -type f -name '*.nupkg' -print0)
-    [[ "${#packages[@]}" -gt 0 ]] || die "No .nupkg files found in $PACKAGES_DIR"
+    # Verify every archive in one Python process instead of forking unzip, python3, and jq per package.
+    python3 - \
+        "$PACKAGES_DIR" \
+        "$EXPECTED_VERSION" \
+        "$EXPECTED_REPOSITORY_URL" \
+        "$EXPECTED_REPOSITORY_COMMIT" \
+        "$actual_ids" \
+        "$actual_identities" <<'PY'
+import json
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
 
-    : > "$actual_ids"
-    : > "$actual_identities"
 
-    for package in "${packages[@]}"; do
-        package_index=$((package_index + 1))
-        unzip -tqq "$package" >/dev/null || die "Corrupt NuGet archive: $package"
+def fail(message: str) -> None:
+    print(f"ERROR: {message}", file=sys.stderr)
+    raise SystemExit(3)
 
-        entries_file="$TEMP_DIR/package-$package_index.entries.txt"
-        unzip -Z1 "$package" > "$entries_file"
 
-        nuspec_count="$(awk '/\.nuspec$/ { count++ } END { print count + 0 }' "$entries_file")"
-        [[ "$nuspec_count" -eq 1 ]] || die "Package must contain exactly one .nuspec: $package"
-        nuspec_entry="$(awk '/\.nuspec$/ { print }' "$entries_file")"
+def verify_sbom(raw: bytes, package_id: str, package_version: str) -> None:
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except Exception:
+        fail(f"Invalid or mismatched SPDX SBOM for {package_id} {package_version}")
 
-        sbom_count="$(awk '$0 == "_manifest/spdx_2.2/manifest.spdx.json" { count++ } END { print count + 0 }' "$entries_file")"
-        [[ "$sbom_count" -eq 1 ]] || die "Package must contain one embedded SPDX 2.2 manifest: $package"
+    if not isinstance(doc, dict):
+        fail(f"Invalid or mismatched SPDX SBOM for {package_id} {package_version}")
+    creation_info = doc.get("creationInfo")
+    creators = creation_info.get("creators") if isinstance(creation_info, dict) else None
+    packages = doc.get("packages")
+    relationships = doc.get("relationships")
+    namespace = doc.get("documentNamespace")
+    ok = (
+        doc.get("spdxVersion") == "SPDX-2.2"
+        and doc.get("SPDXID") == "SPDXRef-DOCUMENT"
+        and doc.get("dataLicense") == "CC0-1.0"
+        and isinstance(namespace, str)
+        and len(namespace) > 0
+        and isinstance(creators, list)
+        and len(creators) > 0
+        and isinstance(packages, list)
+        and isinstance(relationships, list)
+    )
+    if ok:
+        root_matches = [
+            item
+            for item in packages
+            if isinstance(item, dict)
+            and item.get("SPDXID") == "SPDXRef-RootPackage"
+            and item.get("name") == package_id
+            and item.get("versionInfo") == package_version
+        ]
+        ok = len(root_matches) == 1
+    if not ok:
+        fail(f"Invalid or mismatched SPDX SBOM for {package_id} {package_version}")
 
-        nuspec_file="$TEMP_DIR/package-$package_index.nuspec"
-        sbom_file="$TEMP_DIR/package-$package_index.spdx.json"
-        metadata_file="$TEMP_DIR/package-$package_index.metadata.txt"
-        unzip -p "$package" "$nuspec_entry" > "$nuspec_file"
-        unzip -p "$package" '_manifest/spdx_2.2/manifest.spdx.json' > "$sbom_file"
-        read_nuspec_metadata "$nuspec_file" > "$metadata_file"
 
-        package_id="$(sed -n '1p' "$metadata_file")"
-        package_version="$(sed -n '2p' "$metadata_file")"
-        repository_url="$(sed -n '3p' "$metadata_file")"
-        repository_commit="$(sed -n '4p' "$metadata_file")"
+packages_dir = Path(sys.argv[1])
+expected_version = sys.argv[2]
+expected_repo_url = sys.argv[3]
+expected_repo_commit = sys.argv[4]
+actual_ids_path = Path(sys.argv[5])
+actual_identities_path = Path(sys.argv[6])
 
-        [[ "$package_id" == Headless.* ]] || die "Package ID must use the Headless.* prefix: $package_id"
-        [[ "$package_version" == "$EXPECTED_VERSION" ]] || die "Unexpected version for $package_id: $package_version"
-        [[ "$repository_url" == "$EXPECTED_REPOSITORY_URL" ]] || die "Unexpected repository URL for $package_id"
-        [[ "$repository_commit" == "$EXPECTED_REPOSITORY_COMMIT" ]] || die "Unexpected repository commit for $package_id"
+nupkgs = sorted(p for p in packages_dir.iterdir() if p.is_file() and p.name.endswith(".nupkg"))
+if not nupkgs:
+    fail(f"No .nupkg files found in {packages_dir}")
 
-        # Siblings ship together and providers bind their family root's internals, so a Headless dependency must be
-        # the exact version this package was built with; an open range lets a consumer mix versions that fail at run time.
-        while IFS=$'\t' read -r dependency_id dependency_version; do
-            [[ "$dependency_version" == "[$EXPECTED_VERSION]" ]] \
-                || die "$package_id must depend on $dependency_id at exactly [$EXPECTED_VERSION], not $dependency_version"
-        done < <(sed -n '5,$p' "$metadata_file")
+ids_out: list[str] = []
+identities_out: list[str] = []
+exact_dep_version = f"[{expected_version}]"
 
-        verify_sbom "$sbom_file" "$package_id" "$package_version"
+for package in nupkgs:
+    try:
+        with zipfile.ZipFile(package, "r") as zf:
+            if zf.testzip() is not None:
+                fail(f"Corrupt NuGet archive: {package}")
+            names = zf.namelist()
+            nuspec_entries = [name for name in names if name.endswith(".nuspec")]
+            if len(nuspec_entries) != 1:
+                fail(f"Package must contain exactly one .nuspec: {package}")
+            sbom_entries = [name for name in names if name == "_manifest/spdx_2.2/manifest.spdx.json"]
+            if len(sbom_entries) != 1:
+                fail(f"Package must contain one embedded SPDX 2.2 manifest: {package}")
 
-        printf '%s\n' "$package_id" >> "$actual_ids"
-        printf '%s\t%s\n' "$package_id" "$package_version" >> "$actual_identities"
-    done
+            nuspec_bytes = zf.read(nuspec_entries[0])
+            sbom_bytes = zf.read("_manifest/spdx_2.2/manifest.spdx.json")
+    except zipfile.BadZipFile:
+        fail(f"Corrupt NuGet archive: {package}")
+
+    try:
+        root = ET.fromstring(nuspec_bytes)
+    except ET.ParseError:
+        fail(f"Corrupt nuspec in NuGet archive: {package}")
+
+    metadata = next((item for item in root.iter() if item.tag.rsplit("}", 1)[-1] == "metadata"), None)
+    if metadata is None:
+        fail(f"nuspec metadata element is missing: {package}")
+
+    def child_text(name: str) -> str:
+        element = next((item for item in metadata if item.tag.rsplit("}", 1)[-1] == name), None)
+        return "" if element is None or element.text is None else element.text.strip()
+
+    repository = next((item for item in metadata if item.tag.rsplit("}", 1)[-1] == "repository"), None)
+    package_id = child_text("id")
+    package_version = child_text("version")
+    repository_url = "" if repository is None else repository.attrib.get("url", "").strip()
+    repository_commit = "" if repository is None else repository.attrib.get("commit", "").strip()
+
+    if not package_id.startswith("Headless."):
+        fail(f"Package ID must use the Headless.* prefix: {package_id}")
+    if package_version != expected_version:
+        fail(f"Unexpected version for {package_id}: {package_version}")
+    if repository_url != expected_repo_url:
+        fail(f"Unexpected repository URL for {package_id}")
+    if repository_commit != expected_repo_commit:
+        fail(f"Unexpected repository commit for {package_id}")
+
+    # Siblings ship together and providers bind their family root's internals, so a Headless dependency must be
+    # the exact version this package was built with; an open range lets a consumer mix versions that fail at run time.
+    for dependency in metadata.iter():
+        if dependency.tag.rsplit("}", 1)[-1] != "dependency":
+            continue
+        dep_id = dependency.attrib.get("id", "").strip()
+        if dep_id.startswith("Headless."):
+            dep_version = dependency.attrib.get("version", "").strip()
+            if dep_version != exact_dep_version:
+                fail(f"{package_id} must depend on {dep_id} at exactly {exact_dep_version}, not {dep_version}")
+
+    verify_sbom(sbom_bytes, package_id, package_version)
+
+    ids_out.append(package_id)
+    identities_out.append(f"{package_id}\t{package_version}")
+
+actual_ids_path.write_text("\n".join(ids_out) + "\n", encoding="utf-8")
+actual_identities_path.write_text("\n".join(identities_out) + "\n", encoding="utf-8")
+PY
+    package_count="$(wc -l < "$actual_ids" | tr -d ' ')"
 
     LC_ALL=C sort "$actual_ids" > "$actual_ids_sorted"
     LC_ALL=C sort "$actual_identities" | uniq -d > "$duplicate_identities"
@@ -343,7 +358,7 @@ verify_package_archives() {
         die "Produced package IDs do not exactly match the canonical manifest"
     }
 
-    printf 'Verified %s immutable package archive(s) at version %s.\n' "${#packages[@]}" "$EXPECTED_VERSION"
+    printf 'Verified %s immutable package archive(s) at version %s.\n' "$package_count" "$EXPECTED_VERSION"
 }
 
 preflight_nuget_org() {

@@ -53,11 +53,18 @@ public class HeadlessRustFsFixture() : ContainerFixture<ContainerBuilder, IConta
             .WithPortBinding(RustFsPort, assignRandomHostPort: true)
             .WithEnvironment("RUSTFS_ACCESS_KEY", AccessKey)
             .WithEnvironment("RUSTFS_SECRET_KEY", SecretKey)
-            // Checked inside the container once the S3 API serves. A readiness request through the host would wait
-            // forever on a port another listener holds; the port check after the start covers the host path.
+            // Checked inside the container once both /health/ready and an authenticated SigV4 S3 ListBuckets call
+            // succeed: RustFS serves /health/ready before its S3 IAM/storage layer finishes initializing, which
+            // otherwise fails the first bucket call with HTTP 503 ("Server not initialized yet, please try again").
+            // A readiness request through the host would wait forever on a port another listener holds; the port check
+            // after the start covers the host path.
             .WithWaitStrategy(
                 Wait.ForUnixContainer()
-                    .UntilCommandIsCompleted("curl", "-fsS", $"http://127.0.0.1:{RustFsPort}/health/ready")
+                    .UntilCommandIsCompleted(
+                        "sh",
+                        "-c",
+                        $"curl -fsS http://127.0.0.1:{RustFsPort}/health/ready >/dev/null && curl -fsS --aws-sigv4 \"aws:amz:us-east-1:s3\" --user \"$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY\" http://127.0.0.1:{RustFsPort}/ >/dev/null"
+                    )
             );
     }
 

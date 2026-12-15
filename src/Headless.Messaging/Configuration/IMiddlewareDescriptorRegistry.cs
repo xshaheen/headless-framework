@@ -216,7 +216,6 @@ internal sealed class MiddlewareDescriptorRegistry : IMiddlewareDescriptorRegist
     {
         lock (_lock)
         {
-            var hasConsumeDescriptors = false;
             var bus = new List<MiddlewareDescriptor>();
             var typed = new List<MiddlewareDescriptor>();
 
@@ -232,8 +231,6 @@ internal sealed class MiddlewareDescriptorRegistry : IMiddlewareDescriptorRegist
                     continue;
                 }
 
-                hasConsumeDescriptors = true;
-
                 if (descriptor.Scope == MiddlewareScope.Bus)
                 {
                     bus.Add(descriptor);
@@ -246,7 +243,9 @@ internal sealed class MiddlewareDescriptorRegistry : IMiddlewareDescriptorRegist
 
             descriptors = _Sort(bus).Concat(_Sort(typed)).ToArray();
 
-            return hasConsumeDescriptors;
+            // Only middleware that runs for this message counts: a typed middleware for another message on the lane
+            // would otherwise keep every delivery off the zero-middleware path and cost it a scope and a pipeline.
+            return descriptors.Count > 0;
         }
     }
 
@@ -333,9 +332,8 @@ internal sealed class MiddlewareDescriptorRegistry : IMiddlewareDescriptorRegist
 
             descriptors = _Sort(bus).Concat(_Sort(typed)).ToArray();
 
-            // Unlike the consume lookup, resolution here is registry-only with no DI-scan fallback,
-            // so the boolean must mean "middleware will run" — never a lane-matching descriptor that
-            // does not participate in this delivery.
+            // The boolean means "middleware will run", never a lane-matching descriptor that does not
+            // participate in this delivery.
             return descriptors.Count > 0;
         }
     }

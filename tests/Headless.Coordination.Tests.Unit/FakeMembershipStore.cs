@@ -57,6 +57,8 @@ internal sealed class FakeMembershipStore : IMembershipStore
 
     public List<NodeIdentity> Heartbeats { get; } = [];
 
+    public List<MembershipHeartbeatRequest> HeartbeatRequests { get; } = [];
+
     public List<NodeIdentity> Leaves { get; } = [];
 
     public async ValueTask<NodeIncarnation> AllocateIncarnationAsync(
@@ -97,10 +99,13 @@ internal sealed class FakeMembershipStore : IMembershipStore
         return ValueTask.FromResult(true);
     }
 
-    public async ValueTask<bool> HeartbeatAsync(NodeIdentity identity, CancellationToken cancellationToken = default)
+    public async ValueTask<bool> HeartbeatAsync(
+        MembershipHeartbeatRequest heartbeat,
+        CancellationToken cancellationToken
+    )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        _RecordHeartbeat(identity);
+        _RecordHeartbeat(heartbeat);
 
         if (ThrowOnHeartbeat)
         {
@@ -222,11 +227,12 @@ internal sealed class FakeMembershipStore : IMembershipStore
         }
     }
 
-    private void _RecordHeartbeat(NodeIdentity identity)
+    private void _RecordHeartbeat(MembershipHeartbeatRequest heartbeat)
     {
         lock (_heartbeatLock)
         {
-            Heartbeats.Add(identity);
+            Heartbeats.Add(heartbeat.Identity);
+            HeartbeatRequests.Add(heartbeat);
 
             for (var i = _heartbeatWaiters.Count - 1; i >= 0; i--)
             {

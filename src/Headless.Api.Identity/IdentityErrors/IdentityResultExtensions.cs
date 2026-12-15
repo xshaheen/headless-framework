@@ -41,19 +41,9 @@ public static class IdentityResultExtensions
     /// <returns>An <see cref="ErrorDescriptor"/> with code, description, and all params.</returns>
     public static ErrorDescriptor ToErrorDescriptor(this ParamsIdentityError paramsError)
     {
-        var descriptor = new ErrorDescriptor(paramsError.Code, paramsError.Description);
-
-        if (paramsError.Params is null)
-        {
-            return descriptor;
-        }
-
-        foreach (var (key, value) in paramsError.Params)
-        {
-            descriptor.WithParam(key, value);
-        }
-
-        return descriptor;
+        return paramsError.Params is { Count: > 0 }
+            ? new ErrorDescriptor(paramsError.Code, paramsError.Description, paramsError.Params)
+            : new ErrorDescriptor(paramsError.Code, paramsError.Description);
     }
 
     /// <summary>

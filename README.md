@@ -14,7 +14,7 @@
 
 [اللغة: العربية](README.ar.md)
 
-229 packages &bull; One setup grammar &bull; Swap any provider in one line
+234 packages &bull; One setup grammar &bull; Swap any provider in one line
 
 [Why Headless](#why-headless) &bull; [60-second start](#60-second-start) &bull; [One grammar, every domain](#one-grammar-every-domain) &bull; [What is in the box](#what-is-in-the-box) &bull; [Package catalog](#package-catalog)
 
@@ -44,9 +44,9 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 Every service, repository, and handler that injects `ICache` is untouched by that edit. The same holds for `IBlobStorage` across S3, Azure, Cloudflare R2, the file system, Redis, and SFTP; for `IEmailSender` across SES, Azure Communication Services, and SMTP; and for messaging across seven transports.
 
-**You install three packages, not 229.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
+**You install three packages, not 234.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
 
-**Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 122 unit-test projects and 63 integration-test projects on that split.
+**Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 123 unit-test projects and 63 integration-test projects on that split.
 
 **The hard parts are already written.** Background jobs claim work atomically with `FOR UPDATE SKIP LOCKED` on PostgreSQL and `UPDLOCK, READPAST, ROWLOCK` on SQL Server. Messaging writes to a transactional outbox inside your EF Core save. Distributed locks use PostgreSQL advisory locks and SQL Server application locks rather than an improvised `SET NX`. Node membership reads liveness from the server clock, not the node's clock. Each of these is a place where a plausible-looking implementation loses messages or runs a job twice.
 
@@ -173,8 +173,8 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Permissions | `AddHeadlessPermissions` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
 | Audit log | `AddHeadlessAuditLog` | `UsePostgreSqlEntityFramework<TContext>`, `UseSqlServerEntityFramework<TContext>`, `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
 | CAPTCHA | `AddHeadlessCaptcha` | `UseReCaptchaV2`, `UseReCaptchaV3`, `UseTurnstile` |
-| Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`, `UseKafka`, `UseAws`, `UseAzureServiceBus`, `UseNats`, `UseRedis`, `UseInMemory`. Named transport: `AddTransport(name)` with `UseRabbitMq` or `UseInMemory`. Storage: `UsePostgreSql`, `UseSqlServer`, `UseInMemoryStorage` |
-| Background jobs | `AddHeadlessJobs` | EF Core persistence with PostgreSQL or SQL Server atomic claims |
+| Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`, `UseKafka`, `UseAws`, `UseAzureServiceBus`, `UseNats`, `UseRedis`, `UseInMemory`. Named transport: `AddTransport(name)` with `UseRabbitMq` or `UseInMemory`. Storage: `UsePostgreSql`, `UseSqlServer`, `UseInMemoryStorage`. Claim check: `UseClaimCheck` |
+| Background jobs | `AddHeadlessJobs` | `UsePostgreSql<TContext>`, `UseSqlServer<TContext>`, or `UseEntityFramework` with `UsePortableClaims(dialect)` |
 
 Two rules follow from that shape:
 
@@ -255,7 +255,7 @@ Provider packages are ordinary NuGet packages. To add a custom backend, implemen
 ## Package catalog
 
 <details>
-<summary><strong>All 229 packages, grouped by domain</strong> — expand to browse</summary>
+<summary><strong>All 234 packages, grouped by domain</strong> — expand to browse</summary>
 
 ### API & Web
 
@@ -342,7 +342,7 @@ Multi-tier caching behind one abstraction: in-memory, Redis, and hybrid L1/L2.
 
 ### Captcha
 
-Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA v2/v3 and Cloudflare Turnstile through a single builder.
+Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA v2/v3 and Cloudflare Turnstile through a single builder, and guard endpoints with Minimal API and MVC filters.
 
 | Package | Description |
 |---------|-------------|
@@ -350,6 +350,16 @@ Verify CAPTCHA tokens behind one pass/fail abstraction. Compose Google reCAPTCHA
 | [Headless.Captcha](src/Headless.Captcha/README.md) | CAPTCHA setup and validation pipeline |
 | [Headless.Captcha.ReCaptcha](src/Headless.Captcha.ReCaptcha/README.md) | Google reCAPTCHA v2/v3 provider |
 | [Headless.Captcha.Turnstile](src/Headless.Captcha.Turnstile/README.md) | Cloudflare Turnstile provider |
+| [Headless.Captcha.AspNetCore](src/Headless.Captcha.AspNetCore/README.md) | Minimal API and MVC filters that verify a CAPTCHA token before model binding |
+
+### Cloudflare
+
+Cloudflare header names, edge IP ranges to trust its forwarded headers, zone cache purge, and the ASP.NET Core side: the verified visitor address and location, Origin Lock, Cloudflare cache headers, and Cloudflare Access sign-in.
+
+| Package | Description |
+|---------|-------------|
+| [Headless.Cloudflare](src/Headless.Cloudflare/README.md) | Cloudflare headers, edge IP range checks with opt-in refresh, and zone cache purge |
+| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | Visitor address, scheme, Ray ID, and location from verified Cloudflare requests, Origin Lock, trace and log tags, `Cloudflare-CDN-Cache-Control` and `Cache-Tag` helpers, the Cloudflare Access authentication scheme, and the request's location as `ICloudflareIpLocation` |
 
 ### Email
 
@@ -447,6 +457,7 @@ Distributed message bus with a transactional outbox, retries, delayed delivery, 
 | [Headless.Messaging.Queue.Abstractions](src/Headless.Messaging.Queue.Abstractions/README.md) | Point-to-point queue publisher and request client contracts |
 | [Headless.Messaging](src/Headless.Messaging/README.md) | Runtime engine: outbox, retries, delayed delivery, consumer orchestration |
 | [Headless.Messaging.SourceGenerator](src/Headless.Messaging.SourceGenerator/README.md) | Compile-time registration and typed dispatch for `[BusConsumer]` and `[QueueConsumer]` classes |
+| [Headless.Messaging.ClaimCheck](src/Headless.Messaging.ClaimCheck/README.md) | Stores message bodies over a lane's threshold in blob storage and sends only a reference |
 | [Headless.Messaging.Dashboard](src/Headless.Messaging.Dashboard/README.md) | The Messaging module of the dashboard: messages of every outbox, failures, and commands |
 | [Headless.Dashboard.Consul](src/Headless.Dashboard.Consul/README.md) | Consul node discovery and self-registration for the dashboard |
 | [Headless.Dashboard.Coordination](src/Headless.Dashboard.Coordination/README.md) | Coordination membership node discovery for the dashboard |
@@ -747,6 +758,7 @@ Cross-cutting utilities that belong to no single domain.
 | [Headless.FluentValidation](src/Headless.FluentValidation/README.md) | FluentValidation extensions |
 | [Headless.Generator.Primitives](src/Headless.Generator.Primitives/README.md) | Primitive types source generator |
 | [Headless.Generator.Primitives.Abstractions](src/Headless.Generator.Primitives.Abstractions/README.md) | Generator abstractions |
+| [Headless.Generator.Resources](src/Headless.Generator.Resources/README.md) | JSON-first localized errors, messages, and text catalog source generator |
 | [Headless.Hosting](src/Headless.Hosting/README.md) | .NET hosting utilities |
 | [Headless.Http.Resilience](src/Headless.Http.Resilience/README.md) | Declared side-effect classes for outbound HTTP calls |
 | [Headless.NetTopologySuite](src/Headless.NetTopologySuite/README.md) | Geospatial utilities |

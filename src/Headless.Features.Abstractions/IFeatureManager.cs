@@ -200,10 +200,14 @@ public interface IFeatureManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="values"/> is empty, or <paramref name="version"/> is empty or white space.</exception>
+    /// <exception cref="Headless.VersionMismatchException">
+    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.ConflictException"/>
+    /// with error code <c>g:feature_version_mismatch</c>, also raised when the names differ from the ones read). The
+    /// Headless API exception handler maps this to 412 (<c>g:precondition_failed</c>) when the endpoint accepted an
+    /// <c>If-Match</c> tag, and to 409 otherwise.
+    /// </exception>
     /// <exception cref="Headless.ConflictException">
-    /// The group changed after <paramref name="version"/> was read (error code <c>g:feature_version_mismatch</c>, also
-    /// raised when the names differ from the ones read), or a feature is not defined or does not allow the provider, or
-    /// the provider is not registered or is read-only.
+    /// A feature is not defined or does not allow the provider, or the provider is not registered or is read-only.
     /// </exception>
     /// <exception cref="NotSupportedException">
     /// The provider's storage cannot version its values, or more than one provider is registered under the name.

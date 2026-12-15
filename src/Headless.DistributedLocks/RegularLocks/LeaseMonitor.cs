@@ -90,8 +90,11 @@ internal sealed class LeaseMonitor : IAsyncDisposable
         _anchorTimestamp = leaseHandle.AcquireTimestamp;
         _anchorTtl = _leaseDuration;
 
+        // One weak reference serves the loop, its cadence timers, and the deadline timer, so each timer this monitor arms
+        // names the same owner and a clock that inspects its timers can tell which lease a pending renewal belongs to.
+        var self = new WeakReference<LeaseMonitor>(this);
         var loopState = new MonitoringLoopState(
-            new WeakReference<LeaseMonitor>(this),
+            self,
             _nudgeSignal,
             timeProvider,
             leaseHandle.MonitoringCadence,
@@ -117,7 +120,7 @@ internal sealed class LeaseMonitor : IAsyncDisposable
         // pending timer is rooted by the timer queue and must not keep an abandoned monitor alive.
         _deadlineTimer = timeProvider.CreateTimer(
             static state => ((DeadlineTimerState)state!).OnDeadlineReached(),
-            new DeadlineTimerState(new WeakReference<LeaseMonitor>(this)),
+            new DeadlineTimerState(self),
             _GetTimeUntilDeadline(_anchorTimestamp, _anchorTtl),
             Timeout.InfiniteTimeSpan
         );
@@ -455,7 +458,18 @@ internal sealed class LeaseMonitor : IAsyncDisposable
     {
         while (!state.DisposalToken.IsCancellationRequested)
         {
-            using var cadenceSource = state.TimeProvider.CreateCancellationTokenSource(state.Cadence);
+            // A timer of the monitor's own rather than CreateCancellationTokenSource, whose timer carries only the token
+            // source: like the deadline, the cadence then carries its monitor, so the two can be matched to one lease.
+            // Disposed before the source, so a late tick finds the source still alive or is caught below.
+            using var cadenceSource = new CancellationTokenSource();
+            await using var cadence = state
+                .TimeProvider.CreateTimer(
+                    static timerState => ((CadenceTimerState)timerState!).OnCadence(),
+                    new CadenceTimerState(cadenceSource, state.Monitor),
+                    state.Cadence,
+                    Timeout.InfiniteTimeSpan
+                )
+                .ConfigureAwait(false);
             await state.NudgeSignal.SafeWaitAsync(cadenceSource.Token).ConfigureAwait(false);
 
             if (state.DisposalToken.IsCancellationRequested)
@@ -537,11 +551,32 @@ internal sealed class LeaseMonitor : IAsyncDisposable
 
     private sealed class DeadlineTimerState(WeakReference<LeaseMonitor> monitor)
     {
+        /// <summary>The monitor whose loss deadline this is; the same reference its cadence timers carry.</summary>
+        public WeakReference<LeaseMonitor> Monitor { get; } = monitor;
+
         public void OnDeadlineReached()
         {
-            if (monitor.TryGetTarget(out var target))
+            if (Monitor.TryGetTarget(out var target))
             {
                 target._OnDeadlineReached();
+            }
+        }
+    }
+
+    private sealed class CadenceTimerState(CancellationTokenSource cadence, WeakReference<LeaseMonitor> monitor)
+    {
+        /// <summary>The monitor this cadence wakes; the same reference its deadline timer carries.</summary>
+        public WeakReference<LeaseMonitor> Monitor { get; } = monitor;
+
+        public void OnCadence()
+        {
+            try
+            {
+                cadence.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The loop already moved on and disposed the source: a nudge woke it before this tick ran.
             }
         }
     }

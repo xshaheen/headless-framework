@@ -1584,9 +1584,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
     }
 
-    public async Task<int> RenewTimeJobLeaseAsync(
+    public async Task<JobLeaseRenewalResult> RenewTimeJobLeaseAsync(
         FencedRow<Guid> row,
         string claimOwner,
+        bool slideDescendants = true,
         CancellationToken cancellationToken = default
     )
     {
@@ -1596,7 +1597,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (!_IsLiveOwner(claimOwner))
         {
-            return 0;
+            return JobLeaseRenewalResult.Lost;
         }
 
         await using var dbContext = await DbContextFactory
@@ -1611,11 +1612,12 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 dbContext,
                 row,
                 LeaseDuration,
+                readCancellation: true,
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        if (renewed == 1)
+        if (renewed.Renewed && slideDescendants)
         {
             // The continuations still waiting under this run's claim expire with it, so they slide with it.
             await JobsSubtreeLeaseWalk
@@ -3237,7 +3239,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
     }
 
-    public async Task<int> RenewCronJobOccurrenceLeaseAsync(
+    public async Task<JobLeaseRenewalResult> RenewCronJobOccurrenceLeaseAsync(
         FencedRow<Guid> row,
         string claimOwner,
         CancellationToken cancellationToken = default
@@ -3248,7 +3250,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (!_IsLiveOwner(claimOwner))
         {
-            return 0;
+            return JobLeaseRenewalResult.Lost;
         }
 
         await using var dbContext = await DbContextFactory
@@ -3261,6 +3263,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 dbContext,
                 row,
                 LeaseDuration,
+                readCancellation: false,
                 cancellationToken
             )
             .ConfigureAwait(false);

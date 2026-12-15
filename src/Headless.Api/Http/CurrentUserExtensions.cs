@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Context;
 using AccountId = Headless.Primitives.AccountId;
@@ -22,7 +23,7 @@ public static class CurrentUserExtensions
     /// </exception>
     public static AccountId GetRequiredAccountId(this ICurrentUser user)
     {
-        return user.AccountId ?? throw new UnauthorizedException(GeneralMessageDescriber.NotAuthorized());
+        return user.AccountId ?? throw new UnauthorizedException(GeneralErrors.Unauthorized());
     }
 
     /// <summary>Returns the current user's user ID.</summary>
@@ -34,6 +35,6 @@ public static class CurrentUserExtensions
     /// </exception>
     public static UserId GetRequiredUserId(this ICurrentUser user)
     {
-        return user.UserId ?? throw new UnauthorizedException(GeneralMessageDescriber.NotAuthorized());
+        return user.UserId ?? throw new UnauthorizedException(GeneralErrors.Unauthorized());
     }
 }

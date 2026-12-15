@@ -44,6 +44,12 @@ public sealed class ApiResultHttpResult<T> : IResult, IEndpointMetadataProvider,
         _error = error;
     }
 
+    // A handler that returns its value directly, without ApiResult, may return null, which ApiResult<T>.Ok refuses.
+    internal ApiResultHttpResult(T value)
+    {
+        _value = value;
+    }
+
     int? IStatusCodeHttpResult.StatusCode =>
         _error is null ? StatusCodes.Status200OK : ApiResultProblemResponse.GetStatusCode(_error);
 
@@ -108,6 +114,14 @@ public sealed class ApiResultCreatedHttpResult<T>
     internal ApiResultCreatedHttpResult(ApiResultError error)
     {
         _error = error;
+    }
+
+    internal ApiResultCreatedHttpResult(T value, Func<T, string> location)
+    {
+        Argument.IsNotNull(location);
+
+        _value = value;
+        Location = location(value);
     }
 
     /// <summary>The <c>Location</c> of the created resource, or <see langword="null"/> for a failure.</summary>

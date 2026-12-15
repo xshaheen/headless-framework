@@ -4,6 +4,7 @@
 
 using Headless.Api;
 using Headless.Api.Resources;
+using Headless.MultiTenancy;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
@@ -32,7 +33,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
                 {
                     Status = StatusCodes.Status400BadRequest,
                     Title = HeadlessProblemDetailsConstants.Titles.BadRequest,
-                    Detail = Messages.problem_bad_request,
+                    Detail = ApiMessagesText.Problem.BadRequest(),
                 }
             );
 
@@ -43,7 +44,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
                 {
                     Status = StatusCodes.Status401Unauthorized,
                     Title = HeadlessProblemDetailsConstants.Titles.Unauthorized,
-                    Detail = Messages.problem_unauthorized,
+                    Detail = ApiMessagesText.Problem.Unauthorized(),
                 }
             );
 
@@ -54,7 +55,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
                 {
                     Status = StatusCodes.Status403Forbidden,
                     Title = HeadlessProblemDetailsConstants.Titles.Forbidden,
-                    Detail = Messages.problem_forbidden,
+                    Detail = ApiMessagesText.Problem.Forbidden(),
                 }
             );
 
@@ -65,7 +66,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
                 {
                     Status = StatusCodes.Status404NotFound,
                     Title = HeadlessProblemDetailsConstants.Titles.EndpointNotFound,
-                    Detail = Messages.problem_endpoint_not_found.Replace("{0}", "/test", StringComparison.Ordinal),
+                    Detail = ApiMessagesText.Problem.EndpointNotFound("/test"),
                 }
             );
 
@@ -300,19 +301,20 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         // given - TenantRequirementHandler sets this rejection when it fails authorization; it replaces
         // the generic Forbidden body with the structured g:tenant_required body. This is the path that
         // decouples tenant 403s from the IAuthorizationMiddlewareResultHandler registration order.
+        var expectedDetail = TenancyErrors.TenantRequired().Description;
         var problemCreator = Substitute.For<IProblemDetailsCreator>();
         problemCreator
             .Forbidden(
-                detail: Messages.g_tenant_required,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == GeneralErrorCodes.TenantRequired)
+                detail: expectedDetail,
+                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(
                 new ProblemDetails
                 {
                     Status = StatusCodes.Status403Forbidden,
                     Title = HeadlessProblemDetailsConstants.Titles.Forbidden,
-                    Detail = Messages.g_tenant_required,
-                    Extensions = { ["error"] = new { code = GeneralErrorCodes.TenantRequired } },
+                    Detail = expectedDetail,
+                    Extensions = { ["error"] = new { code = TenancyErrors.Codes.TenantRequired } },
                 }
             );
         var middleware = _CreateMiddleware(problemCreator);
@@ -338,12 +340,12 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
         root.GetProperty("status").GetInt32().Should().Be(StatusCodes.Status403Forbidden);
-        root.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrorCodes.TenantRequired);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrors.Codes.TenantRequired);
         problemCreator
             .Received(1)
             .Forbidden(
-                detail: Messages.g_tenant_required,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == GeneralErrorCodes.TenantRequired)
+                detail: expectedDetail,
+                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             );
         problemCreator.DidNotReceive().Forbidden();
     }
@@ -379,6 +381,39 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
     }
 
     [Fact]
+    public async Task should_return_normalized_problem_details_for_413()
+    {
+        // given - a component answered a body over a size limit with a bare 413
+        var problemCreator = _CreateProblemDetailsCreator();
+        problemCreator
+            .When(x => x.Normalize(Arg.Is<ProblemDetails>(p => p.Status == StatusCodes.Status413PayloadTooLarge)))
+            .Do(x => x.Arg<ProblemDetails>().Title = HeadlessProblemDetailsConstants.Titles.PayloadTooLarge);
+        var middleware = _CreateMiddleware(problemCreator);
+        var context = _CreateContext();
+        Task next(HttpContext ctx)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            return Task.CompletedTask;
+        }
+
+        // when
+        await middleware.InvokeAsync(context, next);
+
+        // then
+        context.Response.StatusCode.Should().Be(StatusCodes.Status413PayloadTooLarge);
+        context.Response.ContentType.Should().StartWith("application/problem+json");
+
+        context.Response.Body.Position = 0;
+        using var reader = new StreamReader(context.Response.Body, leaveOpen: true);
+        using var doc = JsonDocument.Parse(await reader.ReadToEndAsync(AbortToken));
+        doc.RootElement.GetProperty("status").GetInt32().Should().Be(StatusCodes.Status413PayloadTooLarge);
+        doc.RootElement.GetProperty("title")
+            .GetString()
+            .Should()
+            .Be(HeadlessProblemDetailsConstants.Titles.PayloadTooLarge);
+    }
+
+    [Fact]
     public async Task should_not_rewrite_when_status_is_401_and_tenant_feature_set()
     {
         // given - the tenant feature is scoped to 403; a 401 with the feature set must not be
@@ -410,11 +445,12 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         // given - the tenant rejection runs ahead of the Content-Type/Content-Length short-circuit so that
         // a partial response written by a consumer's IAuthorizationMiddlewareResultHandler is
         // replaced with the structured g:tenant_required body.
+        var expectedDetail = TenancyErrors.TenantRequired().Description;
         var problemCreator = Substitute.For<IProblemDetailsCreator>();
         problemCreator
             .Forbidden(
-                detail: Messages.g_tenant_required,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == GeneralErrorCodes.TenantRequired)
+                detail: expectedDetail,
+                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(
                 new ProblemDetails
@@ -441,8 +477,8 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         problemCreator
             .Received(1)
             .Forbidden(
-                detail: Messages.g_tenant_required,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == GeneralErrorCodes.TenantRequired)
+                detail: expectedDetail,
+                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             );
     }
 

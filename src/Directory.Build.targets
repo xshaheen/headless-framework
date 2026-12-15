@@ -21,6 +21,33 @@
        whichever SDK restores it, and that version lands in the committed lock file. global.json rolls forward to the
        newest feature band, so CI and a contributor with an older SDK patch disagree and the locked-mode restore fails
        with NU1004. Pinning the pack makes the lock file independent of the installed SDK; raise it with the SDK. -->
+  <!-- A package with Resources/*.res.json catalogs compiles them with Headless.Generator.Resources. A NuGet consumer
+       gets the generator's buildTransitive props and targets from the package, but a ProjectReference never imports
+       buildTransitive, so this wires the reference and both imports once instead of in every project. The catalogs
+       compile into the package, so the reference stays build-time only (PrivateAssets). scripts/project-graph.py
+       mirrors this rule so a generator change still selects these packages. -->
+  <PropertyGroup>
+    <_HeadlessResourcesGeneratorDir>$(MSBuildThisFileDirectory)Headless.Generator.Resources\</_HeadlessResourcesGeneratorDir>
+    <HeadlessUseResourcesGenerator
+      Condition="'$(HeadlessUseResourcesGenerator)' == '' and '$(MSBuildProjectName)' != 'Headless.Generator.Resources' and Exists('$(MSBuildProjectDirectory)\Resources') and '$([System.IO.Directory]::GetFiles(`$(MSBuildProjectDirectory)\Resources`, `*.res.json`))' != ''"
+      >true</HeadlessUseResourcesGenerator>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(HeadlessUseResourcesGenerator)' == 'true'">
+    <ProjectReference
+      Include="$(_HeadlessResourcesGeneratorDir)Headless.Generator.Resources.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
+  </ItemGroup>
+  <Import
+    Project="$(_HeadlessResourcesGeneratorDir)buildTransitive\Headless.Generator.Resources.props"
+    Condition="'$(HeadlessUseResourcesGenerator)' == 'true'"
+  />
+  <Import
+    Project="$(_HeadlessResourcesGeneratorDir)buildTransitive\Headless.Generator.Resources.targets"
+    Condition="'$(HeadlessUseResourcesGenerator)' == 'true'"
+  />
   <Target Name="PinILLinkPackVersion" BeforeTargets="ProcessFrameworkReferences">
     <ItemGroup>
       <KnownILLinkPack Condition="'%(KnownILLinkPack.TargetFramework)' == 'net10.0'" ILLinkPackVersion="10.0.13" />

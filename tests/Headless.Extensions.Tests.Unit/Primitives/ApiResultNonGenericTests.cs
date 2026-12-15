@@ -217,8 +217,20 @@ public sealed class ApiResultNonGenericTests
 
         // then
         result.Error.Should().BeOfType<ConflictError>();
-        result.Error.Code.Should().Be(ApiResultErrorCodes.Default);
+        result.Error.Code.Should().Be("g:conflict");
         result.Error.Message.Should().Be("Email already exists");
+    }
+
+    [Fact]
+    public void should_default_message_only_unauthorized_to_the_unauthorized_code()
+    {
+        // when
+        var result = ApiResult.Unauthorized("Session expired");
+
+        // then
+        result.Error.Should().BeOfType<UnauthorizedError>();
+        result.Error.Code.Should().Be("g:unauthorized");
+        result.Error.Message.Should().Be("Session expired");
     }
 
     [Fact]

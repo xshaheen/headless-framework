@@ -144,4 +144,48 @@ public sealed class SimulationClockTests : TestBase
         // then
         await clear.WaitAsync(PipelineHosts.Bound, AbortToken);
     }
+
+    [Fact]
+    public async Task should_list_pending_timers_nearest_first_with_their_state_and_the_order_they_were_armed_in()
+    {
+        // given
+        var clock = new SimulationClock();
+        var start = clock.GetUtcNow();
+        var first = new object();
+        var second = new object();
+        await using var later = clock.CreateTimer(_ => { }, first, TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
+        await using var sooner = clock.CreateTimer(_ => { }, second, TimeSpan.FromSeconds(2), Timeout.InfiniteTimeSpan);
+
+        // when: the first timer is re-armed, as a renewal moves a loss deadline
+        later.Change(TimeSpan.FromSeconds(9), Timeout.InfiniteTimeSpan);
+
+        // then
+        var timers = clock.PendingTimers();
+        timers.Select(static timer => timer.State).Should().Equal(second, first);
+        timers.Select(static timer => timer.DueAt).Should().Equal(start.AddSeconds(2), start.AddSeconds(9));
+        timers[1].ArmedAt.Should().BeGreaterThan(timers[0].ArmedAt, "re-arming takes a new place in the order");
+    }
+
+    [Fact]
+    public async Task should_check_a_timer_condition_again_when_a_timer_is_armed_and_when_the_clock_moves()
+    {
+        // given: a condition that needs a timer armed, then the clock past a point
+        var clock = new SimulationClock();
+        var until = clock.GetUtcNow().AddSeconds(3);
+        var reached = clock.WhenTimersAsync((now, timers) => timers.Count > 0 && now >= until, AbortToken);
+        reached.IsCompleted.Should().BeFalse("no timer is armed yet");
+
+        // when
+        await using var timer = clock.CreateTimer(
+            _ => { },
+            state: null,
+            TimeSpan.FromHours(1),
+            Timeout.InfiniteTimeSpan
+        );
+        reached.IsCompleted.Should().BeFalse("the clock has not reached the point yet");
+        clock.Advance(TimeSpan.FromSeconds(3));
+
+        // then
+        await reached.WaitAsync(PipelineHosts.Bound, AbortToken);
+    }
 }

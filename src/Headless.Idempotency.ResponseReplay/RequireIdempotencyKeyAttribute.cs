@@ -4,7 +4,7 @@ namespace Headless.Idempotency;
 
 /// <summary>
 /// Refuses requests to the decorated controller or action that carry no idempotency key with <c>400</c>
-/// (<see cref="HttpIdempotencyErrorCodes.KeyRequired" />), so a client cannot run the operation without duplicate
+/// (<see cref="HttpIdempotencyErrors.Codes.IdempotencyKeyRequired" />), so a client cannot run the operation without duplicate
 /// protection. Minimal API endpoints and route groups apply the same behavior with <c>RequireIdempotencyKey()</c>.
 /// </summary>
 /// <remarks>

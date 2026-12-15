@@ -6,6 +6,8 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Sql;
+using Headless.Sql.SqlServer;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -121,6 +123,8 @@ public class SqlServerJobsCoordinationFixture
     {
         db.UseSqlServer(ConnectionString, provider => provider.EnableRetryOnFailure(1, TimeSpan.Zero, null));
     }
+
+    public ISqlDialect Dialect => SqlServerDialect.Instance;
 
     public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder)
     {

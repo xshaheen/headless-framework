@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -25,6 +26,38 @@ public sealed class EntityTagResponseFilterTests : TestBase
         await _StartResponseAsync(context.HttpContext);
 
         context.HttpContext.Response.Headers.ETag.ToString().Should().Be("\"AQIDBA==\"");
+    }
+
+    [Theory]
+    [InlineData(nameof(DataEnvelope<>))]
+    [InlineData(nameof(ValueEnvelope<>))]
+    [InlineData(nameof(OperationsDataEnvelope<>))]
+    public async Task should_emit_the_etag_of_the_value_an_envelope_wraps(string envelopeType)
+    {
+        var resource = new EntityTaggedResource(EntityTag.FromUInt32(0x01020304));
+        object envelope = envelopeType switch
+        {
+            nameof(DataEnvelope<>) => new DataEnvelope<EntityTaggedResource>(resource),
+            nameof(ValueEnvelope<>) => new ValueEnvelope<EntityTaggedResource>(resource),
+            _ => new OperationsDataEnvelope<EntityTaggedResource>(resource),
+        };
+        var context = _CreateContext(new OkObjectResult(envelope));
+
+        await new EntityTagResponseFilter().OnResultExecutionAsync(context, () => _Next(context));
+        await _StartResponseAsync(context.HttpContext);
+
+        context.HttpContext.Response.Headers.ETag.ToString().Should().Be("\"AQIDBA==\"");
+    }
+
+    [Fact]
+    public async Task should_not_emit_an_etag_for_an_envelope_of_an_untagged_value()
+    {
+        var context = _CreateContext(new OkObjectResult(new DataEnvelope<string>("untagged")));
+
+        await new EntityTagResponseFilter().OnResultExecutionAsync(context, () => _Next(context));
+        await _StartResponseAsync(context.HttpContext);
+
+        context.HttpContext.Response.Headers.Should().NotContainKey("ETag");
     }
 
     [Fact]

@@ -6,7 +6,6 @@ using System.Text.Json;
 using Headless.Api;
 using Headless.Context;
 using Headless.Http;
-using Headless.Idempotency.Resources;
 using Headless.MultiTenancy;
 using Headless.Primitives;
 using Headless.Serializer;
@@ -91,7 +90,8 @@ internal sealed partial class IdempotencyMiddleware(
             )
             {
                 LogKeyRequired();
-                await _WriteBadRequestAsync(context, IdempotencyMessageDescriber.KeyRequired()).ConfigureAwait(false);
+                await _WriteBadRequestAsync(context, HttpIdempotencyErrors.IdempotencyKeyRequired())
+                    .ConfigureAwait(false);
                 return;
             }
 
@@ -120,7 +120,7 @@ internal sealed partial class IdempotencyMiddleware(
         if (!_ValidateKeyHeader(headerValues, keyHeader, out var malformedReason))
         {
             LogKeyMalformed(malformedReason);
-            await _WriteBadRequestAsync(context, IdempotencyMessageDescriber.KeyMalformed()).ConfigureAwait(false);
+            await _WriteBadRequestAsync(context, HttpIdempotencyErrors.IdempotencyKeyMalformed()).ConfigureAwait(false);
             return;
         }
 
@@ -136,7 +136,7 @@ internal sealed partial class IdempotencyMiddleware(
             if (options.OversizeBehavior == OversizeBehavior.Reject)
             {
                 LogBodyTooLarge(options.MaxBodySizeForHashing);
-                var descriptor = IdempotencyMessageDescriber.BodyTooLarge();
+                var descriptor = HttpIdempotencyErrors.IdempotencyBodyTooLarge();
                 var pd = new ProblemDetails
                 {
                     Status = StatusCodes.Status413PayloadTooLarge,
@@ -198,7 +198,7 @@ internal sealed partial class IdempotencyMiddleware(
             case IdempotentDisposition.InFlight:
                 LogInFlightReject(request.Key);
                 _SetRetryAfter(context, admission.LeaseExpiresAt);
-                var pd = problemDetailsCreator.Conflict(IdempotencyMessageDescriber.InFlight());
+                var pd = problemDetailsCreator.Conflict(HttpIdempotencyErrors.IdempotencyInFlight());
                 await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
                 return;
             default:
@@ -380,7 +380,7 @@ internal sealed partial class IdempotencyMiddleware(
 
         LogInFlightTimeout(request.Key);
         _SetRetryAfter(context, holderLeaseExpiresAt);
-        var pd = problemDetailsCreator.Conflict(IdempotencyMessageDescriber.InFlightTimeout());
+        var pd = problemDetailsCreator.Conflict(HttpIdempotencyErrors.IdempotencyInFlightTimeout());
         await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
     }
 
@@ -441,7 +441,7 @@ internal sealed partial class IdempotencyMiddleware(
                 {
                     LogHandlerAdmissionStale(request.Key);
                     context.Response.Clear();
-                    var pd = problemDetailsCreator.Conflict(IdempotencyMessageDescriber.InFlight());
+                    var pd = problemDetailsCreator.Conflict(HttpIdempotencyErrors.IdempotencyInFlight());
                     await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
                     return;
                 }
@@ -686,12 +686,12 @@ internal sealed partial class IdempotencyMiddleware(
 
     /// <summary>
     /// The snapshot a retry replays when the original response was too large to capture: a 409 problem response
-    /// (<see cref="HttpIdempotencyErrorCodes.ResponseTooLarge"/>), stored under the same contract as any other
+    /// (<see cref="HttpIdempotencyErrors.Codes.IdempotencyResponseTooLarge"/>), stored under the same contract as any other
     /// response so every store and the replay path handle it unchanged.
     /// </summary>
     private byte[] _UnreplayableResponse(HttpContext context)
     {
-        var problem = problemDetailsCreator.Conflict(IdempotencyMessageDescriber.ResponseTooLarge());
+        var problem = problemDetailsCreator.Conflict(HttpIdempotencyErrors.IdempotencyResponseTooLarge());
         var serializerOptions = context
             .RequestServices.GetRequiredService<IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>()
             .Value.SerializerOptions;
@@ -732,7 +732,7 @@ internal sealed partial class IdempotencyMiddleware(
 
     private async Task _WriteMismatchAsync(HttpContext context, HttpIdempotencyOptions options)
     {
-        var descriptor = IdempotencyMessageDescriber.KeyReused();
+        var descriptor = HttpIdempotencyErrors.IdempotencyKeyReused();
 
         var pd =
             options.MismatchStatusCode == StatusCodes.Status409Conflict

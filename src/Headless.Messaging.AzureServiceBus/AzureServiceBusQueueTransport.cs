@@ -48,6 +48,7 @@ internal sealed class AzureServiceBusQueueTransport(
             var queueName = AzureServiceBusPhysicalAddress.Queue(busOptions.Value.HostPrefix, transportMessage.Name);
             var message = AzureServiceBusMessageBuilder.Build(
                 transportMessage,
+                MessageLane.Queue,
                 busOptions.Value.EnableSessions,
                 _timeProvider.GetUtcNow()
             );

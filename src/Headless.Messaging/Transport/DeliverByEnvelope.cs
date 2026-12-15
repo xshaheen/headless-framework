@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Messaging.RequestReply;
 
 namespace Headless.Messaging.Transport;
 
@@ -9,9 +10,9 @@ namespace Headless.Messaging.Transport;
 /// a request's own deadline, it applies to both lanes and to plain messages, not only requests.
 /// </summary>
 /// <remarks>
-/// A consumer client whose broker can drop or dead-letter an expired message natively reads the deadline here and maps
-/// it onto the broker's time-to-live; the core checks it again on receipt, so a client that maps nothing still drops an
-/// expired message.
+/// A transport whose broker can drop an expired message natively maps <see cref="GetTimeToLive"/> onto the broker's
+/// per-message time-to-live; the core checks the deadline again on receipt, so a client that maps nothing still drops
+/// an expired message.
 /// </remarks>
 public static class DeliverByEnvelope
 {
@@ -51,5 +52,33 @@ public static class DeliverByEnvelope
     public static bool IsExpired(IDictionary<string, string?> headers, DateTimeOffset now)
     {
         return GetDeadline(headers) is { } deadline && now >= deadline;
+    }
+
+    /// <summary>
+    /// The time a broker may keep the message before nobody can use it, for a client that maps it onto a native
+    /// per-message time-to-live. It runs to the earlier of the delivery deadline and, for a request, the instant its
+    /// caller stops waiting. Returns <see langword="null"/> when the message carries no readable deadline, or when the
+    /// earlier deadline already passed: the core drops such a message before or after the send, so the client sets no
+    /// time-to-live rather than a zero one.
+    /// </summary>
+    /// <remarks>
+    /// Only a Queue message that names a reply address is a request, so request headers on a Bus message, such as one a
+    /// foreign publisher wrote, add no time-to-live.
+    /// </remarks>
+    /// <param name="lane">The lane the message is sent on.</param>
+    /// <param name="headers">The message headers.</param>
+    /// <param name="now">The current time on this host's clock.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="headers"/> is <see langword="null"/>.</exception>
+    public static TimeSpan? GetTimeToLive(MessageLane lane, IDictionary<string, string?> headers, DateTimeOffset now)
+    {
+        Argument.IsNotNull(headers);
+
+        var deadline = GetDeadline(headers);
+        if (RequestEnvelope.IsRequest(lane, headers) && RequestEnvelope.GetDeadline(headers) is { } requestDeadline)
+        {
+            deadline = deadline is { } deliverBy && deliverBy <= requestDeadline ? deliverBy : requestDeadline;
+        }
+
+        return deadline is { } earliest && earliest > now ? earliest - now : null;
     }
 }

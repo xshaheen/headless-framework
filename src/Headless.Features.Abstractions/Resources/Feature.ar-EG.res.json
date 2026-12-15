@@ -1,0 +1,10 @@
+{
+  "errors": {
+    "feature_currently_not_available": "الميزة دي مش متاحة دلوقتي.",
+    "feature_not_defined": "الميزة '{@featureName}' مش متعرّفة.",
+    "feature_provider_not_found": "مفيش مزوّد قيم للمميزات متسجل باسم '{@providerName}'.",
+    "feature_provider_readonly": "مزوّد المميزات {@providerKey} للقراءة بس ومينفعش يتعدّل.",
+    "feature_provider_not_allowed": "الميزة {@featureName} مش بتسمح للمزوّد {@providerName}.",
+    "feature_version_mismatch": "الميزات اتغيّرت بعد ما اتقرت. اقراها تاني وجرّب مرة كمان."
+  }
+}

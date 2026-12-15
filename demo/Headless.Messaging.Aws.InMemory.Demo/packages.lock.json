@@ -22,21 +22,15 @@
       },
       "Meziantou.Analyzer": {
         "type": "Direct",
-        "requested": "[3.0.342, )",
-        "resolved": "3.0.342",
-        "contentHash": "g8p2VDRGOui0eTVEOG0MOS6ib4IPNVDwSSier3o95S1xeJltMF8ntpuBWzzmn6A6Y5a0VcEmeGkrMLNXPs/QeQ=="
+        "requested": "[3.0.344, )",
+        "resolved": "3.0.344",
+        "contentHash": "SoujFQ4sDV+tx0NzVKq6mfjpguPJHySmylKoSJvh/FlHc38Dd4R43a9kNF1zH8inxtB40pzkbgUuk5Sk2l3PWA=="
       },
       "Microsoft.CodeAnalysis.BannedApiAnalyzers": {
         "type": "Direct",
         "requested": "[5.6.0, )",
         "resolved": "5.6.0",
         "contentHash": "Kcobt3pnOdO0A+6CKiMHZdTEluJpsfxiV20axtZdmfBQnDmiWTKPJADlgAfdTuKNAnVarrkJa0UEGwuOo91muw=="
-      },
-      "Microsoft.CodeAnalysis.ResxSourceGenerator": {
-        "type": "Direct",
-        "requested": "[5.0.0-1.25277.114, )",
-        "resolved": "5.0.0-1.25277.114",
-        "contentHash": "tgmnwUv1iqiQFVp1hVRDR9mUy9/i6BS75l9FkFD/T76aAlU1XEjVYsS0Jkz/nbQg+vVvyxgglDhiOXwAvoIvMg=="
       },
       "Microsoft.Sbom.Targets": {
         "type": "Direct",
@@ -76,8 +70,8 @@
       },
       "AWSSDK.Core": {
         "type": "Transitive",
-        "resolved": "4.1.1.3",
-        "contentHash": "3RoXkLV9Fa9We4ZgafbWoBGhYGEeB9XJUWN7Nr0jTgQoJMhI6aIdv1QPZJ849/kl+udW/yiuRjSiA5VrU+S7bw==",
+        "resolved": "4.1.3.1",
+        "contentHash": "gF3nG2BIMzR/5SHHEyRVjfJ5Gann5X9W69MqAxeJhpNioaLuhl9q54PjJviWcBMullaoYA8pfBAFy6CJfzUFSw==",
         "dependencies": {
           "AWSSDK.Extensions.Numerics": "[4.1.0, 5.0.0)",
           "System.IO.Hashing": "11.0.0"
@@ -168,6 +162,7 @@
         "type": "Project",
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
+          "Headless.Extensions": "[1.0.0, )",
           "Headless.Primitives": "[1.0.0, )"
         }
       },
@@ -296,8 +291,8 @@
       "headless.messaging.aws": {
         "type": "Project",
         "dependencies": {
-          "AWSSDK.SQS": "[4.1.0.3, )",
-          "AWSSDK.SimpleNotificationService": "[4.1.0.3, )",
+          "AWSSDK.SQS": "[4.1.0.6, )",
+          "AWSSDK.SimpleNotificationService": "[4.1.0.6, )",
           "Headless.Messaging": "[1.0.0, )",
           "Headless.Messaging.Bus.Abstractions": "[1.0.0, )",
           "Headless.Messaging.Queue.Abstractions": "[1.0.0, )"
@@ -390,20 +385,20 @@
       },
       "AWSSDK.SimpleNotificationService": {
         "type": "CentralTransitive",
-        "requested": "[4.1.0.3, )",
-        "resolved": "4.1.0.3",
-        "contentHash": "zxfcCli9FMuRvGsZSHyleWcoYR6mvmDB3pSxDUV7gHXVprI+fqPoMcmzoAfBzQS+wYzBDL20eV2axDf3e3Zl6g==",
+        "requested": "[4.1.0.6, )",
+        "resolved": "4.1.0.6",
+        "contentHash": "naeLHGnWF9i08JEjItrQK0Lbz/82LAj27vz+XIt7b1pVtzjY2rcZLlYk4cuMWS0mEVIw7qbJX2CDlALvkBfwyA==",
         "dependencies": {
-          "AWSSDK.Core": "[4.1.1.3, 5.0.0)"
+          "AWSSDK.Core": "[4.1.3.1, 5.0.0)"
         }
       },
       "AWSSDK.SQS": {
         "type": "CentralTransitive",
-        "requested": "[4.1.0.3, )",
-        "resolved": "4.1.0.3",
-        "contentHash": "V/87vHbRHhgbeqf8dDLKbCkTS9H7DTzGAnX/Y+Tuzkz88MOM9nbLez6e2R7jvYQiZx9bC6uV4pQ9Xr9GkRI6+w==",
+        "requested": "[4.1.0.6, )",
+        "resolved": "4.1.0.6",
+        "contentHash": "uMTVMXYqHCVqQOPLhXYlASMbKrPDyonQOfLycn31U/Lv3sRRhI/XY7BTofrCCzEAZpo3UUISR4JujwcMUxP95A==",
         "dependencies": {
-          "AWSSDK.Core": "[4.1.1.3, 5.0.0)"
+          "AWSSDK.Core": "[4.1.3.1, 5.0.0)"
         }
       },
       "FluentValidation": {

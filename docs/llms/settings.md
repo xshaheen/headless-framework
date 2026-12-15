@@ -36,13 +36,13 @@ Define settings in an `ISettingDefinitionProvider`. Read with `ISettingManager.G
 - Install all three packages. `Headless.Settings.Abstractions` alone runs nothing, and `Headless.Settings` needs a storage provider.
 - Register a caching provider (`AddHeadlessCaching`), an `IDistributedLock` provider, and a `TimeProvider` before the host starts. A missing cache fails the start with `MissingRequiredServiceException`.
 - Call `AddHeadlessSettings(...)` with exactly one storage provider. A second storage provider throws at startup. Calling `AddHeadlessSettings` again registers the core only once.
-- Read with `GetAsync(name)`. It returns a non-null `SettingValue(Name, Value, Provider)`. On a miss, `Value` and `Provider` are both `null`. On a hit, `Provider` is a `SettingValueProvider(Name, Key)` naming the provider that resolved the value. `GetAsync` throws `ConflictException` (`setting:not_defined`) for an undefined setting.
+- Read with `GetAsync(name)`. It returns a non-null `SettingValue(Name, Value, Provider)`. On a miss, `Value` and `Provider` are both `null`. On a hit, `Provider` is a `SettingValueProvider(Name, Key)` naming the provider that resolved the value. `GetAsync` throws `ConflictException` (`g:setting_not_defined`, `SettingErrors.Codes.SettingNotDefined`) for an undefined setting.
 - Write with `SetAsync(name, value, providerName, providerKey)`, or a scoped helper such as `SetForTenantAsync`. To write several values that form one policy (a limit and its window), call the dictionary `SetAsync` or `SetAllGlobalAsync` once, not one `SetGlobalAsync` per value. See [Writing values](#writing-values).
 - Name providers with the `SettingValueProviderNames` constants: `DefaultValue`, `Configuration`, `Global`, `Tenant`, `User`. The default-value constant is `DefaultValue`, not `Default`.
 - To read application-wide policy, use `GetAllGlobalAsync(settingNames, fallback)` or `GetAllAsync(settingNames, providerName, providerKey, fallback)`. The name-only `GetAllAsync(settingNames)` walks the whole chain, so a Tenant or User value shadows the Global one and the caller gets its own value instead of the platform's.
 - Pass `settingNames` to the batch reads as any `IReadOnlyCollection<string>`: an array, a list, or a set. A duplicate name resolves once and appears once in the result. An empty collection throws `ArgumentException`.
 - To hold a Global policy in memory, register `AddSettingsSnapshot<T>(...)` and inject `ISettingsSnapshot<T>`. Do not hand-write a cache, a `SettingChangedMessage` consumer, a poller, and a revision. See [Settings snapshot](#settings-snapshot).
-- For an edit form that must not overwrite another admin's save, read with `GetVersionedAsync(names, providerName, providerKey)` and save with `SetVersionedAsync(values, providerName, providerKey, version)`. Do not compare values yourself and then call `SetAsync`: the check and the write are not atomic. See [Editing a group with optimistic concurrency](#editing-a-group-with-optimistic-concurrency).
+- For an edit form that must not overwrite another admin's save, read with `GetVersionedAsync(names, providerName, providerKey)` and save with `SetVersionedAsync(values, providerName, providerKey, version)`. Do not compare values yourself and then call `SetAsync`: the check and the write are not atomic. A stale save throws `VersionMismatchException` (a subclass of `ConflictException`) with `g:setting_version_mismatch` (`SettingErrors.Codes.SettingVersionMismatch`, namespace `Headless.Settings.Resources`), which the Headless API exception handler maps to 412 `g:precondition_failed` when the endpoint accepted an `If-Match` tag and to 409 `g:setting_version_mismatch` otherwise. See [Editing a group with optimistic concurrency](#editing-a-group-with-optimistic-concurrency).
 - An `ISettingManager` write commits on its own connection and does not join a unit of work the caller has open. To write inside the unit, call `unit.Settings.SetAsync(...)`. See [Writing settings inside a unit of work](#writing-settings-inside-a-unit-of-work).
 - For a secret, set `IsEncrypted = true` on the definition and register `AddHeadlessEncryption(...)`. Reading or writing an encrypted setting without it throws `InvalidOperationException`. See [Encrypted settings](#encrypted-settings).
 - Do not call `IDynamicSettingDefinitionStore.SaveAsync` to persist definitions. The `SettingDefinitions` seeder does that when the deployment runs `seed`. See [Definition Seeding](#definition-seeding).
@@ -59,7 +59,7 @@ Define settings in an `ISettingDefinitionProvider`. Read with `ISettingManager.G
 A setting definition holds a setting's metadata: `Name`, `DefaultValue`, `DisplayName`, `Description`, `IsEncrypted`, `IsInherited` (default `true`), `IsVisibleToClients` (default `false`), `Providers`, and `ExtraProperties`. An `ISettingDefinitionProvider` adds definitions at startup. A setting value is the stored value for one provider and key, such as one tenant or one user.
 
 - `IsInherited = false` stops fallback below a provider the caller names. When that provider holds no value, `GetAsync(name, providerName, …)` returns a `null` `Value`, whatever lower providers hold. `GetAsync(name)` with no provider named still resolves the whole chain, as `GetAllAsync(names)` does.
-- `Providers` restricts which providers may hold a value. An empty list allows every provider. A write through another provider throws `ConflictException` with `setting:provider_not_allowed`, and every read skips a value another provider holds.
+- `Providers` restricts which providers may hold a value. An empty list allows every provider. A write through another provider throws `ConflictException` with `g:setting_provider_not_allowed` (`SettingErrors.Codes.SettingProviderNotAllowed`), and every read skips a value another provider holds.
 - Tenancy is a provider key, not a column. A tenant value is a value stored under provider `Tenant` with the tenant id as its key.
 
 ### Resolution order
@@ -98,7 +98,7 @@ Without a resolver, a host-scope read for a named user falls back through the ho
 ### Writing values
 
 - `SetAsync(values, providerName, providerKey)` takes an `IReadOnlyDictionary<string, string?>` keyed by setting name. A `null` value clears that setting. The single-name `SetAsync` is the one-entry case. `SetAllGlobalAsync(values)` is the same call with the Global provider filled in.
-- The batch checks every name, the provider, and its writability before writing. An undefined name (`setting:not_defined`), an unknown provider (`setting:provider_not_found`), or a read-only provider (`setting:provider_is_readonly`) rejects the whole batch with `ConflictException` and changes nothing.
+- The batch checks every name, the provider, and its writability before writing. An undefined name (`g:setting_not_defined`), an unknown provider (`g:setting_provider_not_found`), or a read-only provider (`g:setting_provider_readonly`) rejects the whole batch with `ConflictException` and changes nothing.
 - The built-in stores write the batch in one transaction. A failed write leaves every value as it was. A successful write publishes one `SettingChangedMessage` listing every name. An empty dictionary writes and announces nothing.
 - Atomicity holds per provider. When several registered providers share `providerName`, each writes the batch in its own transaction.
 - A value written through `SetGlobalAsync<T>` or `SetAsync<T>` is JSON. To put a typed value in a batch, serialize it with `JsonSerializer.Serialize(value, JsonConstants.DefaultStorageJsonOptions)`.
@@ -210,7 +210,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 
 ### Editing a group with optimistic concurrency
 
-An edit form reads a group of settings for one scope, lets an admin change them, and saves them back. `GetVersionedAsync` returns the values and the group's version. `SetVersionedAsync` saves only while the group still has that version. Otherwise it throws `ConflictException` with the error code `g:setting_version_mismatch` and writes nothing. Over HTTP, the version is the `ETag`, and the save takes it in `If-Match`. The Headless API exception handler maps the `ConflictException` to 409.
+An edit form reads a group of settings for one scope, lets an admin change them, and saves them back. `GetVersionedAsync` returns the values and the group's version. `SetVersionedAsync` saves only while the group still has that version. Otherwise it throws `VersionMismatchException` (a subclass of `ConflictException`) with the error code `g:setting_version_mismatch` (`SettingErrors.Codes.SettingVersionMismatch`, namespace `Headless.Settings.Resources`) and writes nothing. Over HTTP, the version is the `ETag`, and the save takes it in `If-Match` through `.RequireIfMatch()` (or `[RequireIfMatch]` on MVC). When the endpoint's `If-Match` check accepted the tag, the Headless API exception handler answers a stale save with 412 `g:precondition_failed`; without an accepted `If-Match` tag (for example when the version travels in the request body), it answers 409 with `g:setting_version_mismatch`.
 
 ```csharp
 HashSet<string> branding = ["App.Theme", "App.LogoUrl"];
@@ -218,37 +218,33 @@ HashSet<string> branding = ["App.Theme", "App.LogoUrl"];
 app.MapGet("/tenants/{tenantId}/settings/branding", async (string tenantId, ISettingManager settings, HttpResponse response, CancellationToken ct) =>
 {
     var group = await settings.GetVersionedAsync(branding, SettingValueProviderNames.Tenant, tenantId, cancellationToken: ct);
-    response.Headers.ETag = $"\"{group.Version}\"";
+    response.Headers.ETag = EntityTag.CreateStrong(group.Version).HeaderValue;
 
     return Results.Ok(group.Values.ToDictionary(x => x.Name, x => x.Value));
 });
 
-app.MapPut("/tenants/{tenantId}/settings/branding", async (string tenantId, Dictionary<string, string?> body, HttpRequest request, HttpResponse response, ISettingManager settings, CancellationToken ct) =>
+app.MapPut("/tenants/{tenantId}/settings/branding", async (string tenantId, Dictionary<string, string?> body, IIfMatchContext ifMatch, HttpResponse response, ISettingManager settings, CancellationToken ct) =>
 {
-    var version = request.Headers.IfMatch.ToString().Trim('"');
-
-    if (version.Length == 0)
-    {
-        return Results.StatusCode(StatusCodes.Status428PreconditionRequired);
-    }
+    var version = ifMatch.GetRequiredEntityTag().OpaqueValue;
 
     // Every name of the group, so an omitted name clears its value instead of failing the version check.
     var values = branding.ToDictionary(name => name, name => body.GetValueOrDefault(name), StringComparer.Ordinal);
     var savedVersion = await settings.SetVersionedAsync(values, SettingValueProviderNames.Tenant, tenantId, version, forceToSet: true, cancellationToken: ct);
-    response.Headers.ETag = $"\"{savedVersion}\"";
+    response.Headers.ETag = EntityTag.CreateStrong(savedVersion).HeaderValue;
 
     return Results.NoContent();
-});
+})
+.RequireIfMatch();
 ```
 
-**Verify:** in a test, call `GetVersionedAsync`, write one of the names with `SetForTenantAsync`, then call `SetVersionedAsync` with the version you read. It throws `ConflictException` whose `Errors[0].Code` is `g:setting_version_mismatch`, and `GetForTenantAsync` still returns the value the other write stored.
+**Verify:** in a test, call `GetVersionedAsync`, write one of the names with `SetForTenantAsync`, then call `SetVersionedAsync` with the version you read. It throws `VersionMismatchException` (assignable to `ConflictException`) whose `Errors[0].Code` is `g:setting_version_mismatch`, and `GetForTenantAsync` still returns the value the other write stored. Over HTTP, a stale save on a `.RequireIfMatch()` endpoint answers 412 `g:precondition_failed`; on an endpoint without `RequireIfMatch`, it answers 409 `g:setting_version_mismatch`.
 
 - **The group.** The version covers the names you pass, in one provider scope (`providerName` and the key the provider resolves). Two forms over different names do not block each other. To lock a whole scope, pass every name the form shows.
 - **Same names on save.** Save exactly the names you read. Another name set has another version, so a save with fewer or more names throws `g:setting_version_mismatch`.
 - **Stored representation.** The version covers the current local rows, not write history. An unchanged save writes nothing and returns the same token. An absent → set → cleared sequence can reuse its original token.
 - **Scope-local editing.** `GetVersionedAsync` defaults to `fallback: false`, so it returns only what the scope stores. Use `forceToSet: true` on saves as above. The save then preserves explicit local values even when they equal an inherited value. Do not pass `fallback: true` for an edit form: the version never covers inherited values, so a form that saves an inherited value back unchanged stores it as a local override, even after the inherited value changed, and no version mismatch reports it. If you display inherited values, read them separately and never submit them as local values.
 - **Read from storage.** `GetVersionedAsync` reads the scope's values from the database, not the cache, so the values and the version come from one read. Encrypted values come back decrypted.
-- **Atomicity.** The check and the write run in one serializable transaction. Of two saves that change the same group from one version, at most one succeeds. A serialization, deadlock, or unique-violation failure, including one reported at commit, triggers a fresh storage read. A changed version produces a version conflict. An unchanged version permits another attempt, up to three attempts. When the third attempt also conflicts, the save throws the same version-mismatch `ConflictException`, so the client re-reads and retries instead of receiving a 500. A lost commit reply never triggers replay. If storage confirms the intended representation, the save returns its version. Otherwise, the original failure propagates.
+- **Atomicity.** The check and the write run in one serializable transaction. Of two saves that change the same group from one version, at most one succeeds. A serialization, deadlock, or unique-violation failure, including one reported at commit, triggers a fresh storage read. A changed version produces a version conflict. An unchanged version permits another attempt, up to three attempts. When the third attempt also conflicts, the save throws the same `VersionMismatchException`, so the client re-reads and retries instead of receiving a 500. A lost commit reply never triggers replay. If storage confirms the intended representation, the save returns its version. Otherwise, the original failure propagates.
 - **Returned version.** `SetVersionedAsync` returns the resulting token computed inside its transaction. Return that token as the PUT response's ETag, rather than issuing a later GET that could observe another writer. A cache-maintenance failure after a confirmed commit does not reject the save. The store removes the affected entries and logs the fault, as [Value caching](#value-caching) describes.
 - **After the commit.** Every write, versioned or not, refreshes the cache and announces the change to other hosts even when the caller's cancellation token fires after the commit. A client that disconnects mid-save therefore cannot leave hosts serving the old value.
 - **Not in a unit of work.** `unit.Settings` has no versioned write, because the save owns its serializable transaction, its retries, and its commit. Do not wrap `SetVersionedAsync` in your own transaction or `TransactionScope`: it would not join it, and a rollback of yours would not undo it. A versioned save commits on its own connection.
@@ -298,7 +294,7 @@ A definition with `IsEncrypted = true` stores its value through `IFieldEncryptor
 
 - **Purpose.** Each value is bound to `settings:{name}`, so a value copied to another setting's row fails to decrypt.
 - **Key scope.** A value stored by the `Tenant` provider uses that tenant's key: the tenant id passed to `SetForTenantAsync` or `GetForTenantAsync`, else the current tenant. `Global`, `User`, and custom providers use the host key. With no tenant id and no current tenant, a Tenant value throws `MissingTenantContextException`.
-- **Shredding.** `IDataKeyManager.ShredAsync(tenantId)` also destroys the tenant's encrypted settings. Reading one afterwards throws `ConflictException` with `setting:decryption_failed`, the same error a corrupt or foreign value gets. Writing one throws `DataKeyScopeShreddedException` until `IDataKeyManager.EnsureAsync(tenantId)` reopens the scope.
+- **Shredding.** `IDataKeyManager.ShredAsync(tenantId)` also destroys the tenant's encrypted settings. Reading one afterwards throws `ConflictException` with `g:setting_decryption_failed` (`SettingErrors.Codes.SettingDecryptionFailed`), the same error a corrupt or foreign value gets. Writing one throws `DataKeyScopeShreddedException` until `IDataKeyManager.EnsureAsync(tenantId)` reopens the scope.
 - **Stored size.** The value column holds the frame as base64url text: 46 bytes plus the UTF-8 value, before encoding. An encrypted value fits the default 2,000-character value column only up to 1,454 UTF-8 bytes. Each write draws a fresh nonce, so the stored text changes on every write of the same value.
 - **Only stored values decrypt.** A plaintext `DefaultValue` or `IConfiguration` value resolved through fallback is returned as it is, on every read path.
 - **Fallback clearing.** For an encrypted setting, the inherited-value comparison runs on the plaintext.

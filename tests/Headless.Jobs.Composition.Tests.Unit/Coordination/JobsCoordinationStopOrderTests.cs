@@ -121,7 +121,7 @@ public sealed class JobsCoordinationStopOrderTests : TestBase
             return ValueTask.FromResult(true);
         }
 
-        public ValueTask<bool> HeartbeatAsync(NodeIdentity identity, CancellationToken cancellationToken = default)
+        public ValueTask<bool> HeartbeatAsync(MembershipHeartbeatRequest heartbeat, CancellationToken cancellationToken)
         {
             return ValueTask.FromResult(true);
         }

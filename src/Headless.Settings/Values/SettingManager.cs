@@ -705,7 +705,7 @@ public sealed class SettingManager(
                 }
                 catch (DBConcurrencyException exception)
                 {
-                    throw new ConflictException(errorsDescriptor.VersionMismatch(providerName), exception);
+                    throw new VersionMismatchException(errorsDescriptor.VersionMismatch(providerName), exception);
                 }
             }
             else if (unitOfWork is null)

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using Headless.Checks;
 using Headless.Coordination.Redis.Scripts;
 using Headless.Redis;
 using Headless.Serializer;
@@ -92,6 +93,7 @@ internal sealed partial class RedisMembershipStore(
                     descriptor.Role,
                     metadataJson,
                     endpointsJson,
+                    dutyAgesJson: string.Empty,
                     allowCreate: true
                 ),
                 cancellationToken
@@ -114,9 +116,15 @@ internal sealed partial class RedisMembershipStore(
         return true;
     }
 
-    public async ValueTask<bool> HeartbeatAsync(NodeIdentity identity, CancellationToken cancellationToken = default)
+    public async ValueTask<bool> HeartbeatAsync(
+        MembershipHeartbeatRequest heartbeat,
+        CancellationToken cancellationToken
+    )
     {
+        Argument.IsNotNull(heartbeat);
         cancellationToken.ThrowIfCancellationRequested();
+
+        var identity = heartbeat.Identity;
 
         _descriptors.TryGetValue(identity, out var descriptor);
 
@@ -130,6 +138,7 @@ internal sealed partial class RedisMembershipStore(
                     descriptor?.Role,
                     _MetadataJson(identity, descriptor),
                     _EndpointsJson(identity, descriptor),
+                    MembershipDutyAgesFormat.Serialize(heartbeat.DutyAges) ?? string.Empty,
                     allowCreate: false
                 ),
                 cancellationToken
@@ -310,6 +319,7 @@ internal sealed partial class RedisMembershipStore(
             var metadataJson = (string)fields[3]!;
             var lastBeat = DateTimeOffset.FromUnixTimeMilliseconds((long)fields[4]);
             var endpointsJson = fields.Length >= 6 ? (string)fields[5]! : "{}";
+            var dutyAgesJson = fields.Length >= 7 ? (string?)fields[6] : null;
 
             snapshots.Add(
                 new NodeLivenessSnapshot(
@@ -321,6 +331,7 @@ internal sealed partial class RedisMembershipStore(
                 )
                 {
                     Endpoints = _DeserializeDictionary(endpointsJson),
+                    DutyAges = MembershipDutyAgesFormat.Parse(dutyAgesJson),
                 }
             );
         }
@@ -416,6 +427,7 @@ internal sealed partial class RedisMembershipStore(
         string? role,
         string metadataJson,
         string endpointsJson,
+        string dutyAgesJson,
         bool allowCreate
     )
     {
@@ -430,7 +442,8 @@ internal sealed partial class RedisMembershipStore(
             allowCreate ? 1 : 0,
             role ?? string.Empty,
             metadataJson,
-            endpointsJson
+            endpointsJson,
+            dutyAgesJson
         );
     }
 

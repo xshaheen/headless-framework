@@ -966,6 +966,8 @@ internal sealed class HeadlessSaveChangesPipeline(
     {
         auditPersistence.CompleteSuccessfulSave(context, auditSave, acceptAllChangesOnSuccess);
         saveContext.ClearEmitterMessages();
+        // Released only here, so a save that fails keeps each entry's override for the retry.
+        saveContext.ReleaseStampOverrides();
     }
 
     private void _CompleteCommittedSave(

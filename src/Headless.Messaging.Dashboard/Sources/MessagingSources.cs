@@ -1,17 +1,43 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text;
+using System.Text.Json;
 using Headless.Checks;
 using Headless.Dashboard;
+using Headless.Messaging.Internal;
 
 namespace Headless.Messaging.Dashboard;
 
 /// <summary>The Messaging module's read capabilities over every store: Needs you, Overview, id lookup, and payloads.</summary>
+/// <param name="stores">The stores this node reads.</param>
+/// <param name="counts">The sidebar counts over those stores.</param>
+/// <param name="metrics">This node's realtime metrics.</param>
+/// <param name="claimCheck">The claim check that holds claimed bodies, or <see langword="null"/> on a node without one.</param>
+/// <param name="maxClaimedBodyBytes">
+/// The longest claimed body a payload read returns, measured as the answer encodes it; a body recorded as longer is
+/// answered as too large to show without being read, and so is one whose escaped or base64 form grows past it, because
+/// a forwarded answer over the forwarding response cap fails as a node that is not answering.
+/// </param>
 internal sealed class MessagingSources(
     MessagingStores stores,
     MessagingCounts counts,
-    MessagingMetricsEventListener metrics
+    MessagingMetricsEventListener metrics,
+    IMessageClaimCheck? claimCheck = null,
+    long maxClaimedBodyBytes = DashboardForwardingOptions.DefaultMaxResponseBytes
 )
 {
+    /// <summary>
+    /// The media type of the payload a claimed body too large to show is answered with: it has no content, and the row's
+    /// claim-check reference carries the size.
+    /// </summary>
+    internal const string ClaimedBodyTooLargeContentType = "application/vnd.headless.claim-check.too-large";
+
+    /// <summary>
+    /// The content type of a claimed body this node could not read now: it has no claim check, names another
+    /// container, or its store failed. Not a not-found answer, which the screen reads as a gone blob.
+    /// </summary>
+    internal const string ClaimedBodyUnavailableContentType = "application/vnd.headless.claim-check.unavailable";
+
     /// <summary>The most rows one message id lookup lists per store and table.</summary>
     internal const int LookupPageSize = 20;
 
@@ -178,7 +204,100 @@ internal sealed class MessagingSources(
             return null;
         }
 
-        return new DashboardPayload { Content = found.Message.Content, ContentType = "application/json" };
+        var origin = found.Message.Origin;
+        if (!ClaimCheckEnvelope.IsClaimed(origin.Headers))
+        {
+            return new DashboardPayload { Content = found.Message.Content, ContentType = "application/json" };
+        }
+
+        return await _GetClaimedPayloadAsync(origin, cancellationToken).ConfigureAwait(false);
+    }
+
+    // The stored row holds only the reference, so the body is read from the claim check and verified against it, as a
+    // consumer does; a body that is gone or no longer matches is answered as not found.
+    private async Task<DashboardPayload?> _GetClaimedPayloadAsync(Message origin, CancellationToken cancellationToken)
+    {
+        var headers = origin
+            .Headers.Where(static header => header.Value is not null)
+            .ToDictionary(static header => header.Key, static header => header.Value!, StringComparer.Ordinal);
+
+        if (MessagingClaimCheckView.From(origin.Headers) is { } claim && claim.Length > maxClaimedBodyBytes)
+        {
+            return _TooLarge(headers);
+        }
+
+        byte[] body;
+        try
+        {
+            body = await ClaimCheckEnvelope.ReadAsync(claimCheck, origin, cancellationToken).ConfigureAwait(false);
+        }
+        catch (MessageClaimCheckException)
+        {
+            return null;
+        }
+#pragma warning disable CA1031 // Any store failure is an unreadable-now answer to the operator, never a server error.
+        catch (Exception exception)
+            when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            return new DashboardPayload
+            {
+                Content = string.Empty,
+                ContentType = ClaimedBodyUnavailableContentType,
+                Headers = headers,
+            };
+        }
+
+        var text = _TryDecodeUtf8(body);
+        var content = text ?? Convert.ToBase64String(body);
+
+        // JSON escaping, or base64 for a body that is not text, can grow a body the length check passed past the cap,
+        // and the cap holds the whole answer, the headers and its envelope included.
+        if (
+            _EncodedLength(content) + headers.Sum(static h => _EncodedLength(h.Key) + _EncodedLength(h.Value))
+            > maxClaimedBodyBytes - _AnswerEnvelopeBytes
+        )
+        {
+            return _TooLarge(headers);
+        }
+
+        return new DashboardPayload
+        {
+            Content = content,
+            ContentType = text is null ? "application/octet-stream" : "application/json",
+            Headers = headers,
+        };
+    }
+
+    // The property names, quotes, and separators of the answer around its content and headers.
+    private const int _AnswerEnvelopeBytes = 1024;
+
+    private static int _EncodedLength(string value) => JsonEncodedText.Encode(value).EncodedUtf8Bytes.Length;
+
+    private static DashboardPayload _TooLarge(Dictionary<string, string> headers) =>
+        new()
+        {
+            Content = string.Empty,
+            ContentType = ClaimedBodyTooLargeContentType,
+            Headers = headers,
+        };
+
+    private static readonly UTF8Encoding _StrictUtf8 = new(
+        encoderShouldEmitUTF8Identifier: false,
+        throwOnInvalidBytes: true
+    );
+
+    // A serializer other than the default JSON one may write bytes that are not text; those are shown as base64.
+    private static string? _TryDecodeUtf8(byte[] body)
+    {
+        try
+        {
+            return _StrictUtf8.GetString(body);
+        }
+        catch (DecoderFallbackException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

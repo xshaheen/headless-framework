@@ -17,7 +17,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/xshaheen/headless-framework?style=social)](https://github.com/xshaheen/headless-framework)
 [![English](https://img.shields.io/badge/lang-English-2563EB?style=flat-square)](README.md)
 
-229 package &bull; نفس الـ setup في كل حتة &bull; بدّل أي provider بسطر واحد
+234 package &bull; نفس الـ setup في كل حتة &bull; بدّل أي provider بسطر واحد
 
 [ليه Headless](#ليه-headless) &bull; [ابدأ في 60 ثانية](#ابدأ-في-60-ثانية) &bull; [Setup واحد لكل المجالات](#setup-واحد-لكل-المجالات) &bull; [إيه اللي في الصندوق](#إيه-اللي-في-الصندوق) &bull; [فهرس الحزم](#فهرس-الحزم)
 
@@ -53,9 +53,9 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 أي service أو repository أو handler بياخد `ICache` مش هيتأثر بالتعديل دا. ونفس الكلام على `IBlobStorage` بين S3 و Azure و Cloudflare R2 و FileSystem و Redis و SFTP، وعلى `IEmailSender` بين SES و Azure Communication Services و SMTP، وعلى الـ messaging بين 7 transports.
 
-**هتركّب 3 packages، مش 229.** الفهرس كبير عشان عدد الـ providers كبير. الخدمة اللي محتاجة caching بتركّب `Headless.Caching.Abstractions` و `Headless.Caching` وprovider واحد. والـ libraries بتاعة الـ domain والـ application بتعتمد على الـ Abstractions package لوحدها: `Headless.Caching.Abstractions` بتجرّ وراها package-ين بس، ومفيش فيهم أي dependency خارجية: `Headless.Checks` و `Headless.Primitives`.
+**هتركّب 3 packages، مش 234.** الفهرس كبير عشان عدد الـ providers كبير. الخدمة اللي محتاجة caching بتركّب `Headless.Caching.Abstractions` و `Headless.Caching` وprovider واحد. والـ libraries بتاعة الـ domain والـ application بتعتمد على الـ Abstractions package لوحدها: `Headless.Caching.Abstractions` بتجرّ وراها package-ين بس، ومفيش فيهم أي dependency خارجية: `Headless.Checks` و `Headless.Primitives`.
 
-**الـ tests مش محتاجة Docker عشان تبقى سريعة.** الـ caching والـ distributed locks والـ messaging فيهم in-memory providers؛ والـ emails والـ SMS والـ push notifications فيهم dev providers مش بتبعت حاجة؛ والـ blob storage بيشتغل على الـ file system المحلي. يعني الـ unit tests بتجرّب نفس الـ contract الحقيقي من غير containers. ولما تحتاج الـ backend الحقيقي، `Headless.Testing.Testcontainers` بتجهّزلك الـ fixtures. الـ repo نفسه ماشي على التقسيمة دي: 122 مشروع unit tests و 63 مشروع integration tests.
+**الـ tests مش محتاجة Docker عشان تبقى سريعة.** الـ caching والـ distributed locks والـ messaging فيهم in-memory providers؛ والـ emails والـ SMS والـ push notifications فيهم dev providers مش بتبعت حاجة؛ والـ blob storage بيشتغل على الـ file system المحلي. يعني الـ unit tests بتجرّب نفس الـ contract الحقيقي من غير containers. ولما تحتاج الـ backend الحقيقي، `Headless.Testing.Testcontainers` بتجهّزلك الـ fixtures. الـ repo نفسه ماشي على التقسيمة دي: 123 مشروع unit tests و 63 مشروع integration tests.
 
 **الحاجات الصعبة متكتوبة خلاص.** الـ background jobs بتعمل claim للشغل بشكل atomic عن طريق `FOR UPDATE SKIP LOCKED` في PostgreSQL و `UPDLOCK, READPAST, ROWLOCK` في SQL Server. والـ messaging بتكتب في transactional outbox جوه نفس الـ save بتاع EF Core. والـ distributed locks بتستخدم advisory locks في PostgreSQL و application locks في SQL Server، مش `SET NX` مرتجل. والـ node membership بتقرا الـ liveness من ساعة الـ server، مش من ساعة الـ node نفسها. كل نقطة من دول مكان بتضيع فيه messages أو بيتنفّذ فيه job مرتين بسبب implementation شكله سليم وهو مش سليم.
 
@@ -202,8 +202,8 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Permissions | `AddHeadlessPermissions` | `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
 | Audit log | `AddHeadlessAuditLog` | `UsePostgreSqlEntityFramework<TContext>`، `UseSqlServerEntityFramework<TContext>`، `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
 | CAPTCHA | `AddHeadlessCaptcha` | `UseReCaptchaV2`، `UseReCaptchaV3`، `UseTurnstile` |
-| Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`، `UseKafka`، `UseAws`، `UseAzureServiceBus`، `UseNats`، `UseRedis`، `UseInMemory`. Named transport: `AddTransport(name)` مع `UseRabbitMq` أو `UseInMemory`. Storage: `UsePostgreSql`، `UseSqlServer`، `UseInMemoryStorage` |
-| Background jobs | `AddHeadlessJobs` | Storage على EF Core مع atomic claims في PostgreSQL أو SQL Server |
+| Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`، `UseKafka`، `UseAws`، `UseAzureServiceBus`، `UseNats`، `UseRedis`، `UseInMemory`. Named transport: `AddTransport(name)` مع `UseRabbitMq` أو `UseInMemory`. Storage: `UsePostgreSql`، `UseSqlServer`، `UseInMemoryStorage`. Claim check: `UseClaimCheck` |
+| Background jobs | `AddHeadlessJobs` | `UsePostgreSql<TContext>` أو `UseSqlServer<TContext>` أو `UseEntityFramework` مع `UsePortableClaims(dialect)` |
 
 وقاعدتين بتيجوا مع الشكل دا:
 
@@ -294,7 +294,7 @@ packages الـ providers دي packages عادية على NuGet. عشان تضي
 </div>
 
 <details dir="rtl" align="right">
-<summary><strong>كل الـ 229 package، مرتّبة حسب الـ domain</strong> — اضغط للعرض</summary>
+<summary><strong>كل الـ 234 package، مرتّبة حسب الـ domain</strong> — اضغط للعرض</summary>
 
 ### API & Web
 
@@ -381,7 +381,7 @@ Cache متعدد الـ tiers خلف abstraction واحدة: in-memory، وRedis
 
 ### Captcha
 
-تحقّق من الـ CAPTCHA tokens خلف abstraction واحدة بتنجح أو تفشل. ركّب Google reCAPTCHA v2/v3 و Cloudflare Turnstile من نفس الـ builder.
+تحقّق من الـ CAPTCHA tokens خلف abstraction واحدة بتنجح أو تفشل. ركّب Google reCAPTCHA v2/v3 و Cloudflare Turnstile من نفس الـ builder، واحمي الـ endpoints بـ filters لـ Minimal API وMVC.
 
 | Package | الوصف |
 |---------|-------|
@@ -389,6 +389,16 @@ Cache متعدد الـ tiers خلف abstraction واحدة: in-memory، وRedis
 | [Headless.Captcha](src/Headless.Captcha/README.md) | الـ setup وpipeline الـ validation |
 | [Headless.Captcha.ReCaptcha](src/Headless.Captcha.ReCaptcha/README.md) | Provider لـ Google reCAPTCHA v2/v3 |
 | [Headless.Captcha.Turnstile](src/Headless.Captcha.Turnstile/README.md) | Provider لـ Cloudflare Turnstile |
+| [Headless.Captcha.AspNetCore](src/Headless.Captcha.AspNetCore/README.md) | Filters لـ Minimal API وMVC بتتحقق من الـ CAPTCHA token قبل الـ model binding |
+
+### Cloudflare
+
+أسماء الـ headers بتاعة Cloudflare، والـ IP ranges بتاعة الـ edge عشان تثق في الـ headers اللي بيبعتها، ومسح الـ cache بتاع الـ zone، والجزء بتاع ASP.NET Core: عنوان الزائر وموقعه من request متأكدين إنه جاي من Cloudflare، والـ Origin Lock، والـ cache headers بتاعة Cloudflare، وتسجيل الدخول من Cloudflare Access.
+
+| Package | الوصف |
+|---------|-------|
+| [Headless.Cloudflare](src/Headless.Cloudflare/README.md) | الـ headers بتاعة Cloudflare، والتحقق من الـ edge IP ranges مع تحديث اختياري، ومسح الـ cache بتاع الـ zone |
+| [Headless.Cloudflare.AspNetCore](src/Headless.Cloudflare.AspNetCore/README.md) | عنوان الزائر والـ scheme والـ Ray ID والموقع من الـ requests اللي اتأكدنا إنها جاية من Cloudflare، والـ Origin Lock، والـ tags في الـ traces والـ logs، وhelpers لـ `Cloudflare-CDN-Cache-Control` و `Cache-Tag`، والـ authentication scheme بتاع Cloudflare Access، وموقع الـ request كـ `ICloudflareIpLocation` |
 
 ### Email
 
@@ -486,6 +496,7 @@ Message bus موزّع بـ transactional outbox، وretries، وdelayed deliver
 | [Headless.Messaging.Queue.Abstractions](src/Headless.Messaging.Queue.Abstractions/README.md) | الـ contracts بتاعة الـ publisher والـ request client بنمط point-to-point |
 | [Headless.Messaging](src/Headless.Messaging/README.md) | الـ runtime engine: outbox، وretries، وdelayed delivery، وorchestration للـ consumers |
 | [Headless.Messaging.SourceGenerator](src/Headless.Messaging.SourceGenerator/README.md) | تسجيل وtyped dispatch وقت الـ compile للـ classes المعلّمة بـ `[BusConsumer]` و `[QueueConsumer]` |
+| [Headless.Messaging.ClaimCheck](src/Headless.Messaging.ClaimCheck/README.md) | بتخزّن الـ message body اللي أكبر من الـ threshold بتاع الـ lane في blob storage وبتبعت reference بس |
 | [Headless.Messaging.Dashboard](src/Headless.Messaging.Dashboard/README.md) | الـ Messaging module في الـ dashboard: الـ messages من كل outbox والـ failures والـ commands |
 | [Headless.Dashboard.Consul](src/Headless.Dashboard.Consul/README.md) | اكتشاف الـ nodes وتسجيلها في Consul |
 | [Headless.Dashboard.Coordination](src/Headless.Dashboard.Coordination/README.md) | اكتشاف الـ nodes عن طريق عضوية Coordination للـ dashboard |
@@ -786,6 +797,7 @@ Base classes وbuilders وfixtures وتكامل Testcontainers لـ integration 
 | [Headless.FluentValidation](src/Headless.FluentValidation/README.md) | Extensions لـ FluentValidation |
 | [Headless.Generator.Primitives](src/Headless.Generator.Primitives/README.md) | Source generator للـ primitive types |
 | [Headless.Generator.Primitives.Abstractions](src/Headless.Generator.Primitives.Abstractions/README.md) | الـ abstractions بتاعة الـ generator |
+| [Headless.Generator.Resources](src/Headless.Generator.Resources/README.md) | Source generator لكتالوجات الأخطاء والرسائل والنصوص المترجمة من ملفات JSON |
 | [Headless.Hosting](src/Headless.Hosting/README.md) | أدوات للـ .NET hosting |
 | [Headless.Http.Resilience](src/Headless.Http.Resilience/README.md) | الـ side-effect classes المعلنة للـ outbound HTTP calls |
 | [Headless.NetTopologySuite](src/Headless.NetTopologySuite/README.md) | أدوات geospatial |

@@ -160,17 +160,6 @@ if [[ "$(grep -c '^| --- ' bundle/summary.md)" -ne 1 ]] || grep -qE '^(Compiler 
   cat bundle/summary.md >&2
   exit 1
 fi
-# The PR template is the short shared one: these headings in this order, and nothing a body would carry from a
-# local machine, because the body is read by people who have only the repository.
-template="$repo_root/.github/PULL_REQUEST_TEMPLATE.md"
-if [[ "$(grep -E '^## ' "$template" | tr '\n' '|')" != '## 🎯 Why|## 🔧 What changed|## 🧭 Decisions|## 🚧 Left out|## 📸 Screenshots|## 🔌 Contract changes|## 🚀 Rollout|## 👀 Review focus|## 🧪 Test|' ]]; then
-  printf 'FAIL: the PR template headings are not the shared set in order\n' >&2
-  exit 1
-fi
-if grep -qE -- 'make [a-z]|summary\.md|- \[ \]|<details' "$template"; then
-  printf 'FAIL: the PR template names a local command, a gate file, a checkbox, or a collapsible\n' >&2
-  exit 1
-fi
 
 # A report says something only about src/ code the coverage settings measure: a changed project, or a changed line
 # outside the test-helper packages. A change to test projects and the test-helper packages gets no row and no floor

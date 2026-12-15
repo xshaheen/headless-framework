@@ -316,6 +316,9 @@ public static class SetupJobs
             services.AddHostedService(provider => provider.GetRequiredService<JobsSchedulerBackgroundService>());
             services.AddHostedService(provider => provider.GetRequiredService<JobsFallbackBackgroundService>());
             services.AddSingleton<JobsFallbackBackgroundService>();
+
+            // Every host sweeps until AddHeadlessCoordination replaces this with the cluster-wide election.
+            services.TryAddSingleton<IClusterDutyElection, LocalClusterDutyElection>();
             services.AddSingleton<JobsFallbackWake>();
             // Its own service, because it selects on staleness — the opposite criterion from dispatch.
             services.AddHostedService<JobsFingerprintSweepBackgroundService>();

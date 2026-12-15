@@ -7,6 +7,7 @@ using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Provider;
+using Headless.Sql.Sqlite;
 using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -235,6 +236,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
                 .AddEntityFrameworkSqlite()
                 .AddSingleton(new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>())
                 .AddSingleton(new JobsStorageOptions())
+                .AddSingleton(new JobsSqlDialect(SqliteDialect.Instance))
                 .BuildServiceProvider();
 
             var options = new DbContextOptionsBuilder<JobsDbContext>()

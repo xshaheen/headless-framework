@@ -49,9 +49,8 @@ internal static class PriceQuoteContract
 }
 
 /// <summary>
-/// The request/reply tests share process-wide meters, so they run one class at a time to keep each class's measurements
-/// its own. Every class that sends a request or a reply belongs here, the conformance suites included: one running
-/// beside <c>RequestClientTests</c> adds its outcomes to that class's counts.
+/// Tests that emit caller-side request/reply measurements share this collection because the caller's listeners
+/// capture process-wide outcomes. Responder-only tests can capture their drops in the test's execution context.
 /// </summary>
 [CollectionDefinition(Name)]
 public sealed class RequestReplyCollection
@@ -210,9 +209,6 @@ internal sealed class RequestReplyMeasurements : IDisposable
     /// <summary>The caller-side drop reasons: every dropped reply except one refused for its reply address.</summary>
     public ConcurrentQueue<string> Drops { get; } = new();
 
-    /// <summary>The replies a responder refused to send because the request named an invalid reply address.</summary>
-    public ConcurrentQueue<string> InvalidAddressDrops { get; } = new();
-
     public IEnumerable<string?> OutcomeValues =>
         Outcomes.Select(static tags =>
             tags.Single(static tag =>
@@ -251,11 +247,7 @@ internal sealed class RequestReplyMeasurements : IDisposable
                     ).Value!;
 
                 // A refused reply address is the responder's drop, never the caller's, so it is kept apart.
-                if (string.Equals(reason, "invalid_reply_address", StringComparison.Ordinal))
-                {
-                    InvalidAddressDrops.Enqueue(reason);
-                }
-                else
+                if (!string.Equals(reason, MessagingMetrics.DropReasonInvalidReplyAddress, StringComparison.Ordinal))
                 {
                     Drops.Enqueue(reason);
                     _drops.Writer.TryWrite(reason);

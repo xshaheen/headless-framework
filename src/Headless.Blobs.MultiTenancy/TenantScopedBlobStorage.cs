@@ -418,7 +418,11 @@ internal sealed partial class TenantBlobScope(
         return container;
     }
 
-    [GeneratedRegex("^[a-z0-9]+(?:-[a-z0-9]+)*$", RegexOptions.CultureInvariant, 100)]
+    [GeneratedRegex(
+        "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+        RegexOptions.CultureInvariant,
+        RegexPatterns.MatchTimeoutMilliseconds
+    )]
     private static partial Regex TenantContainerRegex { get; }
 }
 

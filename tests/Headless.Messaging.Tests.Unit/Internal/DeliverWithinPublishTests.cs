@@ -7,6 +7,7 @@ using Headless.Messaging.RequestReply;
 using Headless.Messaging.Transport;
 using Headless.MultiTenancy;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
@@ -220,6 +221,184 @@ public sealed class DeliverWithinPublishTests : TestBase
         DeliverByEnvelope.IsExpired(headers, _Now).Should().Be(expired);
     }
 
+    [Theory]
+    [InlineData(MessageLane.Queue, 90, null, false, 90)] // deliver-by alone
+    [InlineData(MessageLane.Queue, null, 20, true, 20)] // a request's reply deadline alone
+    [InlineData(MessageLane.Queue, 90, 20, true, 20)] // both: the earlier wins
+    [InlineData(MessageLane.Queue, 20, 90, true, 20)] // both, other order
+    [InlineData(MessageLane.Bus, null, 20, true, null)] // request headers on a Bus message make no request
+    [InlineData(MessageLane.Queue, null, 20, false, null)] // a deadline without a reply address is no request
+    [InlineData(MessageLane.Queue, -5, null, false, null)] // already passed
+    [InlineData(MessageLane.Queue, null, -5, true, null)] // request already expired
+    [InlineData(MessageLane.Queue, null, null, false, null)] // no deadline at all
+    public void should_derive_broker_time_to_live_from_the_earliest_deadline(
+        MessageLane lane,
+        int? deliverBySeconds,
+        int? requestDeadlineSeconds,
+        bool hasReplyTo,
+        int? expectedSeconds
+    )
+    {
+        // given
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (deliverBySeconds is { } deliverBy)
+        {
+            headers[Headers.DeliverBy] = _Now.AddSeconds(deliverBy).ToString("O", CultureInfo.InvariantCulture);
+        }
+
+        if (requestDeadlineSeconds is { } requestDeadline)
+        {
+            headers[Headers.RequestDeadline] = _Now.AddSeconds(requestDeadline)
+                .ToString("O", CultureInfo.InvariantCulture);
+        }
+
+        if (hasReplyTo)
+        {
+            headers[Headers.ReplyTo] = "reply-address";
+        }
+
+        // when
+        var timeToLive = DeliverByEnvelope.GetTimeToLive(lane, headers, _Now);
+
+        // then
+        timeToLive.Should().Be(expectedSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null);
+    }
+
+    [Fact]
+    public void should_stamp_contract_deliver_within_on_every_lane_when_the_publish_sets_none()
+    {
+        // given
+        using var provider = _CreateProviderWithContractDeliverWithin(TimeSpan.FromMinutes(2));
+        var factory = provider.GetRequiredService<IMessagePublishRequestFactory>();
+
+        // when
+        var bus = factory.Create(new OrderPlaced("o-1"), new PublishOptions());
+        var queue = factory.Create(new OrderPlaced("o-1"), new QueueOptions(), lane: MessageLane.Queue);
+        var outbox = factory.Create(new OrderPlaced("o-1"), new OutboxOptions());
+        var delayed = factory.Create(
+            new OrderPlaced("o-1"),
+            new QueueOptions(),
+            TimeSpan.FromMinutes(1),
+            MessageLane.Queue
+        );
+        var named = factory.Create(new OrderPlaced("o-1"), new PublishOptions { MessageName = "orders.placed" });
+
+        // then — the contract default counts from the publish call, as a per-call value does
+        DeliverByEnvelope.GetDeadline(bus.Message.Headers).Should().Be(_Now.AddMinutes(2));
+        DeliverByEnvelope.GetDeadline(named.Message.Headers).Should().Be(_Now.AddMinutes(2));
+        DeliverByEnvelope.GetDeadline(queue.Message.Headers).Should().Be(_Now.AddMinutes(2));
+        DeliverByEnvelope.GetDeadline(outbox.Message.Headers).Should().Be(_Now.AddMinutes(2));
+        DeliverByEnvelope.GetDeadline(delayed.Message.Headers).Should().Be(_Now.AddMinutes(2));
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(1)]
+    public void should_let_a_per_call_deliver_within_override_the_contract_default(int perCallMinutes)
+    {
+        // given
+        using var provider = _CreateProviderWithContractDeliverWithin(TimeSpan.FromMinutes(2));
+        var factory = provider.GetRequiredService<IMessagePublishRequestFactory>();
+
+        // when
+        var prepared = factory.Create(
+            new OrderPlaced("o-1"),
+            new PublishOptions { DeliverWithin = TimeSpan.FromMinutes(perCallMinutes) }
+        );
+
+        // then
+        DeliverByEnvelope.GetDeadline(prepared.Message.Headers).Should().Be(_Now.AddMinutes(perCallMinutes));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_reject_a_delay_or_schedule_that_reaches_the_contract_deliver_within(bool absoluteSchedule)
+    {
+        // given
+        using var provider = _CreateProviderWithContractDeliverWithin(TimeSpan.FromMinutes(2));
+        var factory = provider.GetRequiredService<IMessagePublishRequestFactory>();
+
+        // when
+        Action act = absoluteSchedule
+            ? () =>
+                factory.Create(
+                    new OrderPlaced("o-1"),
+                    typeof(OrderPlaced),
+                    new PublishOptions(),
+                    delayTime: null,
+                    publishAt: _Now.AddMinutes(5),
+                    MessageLane.Bus
+                )
+            : () =>
+                factory.Create(new OrderPlaced("o-1"), new QueueOptions(), TimeSpan.FromMinutes(5), MessageLane.Queue);
+
+        // then — the message names the contract default, so the caller knows a longer per-call value fixes it
+        act.Should().Throw<ArgumentException>().WithMessage("*contract*DeliverWithin*could never be delivered*");
+    }
+
+    [Fact]
+    public void should_not_stamp_the_contract_deliver_within_on_a_request()
+    {
+        // given — a dropped request would leave its caller waiting out the timeout for a reply that cannot come
+        using var provider = _CreateProviderWithContractDeliverWithin(TimeSpan.FromMilliseconds(1));
+        var factory = provider.GetRequiredService<IMessagePublishRequestFactory>();
+        var stamp = new RequestStamp("request-1", "reply-address", _Now.AddSeconds(30), _ => { });
+
+        // when
+        var prepared = factory.CreateRequest(new OrderPlaced("o-1"), typeof(OrderPlaced), new QueueOptions(), stamp);
+
+        // then
+        prepared.Message.Headers.Should().NotContainKey(Headers.DeliverBy);
+    }
+
+    [Fact]
+    public void should_keep_the_contract_deliver_within_when_a_consumer_registration_joins_the_route()
+    {
+        // given — a generated consumer joins the contract's route and declares no deadline of its own
+        var contract = new MessageRegistration(
+            typeof(OrderPlaced),
+            MessageLane.Bus,
+            "orders.placed",
+            CorrelationSelector: null,
+            new Dictionary<Type, object>(),
+            [],
+            DeliverWithin: TimeSpan.FromMinutes(2)
+        );
+        var consumer = MessageRegistration.ConsumerOnly(
+            typeof(OrderPlaced),
+            MessageLane.Bus,
+            "orders.placed",
+            new MessageConsumerRegistration(typeof(object), MessageLane.Bus, "billing", Dispatch: null),
+            MessageOptions.InitialContractVersion
+        );
+        var route = new MessageRouteKey(typeof(OrderPlaced), "orders.placed", MessageLane.Bus);
+
+        // when — the fold must not let the consumer's missing deadline erase the contract's, in either order
+        new MessageMetadataRegistry([contract, consumer]).TryGet(route, out var contractFirst);
+        new MessageMetadataRegistry([consumer, contract]).TryGet(route, out var consumerFirst);
+
+        // then
+        contractFirst!.DeliverWithin.Should().Be(TimeSpan.FromMinutes(2));
+        consumerFirst!.DeliverWithin.Should().Be(TimeSpan.FromMinutes(2));
+    }
+
+    private static ServiceProvider _CreateProviderWithContractDeliverWithin(TimeSpan deliverWithin)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>("orders.placed").DeliverWithin(deliverWithin)
+        );
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+
+        return services.BuildServiceProvider();
+    }
+
     private static MessagePublishRequestFactory _CreateFactory(TimeProvider timeProvider)
     {
         return new MessagePublishRequestFactory(
@@ -231,5 +410,5 @@ public sealed class DeliverWithinPublishTests : TestBase
         );
     }
 
-    private sealed record OrderPlaced(string OrderId);
+    public sealed record OrderPlaced(string OrderId);
 }

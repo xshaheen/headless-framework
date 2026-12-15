@@ -233,13 +233,15 @@ public static class SetupMessagingRabbitMq
                 sp.GetRequiredService<ILogger<RabbitMqTransport>>(),
                 sp.GetRequiredService<IConnectionChannelPool>(),
                 MessageLane.Bus,
-                sp.GetRequiredService<TimeProvider>()
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<IOptions<RabbitMqMessagingOptions>>().Value.QueueArguments.EnableDeadLettering
             ));
             services.AddSingleton<IQueueTransport>(sp => new RabbitMqTransport(
                 sp.GetRequiredService<ILogger<RabbitMqTransport>>(),
                 sp.GetRequiredService<IConnectionChannelPool>(),
                 MessageLane.Queue,
-                sp.GetRequiredService<TimeProvider>()
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<IOptions<RabbitMqMessagingOptions>>().Value.QueueArguments.EnableDeadLettering
             ));
             services.AddSingleton<IReplyTransport, RabbitMqReplyTransport>();
             services.AddSingleton<IConsumerClientFactory, RabbitMqConsumerClientFactory>();
@@ -288,7 +290,8 @@ public static class SetupMessagingRabbitMq
                         sp.GetRequiredService<ILogger<RabbitMqTransport>>(),
                         sp.GetRequiredKeyedService<IConnectionChannelPool>(name),
                         MessageLane.Bus,
-                        sp.GetRequiredService<TimeProvider>()
+                        sp.GetRequiredService<TimeProvider>(),
+                        _Options(sp).Value.QueueArguments.EnableDeadLettering
                     )
             );
             services.AddKeyedSingleton<IQueueTransport>(
@@ -298,7 +301,8 @@ public static class SetupMessagingRabbitMq
                         sp.GetRequiredService<ILogger<RabbitMqTransport>>(),
                         sp.GetRequiredKeyedService<IConnectionChannelPool>(name),
                         MessageLane.Queue,
-                        sp.GetRequiredService<TimeProvider>()
+                        sp.GetRequiredService<TimeProvider>(),
+                        _Options(sp).Value.QueueArguments.EnableDeadLettering
                     )
             );
             services.AddKeyedSingleton<IConsumerClientFactory>(

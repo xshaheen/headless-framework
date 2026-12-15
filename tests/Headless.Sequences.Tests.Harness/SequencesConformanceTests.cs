@@ -416,6 +416,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         var pending = Task.Run(() => _TakeInSecondUnitAsync(host, name), AbortToken);
         var first = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
 
@@ -443,6 +444,7 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         var pending = Task.Run(() => _TakeInSecondUnitAsync(host, name), AbortToken);
         var first = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
 
@@ -456,6 +458,62 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         taken.Should().Be(1);
         next.Should().Be(1, "the rolled-back unit's number is handed out again");
         (await Fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(1);
+    }
+
+    [Fact]
+    public virtual async Task should_throw_operation_canceled_when_a_gap_free_call_waiting_on_a_row_lock_is_cancelled()
+    {
+        var name = CreateName("invoice");
+        await using var host = await CreateGapFreeHostAsync(name);
+
+        await using (var seed = await Fixture.BeginUnitAsync(host, AbortToken))
+        {
+            await seed.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
+            await seed.CommitAsync(AbortToken);
+        }
+
+        await using var unitA = await Fixture.BeginUnitAsync(host, AbortToken);
+        await unitA.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
+        await using var unitB = await Fixture.BeginUnitAsync(host, AbortToken);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        using var probeCancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        Task? pending = null;
+        Task? blocked = null;
+
+        try
+        {
+            pending = Task.Run(
+                async () => await unitB.Unit.Sequences.NextAsync(name, cancellationToken: cancellation.Token),
+                AbortToken
+            );
+            // The driver must cancel a command in flight, so cancel only once the server holds unit B's call in a wait
+            // on unit A's row lock. A cancel that lands before the call reaches the server ends at its upfront token
+            // check, and would pass this test without a lock wait.
+            blocked = Fixture.WaitUntilBlockedAsync(unitB, unitA, probeCancellation.Token);
+            var first = await Task.WhenAny(pending, blocked);
+
+            first.Should().BeSameAs(blocked, "the call waits on the row unit A holds");
+            await blocked;
+
+            await cancellation.CancelAsync();
+
+            // SqlClient reports the command it cancelled as a SqlException and Npgsql wraps the server's 57014 in its
+            // own cancellation; either way the caller sees the cancellation, with the driver's fault as its inner
+            // exception.
+            var act = async () => await pending.WaitAsync(SequencesFixtureExtensions.ReleaseTimeout, AbortToken);
+            var canceled = (await act.Should().ThrowAsync<OperationCanceledException>()).Which;
+            canceled.CancellationToken.Should().Be(cancellation.Token);
+            canceled.InnerException.Should().BeOfType(Fixture.CommandCancelledExceptionType);
+        }
+        finally
+        {
+            // Whichever step failed, end both commands before the units are disposed: unit B must not be disposed
+            // while its call still waits on unit A, and the probe must not outlive the test. The first failure is the
+            // one the test reports, so draining swallows what the cancelled commands throw.
+            await cancellation.CancelAsync();
+            await probeCancellation.CancelAsync();
+            await _DrainAsync(pending, blocked);
+        }
     }
 
     [Fact]
@@ -1178,6 +1236,13 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
     /// because an engine with one database write lock (SQLite) blocks the second unit at its begin rather than at the
     /// row; either way the call completes only once the first unit ends.
     /// </summary>
+    private static async Task _DrainAsync(params Task?[] tasks)
+    {
+        await Task.WhenAll(tasks.OfType<Task>())
+            .WaitAsync(SequencesFixtureExtensions.ReleaseTimeout)
+            .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+
     private async Task<(SequencesUnit Unit, long Value)> _TakeInSecondUnitAsync(SequencesHost host, string name)
     {
         var unit = await Fixture.BeginUnitAsync(host, AbortToken);

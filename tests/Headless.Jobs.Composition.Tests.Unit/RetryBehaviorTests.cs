@@ -318,7 +318,11 @@ public sealed class RetryBehaviorTests : TestBase
             schedulerOptions: scheduler,
             timeProvider: timeProvider
         );
-        sut.Manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1), Task.FromResult(0));
+        sut.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(
+                Task.FromResult(JobLeaseRenewalResult.Active),
+                Task.FromResult(JobLeaseRenewalResult.Lost)
+            );
 
         // The run writes the retry count right before it waits out the retry delay, so that write marks the delay.
         var retryWritten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -658,7 +662,11 @@ public sealed class RetryBehaviorTests : TestBase
             });
         sut.Manager.RenewLeaseAsync(default!, AbortToken)
             .ReturnsForAnyArgs(call =>
-                Task.FromResult(call.Arg<JobExecutionState>().JobId != childId || childOwned ? 1 : 0)
+                Task.FromResult(
+                    call.Arg<JobExecutionState>().JobId != childId || childOwned
+                        ? JobLeaseRenewalResult.Active
+                        : JobLeaseRenewalResult.Lost
+                )
             );
 
         sut.Context.TimeJobChildren.Add(
@@ -1002,13 +1010,13 @@ public sealed class RetryBehaviorTests : TestBase
             {
                 if (Interlocked.Increment(ref renewalCalls) == 1)
                 {
-                    return 1;
+                    return JobLeaseRenewalResult.Active;
                 }
 
                 if (hangInsteadOfThrow)
                 {
                     await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
-                    return 1;
+                    return JobLeaseRenewalResult.Active;
                 }
 
                 throw new TimeoutException("simulated DB outage");
@@ -1020,6 +1028,55 @@ public sealed class RetryBehaviorTests : TestBase
         sut.Context.Status.Should().NotBe(JobStatus.Cancelled);
         renewalCalls.Should().BeGreaterThanOrEqualTo(2);
         await sut.Manager.DidNotReceiveWithAnyArgs().UpdateTickerAsync(default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task execute_task_async_cancels_running_time_job_from_lease_renewal_without_polling_cancellation_separately()
+    {
+        var timeProvider = new FakeTimeProvider();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sut = _CreateFixture(
+            [0],
+            retries: 0,
+            schedulerOptions: new SchedulerOptionsBuilder
+            {
+                LeaseDuration = TimeSpan.FromMinutes(5),
+                LeaseRenewalInterval = TimeSpan.FromSeconds(10),
+            },
+            timeProvider: timeProvider,
+            functionName: "LongJob",
+            cachedDelegate: async (_, _, ct) =>
+            {
+                started.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+        );
+
+        var renewalCalls = 0;
+        sut.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+                Task.FromResult(
+                    Interlocked.Increment(ref renewalCalls) == 1
+                        ? JobLeaseRenewalResult.Active
+                        : JobLeaseRenewalResult.Cancelled
+                )
+            );
+
+        sut.Context.Type = JobType.TimeJob;
+        var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
+        await started.Task.Bounded();
+
+        // Advance one renewal cadence: the renewal returns Cancelled and stops the job without a separate poll loop.
+        timeProvider.Advance(TimeSpan.FromSeconds(10));
+        await execution.Bounded();
+
+        sut.Context.LeaseLost.Should().BeFalse();
+        sut.Context.Status.Should().Be(JobStatus.Cancelled);
+        renewalCalls.Should().Be(2);
+        // Only the pre-execution initial check ran; no separate periodic observation loop polled during execution.
+        await sut
+            .Manager.Received(1)
+            .IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -1047,10 +1104,14 @@ public sealed class RetryBehaviorTests : TestBase
         );
 
         var renewalCalls = 0;
-        var blockedRenewal = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockedRenewal = new TaskCompletionSource<JobLeaseRenewalResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         sut.Manager.RenewLeaseAsync(default!, AbortToken)
             .ReturnsForAnyArgs(_ =>
-                Interlocked.Increment(ref renewalCalls) == 1 ? Task.FromResult(1) : blockedRenewal.Task
+                Interlocked.Increment(ref renewalCalls) == 1
+                    ? Task.FromResult(JobLeaseRenewalResult.Active)
+                    : blockedRenewal.Task
             );
 
         // Cancelled on exit so a failing run does not leave the job parked for the rest of the suite.
@@ -1073,7 +1134,7 @@ public sealed class RetryBehaviorTests : TestBase
         }
         finally
         {
-            blockedRenewal.TrySetResult(1);
+            blockedRenewal.TrySetResult(JobLeaseRenewalResult.Active);
             await runCts.CancelAsync();
             await execution.Bounded();
         }
@@ -1107,7 +1168,13 @@ public sealed class RetryBehaviorTests : TestBase
         );
         var renewalCalls = 0;
         sut.Manager.RenewLeaseAsync(default!, AbortToken)
-            .ReturnsForAnyArgs(_ => Task.FromResult(Interlocked.Increment(ref renewalCalls) == 1 ? 1 : 0));
+            .ReturnsForAnyArgs(_ =>
+                Task.FromResult(
+                    Interlocked.Increment(ref renewalCalls) == 1
+                        ? JobLeaseRenewalResult.Active
+                        : JobLeaseRenewalResult.Lost
+                )
+            );
 
         await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
@@ -1132,7 +1199,8 @@ public sealed class RetryBehaviorTests : TestBase
                 return Task.CompletedTask;
             }
         );
-        sut.Manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(0));
+        sut.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult(JobLeaseRenewalResult.Lost));
 
         await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
@@ -1370,7 +1438,9 @@ public sealed class RetryBehaviorTests : TestBase
         // The renewal loop cancels the job when RenewLeaseAsync returns 0 (lease lost). NSubstitute defaults a
         // Task<int> to 0, so without this stub every retry test is one renewal interval away from a spurious
         // cancel-on-loss. Return 1 ("lease held") so these tests exercise retry timing, not lease loss.
-        internalManager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1));
+        internalManager
+            .RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult(JobLeaseRenewalResult.Active));
         internalManager.UpdateTickerAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(1));
 
         services.AddSingleton(internalManager);

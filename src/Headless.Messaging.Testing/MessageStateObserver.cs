@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Testing.Internal;
@@ -104,7 +105,7 @@ public sealed class MessageStateObserver
             MessageType.Publish,
             status,
             lane: null,
-            obj => predicate((T)obj),
+            transition => predicate((T)transition.Message),
             timeout ?? DefaultTimeout,
             cancellationToken
         );
@@ -218,7 +219,7 @@ public sealed class MessageStateObserver
             MessageType.Subscribe,
             status,
             lane: null,
-            obj => predicate((T)obj),
+            transition => predicate((T)transition.Message),
             timeout ?? DefaultTimeout,
             cancellationToken
         );
@@ -246,4 +247,55 @@ public sealed class MessageStateObserver
             cancellationToken
         );
     }
+
+    /// <summary>
+    /// Waits for an inbox row of type <typeparamref name="T"/> for <paramref name="consumerIdentity"/> to commit as
+    /// <see cref="StatusName.Succeeded"/>, optionally filtering on the payload.
+    /// </summary>
+    /// <typeparam name="T">The message type.</typeparam>
+    /// <param name="consumerIdentity">The registered consumer identity, compared ordinally to <see cref="Headers.ConsumerIdentity"/>.</param>
+    /// <param name="predicate">An optional, side-effect-free predicate over the message payload.</param>
+    /// <param name="timeout">The maximum wait, or <see langword="null"/> for <see cref="DefaultTimeout"/>.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The matching post-commit storage transition.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="consumerIdentity"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="consumerIdentity"/> is empty or whitespace.</exception>
+    /// <exception cref="MessageObservationTimeoutException">No matching transition was recorded before the timeout.</exception>
+    [OverloadResolutionPriority(-1)]
+    public Task<RecordedStorageTransition> WaitForInboxCommittedAsync<T>(
+        string consumerIdentity,
+        Func<T, bool>? predicate = null,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default
+    ) => WaitForInboxStatusAsync(StatusName.Succeeded, consumerIdentity, predicate, timeout, cancellationToken);
+
+    /// <summary>
+    /// Waits for an inbox row of type <typeparamref name="T"/> for <paramref name="consumerIdentity"/> to persist
+    /// <paramref name="status"/>, signaled after the storage update or database transaction commits.
+    /// </summary>
+    /// <typeparam name="T">The message type.</typeparam>
+    /// <param name="status">The expected persisted status.</param>
+    /// <param name="consumerIdentity">The registered consumer identity, compared ordinally to <see cref="Headers.ConsumerIdentity"/>.</param>
+    /// <param name="predicate">An optional, side-effect-free predicate over the message payload.</param>
+    /// <param name="timeout">The maximum wait, or <see langword="null"/> for <see cref="DefaultTimeout"/>.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The matching post-commit storage transition.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="consumerIdentity"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="consumerIdentity"/> is empty or whitespace.</exception>
+    /// <exception cref="MessageObservationTimeoutException">No matching transition was recorded before the timeout.</exception>
+    [OverloadResolutionPriority(-1)]
+    public Task<RecordedStorageTransition> WaitForInboxStatusAsync<T>(
+        StatusName status,
+        string consumerIdentity,
+        Func<T, bool>? predicate = null,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        _store.WaitForConsumerInboxStatusAsync(
+            status,
+            consumerIdentity,
+            predicate,
+            timeout ?? DefaultTimeout,
+            cancellationToken
+        );
 }

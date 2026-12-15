@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using Headless.Context;
 using Headless.Hosting;
 using Headless.Testing.AspNetCore;
@@ -217,6 +218,121 @@ public sealed class HeadlessTestServerDeriveTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_the_variant_and_server_failures_when_both_fail_to_stop()
+    {
+        // given
+        var stops = new StopLog();
+        stops.Fail("server");
+        stops.Fail("variant");
+        _server = new HeadlessTestServer<Program>(configureTestServices: services =>
+            stops.Register(services, "server")
+        );
+        await _server.InitializeAsync();
+        await _server.DeriveAsync(services => services.AddSingleton(new HostLabel("variant")));
+
+        // when
+        Exception? thrown = null;
+
+        try
+        {
+            await _server.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            thrown = ex;
+        }
+
+        // then
+        thrown
+            .Should()
+            .BeOfType<AggregateException>()
+            .Which.Flatten()
+            .InnerExceptions.Select(exception => exception.Message)
+            .Should()
+            .Contain(["variant failed to stop.", "server failed to stop."]);
+        var server = _server;
+        ((Func<IServiceProvider>)(() => server.Services)).Should().ThrowExactly<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task should_report_the_server_failure_as_thrown_when_its_variants_stop()
+    {
+        // given
+        var stops = new StopLog();
+        stops.Fail("server");
+        _server = new HeadlessTestServer<Program>(configureTestServices: services =>
+            stops.Register(services, "server")
+        );
+        await _server.InitializeAsync();
+        await _server.DeriveAsync(services => services.AddSingleton(new HostLabel("variant")));
+
+        // when
+        var act = async () => await _server.DisposeAsync();
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("server failed to stop.");
+        stops.Stopped.Should().Equal("variant", "server");
+    }
+
+    [Fact]
+    public async Task should_stop_a_variant_before_the_server_when_both_are_disposed_at_once()
+    {
+        // given
+        var stops = new StopLog();
+        var variantStop = stops.Hold("variant");
+        _server = new HeadlessTestServer<Program>(configureTestServices: services =>
+            stops.Register(services, "server")
+        );
+        await _server.InitializeAsync();
+        var variant = await _server.DeriveAsync(services => services.AddSingleton(new HostLabel("variant")));
+
+        // when - the server's disposal reaches the variant while the variant's own disposal is still stopping it
+        var disposingVariant = variant.DisposeAsync().AsTask();
+        var disposingServer = _server.DisposeAsync().AsTask();
+        variantStop.SetResult();
+        await Task.WhenAll(disposingVariant, disposingServer);
+
+        // then
+        stops.Stopped.Should().Equal("variant", "server");
+    }
+
+    [Fact]
+    public async Task should_dispose_a_variant_once_when_the_server_starts_disposing_while_the_variant_starts()
+    {
+        // given - the server's disposal will hold in its own host stop, so it is still running when the variant is ready
+        var stops = new StopLog();
+        var serverStop = stops.Hold("server");
+        var server = new HeadlessTestServer<Program>(configureTestServices: services =>
+            stops.Register(services, "server")
+        );
+        _server = server;
+        await server.InitializeAsync();
+        var disposingServer = Task.CompletedTask;
+        server.VariantStarted = () =>
+        {
+            disposingServer = server.DisposeAsync().AsTask();
+            return Task.CompletedTask;
+        };
+
+        try
+        {
+            // when
+            var act = async () => await server.DeriveAsync(services => services.AddSingleton(new HostLabel("variant")));
+
+            // then
+            await act.Should().ThrowExactlyAsync<ObjectDisposedException>();
+            stops.Stopped.Should().Equal("variant");
+        }
+        finally
+        {
+            serverStop.SetResult();
+        }
+
+        await disposingServer;
+        stops.Stopped.Should().Equal("variant", "server");
+    }
+
+    [Fact]
     public async Task should_share_a_clock_that_is_not_fake_with_the_variant()
     {
         // given
@@ -362,6 +478,66 @@ public sealed class HeadlessTestServerDeriveTests : TestBase
     }
 
     private sealed class BaseMarker;
+
+    private sealed record HostLabel(string Name);
+
+    /// <summary>Records the order hosts stop in, and holds or fails the stop of the hosts a test names.</summary>
+    private sealed class StopLog
+    {
+        private readonly ConcurrentQueue<string> _stopped = new();
+        private readonly ConcurrentDictionary<string, TaskCompletionSource> _holds = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, byte> _failing = new(StringComparer.Ordinal);
+
+        public IReadOnlyList<string> Stopped => [.. _stopped];
+
+        public TaskCompletionSource Hold(string host)
+        {
+            var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _holds[host] = hold;
+
+            return hold;
+        }
+
+        public void Fail(string host) => _failing[host] = 0;
+
+        // A variant re-runs these registrations, then registers its own HostLabel, which wins.
+        public void Register(IServiceCollection services, string host)
+        {
+            services.AddSingleton(this);
+            services.AddSingleton(new HostLabel(host));
+            services.AddHostedService<RecordingStopService>();
+        }
+
+        public async Task StopAsync(string host, bool record)
+        {
+            if (_holds.TryGetValue(host, out var hold))
+            {
+                await hold.Task;
+            }
+
+            if (record)
+            {
+                _stopped.Enqueue(host);
+            }
+
+            if (_failing.ContainsKey(host))
+            {
+                throw new InvalidOperationException($"{host} failed to stop.");
+            }
+        }
+    }
+
+    private sealed class RecordingStopService(HostLabel label, StopLog log) : IHostedService
+    {
+        private int _stopCalls;
+
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        // Disposing a test host stops its services twice: the factory stops the host, then the application's own run
+        // loop stops it again. Only the first call records, so each stopped host appears once.
+        public Task StopAsync(CancellationToken cancellationToken) =>
+            log.StopAsync(label.Name, record: Interlocked.Increment(ref _stopCalls) == 1);
+    }
 
     private sealed class FailingStopService : IHostedService
     {

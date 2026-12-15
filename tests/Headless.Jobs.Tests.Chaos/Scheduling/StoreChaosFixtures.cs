@@ -6,6 +6,9 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Sql;
+using Headless.Sql.PostgreSql;
+using Headless.Sql.SqlServer;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -65,6 +68,8 @@ public sealed class StoreChaosPostgreSqlFixture : HeadlessPostgreSqlFixture, ISt
 
     public void ConfigureStore(DbContextOptionsBuilder db) => db.UseNpgsql(ConnectionString);
 
+    public ISqlDialect Dialect => PostgreSqlDialect.Instance;
+
     public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder) =>
         builder.UsePostgreSqlClaims();
 
@@ -86,7 +91,7 @@ public sealed class StoreChaosPostgreSqlFixture : HeadlessPostgreSqlFixture, ISt
 [UsedImplicitly]
 public sealed class StoreChaosSqlServerFixture : HeadlessSqlServerFixture, IStoreChaosFixture
 {
-    // A chaos run loads its server for minutes and reads its plan cache, so it keeps a server no other run shares.
+    // A chaos run loads its server for minutes, so it keeps a server no other run shares.
     protected override bool ShareContainer => false;
 
     public string Store => "SQL Server";
@@ -129,6 +134,8 @@ public sealed class StoreChaosSqlServerFixture : HeadlessSqlServerFixture, IStor
     public void ConfigureCoordination(HeadlessCoordinationSetupBuilder setup) => setup.UseSqlServer(ConnectionString);
 
     public void ConfigureStore(DbContextOptionsBuilder db) => db.UseSqlServer(ConnectionString);
+
+    public ISqlDialect Dialect => SqlServerDialect.Instance;
 
     public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder) =>
         builder.UseSqlServerClaims();

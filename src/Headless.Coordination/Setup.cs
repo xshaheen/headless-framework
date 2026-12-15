@@ -154,6 +154,8 @@ public static class SetupCoordinationCore
             );
             services.TryAddSingleton<IMembershipEventLog>(static sp => sp.GetRequiredService<MembershipEventSource>());
 
+            services.TryAddSingleton(static sp => new ClusterDutyRegistry(sp.GetRequiredService<TimeProvider>()));
+
             services.TryAddSingleton<MembershipService>(sp => new MembershipService(
                 storeFactory(sp),
                 sp.GetRequiredService<INodeIdProvider>(),
@@ -162,7 +164,8 @@ public static class SetupCoordinationCore
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredKeyedService<TimeProvider>(CoordinationRealTimeClock.ServiceKey),
                 sp.GetService<IHostApplicationLifetime>(),
-                sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MembershipService>>()
+                sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MembershipService>>(),
+                sp.GetRequiredService<ClusterDutyRegistry>()
             ));
 
             // AddSingleton (not TryAdd) so this real membership wins by last-registration even when a consumer
@@ -170,6 +173,18 @@ public static class SetupCoordinationCore
             // stronger, explicit provider and should always replace the null default. A custom INodeMembership must
             // therefore be registered AFTER AddHeadlessCoordination to take effect.
             services.AddSingleton<INodeMembership>(static sp => sp.GetRequiredService<MembershipService>());
+
+            // AddSingleton for the same reason: it replaces the LocalClusterDutyElection fallback that Jobs and
+            // Messaging register. The heartbeat is looked up on first resolve because the setup builder adds it after
+            // this core.
+            services.AddSingleton<IClusterDutyElection>(static sp => new MembershipClusterDutyElection(
+                sp.GetRequiredService<ClusterDutyRegistry>(),
+                sp.GetRequiredService<MembershipService>(),
+                sp.GetRequiredService<CoordinationOptions>(),
+                sp.GetRequiredService<TimeProvider>(),
+                heartbeatEnabled: sp.GetService<IMembershipHeartbeat>() is not null,
+                sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MembershipClusterDutyElection>>()
+            ));
 
             return services;
         }

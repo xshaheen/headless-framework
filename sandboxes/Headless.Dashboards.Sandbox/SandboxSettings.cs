@@ -64,6 +64,21 @@ public sealed class SandboxSettings
     }
 
     /// <summary>
+    /// The folder the claim-check store keeps claimed message bodies in, whatever <see cref="Store"/> is, so a tester can
+    /// delete a body's file and watch the dashboard say it is gone. <c>make up</c> puts it in the checkout's sandbox
+    /// folder; without it the folder sits in the system temporary folder.
+    /// </summary>
+    public string? ClaimCheckDirectory { get; set; }
+
+    /// <summary>The full path of <see cref="ClaimCheckDirectory"/>, or of its fallback.</summary>
+    public string ClaimCheckDirectoryPath() =>
+        Path.GetFullPath(
+            string.IsNullOrEmpty(ClaimCheckDirectory)
+                ? Path.Combine(Path.GetTempPath(), "headless-dashboards-sandbox", "claim-check")
+                : ClaimCheckDirectory
+        );
+
+    /// <summary>
     /// The secret <c>make up</c> generates into <c>sandbox.env</c>; the host sign-in falls back to it when
     /// <see cref="HostSecret"/> is empty.
     /// </summary>

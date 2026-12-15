@@ -53,6 +53,11 @@ public sealed class KafkaConsumerClientConformanceTests(KafkaFixture fixture) : 
                         return [];
                     };
                 }
+
+                if (options.DeliveryLimit is { } deliveryLimit)
+                {
+                    kafka.MaxDeliveryCount = deliveryLimit;
+                }
             },
             concurrency: options.Concurrency
         );

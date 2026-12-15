@@ -5,7 +5,6 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using Headless.Fencing;
 using Headless.Sql;
-using Headless.Sql.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -120,10 +119,9 @@ internal static class JobsLeaseGrant
         var where = $"{inIds} AND ({fence})" + (condition is null ? string.Empty : $" AND ({condition})");
 
         var dialect = table.Dialect;
-        var sql =
-            dialect is PostgreSqlDialect || JobsSqlDialects.IsSqlite(dialect)
-                ? $"UPDATE {columns.Table} SET {assignments} WHERE {where} RETURNING {string.Join(", ", returning)};"
-                : $"UPDATE {columns.Table} SET {assignments} OUTPUT {string.Join(", ", returning.Select(static c => "inserted." + c))} WHERE {where};";
+        var sql = JobsSqlDialects.UsesReturning(context)
+            ? $"UPDATE {columns.Table} SET {assignments} WHERE {where} RETURNING {string.Join(", ", returning)};"
+            : $"UPDATE {columns.Table} SET {assignments} OUTPUT {string.Join(", ", returning.Select(static c => "inserted." + c))} WHERE {where};";
 
         var connection = JobsLeaseRows.Connection(context);
         var openedHere = connection.State != ConnectionState.Open;

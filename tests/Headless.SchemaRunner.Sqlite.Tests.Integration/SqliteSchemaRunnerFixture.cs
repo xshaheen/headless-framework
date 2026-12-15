@@ -30,8 +30,8 @@ public sealed class SqliteSchemaRunnerFixture
 
     public ISchemaDialect Dialect => SqliteSchemaDialect.Instance;
 
-    // Sequences 1, Idempotency 1, Coordination 1.
-    public int ExpectedStepCount => 3;
+    // Sequences 1, Idempotency 1, Coordination 2.
+    public int ExpectedStepCount => 4;
 
     // sequences, idempotency_records, the idempotency generation sequence (a one-row table on SQLite), three
     // coordination tables, and the history table.

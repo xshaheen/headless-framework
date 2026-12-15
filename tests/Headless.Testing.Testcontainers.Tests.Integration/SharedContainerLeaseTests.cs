@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using Docker.DotNet.Models;
 using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
@@ -30,6 +31,9 @@ public sealed class SharedContainerLeaseTests(RabbitMqCustomImageFixture fixture
         lease
             .Labels.Should()
             .Contain(ResourceReaper.ResourceReaperSessionLabel, ResourceReaper.DefaultSessionId.ToString("D"));
+        lease
+            .Labels.Should()
+            .Contain(SharedTestContainers.LeasePidLabel, Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
     }
 
     [Fact]
@@ -48,6 +52,14 @@ public sealed class SharedContainerLeaseTests(RabbitMqCustomImageFixture fixture
 
         fixture.Container.Name.TrimStart('/').Should().Be(name);
         (await _LeasesOfAsync(name)).Should().ContainSingle();
+
+        var root = Environment.GetEnvironmentVariable("HEADLESS_TESTCONTAINERS_LEASE_DIR");
+        if (!string.IsNullOrWhiteSpace(root))
+        {
+            var directory = Path.Combine(root, name);
+            File.Exists(Path.Combine(directory, "gate")).Should().BeTrue();
+            Directory.Exists(Path.Combine(directory, ResourceReaper.DefaultSessionId.ToString("N"))).Should().BeTrue();
+        }
     }
 
     private static async Task<IReadOnlyList<VolumeResponse>> _LeasesOfAsync(string name)

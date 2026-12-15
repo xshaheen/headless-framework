@@ -46,12 +46,12 @@ endef
 need_wiki = [ -n "$($(1))" ] || { echo "$@: no .wiki/ at or above $(REPO_ROOT), and captures are kept only in a project with a wiki. Run x-project-init to create it." >&2; exit 1; }
 
 DOTNET ?= dotnet
-NPM ?= npm
+PNPM ?= pnpm
 SOLUTION ?= headless-framework.slnx
-# The repository-root npm workspace: one lockfile installs the dashboard shell, its SDK, its modules, and the Jobs
-# dashboard module. The Messaging Vue SPA stays outside it, with its own lockfile.
-NPM_WORKSPACE_DIR ?= .
-NPM_WORKSPACE_FILES ?= package.json package-lock.json .npmrc
+# The repository-root pnpm workspace: one lockfile installs the dashboard shell, its SDK, its Vite preset, and every
+# dashboard module from pnpm's shared content-addressable store.
+PNPM_WORKSPACE_DIR ?= .
+PNPM_WORKSPACE_FILES ?= package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc
 SHELL_DASHBOARD_DIR ?= src/Headless.Dashboard/wwwroot
 JOBS_DASHBOARD_DIR ?= src/Headless.Jobs.Dashboard/wwwroot
 DEV_INBOX_DASHBOARD_DIR ?= src/Headless.DevInbox.Dashboard/wwwroot
@@ -95,6 +95,8 @@ INTEGRATION_TEST_MODULES ?= tests/**/bin/$(CONFIGURATION)/**/*.Tests.Integration
 CHAOS_TEST_SUFFIX ?= .Tests.Chaos
 NO_CHAOS_SOLUTION ?= $(ARTIFACTS_DIR)/solution-filters/headless-framework.no-chaos.slnf
 WRITE_NO_CHAOS_SOLUTION = $(GRAPH) solution-filter --exclude-suffix "$(CHAOS_TEST_SUFFIX)" --out "$(NO_CHAOS_SOLUTION)" --solution "$(SOLUTION)"
+SRC_SOLUTION ?= $(ARTIFACTS_DIR)/solution-filters/headless-framework.src.slnf
+WRITE_SRC_SOLUTION = $(GRAPH) solution-filter --include-prefix src/ --out "$(SRC_SOLUTION)" --solution "$(SOLUTION)"
 MESSAGING_CHAOS_PROJECT ?= tests/Headless.Messaging.Tests.Chaos/Headless.Messaging.Tests.Chaos.csproj
 MESSAGING_CHAOS_RESULTS_DIR ?= $(TEST_RESULTS_DIR)/messaging-chaos
 JOBS_CHAOS_PROJECTS ?= tests/Headless.Jobs.Tests.Chaos/Headless.Jobs.Tests.Chaos.csproj tests/Headless.DistributedLocks.Tests.Chaos/Headless.DistributedLocks.Tests.Chaos.csproj
@@ -137,10 +139,22 @@ MESSAGING_CONFORMANCE_EVIDENCE_MODULES ?= $(foreach provider,$(MESSAGING_CONFORM
 # `build` type-checks (vue-tsc) and bundles; CI's solution build passes `build-only` because the separate
 # Dashboard jobs already type-check, lint, and unit-test the SPAs.
 DASHBOARD_BUILD_SCRIPT ?= build
+# Disable MSBuild node reuse and MSBuild Server by default so stopping or cleaning up a finished x-job
+# never SIGKILLs shared MSBuild worker nodes that another worktree's build attached to (MSB4166).
+export MSBUILDDISABLENODEREUSE ?= 1
+export DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER ?= 1
+AUTO_RESTORE ?= true
 MSBUILD_ARGS ?=
+# Optional core budget passed to MSBuild outside MSBUILD_ARGS so changing concurrency does not invalidate proof-reuse
+# keys, and never passed to MTP `dotnet test --project`. Honors BUILD_CPUS or X_SLOT_BUILD_JOBS.
+_BUILD_CPUS_BUDGET = $(or $(BUILD_CPUS),$(X_SLOT_BUILD_JOBS))
+MSBUILD_PARALLEL_ARGS ?= $(if $(_BUILD_CPUS_BUDGET),-m:$(_BUILD_CPUS_BUDGET),)
 # Static-graph restore evaluates each project once through MSBuild's project graph instead of recursively walking
-# references per project; a forced solution restore measured ~5s versus ~8s locally.
+# references per project; a forced full-solution restore measured ~5s versus ~8s locally. However, NuGet's
+# static-graph restore ignores .slnf filters and restores the entire parent .slnx, so .slnf restores omit it.
 RESTORE_ARGS ?= -p:RestoreUseStaticGraphEvaluation=true
+SOLUTION_RESTORE_ARGS = $(if $(filter %.slnf,$(SOLUTION)),$(filter-out -p:RestoreUseStaticGraphEvaluation=true,$(RESTORE_ARGS)),$(RESTORE_ARGS))
+SLNF_RESTORE_ARGS = $(filter-out -p:RestoreUseStaticGraphEvaluation=true,$(RESTORE_ARGS))
 DEPENDENCY_AUDIT_IDLE_TIMEOUT ?= 120
 DEPENDENCY_SECURITY_AUDIT_TIMEOUT ?= 120
 NUGET_ADVISORY_AUDIT_TIMEOUT ?= 90
@@ -158,13 +172,13 @@ QUALITY_FIX_ARGS = --no-restore --severity "$(QUALITY_FIX_SEVERITY)" -v minimal 
 # with its own lock file, so the run leaves the regular outputs and the committed packages.lock.json files untouched.
 REFERENCES_LOG ?= $(ARTIFACTS_DIR)/quality-references.log
 REFERENCES_REPORT ?= $(ARTIFACTS_DIR)/quality-references.txt
-REFERENCES_BUILD_ARGS = --configuration "$(CONFIGURATION)" -v:q -nologo /clp:ErrorsOnly -p:HeadlessReferenceTrimmer=true "-flp:warningsonly;logfile=$(REFERENCES_LOG)" $(MSBUILD_ARGS)
-QUALITY_BUILD_ARGS = --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:NoSummary $(MSBUILD_ARGS)
-TEST_MAX_PARALLEL ?= 3
+REFERENCES_BUILD_ARGS = --configuration "$(CONFIGURATION)" -v:q -nologo /clp:ErrorsOnly -p:HeadlessReferenceTrimmer=true "-flp:warningsonly;logfile=$(REFERENCES_LOG)" $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
+QUALITY_BUILD_ARGS = --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:NoSummary $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
+TEST_MAX_PARALLEL ?= $(if $(_BUILD_CPUS_BUDGET),2,3)
 # Local unit-test runs only. The full unit suite (128 modules, 15k tests) measured 142 s at 3, 91 s at 6
 # and 92 s at 8 parallel modules on a 14-core machine. TEST_MAX_PARALLEL stays at 3 for integration
-# modules, which each start containers, and for CI's smaller runners.
-UNIT_TEST_MAX_PARALLEL ?= 6
+# modules (2 under BUILD_CPUS), which each start containers, and for CI's smaller runners.
+UNIT_TEST_MAX_PARALLEL ?= $(if $(_BUILD_CPUS_BUDGET),$(_BUILD_CPUS_BUDGET),6)
 # Per test module. The affected test stages pass it too (unless TEST_ARGS already carries a --timeout); the longest
 # module in recent proof runs took about 7 min under load. It only cancels the session's token, so a test blocked
 # where it never observes cancellation runs past it: a broker suite was still running 7 min into a 4m --timeout.
@@ -176,10 +190,14 @@ AFFECTED_TIMEOUT_ARGS = $(if $(findstring --timeout,$(TEST_ARGS)),,--timeout $(T
 # dotnet test inherits this; EnableTestDumps=false opts out for a debugger session. CI sets the same value, so the SDK
 # adds the options once. The chaos targets alone pass their own longer hang timeout (CHAOS_HANG_TIMEOUT_SH).
 export EnableTestDumps ?= true
+# Fast unit-test targets opt out of MTP's per-module crash/hang dump controller relaunch (~0.4 s per module,
+# ~55 CPU-seconds across the ~140-module unit suite) because unit tests already run under --timeout and job
+# timeouts. Integration and chaos targets inherit EnableTestDumps=true above. Override with UNIT_TEST_DUMPS=true.
+UNIT_TEST_DUMPS ?= false
 # Inner-loop build flags. Analyzers are over half of the compiler's CPU on this solution (9 analyzer
 # packs, AnalysisMode=All, AnalysisLevel=latest-all, EnforceCodeStyleInBuild), and MinVer shells out
 # to git once per src project. Neither changes the emitted IL, so a compile-only loop can skip both.
-# Headless.NET.Sdk 0.4.0+ already limits ReportAnalyzer to CI, and RunAnalyzers=false makes it moot.
+# Headless.NET.Sdk 0.11.0+ leaves ReportAnalyzer opt-in everywhere, and RunAnalyzers=false makes it moot.
 # Property names verified against Headless.NET.Sdk 0.4.1 (SupportMandatoryAnalyzers.targets) and
 # MinVer 8.0.0 (MinVer.targets).
 # MinVerSkip pins Version to the SDK default, so alternating a fast build with an analyzed one
@@ -255,19 +273,20 @@ COVERAGE_BRANCH_FLOOR ?= 70
 COVERAGE_GATE ?= warn
 COVERAGE_FLOOR_ARGS = --unit-floor $(COVERAGE_UNIT_FLOOR) --line-floor $(COVERAGE_LINE_FLOOR) --branch-floor $(COVERAGE_BRANCH_FLOOR) --coverage-gate-mode $(COVERAGE_GATE)
 # MTP coverage arguments for a test stage whose `coverage` shell variable is true, into the `coverage_args` array.
+# Scopes DynamicCodeCoverage instrumentation to the changed src/ assemblies (falling back to base settings for shared sources).
 COVERAGE_ARGS_FN = coverage_args=(); \
 	if [ "$$coverage" = "true" ]; then \
 		settings="$$($(DOTNET) msbuild "$(COVERAGE_SETTINGS_PROJECT)" -getProperty:HeadlessCoverageSettingsPath -nologo -v:quiet)"; \
+		scoped="$$run/coverage.runsettings"; \
+		if $(PROOF) coverage-settings --dir "$$run" --base-settings "$$settings" --out "$$scoped"; then settings="$$scoped"; fi; \
 		coverage_args=(--coverage --coverage-output-format cobertura --coverage-settings "$$settings"); \
 	fi;
-# The proof builds pass eng/ProofErrorLog.targets, so every compile writes its diagnostics, info level included, to
-# obj/<configuration>/<tfm>/analyzers.sarif. The analyzer stage reads the changed projects' logs instead of compiling
-# them again under `dotnet format analyzers` (which spent ~10 s loading a solution filter before analyzing anything,
-# and a 74 s median per verify-affected run); a project whose log is older than its assembly, because something built
-# it since without the log, falls back to `dotnet format analyzers` on that project.
-# RunAnalyzers=true because the stage trusts these logs: a build under the SDK's local RunAnalyzersDuringBuild=false
-# opt-out would still write a log, empty of analyzer results, and the stage would pass on it.
-PROOF_ERROR_LOG_ARGS = -p:CustomAfterMicrosoftCommonTargets="$(CURDIR)/eng/ProofErrorLog.targets" -p:RunAnalyzers=true
+# The proof builds pass HeadlessWriteAnalyzerErrorLog=true (and HeadlessAnalyzeProjectsFile when the change is not
+# build-wide, from Headless.NET.Sdk 0.11.0+), so changed projects run analyzers and write diagnostics (info level
+# included) to obj/<configuration>/<tfm>/analyzers.sarif while unchanged transitive ProjectReferences compile without
+# redundant analyzer passes. The analyzer stage reads those logs instead of compiling again under
+# `dotnet format analyzers`; a project whose log is older than its assembly falls back to `dotnet format analyzers`.
+PROOF_ERROR_LOG_ARGS = -p:HeadlessWriteAnalyzerErrorLog=true
 AFFECTED_ANALYZER_STAGE = if [ -s "$$run/changed.txt" ]; then \
 		Configuration="$(CONFIGURATION)" $(PROOF) run --dir "$$run" --name analyzers -- $(PYTHON) scripts/proof.py analyzers --dir "$$run" --configuration "$(CONFIGURATION)" \
 			--severity "$(QUALITY_SEVERITY)" $(if $(QUALITY_DIAGNOSTICS),--diagnostics $(QUALITY_DIAGNOSTICS),) \
@@ -300,11 +319,12 @@ AFFECTED_COVERAGE_UNCOLLECTED_NOTE = if [ "$$uncollected" = 1 ]; then \
 AFFECTED_BUILD_STAGES = if [ -s "$$run/build.txt" ]; then \
 		stale=0; while IFS= read -r project; do assert_restored "$$project" 2>/dev/null || stale=1; done < "$$run/build.txt"; \
 		if [ $$stale -eq 1 ]; then \
-			if $(PROOF) run --dir "$$run" --name restore -- $(DOTNET) restore "$$run/build.slnf" $(RESTORE_ARGS) -v:q -nologo; then \
+			if $(PROOF) run --dir "$$run" --name restore -- $(DOTNET) restore "$$run/build.slnf" $(SLNF_RESTORE_ARGS) -v:q -nologo; then \
 				while IFS= read -r project; do mark_restored "$$project"; done < "$$run/build.txt"; \
 			else status=1; fi; \
 		fi; \
-		$(PROOF) run --dir "$$run" --name build -- $(DOTNET) build "$$run/build.slnf" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo $(PROOF_ERROR_LOG_ARGS) $(MSBUILD_ARGS) || status=1; \
+		scope_args=(); if [ -s "$$run/changed-names.txt" ]; then scope_args=("-p:HeadlessAnalyzeProjectsFile=$(CURDIR)/$$run/changed-names.txt"); fi; \
+		$(PROOF) run --dir "$$run" --name build -- $(DOTNET) build "$$run/build.slnf" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo $(PROOF_ERROR_LOG_ARGS) $${scope_args[@]+"$${scope_args[@]}"} $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS) || status=1; \
 	fi;
 # An analyzer finding sends the change back for an edit, and that edit re-runs every suite, so verify-affected and
 # the integration gate analyze right after the build (the stage reads the build's compiler logs) and skip their suites
@@ -318,7 +338,7 @@ AFFECTED_UNIT_STAGE = units="$${units:-unit}"; \
 	if [ $$status -ne 0 ]; then $(PROOF) skip --dir "$$run" --name unit-tests --reason "an earlier stage (build or analyzers) failed; fix it first, since the fix re-runs these tests anyway"; \
 	elif [ -s "$$run/$$units.txt" ]; then \
 		$(COVERAGE_ARGS_FN) \
-		$(PROOF) run --dir "$$run" --name unit-tests -- $(DOTNET) test --solution "$$run/$$units.slnf" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$$run/unit-tests" --max-parallel-test-modules $(UNIT_TEST_MAX_PARALLEL) $(AFFECTED_TIMEOUT_ARGS) $(TEST_ARGS) $(TEST_FILTER) $${coverage_args[@]+"$${coverage_args[@]}"} || status=1; \
+		$(PROOF) run --dir "$$run" --name unit-tests -- env EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test --solution "$$run/$$units.slnf" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$$run/unit-tests" --max-parallel-test-modules $(UNIT_TEST_MAX_PARALLEL) $(AFFECTED_TIMEOUT_ARGS) $(TEST_ARGS) $(TEST_FILTER) $${coverage_args[@]+"$${coverage_args[@]}"} || status=1; \
 	elif [ -s "$$run/$$units.reused.txt" ]; then $(PROOF) skip --dir "$$run" --name unit-tests --reason "reused: every selected module matched an earlier pass; see the reused modules below"; \
 	else printf '\033[33m[affected]\033[0m %s.txt selects no unit-test project; no unit tests ran.\n' "$$units"; fi;
 # The integration suites start their containers through Docker, so an unreachable daemon fails every fixture only after
@@ -368,12 +388,12 @@ AFFECTED_MODULE_REUSE_STAGE = $(GRAPH) module-keys --dir "$$run" --salt "$${run\
 # command, not shell text.
 AFFECTED_FORMAT_STAGE = $(FORMAT_CHANGED_FN); \
 	$(PROOF) run --dir "$$run" --name format -- bash -c "$$(declare -f format_changed); format_changed worktree" || true;
-# Test code may not add a real wait, a wall-clock read, a per-test timeout or retry, or a skip without an issue or
-# capability (scripts/test-discipline.py). The stage checks the changed test files against eng/test-discipline-baseline.txt
+# Test code may not add a real wait, a wall-clock read, a per-test timeout or retry, a skip without an issue or
+# capability, or a local clock that overrides CreateTimer (scripts/test-discipline.py). The stage checks the changed test files against eng/test-discipline-baseline.txt
 # and fails the bundle without blocking the build or the tests, as the format stage does.
 AFFECTED_TEST_DISCIPLINE_STAGE = $(PROOF) run --dir "$$run" --name test-discipline -- $(PYTHON) -I scripts/test-discipline.py check --base "$(AFFECTED_BASE)" || true;
 # A change under a dashboard's wwwroot/ is a change to its Dashboard project, so the build stage already runs
-# `npm run build` through eng/DashboardSpa.targets, but nothing else lints or unit-tests the SPA. This stage runs
+# `pnpm run build` through eng/DashboardSpa.targets, but nothing else lints or unit-tests the SPA. This stage runs
 # dashboard-<name>-test for each SPA changed_dashboards selects.
 AFFECTED_DASHBOARD_STAGE = $(DASHBOARD_CHECK_FN); $(CHANGED_DASHBOARDS_FN); \
 	while read -r name dir; do \
@@ -389,12 +409,12 @@ PROOF_REUSE ?= true
 # The gate's own code (this file, scripts/) is not in the key, so a tooling change that only speeds a gate up or rewords
 # its output leaves every open branch's proof valid. Bump this when a tooling change can turn a verdict: a new or
 # stricter stage, or a fix to a stage that passed what it should have failed. The bump reruns every gate once.
-PROOF_GATE_VERSION = 1
+PROOF_GATE_VERSION = 2
 PROOF_KEY_SETTINGS = $(subst ",,$(subst ',,gate-v$(PROOF_GATE_VERSION) $(CONFIGURATION) $(TEST_ARGS) $(TEST_FILTER) $(TEST_TIMEOUT) $(MSBUILD_ARGS) $(COVERAGE_FLOOR_ARGS) $(VERIFY_COVERAGE) $(INTEGRATION_COVERAGE) $(QUALITY_SEVERITY) $(QUALITY_DIAGNOSTICS) $(AFFECTED_SCOPE_ARGS)))
 # Sets `key` for the bundle in `run`, then exits the recipe with the reused bundle's report when one matches.
 PROOF_REUSE_STAGE = key="$$($(GRAPH) input-key --dir "$$run" --salt "$${run\#\#*-} $(PROOF_KEY_SETTINGS)")" || key=""; \
 	if [ "$(PROOF_REUSE)" = true ] && $(PROOF) reuse --dir "$$run" --root "$${run%/*}" --key "$$key"; then $(PROOF_REPORT) "$$run"; exit 0; fi;
-PROOF_REPORT = report() { cat "$$1/summary.md"; printf '\033[36mProof bundle:\033[0m %s (condense summary.md into a Verification row of the PR body; summary.json for tools)\n' "$$1"; }; report
+PROOF_REPORT = report() { cat "$$1/summary.md"; printf '\033[36mProof bundle:\033[0m %s (read summary.md and state its result in the PR by behavior, never paste it; summary.json for tools)\n' "$$1"; }; report
 DOTNET_OUTDATED_AUDIT_ARGS ?= --no-restore --idle-timeout $(DEPENDENCY_AUDIT_IDLE_TIMEOUT) --output "$(DEPENDENCY_AUDIT_DIR)/outdated.json" --output-format json
 DEPENDENCY_SECURITY_AUDIT_ARGS ?= --timeout-seconds "$(DEPENDENCY_SECURITY_AUDIT_TIMEOUT)" --output-dir "$(DEPENDENCY_AUDIT_DIR)/security" --project "$(PROJECT)" --scan vulnerable --include-transitive --scan deprecated
 NUGET_ADVISORY_AUDIT_ARGS ?= --timeout-seconds "$(NUGET_ADVISORY_AUDIT_TIMEOUT)" --output-dir "$(DEPENDENCY_AUDIT_DIR)/nuget-advisories" --scan vulnerable --include-transitive
@@ -479,12 +499,30 @@ define doctor_manifest_tools
 pkgs="$${NUGET_PACKAGES:-$$HOME/.nuget/packages}"; cache="$${DOTNET_CLI_HOME:-$$HOME}/.dotnet/toolResolverCache/1"; while read -r id v; do lid=$$(printf '%s' "$$id" | tr 'A-Z' 'a-z'); if [ ! -f "$$pkgs/$$lid/$$v/.nupkg.metadata" ]; then echo "quality|dotnet|$$id|gated|$$id $$v is not in the NuGet cache|make tools"; elif ! grep -qsF "\"Version\":\"$$v\"" "$$cache/$$lid"; then echo "quality|dotnet|$$id|gated|$$id $$v is cached but dotnet tool restore has not registered it|make tools"; else echo "quality|dotnet|$$id|ok|$$v restored|"; fi; done < <(awk -F'"' '/^ *"[^"]+": *\{/ { id = $$2 } /"version": *"/ && id != "" { print id, $$4; id = "" }' dotnet-tools.json)
 endef
 
+# One row for a node_modules that npm wrote inside the pnpm workspace, which Node resolves before pnpm's packages, so
+# the dashboard type-check and build see other versions and fail with errors that never name the folder. pnpm writes
+# .modules.yaml into the workspace root's node_modules and npm writes .package-lock.json into the node_modules of the
+# folder it installed in, so the root is stale without the first or with the second, and a member with the second (a
+# SPA installed on its own before it joined the workspace). File tests only; no row without a pnpm-lock.yaml.
+define doctor_node_modules
+nm_root="$(PNPM_WORKSPACE_DIR)"; nm_pre="$$nm_root/"; [ "$$nm_root" != . ] || nm_pre=""; \
+if [ -f "$${nm_pre}pnpm-lock.yaml" ]; then stale=""; \
+  if [ -d "$${nm_pre}node_modules" ] && { [ ! -f "$${nm_pre}node_modules/.modules.yaml" ] || [ -f "$${nm_pre}node_modules/.package-lock.json" ]; }; then stale="$${nm_pre}node_modules"; fi; \
+  while read -r member; do for lock in "$$nm_pre"$$member/node_modules/.package-lock.json; do [ ! -f "$$lock" ] || stale="$$stale $${lock%/.package-lock.json}"; done; done < <(awk '/^[^ #]/ { pk = ($$0 ~ /^packages:/) } pk && /^ *- / { print $$2 }' "$${nm_pre}pnpm-workspace.yaml" 2>/dev/null || true); \
+  install="$(PNPM) install --frozen-lockfile"; [ "$$nm_root" = . ] || install="$(PNPM) --dir $$nm_root install --frozen-lockfile"; \
+  if [ -n "$$stale" ]; then echo "quality|dashboards|node_modules|fail|npm wrote $${stale# }; Node resolves those packages before pnpm's, so the dashboard SPAs type-check and build against other versions|rm -rf $${stale# }, then $$install"; \
+  elif [ -d "$${nm_pre}node_modules" ]; then echo "quality|dashboards|node_modules|ok|pnpm installed $${nm_pre}node_modules|"; \
+  else echo "quality|dashboards|node_modules|ok|not installed yet; the first dashboard build or check runs $$install|"; fi; \
+fi
+endef
+
 # The repository is a library; its runtime is the dashboard sandbox (`make up`). `run` needs the SDK, curl, and the
 # Node the dashboard SPAs build with. `data` is the sandbox PostgreSQL, so Docker gates it rather than failing
 # doctor: STORE=memory and every quality gate run without it. The quality group still has no Docker row: the
 # integration suites are opt-in (CI runs none) and test-integration's help line names the requirement. The Docker
-# probe is bounded to three seconds (perl's alarm, which macOS ships) so a hung daemon cannot stall doctor. npm is probed by PATH only because a wrapper such as Socket's rejects
-# --version. Every probe is a PATH lookup, a --version, or a file test, so doctor answers in about a
+# probe is bounded to three seconds (perl's alarm, which macOS ships) so a hung daemon cannot stall doctor. pnpm is
+# probed by PATH only: inside this repository `pnpm --version` switches to the pnpm version package.json's
+# packageManager pins, and downloads it first on a machine that lacks it. Every probe is a PATH lookup, a --version, or a file test, so doctor answers in about a
 # second with no build, restore, or network call.
 .PHONY: doctor
 doctor: ## Check prerequisites per capability group with a fix for each; JSON=1 prints the project CLI contract report.
@@ -495,10 +533,11 @@ doctor: ## Check prerequisites per capability group with a fix for each; JSON=1 
 	  if [ -f "$(SOLUTION)" ]; then echo "quality|dotnet|solution|ok|$(SOLUTION)|"; else echo "quality|dotnet|solution|fail|$(SOLUTION) not found|make SOLUTION=<path>.slnx"; fi; \
 	  $(doctor_manifest_tools); \
 	  tool quality scripts $(PYTHON) 'brew install python3'; \
-	  if ! command -v node >/dev/null 2>&1; then echo "quality|dashboards|node|missing|node is not on PATH; the dashboard SPAs build with npm (Node 22+)|https://nodejs.org"; \
+	  if ! command -v node >/dev/null 2>&1; then echo "quality|dashboards|node|missing|node is not on PATH; the dashboard SPAs build with pnpm (Node 22+)|https://nodejs.org"; \
 	  else v="$$(node --version 2>/dev/null)"; major="$${v#v}"; major="$${major%%.*}"; \
 	    if [ "$${major:-0}" -ge 22 ]; then echo "quality|dashboards|node|ok|$$v|"; else echo "quality|dashboards|node|fail|$$v is below the Node 22 the dashboard SPAs need|https://nodejs.org"; fi; fi; \
-	  if command -v $(NPM) >/dev/null 2>&1; then echo "quality|dashboards|npm|ok|$$(command -v $(NPM))|"; else echo "quality|dashboards|npm|missing|$(NPM) is not on PATH|https://nodejs.org"; fi; \
+	  if command -v $(PNPM) >/dev/null 2>&1; then echo "quality|dashboards|pnpm|ok|$$(command -v $(PNPM))|"; else echo "quality|dashboards|pnpm|missing|$(PNPM) is not on PATH|https://pnpm.io/installation"; fi; \
+	  $(doctor_node_modules); \
 	  p="$$(git config core.hooksPath || true)"; p="$${p/#\~/$$HOME}"; \
 	  if [ "$$p" = .githooks ] || { [ -n "$$p" ] && grep -qs '\.githooks/' "$$p/pre-commit" "$$p/pre-push"; }; then echo "quality|git|hooks|ok|$$p runs .githooks|"; else echo "quality|git|hooks|gated|core.hooksPath does not run .githooks|make hooks"; fi; \
 	  if command -v $(PYTHON) >/dev/null 2>&1 && [ -f scripts/project-graph.py ]; then echo "invariants|layering|check-layering|ok|make check-layering|"; else echo "invariants|layering|check-layering|unavailable|needs $(PYTHON) and scripts/project-graph.py|brew install python3"; fi; \
@@ -550,19 +589,24 @@ test-query: ## Run tests matching QUERY (MTP --filter-query). Solution-wide unle
 # Regression proof for a fix: the tests TEST selects (an MTP class filter by default; PROVE_FILTER=--filter-method
 # selects by method) inside TEST_PROJECT must fail on the merge base with BASE and pass here. The base checkout gets
 # this checkout's changed and new test files copied in, because the new test is the probe and the fix is what the base
-# lacks; a test that does not compile on the base counts as failing there. A base run can also fail for a reason that
-# is not the bug, so the tail of its log is printed for the author to read. The base checkout is a detached worktree
-# under CLI_DIR, removed on exit; --force re-adds it over a registration whose folder an earlier run lost, which a
-# prune would otherwise clear. It restores and builds TEST_PROJECT's closure from cold, so expect minutes. BASE is
+# lacks. The base builds TEST_PROJECT before it runs the tests, because a copied test file that does not compile there
+# (a fake implementing a member the branch renamed, say) would otherwise read as the test failing on the base: that run
+# proves nothing about the bug, so it prints the compiler errors and exits 5, a code no other outcome uses. A base run
+# can also fail for a reason that is not the bug, so the tail of its log is printed for the author to read. The base
+# checkout is a detached worktree under CLI_DIR, removed on exit; --force re-adds it over a registration whose folder
+# an earlier run lost, which a prune would otherwise clear. It restores and builds TEST_PROJECT's closure from cold, so expect minutes. BASE is
 # read with a fallback rather than given a default because bench-compare and messaging-integration-scope read it too.
+# The dry-run check reads only the first word of MAKEFLAGS, which holds the single-letter flags: command-line variable
+# values follow it, and a value such as 'a.cs src/Options.cs' would otherwise put an `n` in the search.
 PROVE_FILTER ?= --filter-class
 PROVE_PATHS ?= tests
+PROVE_BUILD = $(DOTNET) build "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 PROVE_TEST = $(DOTNET) test --project "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" --results-directory "$(TEST_RESULTS_DIR)/prove" $(TEST_ARGS) $(PROVE_FILTER) '$(TEST)' $(MSBUILD_ARGS)
 
 .PHONY: prove
-prove: ## Prove a fix: the tests TEST selects in TEST_PROJECT fail on the merge base with BASE (default origin/main) and pass here; exit 3 when they also pass on the base.
+prove: ## Prove a fix: the tests TEST selects in TEST_PROJECT fail on the merge base with BASE (default origin/main) and pass here; exit 3 when they also pass on the base, 5 when the copied tests do not build on the base.
 	@[ -n "$(TEST)" ] && [ -n "$(TEST_PROJECT)" ] || { echo "TEST and TEST_PROJECT select the tests that hold the fix. Example: make prove TEST='*SlugTests' TEST_PROJECT=tests/Headless.Slugs.Tests.Unit/Headless.Slugs.Tests.Unit.csproj BASE=origin/main" >&2; exit 2; }
-	@if [ -n "$(findstring n,$(subst -,,$(filter-out --%,$(foreach w,$(MAKEFLAGS),$(if $(findstring =,$(w)),,$(w))))))" ]; then echo "prove: dry run; would run TEST=$(TEST) on the merge base with BASE=$(BASE) and here"; exit 0; fi; \
+	@if [ -n "$(findstring n,$(subst -,,$(filter-out --%,$(firstword -$(MAKEFLAGS)))))" ]; then echo "prove: dry run; would run TEST=$(TEST) on the merge base with BASE=$(BASE) and here"; exit 0; fi; \
 	base=$$(git merge-base "$(or $(BASE),origin/main)" HEAD) || { echo "prove: cannot resolve the merge base with BASE=$(or $(BASE),origin/main)" >&2; exit 1; }; \
 	logs='$(CLI_DIR)/prove'; dir="$$logs/base"; mkdir -p "$$logs"; \
 	git worktree remove --force "$$dir" 2>/dev/null || true; \
@@ -570,13 +614,20 @@ prove: ## Prove a fix: the tests TEST selects in TEST_PROJECT fail on the merge 
 	trap 'git worktree remove --force "$$dir" 2>/dev/null || true' EXIT; \
 	{ git diff --name-only --diff-filter=AM "$$base" -- $(PROVE_PATHS); git ls-files --others --exclude-standard -- $(PROVE_PATHS); } | sort -u | \
 	while IFS= read -r f; do mkdir -p "$$dir/$$(dirname "$$f")"; cp "$$f" "$$dir/$$f"; done; \
-	if (cd "$$dir" && $(PROVE_TEST)) > "$$logs/base.log" 2>&1; then b=pass; else b=fail; fi; \
+	: > "$$logs/base.log"; \
+	if ! (cd "$$dir" && $(PROVE_BUILD)) > "$$logs/base-build.log" 2>&1; then b='build failed'; \
+	elif (cd "$$dir" && $(PROVE_TEST) --no-build) > "$$logs/base.log" 2>&1; then b=pass; else b=fail; fi; \
 	if $(PROVE_TEST) > "$$logs/head.log" 2>&1; then h=pass; else h=fail; fi; \
 	printf '| Commit | %s |\n| --- | --- |\n| base %s | %s |\n| head %s | %s |\n' "$(TEST)" "$$(git rev-parse --short "$$base")" "$$b" "$$(git rev-parse --short HEAD)" "$$h"; \
-	echo "Logs: $$logs/base.log $$logs/head.log"; \
+	echo "Logs: $$logs/base-build.log $$logs/base.log $$logs/head.log"; \
 	case "$$b$$h" in \
 	  failpass) echo "prove: fails on base, passes on head. Confirm the base failure is the bug:"; tail -n 15 "$$logs/base.log"; exit 0 ;; \
 	  passpass) echo "prove: the tests pass on base too, so they do not hold the fix" >&2; exit 3 ;; \
+	  'build failedpass') \
+	    echo "prove: the copied test files do not build on base, so the base run proves nothing. Narrow PROVE_PATHS to the files that build there:" >&2; \
+	    errors=$$(grep -E ': error [A-Z]+[0-9]+:' "$$logs/base-build.log" | sed -e "s|$$(cd "$$dir" && pwd -P)/||" -e "s|$$dir/||" -e 's/ \[[^]]*\]$$//' | sort -u | head -n 20 || true); \
+	    if [ -n "$$errors" ]; then printf '%s\n' "$$errors" >&2; else tail -n 15 "$$logs/base-build.log" >&2; fi; \
+	    exit 5 ;; \
 	  *) echo "prove: the tests fail on head" >&2; tail -n 15 "$$logs/head.log" >&2; exit 1 ;; \
 	esac
 
@@ -610,7 +661,7 @@ RESTORE_LOCK_ARGS ?= --locked-mode
 endif
 
 restore: ## Restore NuGet packages (locked mode when CI is set).
-	$(DOTNET) restore "$(SOLUTION)" -p:Configuration="$(CONFIGURATION)" $(RESTORE_ARGS) $(RESTORE_LOCK_ARGS)
+	$(DOTNET) restore "$(SOLUTION)" -p:Configuration="$(CONFIGURATION)" $(SOLUTION_RESTORE_ARGS) $(RESTORE_LOCK_ARGS)
 	@$(MARK_RESTORED); $(SOLUTION_PROJECTS) | while IFS= read -r project; do mark_restored "$$project"; done
 
 .PHONY: restore-project
@@ -745,7 +796,7 @@ format-changed: ## Format the C# files changed vs AFFECTED_BASE, committed or no
 # `make quality-analyzers` (both --no-incremental) is what actually re-checks everything.
 .PHONY: hook-build
 hook-build: ## Manual: incremental solution build over warm outputs (no restore, no clean). Agent shells fail on analyzer warnings.
-	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS)
+	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: ci-build
 ci-build: format-check rebuild ci-test pack-built verify-packages ## CI: check formatting, clean-build, test with coverage, then pack and verify already-built projects.
@@ -758,15 +809,20 @@ build: ## Build the solution; asserts restore (run `make restore` after a packag
 	@$(ASSERT_RESTORED); stale=0; first=""; \
 	while IFS= read -r project; do assert_restored "$$project" 2>/dev/null || { stale=$$((stale + 1)); [ -n "$$first" ] || first="$$project"; }; done < <($(SOLUTION_PROJECTS)); \
 	if [ $$stale -gt 0 ]; then printf 'ERROR: %d solution project(s) are not restored or are stale, first %s.\n       Run: make restore   (or `make bootstrap` in a fresh clone/worktree)\n' "$$stale" "$$first" >&2; exit 1; fi
-	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS)
+	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: rebuild
 rebuild: restore ## Build the solution without incremental compilation.
-	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS)
+	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
+
+.PHONY: rebuild-src
+rebuild-src: ## Clean-build only the src/ projects without incremental compilation; used before packing.
+	@$(WRITE_SRC_SOLUTION)
+	@$(MAKE) --no-print-directory rebuild SOLUTION="$(SRC_SOLUTION)" MSBUILD_ARGS="-p:GenerateSBOM=false $(MSBUILD_ARGS)"
 
 .PHONY: rebuild-no-restore
 rebuild-no-restore: ## Build without restore or incremental compilation; use after an explicit restore.
-	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS)
+	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore --no-incremental -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: build-project
 # Restores in its own recipe rather than through a restore-project prerequisite, so a missing PROJECT
@@ -775,21 +831,21 @@ build-project: ## Build one project; preferred when working on a specified proje
 	@test -n "$(PROJECT)" || (echo "PROJECT is required. Example: make build-project PROJECT=src/Headless.Api/Headless.Api.csproj" && exit 2)
 	$(RESTORE_PROJECT)
 	@$(MARK_RESTORED); mark_restored "$(PROJECT)"
-	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS)
+	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: build-project-no-restore
 build-project-no-restore: ## Build one project without restore; use after restore-project.
 	@test -n "$(PROJECT)" || (echo "PROJECT is required. Example: make build-project-no-restore PROJECT=src/Headless.Api/Headless.Api.csproj" && exit 2)
-	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS)
+	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: build-fast
 build-fast: ## NOT A QUALITY GATE. Type-check the solution with analyzers and MinVer off; needs a prior `make restore`.
-	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(FAST_BUILD_ARGS) $(MSBUILD_ARGS)
+	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(FAST_BUILD_ARGS) $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: build-project-fast
 build-project-fast: ## NOT A QUALITY GATE. Type-check one project with analyzers and MinVer off; needs a prior restore.
 	@test -n "$(PROJECT)" || (echo "PROJECT is required. Example: make build-project-fast PROJECT=src/Headless.Api/Headless.Api.csproj" && exit 2)
-	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(FAST_BUILD_ARGS) $(MSBUILD_ARGS)
+	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(FAST_BUILD_ARGS) $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: quality-analyzers
 quality-analyzers: ## Report build warnings/errors and analyzer suggestions without writing changes.
@@ -836,7 +892,7 @@ quality-analyzers-affected: ## Analyze the projects changed vs AFFECTED_BASE; wr
 	run="$(PROOF_RUN)-quality"; status=0; \
 	if [ ! -s "$$run/changed.txt" ]; then printf '\033[33m[quality-analyzers-affected]\033[0m no changed project vs %s; nothing analyzed.\n' "$(AFFECTED_BASE)"; exit 0; fi; \
 	$(PROOF) run --dir "$$run" --name restore -- $(DOTNET) restore "$$run/changed.slnf" --locked-mode -v:q -nologo || status=1; \
-	$(PROOF) run --dir "$$run" --name build -- $(DOTNET) build "$$run/changed.slnf" --configuration "$(CONFIGURATION)" --no-restore -v:minimal -nologo $(PROOF_ERROR_LOG_ARGS) $(MSBUILD_ARGS) || status=1; \
+	$(PROOF) run --dir "$$run" --name build -- $(DOTNET) build "$$run/changed.slnf" --configuration "$(CONFIGURATION)" --no-restore -v:minimal -nologo $(PROOF_ERROR_LOG_ARGS) $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS) || status=1; \
 	$(AFFECTED_ANALYZER_STAGE) \
 	$(PROOF) summarize --dir "$$run" > /dev/null || status=1; \
 	$(PROOF_REPORT) "$$run"; exit $$status
@@ -879,52 +935,52 @@ quality-fix-project: ## Apply analyzer fixes for QUALITY_DIAGNOSTICS in PROJECT,
 	$(DOTNET) csharpier format .
 
 .PHONY: dashboards
-dashboards: dashboard-shell dashboard-jobs dashboard-messaging dashboard-rate-limiting dashboard-cluster dashboard-dev-inbox dashboard-idempotency dashboard-leases dashboard-sequences ## Rebuild every SPA dashboard (npm ci + vite build into wwwroot/dist).
+dashboards: dashboard-shell dashboard-jobs dashboard-messaging dashboard-rate-limiting dashboard-cluster dashboard-dev-inbox dashboard-idempotency dashboard-leases dashboard-sequences ## Rebuild every SPA dashboard (pnpm install + vite build into wwwroot/dist).
 
-# Internal: fail early with a clear message when Node/npm is missing.
+# Internal: fail early with a clear message when Node/pnpm is missing.
 .PHONY: _node-check
 _node-check:
-	@command -v $(NPM) >/dev/null 2>&1 || { echo "ERROR: '$(NPM)' not found on PATH. Node 22+ is required to build the dashboards. Install from https://nodejs.org (LTS)."; exit 1; }
+	@command -v $(PNPM) >/dev/null 2>&1 || { echo "ERROR: '$(PNPM)' not found on PATH. Node 22+ and pnpm are required to build the dashboards. Install from https://pnpm.io/installation."; exit 1; }
 
 .PHONY: dashboard-shell
-dashboard-shell: _npm-workspace ## Rebuild the dashboard shell (npm ci at the root workspace + the shell, module, and budget builds into wwwroot/dist).
-	cd "$(SHELL_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-shell: _pnpm-workspace ## Rebuild the dashboard shell (pnpm install at the root workspace + the shell, module, and budget builds into wwwroot/dist).
+	cd "$(SHELL_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 
 .PHONY: dashboard-jobs
-dashboard-jobs: _npm-workspace ## Rebuild the Jobs dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(JOBS_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-jobs: _pnpm-workspace ## Rebuild the Jobs dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(JOBS_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 
-# Internal: one npm ci of the root workspace for every dashboard built from it, so `make -j dashboards` installs once
-# instead of two installs racing over the same node_modules.
-.PHONY: _npm-workspace
-_npm-workspace: _node-check
-	cd "$(NPM_WORKSPACE_DIR)" && $(NPM) ci --no-audit --no-fund
+# Internal: one pnpm install of the root workspace for every dashboard built from it, so `make -j dashboards` installs
+# once instead of two installs racing over the same node_modules.
+.PHONY: _pnpm-workspace
+_pnpm-workspace: _node-check
+	cd "$(PNPM_WORKSPACE_DIR)" && $(PNPM) install --frozen-lockfile
 
 .PHONY: dashboard-messaging
-dashboard-messaging: _npm-workspace ## Rebuild the Messaging dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(MESSAGING_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-messaging: _pnpm-workspace ## Rebuild the Messaging dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(MESSAGING_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 
 .PHONY: dashboard-rate-limiting
-dashboard-rate-limiting: _npm-workspace ## Rebuild the Rate limits dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(RATE_LIMITING_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-rate-limiting: _pnpm-workspace ## Rebuild the Rate limits dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(RATE_LIMITING_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 .PHONY: dashboard-cluster
-dashboard-cluster: _npm-workspace ## Rebuild the Cluster dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(CLUSTER_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-cluster: _pnpm-workspace ## Rebuild the Cluster dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(CLUSTER_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 .PHONY: dashboard-dev-inbox
-dashboard-dev-inbox: _npm-workspace ## Rebuild the Dev inbox dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(DEV_INBOX_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-dev-inbox: _pnpm-workspace ## Rebuild the Dev inbox dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(DEV_INBOX_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 .PHONY: dashboard-idempotency
-dashboard-idempotency: _npm-workspace ## Rebuild the Idempotency dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(IDEMPOTENCY_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-idempotency: _pnpm-workspace ## Rebuild the Idempotency dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(IDEMPOTENCY_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 .PHONY: dashboard-leases
-dashboard-leases: _npm-workspace ## Rebuild the Leases dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(LEASES_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-leases: _pnpm-workspace ## Rebuild the Leases dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(LEASES_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 .PHONY: dashboard-sequences
-dashboard-sequences: _npm-workspace ## Rebuild the Sequences dashboard module (npm ci at the root workspace + its Vite and budget build into wwwroot/dist).
-	cd "$(SEQUENCES_DASHBOARD_DIR)" && $(NPM) run $(DASHBOARD_BUILD_SCRIPT)
+dashboard-sequences: _pnpm-workspace ## Rebuild the Sequences dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(SEQUENCES_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 
 # The SPA gates CI's dashboard job runs, through each SPA's own package scripts. `type-check` plus `build-only` is
-# what `npm run build` runs in parallel; they run apart here so a failure names its stage. The other scripts stay
+# what `pnpm run build` runs, one after the other; they run apart here so a failure names its stage. The other scripts stay
 # out of the CLI on purpose:
 # cli-exclude: script:headless-*-dashboard/dev -- a Vite dev server for hands-on SPA work; make up serves the built dashboards
 # cli-exclude: script:headless-*-dashboard/preview -- serves a finished bundle; make up drives the dashboards end to end
@@ -941,35 +997,35 @@ dashboard-sequences: _npm-workspace ## Rebuild the Sequences dashboard module (n
 # cli-exclude: script:@headless/dashboard-module-idempotency/lint -- eslint --fix writes files; the gate runs lint:check
 # cli-exclude: script:@headless/dashboard-module-leases/lint -- eslint --fix writes files; the gate runs lint:check
 # cli-exclude: script:@headless/dashboard-module-sequences/lint -- eslint --fix writes files; the gate runs lint:check
-# dashboard_check <name> <dir>: install from the nearest lockfile at or above <dir> (the root workspace's for the
-# shell, the SPA's own otherwise) only when the node_modules beside it is missing or older than it (the rule
-# eng/DashboardSpa.targets uses), then run every gate script so one failure does not hide the next. Scripts
-# run through `npm run`, never npx: a wrapper such as Socket's prints a banner over npx output and once hid an
-# eslint result. Prettier runs from the repository root, where `.prettierrc.json` and `.prettierignore` live,
-# through the installed binary for the same reason. Exits 3 when a script failed, 4 when npm is missing, 1 when
-# the install failed.
+# dashboard_check <name> <dir>: run `pnpm install --frozen-lockfile` beside the nearest pnpm-lock.yaml at or above
+# <dir> (the repository root, since every SPA is a member of its workspace) only when node_modules/.modules.yaml there
+# is missing or older than the lockfile (the rule eng/DashboardSpa.targets uses), then run every gate script so one
+# failure does not hide the next. Scripts run through `pnpm run`, never npx: a wrapper such as Socket's prints a
+# banner over npx output and once hid an eslint result. Prettier runs from the repository root, where
+# `.prettierrc.json` and `.prettierignore` live, through the installed binary for the same reason. Exits 3 when a
+# script failed, 4 when pnpm is missing, 1 when the install failed.
 DASHBOARD_CHECK_FN = dashboard_check() { \
 	local name="$$1" dir="$$2" lock_dir="$$2" script failed=""; \
-	command -v $(NPM) >/dev/null 2>&1 || { echo "ERROR: $(NPM) is not on PATH; the dashboard SPAs need Node 22+. Install from https://nodejs.org" >&2; return 4; }; \
-	while [ ! -f "$$lock_dir/package-lock.json" ] && [ "$$lock_dir" != . ] && [ "$$lock_dir" != / ]; do lock_dir="$$(dirname "$$lock_dir")"; done; \
-	if [ ! -f "$$lock_dir/node_modules/.package-lock.json" ] || [ "$$lock_dir/package-lock.json" -nt "$$lock_dir/node_modules/.package-lock.json" ]; then \
-		(cd "$$lock_dir" && $(NPM) ci --no-audit --no-fund) || { echo "[dashboard-$$name] npm ci failed" >&2; return 1; }; \
+	command -v $(PNPM) >/dev/null 2>&1 || { echo "ERROR: $(PNPM) is not on PATH; the dashboard SPAs need Node 22+ and pnpm. Install from https://pnpm.io/installation" >&2; return 4; }; \
+	while [ ! -f "$$lock_dir/pnpm-lock.yaml" ] && [ "$$lock_dir" != . ] && [ "$$lock_dir" != / ]; do lock_dir="$$(dirname "$$lock_dir")"; done; \
+	if [ ! -f "$$lock_dir/node_modules/.modules.yaml" ] || [ "$$lock_dir/pnpm-lock.yaml" -nt "$$lock_dir/node_modules/.modules.yaml" ]; then \
+		(cd "$$lock_dir" && $(PNPM) install --frozen-lockfile) || { echo "[dashboard-$$name] pnpm install failed" >&2; return 1; }; \
 	fi; \
 	"$$lock_dir/node_modules/.bin/prettier" --check --log-level warn "$$dir" || failed="$$failed format:check"; \
-	(cd "$$dir" && $(NPM) run lint:check) || failed="$$failed lint:check"; \
-	(cd "$$dir" && $(NPM) run type-check) || failed="$$failed type-check"; \
-	(cd "$$dir" && $(NPM) run test:unit) || failed="$$failed test:unit"; \
-	(cd "$$dir" && $(NPM) run build-only) || failed="$$failed build-only"; \
+	(cd "$$dir" && $(PNPM) run lint:check) || failed="$$failed lint:check"; \
+	(cd "$$dir" && $(PNPM) run type-check) || failed="$$failed type-check"; \
+	(cd "$$dir" && $(PNPM) run test:unit) || failed="$$failed test:unit"; \
+	(cd "$$dir" && $(PNPM) run build-only) || failed="$$failed build-only"; \
 	if [ -n "$$failed" ]; then echo "[dashboard-$$name] failed:$$failed" >&2; return 3; fi; \
 	echo "[dashboard-$$name] passed: format:check lint:check type-check test:unit build-only"; }
 
 .PHONY: dashboards-format
 dashboards-format: ## Format the dashboard SPAs' sources with Prettier (writes files; each dashboard-<name>-test checks them).
-	$(NPM) run format
+	$(PNPM) run format
 
 .PHONY: dashboards-format-check
 dashboards-format-check: ## Check every dashboard SPA's formatting with Prettier; exit 3 when a file needs make dashboards-format.
-	@$(NPM) run format:check || exit 3
+	@$(PNPM) run format:check || exit 3
 
 .PHONY: dashboard-shell-test
 dashboard-shell-test: ## Lint, type-check, unit-test, and build the dashboard shell's workspace, size budgets included (CI's Shell dashboard job).
@@ -1023,7 +1079,7 @@ dashboards-test: ## Run every dashboard SPA's CI gates (dashboard-shell-test, da
 CHANGED_DASHBOARDS_FN = changed_dashboards() { \
 	local base spa dir file paths; base="$$(git merge-base "$(AFFECTED_BASE)" HEAD 2>/dev/null || true)"; \
 	for spa in "shell $(SHELL_DASHBOARD_DIR)" "jobs $(JOBS_DASHBOARD_DIR)" "messaging $(MESSAGING_DASHBOARD_DIR)" "rate-limiting $(RATE_LIMITING_DASHBOARD_DIR)" "cluster $(CLUSTER_DASHBOARD_DIR)" "dev-inbox $(DEV_INBOX_DASHBOARD_DIR)" "idempotency $(IDEMPOTENCY_DASHBOARD_DIR)" "leases $(LEASES_DASHBOARD_DIR)" "sequences $(SEQUENCES_DASHBOARD_DIR)"; do dir="$${spa\#* }"; paths=("$$dir"); \
-		for file in $(NPM_WORKSPACE_FILES); do paths+=("$(NPM_WORKSPACE_DIR)/$$file"); done; \
+		for file in $(PNPM_WORKSPACE_FILES); do paths+=("$(PNPM_WORKSPACE_DIR)/$$file"); done; \
 		if [ -z "$$base" ] || [ -n "$$(git diff --name-only "$$base" -- "$${paths[@]}"; git ls-files --others --exclude-standard -- "$${paths[@]}")" ]; then echo "$$spa"; fi; \
 	done; }
 
@@ -1109,7 +1165,7 @@ up: ## Build and start the dashboard sandbox in the background (STORE=memory|pos
 	$(DOTNET) build "$(SANDBOX_PROJECT)" -c "$(CONFIGURATION)" -nologo -v:q -clp:ErrorsOnly -clp:NoSummary; \
 	git rev-parse HEAD > "$(SANDBOX_REV)"; \
 	set -a; . "$(SANDBOX_ENV)"; set +a; \
-	export ASPNETCORE_URLS="$(SANDBOX_URL)" ASPNETCORE_ENVIRONMENT=Development Sandbox__Store="$(STORE)" Sandbox__Auth="$(AUTH)" Sandbox__SequencesDatabasePath="$(SANDBOX_DIR)/sequences.db"; \
+	export ASPNETCORE_URLS="$(SANDBOX_URL)" ASPNETCORE_ENVIRONMENT=Development Sandbox__Store="$(STORE)" Sandbox__Auth="$(AUTH)" Sandbox__SequencesDatabasePath="$(SANDBOX_DIR)/sequences.db" Sandbox__ClaimCheckDirectory="$(SANDBOX_DIR)/claim-check"; \
 	if [ "$(STORE)" = postgres ]; then \
 	  export Sandbox__PostgresConnectionString="Host=127.0.0.1;Port=$(SANDBOX_PG_PORT);Username=postgres;Database=$(SANDBOX_PG_DATABASE)"; fi; \
 	nohup $(DOTNET) "$(SANDBOX_DLL)" > "$(SANDBOX_LOG)" 2>&1 & echo $$! > "$(SANDBOX_PID)"; \
@@ -1274,16 +1330,35 @@ ci-test: ## Run prebuilt unit tests with TRX and Cobertura coverage (CI_COVERAGE
 		fi; \
 		coverage_args=(--coverage --coverage-output-format cobertura --coverage-settings "$$coverage_settings"); \
 	fi; \
-	$(DOTNET) test $(CI_TEST_SELECTION) --results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) $(CI_REPORT_ARGS) $(CI_TEST_ARGS) $${coverage_args[@]+"$${coverage_args[@]}"}
+	EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test $(CI_TEST_SELECTION) --results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) $(CI_REPORT_ARGS) $(CI_TEST_ARGS) $${coverage_args[@]+"$${coverage_args[@]}"}
 
 # Only a pull request narrows the scope, to the changed projects and every transitive dependent plus their
 # tests; pushes, releases, dispatches, and any change the project graph cannot attribute to a project (a
 # workflow, a script, this Makefile, a build-wide props file, package versions) build everything. The
 # key=value lines are written for $$GITHUB_OUTPUT: scope (full, affected or empty), solution (what to
-# rebuild), unit_solution (the CI_TEST_SOLUTION for ci-test), and spa (whether a dashboard SPA is built).
+# rebuild), unit_solution (the CI_TEST_SOLUTION for ci-test), spa (whether a dashboard SPA is built),
+# plus balanced shard matrices (unit_shards, analyzer_shards, non_unit_compile) and per-shard metadata.
 .PHONY: ci-scope
 ci-scope: ## CI: choose the build and test scope for GITHUB_EVENT_NAME, BASE_SHA and HEAD_SHA; prints key=value lines.
 	@$(GRAPH) ci-scope --event "$${GITHUB_EVENT_NAME:-}" --base "$${BASE_SHA:-}" --head "$${HEAD_SHA:-HEAD}" --out-dir "$(CI_SCOPE_DIR)" --solution "$(SOLUTION)"
+
+# CI: verify info-level analyzer findings for the projects listed in CI_ANALYZER_CHANGED_FILE by reading
+# the analyzers.sarif compiler logs already written by the shard's build (no second restore or compile).
+CI_ANALYZER_CHANGED_FILE ?=
+.PHONY: ci-check-analyzer-logs
+ci-check-analyzer-logs: ## CI: fail on info/warning/error analyzer findings from prebuilt analyzers.sarif logs for CI_ANALYZER_CHANGED_FILE.
+	@test -n "$(CI_ANALYZER_CHANGED_FILE)" || (echo "CI_ANALYZER_CHANGED_FILE is required." >&2; exit 2)
+	@if [ ! -s "$(CI_ANALYZER_CHANGED_FILE)" ]; then echo "[ci-analyzers] no changed projects in this shard"; exit 0; fi; \
+	dir="$(ARTIFACTS_DIR)/ci-analyzer-proof"; rm -rf "$$dir"; mkdir -p "$$dir"; \
+	cp "$(CI_ANALYZER_CHANGED_FILE)" "$$dir/changed.txt"; \
+	rc=0; \
+	Configuration="$(CONFIGURATION)" $(PROOF) analyzers --dir "$$dir" --configuration "$(CONFIGURATION)" \
+		--severity "$(QUALITY_SEVERITY)" $(if $(QUALITY_DIAGNOSTICS),--diagnostics $(QUALITY_DIAGNOSTICS),) \
+		-- $(DOTNET) format analyzers --no-restore --verify-no-changes --severity "$(QUALITY_SEVERITY)" -v minimal $(if $(QUALITY_DIAGNOSTICS),--diagnostics $(QUALITY_DIAGNOSTICS),) || rc=$$?; \
+	if [ $$rc -ne 0 ]; then \
+		$(PYTHON) -c 'import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []; [print("%s:%s:%s %s" % (doc["FilePath"], c["LineNumber"], c["CharNumber"], c["FormatDescription"]), file=sys.stderr) for doc in data for c in doc.get("FileChanges", [])]' "$$dir/analyzers/build/format-report.json"; \
+		exit $$rc; \
+	fi
 
 .PHONY: ci-messaging-conformance-evidence
 ci-messaging-conformance-evidence: ## Execute every supported local-broker messaging conformance scenario (Azure uses its protected workflow).
@@ -1295,7 +1370,7 @@ ci-messaging-conformance-evidence: ## Execute every supported local-broker messa
 .PHONY: build-messaging-conformance-evidence
 build-messaging-conformance-evidence: ## Restore and build only the messaging conformance-evidence test projects.
 	@set -e; for project in $(MESSAGING_CONFORMANCE_EVIDENCE_PROJECTS); do \
-		$(DOTNET) build "$$project" --configuration "$(CONFIGURATION)" -v:q -nologo /clp:ErrorsOnly $(MSBUILD_ARGS); \
+		$(DOTNET) build "$$project" --configuration "$(CONFIGURATION)" -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS); \
 	done
 
 .PHONY: test-modules
@@ -1306,11 +1381,29 @@ test-modules: build ## Run prebuilt unit and integration test DLLs via MTP --tes
 	done; exit $$status
 
 .PHONY: test-project
-test-project: ## Run one test project (builds it, asserts restore instead of restoring): make test-project TEST_PROJECT=tests/.../*.csproj
+test-project: ## Run one test project (auto-restores only when stale unless AUTO_RESTORE=false): make test-project TEST_PROJECT=tests/.../*.csproj
 	@test -n "$(TEST_PROJECT)" || (echo "TEST_PROJECT is required. Example: make test-project TEST_PROJECT=tests/Headless.Api.Composition.Tests.Unit/Headless.Api.Composition.Tests.Unit.csproj" && exit 2)
 	@mkdir -p "$(TEST_RESULTS_DIR)"
-	@$(ASSERT_RESTORED); assert_restored "$(TEST_PROJECT)"
+	@$(ASSERT_RESTORED); $(MARK_RESTORED); \
+	if ! assert_restored "$(TEST_PROJECT)" 2>/dev/null; then \
+		if [ "$(AUTO_RESTORE)" = true ]; then \
+			$(DOTNET) restore "$(TEST_PROJECT)" --locked-mode $(RESTORE_ARGS) -v:q -nologo; \
+			mark_restored "$(TEST_PROJECT)"; \
+		else \
+			assert_restored "$(TEST_PROJECT)"; \
+		fi; \
+	fi
 	$(DOTNET) test --project "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" --no-restore --results-directory "$(TEST_RESULTS_DIR)" $(TEST_ARGS) $(TEST_FILTER) $(MSBUILD_ARGS)
+
+CONFORMANCE_PORT ?= 5310
+CONFORMANCE_ORIGIN ?= http://localhost:5173
+CONFORMANCE_HOST_PROJECT := demo/Headless.Api.Conformance.Host/Headless.Api.Conformance.Host.csproj
+
+.PHONY: conformance-host
+conformance-host: ## Run the web-client conformance host in the foreground on http://localhost:CONFORMANCE_PORT (5310), admitting CONFORMANCE_ORIGIN (http://localhost:5173) through CORS with credentials; no database. Ctrl-C stops it.
+	$(DOTNET) run --project "$(CONFORMANCE_HOST_PROJECT)" --configuration "$(CONFIGURATION)" --no-launch-profile -- \
+		--urls "http://localhost:$(CONFORMANCE_PORT)" --environment Development \
+		--Conformance:AllowedOrigin="$(CONFORMANCE_ORIGIN)" $(CONFORMANCE_ARGS)
 
 .PHONY: test-project-fast
 test-project-fast: ## Run one prebuilt test project without restore/build.
@@ -1350,9 +1443,10 @@ test-affected: ## Build the affected set, then run its *.Tests.Unit projects; wr
 
 .PHONY: test-affected-integration
 # Agent-run and local only: CI runs no integration suite. verify-affected already gates the packages without an
-# integration project, so this target judges only the edited packages that own one: it runs their unit suites beside
-# the affected integration suites, both with coverage, and holds those packages' changed lines to the floors. With no
-# such package edited (a build-wide change, say) it runs the integration suites without coverage, which costs less.
+# integration project, so this target judges only the edited packages that own one: it runs every unit suite that
+# references one of them directly, whatever its name, beside the affected integration suites, both with coverage, and
+# holds those packages' changed lines to the floors. With no such package edited (a build-wide change, say) it runs the
+# integration suites without coverage, which costs less.
 test-affected-integration: ## Build the affected set, run its integration tests, and gate the changed lines of edited packages that own an integration project on merged unit + integration coverage (needs Docker; local only).
 	@$(AFFECTED_PREPARE) "$(PROOF_RUN)-integration"; \
 	run="$(PROOF_RUN)-integration"; status=0; units=integration-unit; coverage="$(INTEGRATION_COVERAGE)"; \
@@ -1376,9 +1470,10 @@ verify-affected: ## Format-check the changed files, then build and analyze the a
 	$(PROOF_REUSE_STAGE) \
 	$(AFFECTED_COVERAGE_NEEDED_STAGE) \
 	$(AFFECTED_MODULE_REUSE_STAGE) \
-	$(AFFECTED_FORMAT_STAGE) \
-	$(AFFECTED_TEST_DISCIPLINE_STAGE) \
+	( $(AFFECTED_FORMAT_STAGE) ) & fmt_pid=$$!; \
+	( $(AFFECTED_TEST_DISCIPLINE_STAGE) ) & disc_pid=$$!; \
 	$(AFFECTED_BUILD_STAGES) \
+	wait "$$fmt_pid" || true; wait "$$disc_pid" || true; \
 	$(AFFECTED_FAIL_FAST_ANALYZER_STAGE) \
 	$(AFFECTED_UNIT_STAGE) \
 	$(AFFECTED_COVERAGE_MERGE_STAGE) \
@@ -1410,11 +1505,11 @@ check-layering: ## Check package dependency direction under src/ (Abstractions a
 	@$(GRAPH) layering
 
 .PHONY: test-discipline
-test-discipline: ## Fail when a test file gains a real wait, wall-clock read, per-test timeout or retry, or unreasoned skip, or drops below eng/test-discipline-baseline.txt; exit 3 naming the file, rule, and fix.
+test-discipline: ## Fail when a test file gains a real wait, wall-clock read, per-test timeout or retry, unreasoned skip, or local CreateTimer clock, or drops below eng/test-discipline-baseline.txt; exit 3 naming the file, rule, and fix.
 	@$(PYTHON) -I scripts/test-discipline.py check
 
 .PHONY: test-discipline-baseline
-test-discipline-baseline: ## Write the lower counts back to eng/test-discipline-baseline.txt after removing waits, clock reads, or skips; a count never rises.
+test-discipline-baseline: ## Write the lower counts back to eng/test-discipline-baseline.txt after removing waits, clock reads, skips, or local clocks; a count never rises, and a rule the merge base lacks is recorded at its current counts.
 	@$(PYTHON) -I scripts/test-discipline.py baseline
 
 # The contract's invariants entry point. A library has no database to hold the wiki's business-rule files
@@ -1430,7 +1525,7 @@ test-timeout: ## Run all tests with an explicit MTP timeout. SDK defaults still 
 .PHONY: test-unit
 test-unit: build ## Run every *.Tests.Unit module in parallel (honors UNIT_TEST_MAX_PARALLEL, default 6).
 	@mkdir -p "$(TEST_RESULTS_DIR)/unit"
-	$(DOTNET) test --test-modules "$(UNIT_TEST_MODULES)" --root-directory "$(CURDIR)" --results-directory "$(TEST_RESULTS_DIR)/unit" --max-parallel-test-modules $(UNIT_TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
+	EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test --test-modules "$(UNIT_TEST_MODULES)" --root-directory "$(CURDIR)" --results-directory "$(TEST_RESULTS_DIR)/unit" --max-parallel-test-modules $(UNIT_TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
 
 .PHONY: test-integration
 test-integration: build ## Run every *.Tests.Integration module (honors TEST_MAX_PARALLEL; needs Docker). Lower TEST_MAX_PARALLEL on memory-constrained hosts.
@@ -1539,37 +1634,45 @@ coverage-open: coverage-html ## Generate report and open in browser.
 
 .PHONY: _pack-projects
 _pack-projects:
+	@case "$(PACK_PARALLELISM)" in ''|*[!0-9]*|0) echo "PACK_PARALLELISM must be a positive whole number." >&2; exit 2;; esac
 	@mkdir -p "$(PACKAGES_DIR)"
 	@rm -rf "$(PACK_LOG_DIR)"; mkdir -p "$(PACK_LOG_DIR)"
-	@find src -mindepth 2 -maxdepth 2 -type f -name '*.csproj' -print0 | \
-	xargs -0 -P "$(PACK_PARALLELISM)" -n1 bash -c 'project="$$1"; log="$(PACK_LOG_DIR)/$$(basename "$$project" .csproj).log"; \
-		echo "Packing $$project"; \
-		if ! $(DOTNET) pack "$$project" -m:1 \
+	@$(GRAPH) pack-batches --batches "$(PACK_PARALLELISM)" --out-dir "$(PACK_LOG_DIR)"
+	@version="$(PACKAGE_VERSION)"; \
+	find "$(PACK_LOG_DIR)" -maxdepth 1 -type f -name 'batch-*.proj' -print0 | sort -z | \
+	xargs -0 -P "$(PACK_PARALLELISM)" -n1 bash -c 'version="$$1"; batch="$$2"; log="$${batch%.proj}.log"; \
+		count=$$(grep -c "<PackProject " "$$batch"); \
+		echo "Packing $$(basename "$$batch" .proj) ($$count projects)"; \
+		if ! $(DOTNET) pack "$$batch" -m:1 \
 			--configuration "$(CONFIGURATION)" \
 			--output "$(PACKAGES_DIR)" \
 			/p:GenerateSBOM=true \
-			/p:SbomGenerationPackageVersion="$(PACKAGE_VERSION)" \
+			/p:SbomGenerationPackageVersion="$$version" \
 			$(PACK_BUILD_ARGS) \
 			$(MSBUILD_ARGS) > "$$log" 2>&1; then \
-			echo "FAILED: $$project"; cat "$$log"; exit 1; \
-		fi' bash
-	@printf '%s\n' "$(PACKAGE_VERSION)" > "$(PACKAGES_DIR)/package-version.txt"
+			echo "FAILED: $$batch"; cat "$$log"; exit 1; \
+		fi' _ "$$version"; \
+	printf '%s\n' "$$version" > "$(PACKAGES_DIR)/package-version.txt"
 
-# One `dotnet pack` process per project with a bounded number of concurrent processes. Packing all src
-# projects through a single parallel MSBuild traversal (eng/pack.proj) produced 143 of 171 packages in 2m23s
-# and then deadlocked: every node went idle with no error while Headless.Core — the project nearly everything
-# references — was still unpacked, and the 0.14.0 release job died at its 45-minute timeout. Separate
-# processes keep each pack off a shared MSBuild scheduler. Pack runs only on releases, so this does not affect
-# the pull-request path.
+# Bounded parallel single-node (-m:1) MSBuild traversal batches. Packing all src projects through one
+# multi-node traversal (eng/pack.proj with BuildInParallel=true) produced 143 of 171 packages in 2m23s
+# and then deadlocked on 0.14.0 when MSBuild's cross-node scheduler stalled on shared ProjectReference
+# queries. Spawning one dotnet pack process per project avoided the scheduler deadlock but paid cold
+# runtime startup, repeated ProjectReference evaluation, MinVer exec, and cold Microsoft.Sbom.Targets
+# load/JIT on every package. Splitting src projects round-robin across PACK_PARALLELISM independent
+# single-node (-m:1, BuildInParallel=false) batches stays completely off MSBuild's multi-node scheduler
+# while keeping each worker warm across its batch.
 .PHONY: pack
-pack: restore verify-package-manifest ## Pack NuGet packages in bounded parallel processes.
+pack: restore verify-package-manifest ## Build src/ once and pack NuGet packages in bounded parallel single-node batches.
+	@$(WRITE_SRC_SOLUTION)
+	$(DOTNET) build "$(SRC_SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly -p:GenerateSBOM=false $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 	@mkdir -p "$(PACKAGES_DIR)"
-	@$(MAKE) _pack-projects PACK_BUILD_ARGS=--no-restore
+	@$(MAKE) _pack-projects PACK_BUILD_ARGS='--no-restore --no-build'
 
 # No verify-package-manifest prerequisite: CI always follows with verify-packages, which compares the produced
 # package IDs exactly against the manifest, so a pre-pack evaluation of every project would only fail earlier.
 .PHONY: pack-built
-pack-built: ## Pack already-built src projects in bounded parallel processes; used by CI.
+pack-built: ## Pack already-built src projects in bounded parallel single-node batches; used by CI.
 	@mkdir -p "$(PACKAGES_DIR)"
 	@$(MAKE) _pack-projects PACK_BUILD_ARGS='--no-restore --no-build'
 

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using Headless.Checks;
 
 namespace Headless.Messaging.Testing;
 
@@ -32,9 +33,8 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
     private readonly List<StorageWaiterEntry> _storageWaiters = [];
     private readonly Lock _waitersLock = new();
 
-    private readonly ConcurrentDictionary<string, TaskCompletionSource> _publishedArrivals = new(
-        StringComparer.Ordinal
-    );
+    private readonly Lock _publishedArrivalsLock = new();
+    private readonly Dictionary<string, PublishedArrival> _publishedArrivals = new(StringComparer.Ordinal);
 
     private long _generation;
 
@@ -73,10 +73,21 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
 
         if (type is MessageObservationType.Published && message.MessageId.Length > 0)
         {
-            // GetOrAdd, not TryGetValue: the send thread records Published while the listener thread races to start
-            // its wait, so record-before-waiter is a common interleaving — memoizing the completion makes that waiter
-            // return instantly. TryGetValue-only would strand it for the full budget instead.
-            _publishedArrivals.GetOrAdd(message.MessageId, static _ => _CreateArrival()).TrySetResult();
+            // Keep the arrival entry signaled for the round until Clear(): the send thread can record Published before
+            // a consumer waits, and fan-out consumers or retries on the same MessageId all wait on the same record.
+            PublishedArrival arrival;
+            lock (_publishedArrivalsLock)
+            {
+                if (!_publishedArrivals.TryGetValue(message.MessageId, out arrival!))
+                {
+                    arrival = new PublishedArrival();
+                    _publishedArrivals[message.MessageId] = arrival;
+                }
+
+                arrival.IsPublished = true;
+            }
+
+            arrival.Signal.TrySetResult();
         }
 
         // Snapshot candidates under lock, evaluate predicates outside to avoid
@@ -138,7 +149,7 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
                 && waiter.Status == transition.Status
                 && (waiter.Lane is null || waiter.Lane == transition.Lane)
                 && waiter.MessageType.IsAssignableFrom(transition.MessageType)
-                && (waiter.Predicate == null || waiter.Predicate(transition.Message))
+                && (waiter.Predicate == null || waiter.Predicate(transition))
             )
             {
                 if (waiter.Tcs.TrySetResult(transition))
@@ -242,7 +253,7 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
         MessageType direction,
         StatusName status,
         MessageLane? lane,
-        Func<object, bool>? predicate,
+        Func<RecordedStorageTransition, bool>? predicate,
         TimeSpan timeout,
         CancellationToken cancellationToken = default
     )
@@ -309,23 +320,68 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
         }
     }
 
+    internal Task<RecordedStorageTransition> WaitForConsumerInboxStatusAsync<T>(
+        StatusName status,
+        string consumerIdentity,
+        Func<T, bool>? predicate,
+        TimeSpan timeout,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNullOrWhiteSpace(consumerIdentity);
+
+        return WaitForStorageTransitionAsync(
+            typeof(T),
+            MessageType.Subscribe,
+            status,
+            lane: null,
+            transition =>
+                transition.Headers.TryGetValue(Headers.ConsumerIdentity, out var identity)
+                && string.Equals(identity, consumerIdentity, StringComparison.Ordinal)
+                && (predicate is null || predicate((T)transition.Message)),
+            timeout,
+            cancellationToken
+        );
+    }
+
     /// <summary>
     /// Completes once the Published observation for <paramref name="messageId"/> has been recorded, or once
     /// <paramref name="timeout"/> elapses. The in-memory transport hands a message to its consumer inside the send,
     /// before the sending thread records Published, so the consume pipeline awaits this to keep a message's Published
     /// observation ahead of its Consumed or Faulted one.
     /// </summary>
-    public async Task WaitForPublishedRecordAsync(
+    public Task WaitForPublishedRecordAsync(string messageId, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        PublishedArrival arrival;
+        lock (_publishedArrivalsLock)
+        {
+            if (!_publishedArrivals.TryGetValue(messageId, out arrival!))
+            {
+                arrival = new PublishedArrival();
+                _publishedArrivals[messageId] = arrival;
+            }
+
+            if (arrival.IsPublished)
+            {
+                return Task.CompletedTask;
+            }
+
+            arrival.ActiveWaiters++;
+        }
+
+        return _AwaitPublishedArrivalAsync(messageId, arrival, timeout, cancellationToken);
+    }
+
+    private async Task _AwaitPublishedArrivalAsync(
         string messageId,
+        PublishedArrival arrival,
         TimeSpan timeout,
         CancellationToken cancellationToken
     )
     {
-        var arrival = _publishedArrivals.GetOrAdd(messageId, static _ => _CreateArrival());
-
         try
         {
-            await arrival.Task.WaitAsync(timeout, _timeProvider, cancellationToken).ConfigureAwait(false);
+            await arrival.Signal.Task.WaitAsync(timeout, _timeProvider, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -333,12 +389,22 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
         }
         finally
         {
-            // Reclaim this handshake's entry on every exit so the map cannot grow across waits — completed or not,
-            // the pair-form TryRemove only matches this exact instance, so a concurrent waiter's fresh signal is
-            // never stolen. A later waiter for an already-recorded id GetOrAdds a fresh TCS that will not complete;
-            // it runs out its budget and the wait is swallowed — the same path as a record that never arrives, and
-            // the waiter-side GetOrAdd above only runs once per consume, so the leak stays bounded per round.
-            _publishedArrivals.TryRemove(new KeyValuePair<string, TaskCompletionSource>(messageId, arrival));
+            // Keep completed Published entries for the rest of the round so fan-out consumers and retries return
+            // immediately; only reclaim an uncompleted entry once its last waiter exits so timed-out or canceled waits
+            // neither leak entries nor strand another concurrent waiter on the same message id.
+            lock (_publishedArrivalsLock)
+            {
+                arrival.ActiveWaiters--;
+                if (
+                    !arrival.IsPublished
+                    && arrival.ActiveWaiters == 0
+                    && _publishedArrivals.TryGetValue(messageId, out var current)
+                    && ReferenceEquals(current, arrival)
+                )
+                {
+                    _publishedArrivals.Remove(messageId);
+                }
+            }
         }
     }
 
@@ -349,12 +415,30 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
 
         // A consumer already waiting for a Published record belongs to the round being cleared; release it now so the
         // consumer thread is not held for the full wait budget by a record that can no longer arrive.
-        foreach (var arrival in _publishedArrivals.Values)
+        List<TaskCompletionSource>? pendingArrivals = null;
+        lock (_publishedArrivalsLock)
         {
-            arrival.TrySetResult();
+            if (_publishedArrivals.Count > 0)
+            {
+                foreach (var arrival in _publishedArrivals.Values)
+                {
+                    if (!arrival.IsPublished)
+                    {
+                        (pendingArrivals ??= []).Add(arrival.Signal);
+                    }
+                }
+
+                _publishedArrivals.Clear();
+            }
         }
 
-        _publishedArrivals.Clear();
+        if (pendingArrivals is not null)
+        {
+            foreach (var signal in pendingArrivals)
+            {
+                signal.TrySetResult();
+            }
+        }
 
         while (_published.TryDequeue(out _)) { }
 
@@ -397,9 +481,13 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
         }
     }
 
-    private static TaskCompletionSource _CreateArrival()
+    private sealed class PublishedArrival
     {
-        return new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Signal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int ActiveWaiters { get; set; }
+
+        public bool IsPublished { get; set; }
     }
 
     private RecordedMessage? _FindExisting(
@@ -444,7 +532,7 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
         MessageType direction,
         StatusName status,
         MessageLane? lane,
-        Func<object, bool>? predicate
+        Func<RecordedStorageTransition, bool>? predicate
     )
     {
         return _GetStorageQueue(direction)
@@ -452,7 +540,7 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
                 t.Status == status
                 && (lane is null || lane == t.Lane)
                 && messageType.IsAssignableFrom(t.MessageType)
-                && (predicate == null || predicate(t.Message))
+                && (predicate == null || predicate(t))
             );
     }
 
@@ -496,7 +584,7 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
         MessageType Direction,
         StatusName Status,
         MessageLane? Lane,
-        Func<object, bool>? Predicate,
+        Func<RecordedStorageTransition, bool>? Predicate,
         TaskCompletionSource<RecordedStorageTransition> Tcs
     );
 }

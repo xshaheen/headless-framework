@@ -9,6 +9,7 @@ using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
 using MessagingHeaders = Headless.Messaging.Headers;
@@ -336,6 +337,46 @@ public sealed class RabbitMqPublishSafetyTests(RabbitMqFixture fixture) : TestBa
             await listening.CancelAsync();
             await listeningTask;
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_carry_a_per_message_expiration_only_when_dead_lettering_is_off(bool deadLettering)
+    {
+        // given — with dead-lettering on, a broker-expired message would land in a dead-letter queue nothing reads
+        var options = _CreateOptions();
+        options.QueueArguments.EnableDeadLettering = deadLettering;
+        var name = $"ttl-{Guid.NewGuid():N}";
+        await using var pool = _CreatePool(options);
+        await new RabbitMqTopologyProvisioner(pool, Options.Create(options)).ProvisionAsync(
+            new MessagingTopology([], [new TopologyMessage(name, MessageLane.Queue)]),
+            AbortToken
+        );
+        var clock = new FakeTimeProvider();
+        await using var transport = new RabbitMqTransport(
+            NullLogger<RabbitMqTransport>.Instance,
+            pool,
+            MessageLane.Queue,
+            clock,
+            deadLettering
+        );
+        var message = _CreateMessage(name);
+        message.Headers[MessagingHeaders.DeliverBy] = clock
+            .GetUtcNow()
+            .AddMinutes(10)
+            .ToString("O", CultureInfo.InvariantCulture);
+
+        // when
+        var result = await transport.SendAsync(message, AbortToken);
+
+        // then — the broker holds exactly what the transport sent
+        result.Succeeded.Should().BeTrue(result.Exception?.ToString());
+        var connection = await fixture.GetConnectionAsync();
+        await using var channel = await connection.CreateChannelAsync(cancellationToken: AbortToken);
+        var delivered = await channel.BasicGetAsync($"queue.{name}", autoAck: true, AbortToken);
+        delivered.Should().NotBeNull();
+        delivered!.BasicProperties.Expiration.Should().Be(deadLettering ? null : "600000");
     }
 
     private RabbitMqMessagingOptions _CreateOptions()

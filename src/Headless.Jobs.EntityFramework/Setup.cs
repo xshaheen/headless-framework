@@ -25,6 +25,9 @@ public static class SetupJobsEntityFramework
     /// Optional callback to configure EF Core options. When <see langword="null"/>, defaults are used
     /// (pool size 1024).
     /// </param>
+    /// <exception cref="InvalidOperationException">
+    /// A context was configured without selecting portable or native claims, or multiple strategies were selected.
+    /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">The configured pool size is ≤ 0.</exception>
     public static JobsOptionsBuilder<TTimeJob, TCronJob> UseEntityFramework<TTimeJob, TCronJob>(
         this JobsOptionsBuilder<TTimeJob, TCronJob> jobsConfiguration,

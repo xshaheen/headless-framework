@@ -55,9 +55,10 @@ internal sealed class HeadlessAuditPersistence(
 
         try
         {
-            // The actor is read once per save and shared with the audit-field stampers. It is read inside the try so
-            // an ICurrentUser that throws is handled by the capture error strategy like any other capture failure.
-            var (userId, accountId) = _currentUser is null ? default : saveContext.GetActor(_currentUser);
+            // The signed-in user, not the stamp actor: a scope that changes who rows are attributed to still records
+            // who ran the operation. It is read inside the try so an ICurrentUser that throws is handled by the capture
+            // error strategy like any other capture failure.
+            var (userId, accountId) = _currentUser is null ? default : saveContext.GetPrincipalIds(_currentUser);
 
             return _auditCapture.CaptureChanges(
                 entries,

@@ -91,6 +91,8 @@ public static class SandboxScenarios
             "Six Queue-lane messages for sandbox.carrier-quotes, which handles one every 30 s: rows that wait for a permit past the dispatch grace while other consumers' retries still run on time.",
         ["message-batch"] =
             "1,100 Queue-lane stock movements for sandbox.stock-levels, which handles them in batches of up to 500 or 1 s of waiting.",
+        ["claim-check"] =
+            "Two documents over the documents lane's 1 KiB claim-check threshold and one under it: two claimed published rows and their claimed received rows, whose bodies sit as files under the claim-check folder, beside one stored whole.",
         ["message-publish-failed"] =
             "One message published with a delivery deadline that has passed by the time it is sent: a published row that failed for good.",
         ["trace"] =
@@ -188,6 +190,7 @@ public static class SandboxScenarios
             "message-backlog" => await _EnqueueStockCountsAsync(queue, cancellationToken),
             "message-rate-limited" => await _EnqueueQuotesAsync(queue, cancellationToken),
             "message-batch" => await _EnqueueStockMovementsAsync(queue, cancellationToken),
+            "claim-check" => await _PublishDocumentsAsync(bus, cancellationToken),
             "message-publish-failed" =>
             [
                 _Id(
@@ -320,6 +323,25 @@ public static class SandboxScenarios
     )
     {
         return _Id(await jobs.EnqueueAsync(args, _NoRetries, cancellationToken));
+    }
+
+    // Two bodies over the threshold and one under it, so the claimed rows read beside one the store keeps whole.
+    private static async Task<IReadOnlyList<string>> _PublishDocumentsAsync(
+        IBus bus,
+        CancellationToken cancellationToken
+    )
+    {
+        var receipts = new List<string>();
+        foreach (var (documentId, length) in new[] { (1, 4096), (2, 64 * 1024), (3, 64) })
+        {
+            var receipt = await bus.PublishAsync(
+                new SandboxDocumentAttached(documentId, new string('x', length)),
+                cancellationToken
+            );
+            receipts.Add(_Id(receipt));
+        }
+
+        return receipts;
     }
 
     private static async Task<IReadOnlyList<string>> _PublishOrdersAsync(IBus bus, CancellationToken cancellationToken)

@@ -10,7 +10,7 @@ namespace Headless.Logging.Internal;
 /// Give the pattern a match timeout, because it runs on every log entry: a pattern that times out fails closed, and the
 /// whole text is replaced, so a slow match can never let the value through.
 /// </remarks>
-/// <param name="pattern">The shape to mask, for example <c>new Regex(@"\b\d{14}\b", RegexOptions.None, TimeSpan.FromMilliseconds(50))</c>.</param>
+/// <param name="pattern">The shape to mask, for example <c>new Regex(@"\b\d{14}\b", RegexOptions.None, TimeSpan.FromMilliseconds(200))</c>.</param>
 /// <param name="replacement">The text that replaces each match. Defaults to <c>***</c>.</param>
 internal sealed class RegexLogTextRedactor(Regex pattern, string replacement = "***") : ILogTextRedactor
 {

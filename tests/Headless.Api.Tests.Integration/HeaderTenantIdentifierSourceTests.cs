@@ -10,7 +10,6 @@ using Headless.Api;
 using Headless.Api.ServiceDefaults;
 using Headless.Caching;
 using Headless.MultiTenancy;
-using Headless.MultiTenancy.Resources;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -93,7 +92,7 @@ public sealed class HeaderTenantIdentifierSourceTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.IdentifierInvalid);
+            .Be(TenancyErrors.Codes.TenantIdentifierInvalid);
 
         store.IdentifierLookups.Should().Be(0);
         ConsultCountingStubSource.Consultations.Should().Be(0);
@@ -133,7 +132,7 @@ public sealed class HeaderTenantIdentifierSourceTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.IdentifierInvalid);
+            .Be(TenancyErrors.Codes.TenantIdentifierInvalid);
 
         store.IdentifierLookups.Should().Be(0);
         ConsultCountingStubSource.Consultations.Should().Be(0);
@@ -206,7 +205,7 @@ public sealed class HeaderTenantIdentifierSourceTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]

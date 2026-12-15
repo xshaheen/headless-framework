@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.Primitives;
 
 namespace Headless;
@@ -15,18 +16,46 @@ namespace Headless;
 /// only as <see cref="Exception.InnerException"/>. No <c>Retry-After</c> is sent: nothing says when the dependency
 /// recovers, and an invented value would have clients synchronize their retries on it.
 /// </remarks>
-/// <param name="message">What is unavailable, in words that are safe to log.</param>
-/// <param name="error">
-/// Optional descriptor for the response; <see langword="null"/> leaves it with the generic 503 title and detail only.
-/// </param>
-/// <param name="innerException">The dependency's own failure, for the logs.</param>
 [PublicAPI]
-public class ServiceUnavailableException(
-    string message,
-    ErrorDescriptor? error = null,
-    Exception? innerException = null
-) : Exception(message, innerException)
+public class ServiceUnavailableException : Exception
 {
+    /// <summary>Initializes a service-unavailable exception with a log-safe message.</summary>
+    /// <param name="message">What is unavailable, in words that are safe to log.</param>
+    public ServiceUnavailableException(string message)
+        : base(Argument.IsNotNull(message)) { }
+
+    /// <summary>Initializes a service-unavailable exception with a log-safe message and a response descriptor.</summary>
+    /// <param name="message">What is unavailable, in words that are safe to log.</param>
+    /// <param name="error">
+    /// Optional descriptor for the response; <see langword="null"/> leaves it with the generic 503 title and detail only.
+    /// </param>
+    public ServiceUnavailableException(string message, ErrorDescriptor? error)
+        : base(Argument.IsNotNull(message))
+    {
+        Error = error;
+    }
+
+    /// <summary>Initializes a service-unavailable exception with a log-safe message and the underlying failure.</summary>
+    /// <param name="message">What is unavailable, in words that are safe to log.</param>
+    /// <param name="innerException">The dependency's own failure, for the logs.</param>
+    public ServiceUnavailableException(string message, Exception? innerException)
+        : base(Argument.IsNotNull(message), innerException) { }
+
+    /// <summary>
+    /// Initializes a service-unavailable exception with a log-safe message, an optional response descriptor, and the
+    /// underlying failure.
+    /// </summary>
+    /// <param name="message">What is unavailable, in words that are safe to log.</param>
+    /// <param name="error">
+    /// Optional descriptor for the response; <see langword="null"/> leaves it with the generic 503 title and detail only.
+    /// </param>
+    /// <param name="innerException">The dependency's own failure, for the logs.</param>
+    public ServiceUnavailableException(string message, ErrorDescriptor? error, Exception? innerException)
+        : base(Argument.IsNotNull(message), innerException)
+    {
+        Error = error;
+    }
+
     /// <summary>The descriptor for the response, when the thrower supplied one.</summary>
-    public ErrorDescriptor? Error { get; } = error;
+    public ErrorDescriptor? Error { get; }
 }

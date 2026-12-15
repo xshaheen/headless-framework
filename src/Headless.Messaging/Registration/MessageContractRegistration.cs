@@ -20,7 +20,8 @@ internal static class MessageContractRegistration
             RequiresRoutingAffinity: settings.RequiresRoutingAffinity,
             DeliveryMode: settings.DeliveryMode,
             RawPayload: settings.RawPayload,
-            RoutingAffinityKeySelector: contract.RoutingAffinityKeySelector
+            RoutingAffinityKeySelector: contract.RoutingAffinityKeySelector,
+            DeliverWithin: contract.DeliverWithin
         );
     }
 }

@@ -8,7 +8,6 @@ using Headless.Api;
 using Headless.Api.ServiceDefaults;
 using Headless.Caching;
 using Headless.MultiTenancy;
-using Headless.MultiTenancy.Resources;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -94,7 +93,7 @@ public sealed class RouteTenantIdentifierSourceTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]

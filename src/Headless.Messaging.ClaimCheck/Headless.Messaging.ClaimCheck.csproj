@@ -1,0 +1,14 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Blob claim check for Headless messaging: moves message bodies over a per-lane threshold to blob storage and sends only a reference.</Description>
+    <PackageTags>headless;messaging;claim-check;blobs;dotnet</PackageTags>
+    <RootNamespace>Headless.Messaging.ClaimCheck</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Messaging.ClaimCheck.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Blobs.Abstractions\Headless.Blobs.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Messaging\Headless.Messaging.csproj" />
+  </ItemGroup>
+</Project>

@@ -7,11 +7,12 @@ namespace Headless.Coordination.SqlServer;
 
 /// <summary>
 /// The Coordination feature's schema contribution for SQL Server: the membership generation, descriptor, and
-/// liveness tables plus the liveness index, as one idempotent step the Headless schema runner applies.
+/// liveness tables plus the liveness index, as idempotent steps the Headless schema runner applies.
 /// </summary>
 internal static class SqlServerMembershipSchemaContribution
 {
     public const string TablesStepVersion = "1";
+    public const string DutyAgesStepVersion = "2";
 
     // Ordinal comparison and ordering of key text, matching PostgreSQL's "C" key columns.
     private const string _KeyCollation = "Latin1_General_100_BIN2";
@@ -90,6 +91,12 @@ internal static class SqlServerMembershipSchemaContribution
                     ON {t.Liveness} ({t.ClusterName} ASC, {t.LastBeat} ASC);
             """;
 
+        // Added after the tables step shipped, so it alters in place rather than editing that step.
+        var dutyAgesSql = $"""
+            IF COL_LENGTH(N'{objectName(t.LivenessTableName)}', N'{dialect.Name("DutyAges")}') IS NULL
+                ALTER TABLE {t.Liveness} ADD {t.DutyAges} nvarchar(max) NULL;
+            """;
+
         return new SchemaContribution(
             feature: "Coordination",
             dialect: SqlServerSchemaDialect.Instance,
@@ -101,6 +108,11 @@ internal static class SqlServerMembershipSchemaContribution
                     TablesStepVersion,
                     "Create the membership generation, descriptor, and liveness tables.",
                     tablesSql
+                ),
+                new SchemaStep(
+                    DutyAgesStepVersion,
+                    "Add the duty-age column the heartbeat publishes to the liveness table.",
+                    dutyAgesSql
                 ),
             ],
             hostStateTables: [t.GenerationTableName, t.DescriptorTableName, t.LivenessTableName],

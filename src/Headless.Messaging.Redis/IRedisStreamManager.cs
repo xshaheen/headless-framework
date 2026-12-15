@@ -101,4 +101,16 @@ internal interface IRedisStreamManager
     Task ReleaseConsumerNameLeaseAsync(string key, string token, CancellationToken cancellationToken = default);
 }
 
-internal readonly record struct RedisStreamMessages(RedisKey Key, StreamEntry[] Entries);
+/// <summary>
+/// The entries one read returned from <paramref name="Key"/>. <paramref name="Exhausted"/> holds the entries a claim or
+/// a startup read of the consumer's own pending entries returned past <c>MaxDeliveryCount</c>: they are not to be
+/// dispatched, only acknowledged and reported.
+/// </summary>
+internal readonly record struct RedisStreamMessages(
+    RedisKey Key,
+    StreamEntry[] Entries,
+    RedisExhaustedEntry[]? Exhausted = null
+);
+
+/// <summary>An entry the group handed out more times than the delivery budget allows, with the group's count.</summary>
+internal readonly record struct RedisExhaustedEntry(RedisValue Id, int DeliveryCount);

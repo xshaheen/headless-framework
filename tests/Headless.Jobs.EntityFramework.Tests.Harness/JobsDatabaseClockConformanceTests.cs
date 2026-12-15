@@ -129,11 +129,11 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
             await persistence.RenewTimeJobLeaseAsync(
                 JobsLeaseTables.TimeJob(timeJob.Id, acquired.Lease.Generation),
                 acquired.Lease.Holder!,
-                ct
+                cancellationToken: ct
             )
         )
             .Should()
-            .Be(1);
+            .Be(JobLeaseRenewalResult.Active);
         (
             await persistence.RenewCronJobOccurrenceLeaseAsync(
                 JobsLeaseTables.CronOccurrence(occurrenceId, acquiredOccurrence.Lease.Generation),
@@ -142,7 +142,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
             )
         )
             .Should()
-            .Be(1);
+            .Be(JobLeaseRenewalResult.Active);
         var storeAfter = await fixture.ReadStoreUtcNowAsync(ct);
 
         _AssertExpiresFromTheStoreClock(
@@ -318,6 +318,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
         // A two-second stall: what a busy container or a starved thread pool can impose on one heartbeat.
         // Waiting out three heartbeat intervals lets the loop observe it.
         clock.Stall(TimeSpan.FromSeconds(2));
+        // real-wait: the intercepted host's heartbeat runs on real time, so the stall shows only after it
         await Task.Delay(3 * JobsCoordinationFixtureExtensions.SteadyHeartbeatInterval, ct);
 
         var timeJob = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-stall-time" };

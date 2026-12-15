@@ -16,13 +16,13 @@ Without a store package, `AddHeadlessJobs` keeps jobs in memory: one process, lo
 | In-memory (default) | Tests, local development, one process that may lose jobs | Jobs must survive a restart or run on several nodes | No setup, nothing durable |
 | `UsePostgreSql<TContext>` | The application database is PostgreSQL 14 or later | The database is not PostgreSQL | `FOR UPDATE SKIP LOCKED` claims let nodes take disjoint due rows in one round trip |
 | `UseSqlServer<TContext>` | The application database is SQL Server 2019 or later, or Azure SQL | Page-lock contention or escalation dominates and you cannot address it operationally | `READPAST` skips row locks, but page locks can still block |
-| EF optimistic CAS (`UseEntityFramework` with no claim package) | PostgreSQL, SQL Server, or SQLite with low contention, or claim SQL must stay portable | Many workers race for the same due rows, or any job sets `ClusterMaxConcurrency` | No extra package, but losing claimers waste a compare-and-swap round trip |
+| EF optimistic CAS (`UsePortableClaims(dialect)`) | PostgreSQL, SQL Server, or SQLite with low contention, or claim SQL must stay portable | Many workers race for the same due rows, or any job sets `ClusterMaxConcurrency` | Losing claimers waste a compare-and-swap round trip |
 
 The PostgreSQL and SQL Server packages extend the EF store. They replace how rows are claimed and fix the row-id ordering for their database. They do not change the scheduler, leases, retries, or the persistence contract.
 
 ### Backend support
 
-- **Generic EF claims** support PostgreSQL, SQL Server, and SQLite. Any other EF provider fails at startup with `NotSupportedException`.
+- **Generic EF claims** support PostgreSQL, SQL Server, and SQLite. Any other EF provider fails during model creation with `NotSupportedException`.
 - **Runtime cron creation** (`ICronJobManager.AddAsync`, `AddBatchAsync`, and `ScheduleRecurringAsync`) needs the database's current-statement clock, which only PostgreSQL (`clock_timestamp()`) and SQL Server (`SYSUTCDATETIME()`) provide. On any other backend it throws `NotSupportedException`. Time jobs, attribute-seeded cron definitions, and `IJobPersistenceProvider.InsertCronJobsAsync(jobs, ct)` still work there.
 - **Run-now and delayed due times** on another backend come from the host's `TimeProvider` instead of the database. On an embedded database such as SQLite that is the store's clock anyway. On a server database the stamp carries the node's skew.
 - **Native AOT.** The EF store is not AOT-compatible.
@@ -39,7 +39,9 @@ The durable, multi-node Jobs store on Entity Framework Core. It persists time jo
 dotnet add package Headless.Jobs.EntityFramework
 ```
 
-Prefer the application-context path in [Headless.Jobs.EntityFramework.PostgreSql](#headlessjobsentityframeworkpostgresql) or [Headless.Jobs.EntityFramework.SqlServer](#headlessjobsentityframeworksqlserver). Use `UseEntityFramework` directly for a dedicated Jobs context, a separately configured coordination store, custom entities, or custom pool and model settings. On this path, register coordination first:
+The base store installs no database driver. Each native claim package supplies its own EF Core provider and SQL dialect. PostgreSQL hosts do not need `Microsoft.Data.SqlClient`.
+
+Prefer the application-context path in [Headless.Jobs.EntityFramework.PostgreSql](#headlessjobsentityframeworkpostgresql) or [Headless.Jobs.EntityFramework.SqlServer](#headlessjobsentityframeworksqlserver). Use `UseEntityFramework` directly for a dedicated Jobs context, a separately configured coordination store, custom entities, or custom pool and model settings. Register coordination first, then choose one claim strategy for the context.
 
 ```csharp
 using Headless.Jobs;
@@ -57,11 +59,21 @@ builder.Services.AddHeadlessJobs(options =>
     options.UseEntityFramework(ef =>
     {
         ef.UseJobsDbContext<JobsDbContext>(db => db.UseSqlServer(conn));
-        ef.UseSqlServerClaims(); // or UsePostgreSqlClaims(); omit both for the portable CAS path
+        ef.UseSqlServerClaims();
         ef.SetDbContextPoolSize(512); // default: 1024
     });
 });
 ```
+
+For portable compare-and-swap claims, install the matching EF Core provider and dialect package. Replace the native claim call with the one for your database. Each dialect type lives in the namespace of its package.
+
+| Database | Dialect package | Call |
+| --- | --- | --- |
+| PostgreSQL | `Headless.Sql.PostgreSql` | `ef.UsePortableClaims(PostgreSqlDialect.Instance)` |
+| SQL Server | `Headless.Sql.SqlServer` | `ef.UsePortableClaims(SqlServerDialect.Instance)` |
+| SQLite | `Headless.Sql.Sqlite` | `ef.UsePortableClaims(SqliteDialect.Instance)` |
+
+If you previously omitted the claim call, add the portable call to keep the same behavior. Registering a context with zero or multiple strategies throws `InvalidOperationException`. Building a model with a mismatched dialect also throws `InvalidOperationException`.
 
 Create the Jobs tables from the EF model before you start workers or schedule anything. Jobs never creates or alters the schema at run time.
 
@@ -92,6 +104,12 @@ Register one with AddHeadlessCoordination(...) before AddHeadlessJobs(... UseEnt
 - **Cron last-run index.** The `(CronJobId, ExecutionTime DESC, Id DESC)` occurrence index (`ix_cron_job_occurrences_cron_job_id_execution_time_id` on PostgreSQL), which also carries `Status` and `ExecutedAt`, hands the dashboard's last-run-per-cron-job read its rows already in order on PostgreSQL and SQL Server, so that read scans the occurrence history once and never sorts it.
 - **Attempt history tables** are `TimeJobAttempts` and `CronJobOccurrenceAttempts` (snake_case on PostgreSQL). A model without them keeps working with no attempt history.
 - **Cron-expression cache.** The store reuses the host's `ICache` (`Headless.Caching.InMemory`, `.Redis`, or `.Hybrid`) when one is registered. Do not install a Jobs-specific cache package. Without an `ICache`, cron expressions are read from the database. Cache failures fall back to the database.
+
+### Design-time contexts
+
+If your design-time factory runs outside the Jobs host, register `JobsStorageOptions` with the runtime schema and `new JobsSqlDialect(PostgreSqlDialect.Instance)` as singletons in the service provider passed to `UseApplicationServiceProvider`. Substitute the dialect from the table above for SQL Server or SQLite. A factory that uses the host's Jobs registration already has both services.
+
+**Verify:** Build the model and call `context.Set<TimeJobEntity>().WhereLeaseLive(job => job.Lease).ToQueryString()`. The predicate uses `clock_timestamp()` on PostgreSQL, `SYSUTCDATETIME()` on SQL Server, or `strftime` on SQLite.
 
 ### Model you manage yourself
 
@@ -135,7 +153,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 - **Key locks.** Keyed and idempotency locks take one database command per acquisition, in sorted order for a batch, with one 30-second contention budget and a 60-second command timeout. Contention throws `TimeoutException` without aborting your transaction. Locks already taken stay owned by that transaction until it ends.
 - **Chain deletes.** Deleting a time job deletes its whole descendant subtree in one read-committed transaction, deepest first. A foreign-key violation, deadlock, serialization failure, or transient error retries the whole delete up to three times with jittered backoff. Exhausting those retries leaves the tree intact and returns a failed `JobResult`. A commit failure is never retried. Reissuing the delete is safe and returns zero rows if the first commit succeeded.
 - **Cron materialization.** One transaction locks the definition, inserts or recognizes the one `Idle` occurrence for the instant, and advances the schedule, so a crash leaves exactly one claimable occurrence and never a skipped tick.
-- **CAS fallback.** Without a claim package, overdue roots are processed at most 100 per sweep, in execution-time and id order.
+- **CAS fallback.** With portable claims, overdue roots are processed at most 100 per sweep, in execution-time and id order.
 
 ### Contract storage
 
@@ -206,7 +224,7 @@ builder.Services.AddHeadlessJobs(jobs =>
 - **Coordination.** The call selects PostgreSQL coordination with its default storage options, including coordination-table initialization at startup. Do not also call `AddHeadlessCoordination`: duplicate provider configuration fails. The callback receives `HeadlessCoordinationSetupBuilder` for `Configure`, `ConfigureStorage`, and `DisableMembershipHeartbeat`. Do not call a `Use*` provider method on it.
 - **Connection.** When the context holds an Npgsql data source (one passed to `UseNpgsql`, or one EF builds for a plugin such as NetTopologySuite or `ConfigureDataSource`), membership shares that data source, with its authentication callbacks. Otherwise membership uses the context's connection string.
 - **One fixed database.** The call targets the standard `TimeJobEntity` and `CronJobEntity` store and one database. Per-request or per-tenant database selection is not supported.
-- **Advanced composition.** For a separate coordination store, custom provider options, custom Jobs entities, a dedicated Jobs context, schema or pool settings, or a custom model customizer, use `UseEntityFramework(ef => ...)` with `ef.UsePostgreSqlClaims()`. `UsePostgreSqlClaims()` has no options. Configure only one claim package. Omitting it keeps the portable CAS path.
+- **Advanced composition.** For a separate coordination store, custom provider options, custom Jobs entities, a dedicated Jobs context, schema or pool settings, or a custom model customizer, use `UseEntityFramework(ef => ...)` with `ef.UsePostgreSqlClaims()`. `UsePostgreSqlClaims()` has no options. For portable claims use `ef.UsePortableClaims(PostgreSqlDialect.Instance)` instead.
 - `modelConfiguration: ConfigurationType.IgnoreModelCustomizer` keeps an application-owned model customizer. You then add the Jobs mappings yourself ([model you manage yourself](#model-you-manage-yourself)).
 
 ### Runtime behavior
@@ -253,7 +271,7 @@ builder.Services.AddHeadlessJobs(jobs =>
 - **Coordination.** The call selects SQL Server coordination with its default storage options, including coordination-table initialization at startup. Do not also call `AddHeadlessCoordination`: duplicate provider configuration fails. The callback receives `HeadlessCoordinationSetupBuilder` for `Configure`, `ConfigureStorage`, and `DisableMembershipHeartbeat`. Do not call a `Use*` provider method on it.
 - **Connection.** Membership uses the context's connection string, checked by `GetReusableConnectionString` ([sql.md](../sql.md#headlesssqlsqlserver)). A connection that authenticates with credentials no connection string carries (an access token, an access-token callback, a `SqlCredential`, or a password SqlClient removed from an opened connection) fails at startup. A token an interceptor attaches while the connection opens is invisible to that check. For such a host, configure coordination explicitly through `UseEntityFramework(ef => ...)`.
 - **One fixed database.** The call targets the standard `TimeJobEntity` and `CronJobEntity` store and one database. Per-request or per-tenant database selection is not supported.
-- **Advanced composition.** Use `UseEntityFramework(ef => ...)` with `ef.UseSqlServerClaims()` for the same cases as PostgreSQL. `UseSqlServerClaims()` has no options. Configure only one claim package.
+- **Advanced composition.** Use `UseEntityFramework(ef => ...)` with `ef.UseSqlServerClaims()` for the same cases as PostgreSQL. `UseSqlServerClaims()` has no options. For portable claims use `ef.UsePortableClaims(SqlServerDialect.Instance)` instead.
 - `modelConfiguration: ConfigurationType.IgnoreModelCustomizer` keeps an application-owned model customizer. You then add the Jobs mappings yourself.
 
 ### Runtime behavior

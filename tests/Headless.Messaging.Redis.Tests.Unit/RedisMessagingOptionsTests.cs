@@ -153,6 +153,36 @@ public sealed class RedisMessagingOptionsTests : TestBase
     // Validator tests
 
     [Fact]
+    public void should_default_the_delivery_budget_to_ten()
+    {
+        new RedisMessagingOptions().MaxDeliveryCount.Should().Be(10);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    public void should_accept_an_unlimited_or_positive_delivery_budget_when_validator(int? maxDeliveryCount)
+    {
+        var options = new RedisMessagingOptions { MaxDeliveryCount = maxDeliveryCount };
+
+        var result = new RedisMessagingOptionsValidator().Validate(options);
+
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void should_reject_a_delivery_budget_below_one_when_validator(int maxDeliveryCount)
+    {
+        var options = new RedisMessagingOptions { MaxDeliveryCount = maxDeliveryCount };
+
+        var result = new RedisMessagingOptionsValidator().Validate(options);
+
+        result.Errors.Should().ContainSingle(e => e.PropertyName == nameof(RedisMessagingOptions.MaxDeliveryCount));
+    }
+
+    [Fact]
     public void should_pass_for_valid_options_when_validator()
     {
         var options = new RedisMessagingOptions { StreamEntriesCount = 5, ConnectionPoolSize = 5 };

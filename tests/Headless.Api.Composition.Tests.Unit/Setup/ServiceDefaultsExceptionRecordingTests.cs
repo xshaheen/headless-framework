@@ -37,8 +37,7 @@ public sealed class ServiceDefaultsExceptionRecordingTests : TestBase
         {
             ShouldListenTo = static source =>
                 string.Equals(source.Name, nameof(ServiceDefaultsExceptionRecordingTests), StringComparison.Ordinal),
-            Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
-                ActivitySamplingResult.AllDataAndRecorded,
+            Sample = static (ref _) => ActivitySamplingResult.AllDataAndRecorded,
         };
         ActivitySource.AddActivityListener(listener);
         using var source = new ActivitySource(nameof(ServiceDefaultsExceptionRecordingTests));

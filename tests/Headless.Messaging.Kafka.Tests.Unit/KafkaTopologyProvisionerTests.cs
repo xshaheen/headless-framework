@@ -20,6 +20,7 @@ public sealed class KafkaTopologyProvisionerTests : TestBase
 
     private readonly IAdminClient _admin = Substitute.For<IAdminClient>();
     private int _adminClients;
+    private readonly List<string[]> _described = [];
 
     [Fact]
     public void should_report_the_public_kind_constant()
@@ -101,6 +102,16 @@ public sealed class KafkaTopologyProvisionerTests : TestBase
                 ),
                 Arg.Any<CreateTopicsOptions>()
             );
+    }
+
+    [Fact]
+    public async Task should_return_from_provisioning_only_after_reading_that_the_broker_serves_every_topic()
+    {
+        // when
+        await _Create().ProvisionAsync(_OrdersTopology, AbortToken);
+
+        // then — a consumer that subscribes right after the deploy step finds each topic
+        _described.Should().ContainSingle().Which.Should().Equal("invoices", "orders");
     }
 
     [Fact]
@@ -248,8 +259,40 @@ public sealed class KafkaTopologyProvisionerTests : TestBase
             {
                 _adminClients++;
                 return _admin;
-            }
+            },
+            _DescribeServed
         );
+    }
+
+    // The broker serves every topic it is asked about, with one led partition each.
+    private Task<List<TopicDescription>> _DescribeServed(
+        IAdminClient admin,
+        IReadOnlyCollection<string> names,
+        CancellationToken cancellationToken
+    )
+    {
+        _described.Add([.. names]);
+
+        return Task.FromResult<List<TopicDescription>>([
+            .. names.Select(static name => new TopicDescription
+            {
+                Name = name,
+                Error = new Error(ErrorCode.NoError),
+                Partitions =
+                [
+                    new TopicPartitionInfo
+                    {
+                        Partition = 0,
+                        Leader = new Node
+                        {
+                            Id = 1,
+                            Host = "broker",
+                            Port = 9092,
+                        },
+                    },
+                ],
+            }),
+        ]);
     }
 
     private static MessagingTopology _PublishOnly() => new([], [new TopologyMessage("invoices", MessageLane.Queue)]);

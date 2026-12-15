@@ -107,6 +107,36 @@ public sealed class HeadlessApiDefaultsTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_forwarded_headers_after_the_cloudflare_proxy_step()
+    {
+        // given
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
+        );
+        builder.AddHeadless(configureServices: options =>
+        {
+            options.Validation.ValidateServiceProviderOnStartup = false;
+            options.OpenTelemetry.Enabled = false;
+        });
+        await using var app = builder.Build();
+        var properties = ((IApplicationBuilder)app).Properties;
+        properties[HeadlessApiPipelineKeys.CloudflareProxyApplied] = true;
+
+        // when
+        var withForwardedHeaders = () => app.UseHeadless();
+        var withoutForwardedHeaders = () => app.UseHeadless(options => options.UseForwardedHeaders = false);
+
+        // then
+        withForwardedHeaders
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*UseCloudflareProxy()*UseForwardedHeaders = false*");
+        properties.Should().NotContainKey(HeadlessApiPipelineKeys.DefaultsApplied);
+        withoutForwardedHeaders.Should().NotThrow();
+        properties[HeadlessApiPipelineKeys.DefaultsApplied].Should().Be(true);
+    }
+
+    [Fact]
     public async Task should_not_override_explicit_cache_control_header()
     {
         // given
@@ -563,10 +593,15 @@ public sealed class HeadlessApiDefaultsTests : TestBase
         // then
         response.StatusCode.Should().Be(expectedStatus);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
-        body.RootElement.GetProperty("detail")
-            .GetString()
-            .Should()
-            .Be(Messages.ResourceManager.GetString(detailKey, CultureInfo.GetCultureInfo("ar")));
+        var arabic = CultureInfo.GetCultureInfo("ar");
+        var expectedDetail = detailKey switch
+        {
+            "problem:unprocessable_entity" => ApiMessagesText.Problem.UnprocessableEntity(arabic),
+            "problem:internal_error" => ApiMessagesText.Problem.InternalError(arabic),
+            "problem:unauthorized" => ApiMessagesText.Problem.Unauthorized(arabic),
+            _ => throw new ArgumentOutOfRangeException(nameof(detailKey), detailKey, message: null),
+        };
+        body.RootElement.GetProperty("detail").GetString().Should().Be(expectedDetail);
     }
 
     [Theory]
@@ -849,7 +884,7 @@ public sealed class HeadlessApiDefaultsTests : TestBase
             return builder =>
             {
                 builder.Use(
-                    async (HttpContext context, RequestDelegate inner) =>
+                    async (context, inner) =>
                     {
                         var before = CultureInfo.CurrentUICulture.Name;
 

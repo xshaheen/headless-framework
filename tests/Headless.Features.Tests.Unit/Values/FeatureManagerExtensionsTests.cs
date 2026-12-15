@@ -2,6 +2,7 @@
 
 using Headless;
 using Headless.Features;
+using Headless.Features.Resources;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using NSubstitute.ExceptionExtensions;
@@ -107,7 +108,9 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         _featureManager
             .GetAsync("Missing", Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(
-                new ConflictException(new ErrorDescriptor("features:undefined", "The feature 'Missing' is undefined."))
+                new ConflictException(
+                    new ErrorDescriptor(FeatureErrors.Codes.FeatureNotDefined, "The feature 'Missing' is undefined.")
+                )
             );
 
         // when
@@ -156,6 +159,22 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 Arg.Any<bool>(),
                 Arg.Any<CancellationToken>()
             );
+    }
+
+    [Fact]
+    public async Task should_throw_the_single_error_when_feature_is_disabled()
+    {
+        // given
+        _SetupValues(("A", "false"));
+
+        // when
+        var act = () => _featureManager.EnsureEnabledAsync("A", AbortToken);
+
+        // then
+        var error = (await act.Should().ThrowAsync<ConflictException>()).Which.Errors.Should().ContainSingle().Which;
+        error.Code.Should().Be(FeatureErrors.Codes.FeatureCurrentlyNotAvailable);
+        error.Params!.Should().ContainKey("Type").WhoseValue.Should().Be("Single");
+        error.Params!.Should().ContainKey("FeatureNames").WhoseValue.Should().BeEquivalentTo(new[] { "A" });
     }
 
     [Fact]

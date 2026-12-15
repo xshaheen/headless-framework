@@ -1,0 +1,15 @@
+{
+  "name": "Permission",
+  "namespace": "Headless.Permissions",
+  "prefix": "g",
+  "errors": {
+    "permission_version_mismatch": "The permissions changed after they were read. Read them again and retry.",
+    "permission_not_defined": "The permission '{@permissionName}' is undefined.",
+    "permission_some_not_defined": "Some permissions are not defined.",
+    "permission_disabled": "The permission '{@permissionName}' is disabled.",
+    "permission_some_disabled": "Some permissions are disabled.",
+    "permission_provider_not_found": "Unknown permission management provider: {@providerName}.",
+    "permission_provider_not_allowed": "The permission '{@permissionName}' does not have a provider '{@providerName}'.",
+    "permission_provider_not_allowed_for_some": "The provider '{providerName}' is not defined for some permissions."
+  }
+}

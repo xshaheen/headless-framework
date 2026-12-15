@@ -475,6 +475,43 @@ public sealed class PermissionGrantStore(
         return names;
     }
 
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var distinctKeys = _EnsureProviderKeys(providerName, providerKeys);
+
+        if (distinctKeys.Count == 0)
+        {
+            return new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        }
+
+        var grants = await _repository
+            .GetListAsync(providerName, distinctKeys, cancellationToken)
+            .ConfigureAwait(false);
+
+        return await _DeleteGroupedAsync(grants, providerName, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNullOrWhiteSpace(providerName);
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        _EnsureKey(providerName, providerKeyPrefix);
+
+        var grants = await _repository
+            .GetListByProviderKeyPrefixAsync(providerName, providerKeyPrefix, cancellationToken)
+            .ConfigureAwait(false);
+
+        return await _DeleteGroupedAsync(grants, providerName, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<VersionedPermissionGrants> GetVersionedAsync(
         IReadOnlyCollection<string> names,
         string providerName,
@@ -677,6 +714,44 @@ public sealed class PermissionGrantStore(
         return names;
     }
 
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        var distinctKeys = _EnsureProviderKeys(providerName, providerKeys);
+
+        var grants = await _repository
+            .GetListEnlistedAsync(unitOfWork, providerName, distinctKeys, cancellationToken)
+            .ConfigureAwait(false);
+
+        return await _DeleteGroupedEnlistedAsync(unitOfWork, grants, providerName, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrWhiteSpace(providerName);
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        _EnsureKey(providerName, providerKeyPrefix);
+
+        var grants = await _repository
+            .GetListByProviderKeyPrefixEnlistedAsync(unitOfWork, providerName, providerKeyPrefix, cancellationToken)
+            .ConfigureAwait(false);
+
+        return await _DeleteGroupedEnlistedAsync(unitOfWork, grants, providerName, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     #region Helpers
 
     /// <summary>
@@ -689,6 +764,107 @@ public sealed class PermissionGrantStore(
         // SQL Server ignores trailing spaces when comparing keys, so a padded tenant id would share a tenant's rows. A
         // denial is as tenant-scoped as a grant, so every write path checks it before touching storage.
         return Argument.IsPortableKey(currentTenant.Id, paramName: "tenantId");
+    }
+
+    private static HashSet<string> _EnsureProviderKeys(string providerName, IReadOnlyCollection<string> providerKeys)
+    {
+        Argument.IsNotNullOrWhiteSpace(providerName);
+        Argument.IsNotNull(providerKeys);
+        _EnsureKey(providerName, providerKey: null);
+
+        var distinctKeys = new HashSet<string>(providerKeys.Count, StringComparer.Ordinal);
+
+        foreach (var providerKey in providerKeys)
+        {
+            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
+            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
+            distinctKeys.Add(providerKey);
+        }
+
+        return distinctKeys;
+    }
+
+    private async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> _DeleteGroupedAsync(
+        List<PermissionGrantRecord> grants,
+        string providerName,
+        CancellationToken cancellationToken
+    )
+    {
+        var removedByKey = _GroupRemovedNames(grants);
+
+        if (grants.Count == 0)
+        {
+            return removedByKey;
+        }
+
+        await _repository.DeleteManyAsync(grants, cancellationToken).ConfigureAwait(false);
+
+        foreach (var (providerKey, names) in removedByKey)
+        {
+            await _SyncCacheAfterWriteAsync(names, providerName, providerKey).ConfigureAwait(false);
+        }
+
+        return removedByKey;
+    }
+
+    private async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> _DeleteGroupedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        List<PermissionGrantRecord> grants,
+        string providerName,
+        CancellationToken cancellationToken
+    )
+    {
+        var removedByKey = _GroupRemovedNames(grants);
+
+        if (grants.Count == 0)
+        {
+            return removedByKey;
+        }
+
+        await _repository.DeleteManyEnlistedAsync(unitOfWork, grants, cancellationToken).ConfigureAwait(false);
+
+        var tenantId = currentTenant.Id;
+        var tenantName = currentTenant.Name;
+
+        unitOfWork.OnCompleted(async () =>
+        {
+            using (currentTenant.Change(tenantId, tenantName))
+            {
+                foreach (var (providerKey, names) in removedByKey)
+                {
+                    await PermissionGrantCacheInvalidation
+                        .SyncOrRemoveAsync(
+                            cache,
+                            _repository,
+                            names,
+                            providerName,
+                            providerKey,
+                            _cacheExpiration,
+                            logger
+                        )
+                        .ConfigureAwait(false);
+                }
+            }
+        });
+
+        return removedByKey;
+    }
+
+    private static Dictionary<string, IReadOnlyList<string>> _GroupRemovedNames(List<PermissionGrantRecord> grants)
+    {
+        var grouped = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+
+        if (grants.Count == 0)
+        {
+            return grouped;
+        }
+
+        foreach (var group in grants.GroupBy(static x => x.ProviderKey, StringComparer.Ordinal))
+        {
+            grouped[group.Key] = group.Select(static x => x.Name).Distinct(StringComparer.Ordinal).ToArray();
+        }
+
+        return grouped;
     }
 
     private static HashSet<string> _EnsureBatch(
@@ -1251,6 +1427,38 @@ public interface IPermissionGrantStore
     }
 
     /// <summary>
+    /// Deletes every grant and denial for all specified <paramref name="providerKeys"/> of
+    /// <paramref name="providerName"/> in the current tenant and marks their cache entries undefined.
+    /// </summary>
+    /// <returns>The deleted permission names grouped by affected provider key; empty when none existed.</returns>
+    /// <exception cref="NotSupportedException">This store does not implement bulk deletion.</exception>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException(
+            $"{GetType().Name} does not implement deleting multiple provider targets' grants."
+        );
+    }
+
+    /// <summary>
+    /// Deletes every grant and denial whose provider key starts with <paramref name="providerKeyPrefix"/> for
+    /// <paramref name="providerName"/> in the current tenant and marks their cache entries undefined.
+    /// </summary>
+    /// <returns>The deleted permission names grouped by affected provider key; empty when none matched.</returns>
+    /// <exception cref="NotSupportedException">This store does not implement prefix deletion.</exception>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException($"{GetType().Name} does not implement deleting grants by provider key prefix.");
+    }
+
+    /// <summary>
     /// Reads the records of <paramref name="names"/> for the target in the current tenant straight from the
     /// repository, with the group's version.
     /// </summary>
@@ -1371,6 +1579,40 @@ public interface IPermissionGrantStore
         IUnitOfWork unitOfWork,
         string providerName,
         string providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Deletes every grant and denial for all specified <paramref name="providerKeys"/> inside
+    /// <paramref name="unitOfWork" />'s transaction, and marks their cache entries undefined after the unit commits.
+    /// </summary>
+    /// <returns>The deleted permission names grouped by affected provider key; empty when none existed.</returns>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    /// <exception cref="NotSupportedException">This store or its repository cannot run inside a unit of work.</exception>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Deletes every grant and denial whose provider key starts with <paramref name="providerKeyPrefix"/> inside
+    /// <paramref name="unitOfWork" />'s transaction, and marks their cache entries undefined after the unit commits.
+    /// </summary>
+    /// <returns>The deleted permission names grouped by affected provider key; empty when none matched.</returns>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    /// <exception cref="NotSupportedException">This store or its repository cannot run inside a unit of work.</exception>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
         CancellationToken cancellationToken
     )
     {

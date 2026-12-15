@@ -73,7 +73,10 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
         var store = second.Services.GetRequiredService<IMembershipStore>();
 
-        var staleAccepted = await store.HeartbeatAsync(firstIdentity, AbortToken);
+        var staleAccepted = await store.HeartbeatAsync(
+            new MembershipHeartbeatRequest { Identity = firstIdentity },
+            AbortToken
+        );
         var live = await second.Membership.GetLiveNodesAsync(AbortToken);
 
         secondIdentity.Incarnation.Value.Should().BeGreaterThan(firstIdentity.Incarnation.Value);
@@ -142,7 +145,11 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
             .Be(secondIdentity.Incarnation.ToString());
 
         // Incarnation 2 is inside its liveness window, so its heartbeat is accepted and it survives the prune.
-        (await second.Services.GetRequiredService<IMembershipStore>().HeartbeatAsync(secondIdentity, AbortToken))
+        (
+            await second
+                .Services.GetRequiredService<IMembershipStore>()
+                .HeartbeatAsync(new MembershipHeartbeatRequest { Identity = secondIdentity }, AbortToken)
+        )
             .Should()
             .BeTrue();
 
@@ -180,7 +187,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         var snapshot = await node.Membership.GetLivenessSnapshotAsync(AbortToken);
         var staleAccepted = await node
             .Services.GetRequiredService<IMembershipStore>()
-            .HeartbeatAsync(identity, AbortToken);
+            .HeartbeatAsync(new MembershipHeartbeatRequest { Identity = identity }, AbortToken);
 
         snapshot.Should().NotContain(x => x.Identity == identity);
         staleAccepted.Should().BeFalse();
@@ -434,7 +441,9 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         var identity = await membership.RegisterAsync(AbortToken);
 
         await db.KeyDeleteAsync(_GenKey(cluster, identity.NodeId));
-        var accepted = await provider.GetRequiredService<IMembershipStore>().HeartbeatAsync(identity, AbortToken);
+        var accepted = await provider
+            .GetRequiredService<IMembershipStore>()
+            .HeartbeatAsync(new MembershipHeartbeatRequest { Identity = identity }, AbortToken);
 
         accepted.Should().BeFalse();
         logs.Should().ContainSingle(x => x.Name == "RedisCoordinationStoreReset");

@@ -4,6 +4,7 @@ using System.Diagnostics.Metrics;
 using Headless.AuditLog;
 using Headless.EntityFramework;
 using Headless.Hosting;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -23,6 +24,8 @@ namespace Tests;
 public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFixture fixture) : TestBase
 {
     private const string _AuditSchema = "audit_log_mssql_metrics";
+    private const string _RowsWritten = "headless.audit_log.rows.written";
+    private const string _StorageTag = "headless.audit_log.storage";
     private const string _Storage = "sqlserver";
 
     [Fact]
@@ -30,12 +33,15 @@ public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFi
     {
         // given
         using var host = await _StartHostAsync();
-        using var capture = new AuditLogMeterCapture(host.Services.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            host.Services.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = host.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<SqlServerMetricsAuditDbContext>();
         var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<SqlServerMetricsAuditDbContext>>();
         var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
-        long countedBeforeCommit = -1;
+        double countedBeforeCommit = -1;
 
         // when
         await factory.RunAsync(
@@ -44,15 +50,15 @@ public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFi
             {
                 await auditLog.LogAsync(new AuditLogWriteRequest { Action = "metrics.first" }, ct);
                 await auditLog.LogAsync(new AuditLogWriteRequest { Action = "metrics.second" }, ct);
-                countedBeforeCommit = capture.Total;
+                countedBeforeCommit = _RowsCounted(capture);
             },
             AbortToken
         );
 
         // then
         countedBeforeCommit.Should().Be(0);
-        capture.Total.Should().Be(2);
-        capture.Storages.Should().OnlyContain(storage => storage == _Storage);
+        _RowsCounted(capture).Should().Be(2);
+        capture.Of(_RowsWritten).Should().OnlyContain(m => Equals(m.Tags.GetValueOrDefault(_StorageTag), _Storage));
         (await _CountAuditRowsAsync()).Should().Be(2);
     }
 
@@ -61,7 +67,10 @@ public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFi
     {
         // given
         using var host = await _StartHostAsync();
-        using var capture = new AuditLogMeterCapture(host.Services.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            host.Services.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = host.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<SqlServerMetricsAuditDbContext>();
         var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<SqlServerMetricsAuditDbContext>>();
@@ -77,7 +86,7 @@ public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFi
         }
 
         // then
-        capture.Total.Should().Be(0);
+        _RowsCounted(capture).Should().Be(0);
         (await _CountAuditRowsAsync()).Should().Be(0);
     }
 
@@ -86,7 +95,10 @@ public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFi
     {
         // given
         using var host = await _StartHostAsync();
-        using var capture = new AuditLogMeterCapture(host.Services.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            host.Services.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = host.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<SqlServerMetricsAuditDbContext>();
 
@@ -95,8 +107,8 @@ public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFi
         await db.SaveChangesAsync(AbortToken);
 
         // then
-        capture.Total.Should().Be(1);
-        capture.Storages.Should().OnlyContain(storage => storage == _Storage);
+        _RowsCounted(capture).Should().Be(1);
+        capture.Of(_RowsWritten).Should().OnlyContain(m => Equals(m.Tags.GetValueOrDefault(_StorageTag), _Storage));
     }
 
     [Fact]
@@ -104,7 +116,10 @@ public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFi
     {
         // given
         using var host = await _StartHostAsync();
-        using var capture = new AuditLogMeterCapture(host.Services.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            host.Services.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = host.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<SqlServerMetricsAuditDbContext>();
 
@@ -113,7 +128,7 @@ public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFi
         db.SaveChanges();
 
         // then
-        capture.Total.Should().Be(1);
+        _RowsCounted(capture).Should().Be(1);
     }
 
     [Fact]
@@ -121,7 +136,10 @@ public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFi
     {
         // given
         using var host = await _StartHostAsync();
-        using var capture = new AuditLogMeterCapture(host.Services.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            host.Services.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         await using var scope = host.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<SqlServerMetricsAuditDbContext>();
         var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<SqlServerMetricsAuditDbContext>>();
@@ -137,7 +155,7 @@ public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFi
         (await _CountAuditRowsAsync())
             .Should()
             .Be(1);
-        capture.Total.Should().Be(0);
+        _RowsCounted(capture).Should().Be(0);
     }
 
     [Fact]
@@ -145,16 +163,21 @@ public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFi
     {
         // given
         using var host = await _StartHostAsync();
-        using var capture = new AuditLogMeterCapture(host.Services.GetRequiredService<IMeterFactory>());
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            host.Services.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
         var writer = host.Services.GetRequiredService<IAuditLogWriter<SqlServerMetricsAuditDbContext>>();
 
         // when
         await writer.WriteAsync(new AuditLogWriteRequest { Action = "metrics.standalone" }, AbortToken);
 
         // then
-        capture.Total.Should().Be(1);
-        capture.Storages.Should().OnlyContain(storage => storage == _Storage);
+        _RowsCounted(capture).Should().Be(1);
+        capture.Of(_RowsWritten).Should().OnlyContain(m => Equals(m.Tags.GetValueOrDefault(_StorageTag), _Storage));
     }
+
+    private static double _RowsCounted(TelemetryRecorder capture) => capture.Of(_RowsWritten).Sum(static m => m.Value);
 
     private async Task<IHost> _StartHostAsync()
     {

@@ -1,20 +1,19 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless;
-using Headless.Primitives;
 
 namespace Tests.Exceptions;
 
 public sealed class UnauthorizedExceptionTests
 {
     [Fact]
-    public void should_use_shared_general_code_for_message_constructor()
+    public void should_default_to_the_unauthorized_code_for_message_constructor()
     {
         // when
         var exception = new UnauthorizedException("Session expired");
 
         // then
-        exception.Error.Code.Should().Be(ApiResultErrorCodes.Default);
+        exception.Error.Code.Should().Be("g:unauthorized");
         exception.Error.Description.Should().Be("Session expired");
     }
 }

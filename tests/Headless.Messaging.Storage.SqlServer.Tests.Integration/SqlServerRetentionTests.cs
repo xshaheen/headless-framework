@@ -8,6 +8,7 @@ using Headless.Hosting.Schema;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.SqlServer;
+using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
@@ -49,6 +50,10 @@ public sealed class SqlServerRetentionTests(SqlServerTestFixture fixture) : Test
     protected override async ValueTask DisposeAsyncCore()
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);
+        // The cleanup-plan test turns this database's Query Store on, so the next suite on the database runs without it.
+        // The test's token may already be cancelled; the open and the disable are bounded by their own timeouts.
+        await connection.OpenAsync(CancellationToken.None);
+        await SqlServerQueryStore.DisableAsync(connection, CancellationToken.None);
         await _ExecuteAsync(connection, TestMessagingSchema.DropSql(_schema));
         await base.DisposeAsyncCore();
     }
@@ -80,29 +85,26 @@ public sealed class SqlServerRetentionTests(SqlServerTestFixture fixture) : Test
             commandTimeout: 300
         );
 
+        // The statement is read from this database's Query Store, not the server's plan cache: a read of the plan cache
+        // walks every database's plans on the shared server and fails while another test's database is in transition.
+        await SqlServerQueryStore.EnableAsync(connection, AbortToken);
         (await _DeleteExpiresAsync(3)).Should().Be(3);
 
         // Replay the exact executed selection of expired inbox generations with actual-plan reporting; rolled back.
-        var sql = await connection.QueryFirstAsync<string>(
-            new CommandDefinition(
-                """
-                SELECT TOP (1) t.text
-                FROM sys.dm_exec_query_stats s
-                CROSS APPLY sys.dm_exec_sql_text(s.sql_handle) t
-                WHERE CHARINDEX(@InboxBranch,t.text)>0 AND CHARINDEX(N'READPAST',t.text)>0
-                  AND t.text NOT LIKE '%sys.dm_exec_query_stats%' AND CHARINDEX(@Table,t.text)>0
-                ORDER BY s.last_execution_time DESC;
-                """,
-                new { Table = _table, InboxBranch = "[EffectiveExpiresAt] < @Instant" },
-                cancellationToken: AbortToken
-            )
-        );
+        var sql = (await SqlServerQueryStore.ReadAsync(connection, "[EffectiveExpiresAt] < @Instant", AbortToken))
+            .Select(entry => entry.QueryText)
+            .First(text =>
+                text.Contains("READPAST", StringComparison.Ordinal)
+                && text.Contains("SELECT TOP", StringComparison.Ordinal)
+                && text.Contains(_table, StringComparison.Ordinal)
+            );
         Logger.LogInformation(
             "Database engine: {Engine}",
             await _QuerySingleAsync<string>(connection, "SELECT @@VERSION")
         );
-        // The plan cache prefixes parameter declarations; SqlCommand supplies those separately.
-        sql = sql[sql.IndexOf("DECLARE @now", StringComparison.Ordinal)..];
+        // Query Store keeps the selection as its own statement, prefixed with the batch's parameter declarations, which
+        // SqlCommand supplies separately; the batch's clock read is not part of it and the selection does not use it.
+        sql = sql[sql.IndexOf("SELECT TOP", StringComparison.Ordinal)..];
         var baseline = await _ReadCleanupPlanAsync(connection, sql);
 
         // Forget Messaging steps so the runner recreates the dropped index via IF NOT EXISTS; second apply is a no-op.

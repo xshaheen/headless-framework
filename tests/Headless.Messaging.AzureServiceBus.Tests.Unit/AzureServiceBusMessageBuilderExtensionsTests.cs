@@ -47,7 +47,7 @@ public sealed class AzureServiceBusMessageBuilderExtensionsTests
             }
         );
 
-        var serviceBusMessage = AzureServiceBusMessageBuilder.Build(message, enableSessions: false);
+        var serviceBusMessage = AzureServiceBusMessageBuilder.Build(message, MessageLane.Bus, enableSessions: false);
 
         serviceBusMessage.PartitionKey.Should().Be("tenant-a");
     }
@@ -63,7 +63,7 @@ public sealed class AzureServiceBusMessageBuilderExtensionsTests
             }
         );
 
-        var act = () => AzureServiceBusMessageBuilder.Build(message, enableSessions: true);
+        var act = () => AzureServiceBusMessageBuilder.Build(message, MessageLane.Bus, enableSessions: true);
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*PartitionKey*SessionId*");
     }
@@ -78,7 +78,7 @@ public sealed class AzureServiceBusMessageBuilderExtensionsTests
             }
         );
 
-        var serviceBusMessage = AzureServiceBusMessageBuilder.Build(message, enableSessions: true);
+        var serviceBusMessage = AzureServiceBusMessageBuilder.Build(message, MessageLane.Bus, enableSessions: true);
 
         serviceBusMessage.SessionId.Should().Be("tenant-a");
         serviceBusMessage.PartitionKey.Should().Be("tenant-a");
@@ -97,7 +97,12 @@ public sealed class AzureServiceBusMessageBuilderExtensionsTests
         );
 
         // when
-        var serviceBusMessage = AzureServiceBusMessageBuilder.Build(message, enableSessions: false, now);
+        var serviceBusMessage = AzureServiceBusMessageBuilder.Build(
+            message,
+            MessageLane.Bus,
+            enableSessions: false,
+            now
+        );
 
         // then
         serviceBusMessage.TimeToLive.Should().Be(TimeSpan.FromSeconds(90));
@@ -122,6 +127,7 @@ public sealed class AzureServiceBusMessageBuilderExtensionsTests
         // when
         var serviceBusMessage = AzureServiceBusMessageBuilder.Build(
             _TransportMessage(extra),
+            MessageLane.Bus,
             enableSessions: false,
             now
         );

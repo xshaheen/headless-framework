@@ -3,7 +3,7 @@
 using System.Text.RegularExpressions;
 using FluentValidation;
 using FluentValidation.Resources;
-using Headless.FluentValidation.Resources;
+using Headless.FluentValidation;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -137,11 +137,8 @@ public sealed partial class HeadlessLanguageManagerExtensionsTests : TestBase
     {
         // when: the UI culture, not the static FluentValidatorErrors.Culture, which is process-wide and would hand
         // its culture to every test in the module reading these messages at the same time
-        var egyptian = _InCulture(
-            _EgyptianArabic,
-            () => FluentValidatorErrorDescriber.Strings.OnlyNumberValidator().Description
-        );
-        var arabic = _InCulture(_Arabic, () => FluentValidatorErrorDescriber.Strings.OnlyNumberValidator().Description);
+        var egyptian = _InCulture(_EgyptianArabic, () => FluentValidatorErrors.OnlyNumbers().Description);
+        var arabic = _InCulture(_Arabic, () => FluentValidatorErrors.OnlyNumbers().Description);
 
         // then
         egyptian.Should().Be("الحقل ده لازم يكون أرقام بس.");
@@ -167,7 +164,7 @@ public sealed partial class HeadlessLanguageManagerExtensionsTests : TestBase
         }
     }
 
-    [GeneratedRegex(@"\{[A-Za-z]+\}", RegexOptions.None, 100)]
+    [GeneratedRegex(@"\{[A-Za-z]+\}", RegexOptions.None, 200)]
     private static partial Regex _PlaceholderRegex { get; }
 
     private sealed record Person(string Name);

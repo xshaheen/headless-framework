@@ -100,7 +100,7 @@ public sealed class SequentialActiveHostTests : TestBase
         }
 
         // then: the other host takes the lock on its next try and runs the backlog in publish order
-        other.Advance(ConsumerRegister.ActiveHostRetryInterval);
+        await other.AdvanceAsync(ConsumerRegister.ActiveHostRetryInterval, AbortToken);
         await other.WithinBoundAsync(otherProbe.WhenCompletedAsync(ids[^1], 1), AbortToken);
         otherOrder.Should().Equal(ids);
         ids.Should().OnlyContain(id => holderProbe.Attempts(id) == 0);
@@ -147,7 +147,7 @@ public sealed class SequentialActiveHostTests : TestBase
         // and: once the lock is free again, a host takes the subscription back on its next try
         await _EnqueueAsync(second, "a-1");
         await thief.ReleaseAsync();
-        first.Advance(ConsumerRegister.ActiveHostRetryInterval);
+        await first.AdvanceAsync(ConsumerRegister.ActiveHostRetryInterval, AbortToken);
         await first.WithinBoundAsync(
             Task.WhenAny(firstProbe.WhenCompletedAsync("a-1", 1), secondProbe.WhenCompletedAsync("a-1", 1)),
             AbortToken

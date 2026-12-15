@@ -22,6 +22,9 @@ public sealed class ApiResultErrorProblemDetailsTests : TestBase
             ValidationError.FromFields(("name", "Name is required")),
             new ForbiddenError(new ErrorDescriptor("app:no_access", "No access.")),
             UnauthorizedError.Instance,
+            PreconditionFailedError.Instance,
+            new TooManyRequestsError(TimeSpan.FromSeconds(10)),
+            ServiceUnavailableError.Instance,
             new AggregateError { Errors = [ValidationError.FromFields(("name", "Name is required"))] },
             new AggregateError
             {
@@ -99,6 +102,67 @@ public sealed class ApiResultErrorProblemDetailsTests : TestBase
         // then
         problem.Detail.Should().Be(creator.Unauthorized().Detail);
         problem.Extensions.Should().NotContainKey("error");
+    }
+
+    [Fact]
+    public void should_compute_headers_for_too_many_requests_and_service_unavailable_errors()
+    {
+        // given
+        var creator = _CreateCreator(localizer: null);
+        var rateLimit = new TooManyRequestsError(
+            TimeSpan.FromMilliseconds(1500),
+            new ErrorDescriptor("app:otp_limit", "Wait before requesting another code."),
+            limit: 5,
+            windowSeconds: 60
+        );
+        var unavailableWithoutRetry = ServiceUnavailableError.Instance;
+        var unavailableWithRetry = new ServiceUnavailableError(
+            new ErrorDescriptor("app:cache_down", "Cache is down."),
+            TimeSpan.FromMilliseconds(2100)
+        );
+
+        // when
+        var rateProblem = ApiResultErrorProblemDetails.Create(
+            rateLimit,
+            creator,
+            mappings: null,
+            out var rateRetryAfter,
+            out var rateNoStore
+        );
+        var unavailableProblemA = ApiResultErrorProblemDetails.Create(
+            unavailableWithoutRetry,
+            creator,
+            mappings: null,
+            out var unavailableRetryA,
+            out var unavailableNoStoreA
+        );
+        var unavailableProblemB = ApiResultErrorProblemDetails.Create(
+            unavailableWithRetry,
+            creator,
+            mappings: null,
+            out var unavailableRetryB,
+            out var unavailableNoStoreB
+        );
+
+        // then
+        rateProblem.Status.Should().Be(StatusCodes.Status429TooManyRequests);
+        rateProblem.Detail.Should().Be("Wait before requesting another code.");
+        rateProblem.Extensions["retryAfter"].Should().Be(2);
+        rateProblem.Extensions["limit"].Should().Be(5);
+        rateProblem.Extensions["windowSeconds"].Should().Be(60);
+        rateRetryAfter.Should().Be(2);
+        rateNoStore.Should().BeFalse();
+
+        unavailableProblemA.Status.Should().Be(StatusCodes.Status503ServiceUnavailable);
+        unavailableProblemA.Extensions.Should().NotContainKey("retryAfter");
+        unavailableRetryA.Should().BeNull();
+        unavailableNoStoreA.Should().BeTrue();
+
+        unavailableProblemB.Status.Should().Be(StatusCodes.Status503ServiceUnavailable);
+        unavailableProblemB.Detail.Should().Be("Cache is down.");
+        unavailableProblemB.Extensions["retryAfter"].Should().Be(3);
+        unavailableRetryB.Should().Be(3);
+        unavailableNoStoreB.Should().BeTrue();
     }
 
     private static IProblemDetailsCreator _CreateCreator(IErrorDescriptionLocalizer? localizer)

@@ -60,7 +60,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.EndpointNotFound,
             HeadlessProblemDetailsConstants.Titles.EndpointNotFound,
             StatusCodes.Status404NotFound,
-            Messages.problem_endpoint_not_found.Replace("{0}", "/12345678", StringComparison.Ordinal)
+            ApiMessagesText.Problem.EndpointNotFound("/12345678")
         );
 
         jsonElement.EnumerateObject().Should().HaveCount(9);
@@ -170,7 +170,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.BadRequest,
             HeadlessProblemDetailsConstants.Titles.BadRequest,
             StatusCodes.Status400BadRequest,
-            Messages.problem_bad_request
+            ApiMessagesText.Problem.BadRequest()
         );
 
         jsonElement.TryGetProperty("error", out _).Should().BeFalse();
@@ -229,7 +229,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.EntityNotFound,
             HeadlessProblemDetailsConstants.Titles.EntityNotFound,
             StatusCodes.Status404NotFound,
-            Messages.problem_entity_not_found
+            ApiMessagesText.Problem.EntityNotFound()
         );
 
         // Entity/key params removed for security (OWASP A01:2021 - prevents info disclosure)
@@ -293,7 +293,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.Conflict,
             HeadlessProblemDetailsConstants.Titles.Conflict,
             StatusCodes.Status409Conflict,
-            Messages.problem_conflict
+            ApiMessagesText.Problem.Conflict()
         );
 
         var errors = jsonElement.GetProperty("errors").EnumerateArray().ToList();
@@ -360,7 +360,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.UnprocessableEntity,
             HeadlessProblemDetailsConstants.Titles.UnprocessableEntity,
             StatusCodes.Status422UnprocessableEntity,
-            Messages.problem_unprocessable_entity
+            ApiMessagesText.Problem.UnprocessableEntity()
         );
 
         var errorsObject = jsonElement.GetProperty("errors").EnumerateObject().ToList();
@@ -437,7 +437,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.InternalError,
             HeadlessProblemDetailsConstants.Titles.InternalError,
             StatusCodes.Status500InternalServerError,
-            Messages.problem_internal_error
+            ApiMessagesText.Problem.InternalError()
         );
 
         jsonElement.EnumerateObject().Should().HaveCount(9);
@@ -481,7 +481,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.Unauthorized,
             HeadlessProblemDetailsConstants.Titles.Unauthorized,
             StatusCodes.Status401Unauthorized,
-            Messages.problem_unauthorized
+            ApiMessagesText.Problem.Unauthorized()
         );
 
         jsonElement.EnumerateObject().Should().HaveCount(9);
@@ -529,7 +529,7 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.Forbidden,
             HeadlessProblemDetailsConstants.Titles.Forbidden,
             StatusCodes.Status403Forbidden,
-            Messages.problem_forbidden
+            ApiMessagesText.Problem.Forbidden()
         );
 
         jsonElement.TryGetProperty("error", out _).Should().BeFalse();

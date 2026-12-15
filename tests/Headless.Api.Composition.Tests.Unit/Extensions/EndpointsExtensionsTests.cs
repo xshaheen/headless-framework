@@ -76,7 +76,7 @@ public sealed class EndpointsExtensionsTests : TestBase
             Status = StatusCodes.Status400BadRequest,
             Title = HeadlessProblemDetailsConstants.Titles.BadRequest,
             Type = HeadlessProblemDetailsConstants.Types.BadRequest,
-            Detail = Messages.problem_bad_request,
+            Detail = ApiMessagesText.Problem.BadRequest(),
         };
         creator.BadRequest().Returns(canonicalBadRequest);
 

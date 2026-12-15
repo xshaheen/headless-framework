@@ -265,7 +265,7 @@ public sealed class PublishedPortProbesTests : TestBase
 
     /// <summary>
     /// Runs <paramref name="probe"/> against a one-connection server that reads the probe's request, then sends
-    /// <paramref name="reply"/> and closes, or closes at once when it is null.
+    /// <paramref name="reply"/> if supplied and closes.
     /// </summary>
     private static async Task<PublishedPortReply> _ProbeAsync(
         PublishedPortProbe probe,
@@ -296,13 +296,18 @@ public sealed class PublishedPortProbesTests : TestBase
     private static async Task _ServeOnceAsync(TcpListener listener, byte[]? reply)
     {
         using var client = await listener.AcceptTcpClientAsync(AbortToken);
+        var stream = client.GetStream();
 
         if (reply is null)
         {
+            // Drain the Kafka request so a normal close delivers EOF instead of resetting an unread connection.
+            var length = new byte[4];
+            await stream.ReadExactlyAsync(length, AbortToken);
+            var request = new byte[BinaryPrimitives.ReadInt32BigEndian(length)];
+            await stream.ReadExactlyAsync(request, AbortToken);
             return;
         }
 
-        var stream = client.GetStream();
         _ = await stream.ReadAsync(new byte[256], AbortToken);
         await stream.WriteAsync(reply, AbortToken);
     }

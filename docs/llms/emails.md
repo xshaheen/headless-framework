@@ -34,7 +34,7 @@ builder.Services.AddHeadlessEmails(setup =>
 });
 ```
 
-**Verify:** start the host. A provider with invalid options (Mailkit, Azure) fails the start with `OptionsValidationException`. Under `RunHeadlessAsync`, `dotnet MyApp.dll check` prints `Host check failed: ...` and exits 1 for the same mistake. Validation proves the options are present, not that the credentials work: send one email and assert `response.Success`.
+**Verify:** start the host. A provider with invalid options (Mailkit, Azure) fails the start with `OptionsValidationException`. Under `RunHeadlessAsync`, `dotnet MyApp.dll check` prints `check failed: ...` and exits 1 for the same mistake. Validation proves the options are present, not that the credentials work: send one email and assert `response.Success`.
 
 ## Agent Rules
 

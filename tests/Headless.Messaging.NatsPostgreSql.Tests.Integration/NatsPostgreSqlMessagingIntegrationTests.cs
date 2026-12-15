@@ -3,6 +3,7 @@
 using System.Data.Common;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
+using Headless.Testing;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using NATS.Client.JetStream.Models;
@@ -212,33 +213,26 @@ public sealed class NatsPostgreSqlMessagingIntegrationTests(NatsPostgreSqlFixtur
         // Assert on this message's own rows rather than table-wide counts: the readiness probe publishes durably
         // during setup, and its outbox row may still be completing when the test starts.
         var monitoringApi = DataStorage.GetMonitoringApi();
-        var receivedRecord = await _WaitForRecordAsync(monitoringApi, MessageType.Subscribe, publishMessageId);
+        // The consumer side still persists received records.
+        await _WaitForRecordAsync(monitoringApi, MessageType.Subscribe, publishMessageId);
         var publishedRecords = await _GetRecordsAsync(monitoringApi, MessageType.Publish, publishMessageId);
 
-        receivedRecord.Should().BeTrue("the consumer side should still persist received records");
         publishedRecords.Should().BeEmpty("direct publish bypasses durable outbox persistence");
     }
 
-    private static async Task<bool> _WaitForRecordAsync(
+    private static Task _WaitForRecordAsync(
         IMonitoringApi monitoringApi,
         MessageType messageType,
         string messageId,
         StatusName? statusName = null
     )
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            if ((await _GetRecordsAsync(monitoringApi, messageType, messageId, statusName)).Count > 0)
-            {
-                return true;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(200), AbortToken);
-        }
-
-        return false;
+        return Eventually.UntilAsync(
+            async _ => (await _GetRecordsAsync(monitoringApi, messageType, messageId, statusName)).Count > 0,
+            timeout: TimeSpan.FromSeconds(10),
+            interval: TimeSpan.FromMilliseconds(200),
+            cancellationToken: AbortToken
+        );
     }
 
     private static async Task<IReadOnlyList<MessageView>> _GetRecordsAsync(
@@ -338,12 +332,8 @@ public sealed class NatsPostgreSqlMessagingIntegrationTests(NatsPostgreSqlFixtur
 
         // The status flips to Succeeded after delivery, so poll for the final state instead of reading once.
         var monitoringApi = DataStorage.GetMonitoringApi();
-        (await _WaitForRecordAsync(monitoringApi, MessageType.Publish, publishMessageId, StatusName.Succeeded))
-            .Should()
-            .BeTrue();
-        (await _WaitForRecordAsync(monitoringApi, MessageType.Subscribe, publishMessageId, StatusName.Succeeded))
-            .Should()
-            .BeTrue();
+        await _WaitForRecordAsync(monitoringApi, MessageType.Publish, publishMessageId, StatusName.Succeeded);
+        await _WaitForRecordAsync(monitoringApi, MessageType.Subscribe, publishMessageId, StatusName.Succeeded);
 
         var publishedRecords = await _GetRecordsAsync(
             monitoringApi,

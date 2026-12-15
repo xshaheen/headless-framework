@@ -85,6 +85,10 @@ public sealed class MessageStateObserverTests : TestBase
             MessageLane.Bus,
             cancellationToken: AbortToken
         );
+        var inboxByConsumer = await observer.WaitForInboxCommittedAsync<OrderCreatedEvent>(
+            consumerIdentity: OrderCreatedModule.Identity,
+            cancellationToken: AbortToken
+        );
 
         outboxByPredicate.StorageId.Should().Be(outbox.StorageId);
         outboxByLane.StorageId.Should().Be(outbox.StorageId);
@@ -92,6 +96,7 @@ public sealed class MessageStateObserverTests : TestBase
         inboxByLane.StorageId.Should().Be(inbox.StorageId);
         inboxStatus.StorageId.Should().Be(inbox.StorageId);
         inboxStatusByLane.StorageId.Should().Be(inbox.StorageId);
+        inboxByConsumer.Should().BeSameAs(inbox);
     }
 
     [Fact]

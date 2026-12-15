@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # Copyright (c) Mahmoud Shaheen. All rights reserved.
-"""Ratchet on test code that waits real time, reads the wall clock, sets its own timeout or retry, or skips silently.
+"""Ratchet on test code that waits real time, reads the wall clock, sets its own timeout or retry, skips silently, or
+hand-rolls a timer-signaling clock.
 
 A real wait costs wall time on every run and turns into a flake once a loaded runner misses the margin; a wall-clock
 read makes the result depend on when the test ran; a per-test timeout or retry hides a race the code under test may
-really have; and a skip with no issue or capability behind it never comes back. The repository had hundreds of these
-before the rule existed, so they are frozen rather than fixed: eng/test-discipline-baseline.txt holds the count per
-file and rule, a file may not rise above its line, a file without a line may have none, and a count that falls must
-be written back (`make test-discipline-baseline`) so the gain is kept.
+really have; a skip with no issue or capability behind it never comes back; and a local clock that overrides
+CreateTimer to learn when a timer is armed drifts from the shared one and races the advance it gates. The repository
+had hundreds of these before the rules existed, so they are frozen rather than fixed: eng/test-discipline-baseline.txt
+holds the count per file and rule, a file may not rise above its line, a file without a line may have none, and a
+count that falls must be written back (`make test-discipline-baseline`) so the gain is kept.
 
 Rules, matched in test code (C# under tests/, and the dashboard SPAs' test files) outside line comments:
   real-wait     Task.Delay (except Timeout.Infinite waits, which end only on cancellation), Thread.Sleep,
@@ -19,11 +21,16 @@ Rules, matched in test code (C# under tests/, and the dashboard SPAs' test files
                 unless the skip names an issue (#123 or an issues/pull URL) or is gated on a capability:
                 Assert.SkipWhen/SkipUnless, an attribute's SkipUnless/SkipWhen, it.skipIf/runIf, or an
                 Assert.Skip under an if, else, or case.
+  create-timer  A C# class deriving from TimeProvider or FakeTimeProvider that overrides CreateTimer, counted once per
+                class on its declaration line; use Headless.Testing's TimerSignalingFakeTimeProvider instead. That
+                clock lives under src/, outside the scanned files.
 
 A line opts out with a reason on it or on the line above: `// real-wait: <why>`, `// wall-clock: <why>`,
-`// test-timeout: <why>`, `// skip: <capability>`, or `// quarantine: #123 <why>` (the issue is required). Use it for a test of real timeout
-behavior or a subprocess or network fixture, never to pass the check. The messaging fast tier (its core and in-memory
-unit projects and its harness) runs in-process on simulated time, so a real-wait opt-out does not count there.
+`// test-timeout: <why>`, `// skip: <capability>`, `// create-timer: <why>`, or `// quarantine: #123 <why>` (the issue
+is required). Use it for a test of real timeout behavior, a subprocess or network fixture, or a clock that needs timer
+semantics the shared one lacks, never to pass the check; a create-timer reason goes on or above the class line. The
+messaging fast tier (its core and in-memory unit projects and its harness) runs in-process on simulated time, so a
+real-wait opt-out does not count there.
 
 The rules are a script and not an analyzer because a banned-symbol analyzer (RS0030) has no per-file baseline: adopting
 it would mean a suppression at each existing site, which freezes nothing and teaches the wrong habit.
@@ -32,9 +39,11 @@ Commands:
   check     Compare the counts with the baseline; exit 3 naming each rise, new file, or fall. --base REF limits it to
             the test files changed against the merge base with REF, uncommitted and untracked work included, or to
             every file when the baseline itself changed. Either way a baseline line above the merge base's fails,
-            and a renamed file is held to its old line until the rewrite moves it.
+            unless its rule is one the merge base's script did not have, and a renamed file is held to its old line
+            until the rewrite moves it.
   baseline  Rewrite the baseline: each line falls to the current count and never rises; a renamed file keeps its
-            line under the new name. With no baseline file it records the current counts.
+            line under the new name. With no baseline file it records the current counts, and a rule the merge
+            base's script did not have is recorded at its current counts, so the change that adds a rule freezes it.
 
 Exit codes: 0 holds; 3 a count rose, a new file has one, or a count fell; 1 git failed; 2 usage error.
 Standard library only.
@@ -61,7 +70,7 @@ STRICT_REAL_WAIT_PREFIXES = (
     "tests/Headless.Messaging.Tests.Harness/",
 )
 
-RULES = ("real-wait", "wall-clock", "test-timeout", "skip")
+RULES = ("real-wait", "wall-clock", "test-timeout", "skip", "create-timer")
 
 FIXES = {
     "real-wait": "await the signal the test is waiting for (a TaskCompletionSource, a channel read, a persisted row) "
@@ -72,10 +81,16 @@ FIXES = {
     "ceiling",
     "skip": "name the tracking issue in the skip reason (#123 or its URL), gate it on a capability "
     "(Assert.SkipWhen/SkipUnless, it.skipIf), or mark it `// quarantine: #123 <why>`",
+    "create-timer": "use TimerSignalingFakeTimeProvider from Headless.Testing (WhenTimerCreated, WaitForTimerAsync) "
+    "and advance it once the timer exists; a clock that needs other timer semantics takes `// create-timer: <why>` "
+    "on or above its class line",
 }
 
 # A quarantine is a skip held against a defect, so its marker must name the issue that tracks the defect.
-OPT_OUT = re.compile(r"//\s*(?:(real-wait|wall-clock|test-timeout|skip)\s*:\s*\S|(quarantine)\s*:\s*(?:#\d|\S*/(?:issues|pull)/\d))")
+OPT_OUT = re.compile(
+    r"//\s*(?:(real-wait|wall-clock|test-timeout|skip|create-timer)\s*:\s*\S|"
+    r"(quarantine)\s*:\s*(?:#\d|\S*/(?:issues|pull)/\d))"
+)
 
 CS_PATTERNS = {
     "real-wait": re.compile(
@@ -99,6 +114,10 @@ TS_PATTERNS = {
     "test-timeout": re.compile(r"\b(?:it|test)(?:\.\w+)?\([^\n]*,\s*\{[^}\n]*\b(?:timeout|retry)\s*:"),
     "skip": re.compile(r"\b(?:it|test|describe)\.(?:skip|todo)\s*\(|\bx(?:it|describe)\s*\("),
 }
+
+# A CreateTimer override, and the header of a type whose base class (always first in a C# base list) is a clock.
+CREATE_TIMER_OVERRIDE = re.compile(r"\boverride\b[^;{(]*\bCreateTimer\s*\(")
+CLOCK_TYPE_HEADER = re.compile(r"\bclass\s+\w+[^:{]*:\s*(?:global::)?(?:[\w.]+\.)?(?:Fake)?TimeProvider\b")
 
 # The look-behind keeps a URL scheme such as http:// from reading as the start of a comment.
 LINE_COMMENT = re.compile(r"(?<!:)//[^\r\n]*")
@@ -151,6 +170,37 @@ def _skip_is_reasoned(code_lines: list[str], index: int, start: int) -> bool:
     return False
 
 
+def _enclosing_header(code_lines: list[str], index: int) -> tuple[int, str] | None:
+    """The row of the class keyword and the header text of the type whose body holds line `index`."""
+    depth = 0
+    for row in range(index - 1, -1, -1):
+        line = code_lines[row]
+        depth += line.count("}") - line.count("{")
+        if depth < 0:
+            rows = [(row, line.split("{", 1)[0])]
+            for above in range(row - 1, max(-1, row - 8), -1):
+                text = code_lines[above].rstrip()
+                if text.endswith((";", "{", "}")):
+                    break
+                rows.append((above, text))
+            rows.reverse()
+            declaration = next((r for r, text in rows if re.search(r"\bclass\b", text)), None)
+            return None if declaration is None else (declaration, " ".join(text for _, text in rows))
+    return None
+
+
+def _clock_classes(code_lines: list[str]) -> list[int]:
+    """Declaration rows of the classes that derive from a clock and override CreateTimer, once per class."""
+    rows: list[int] = []
+    for index, code in enumerate(code_lines):
+        if not CREATE_TIMER_OVERRIDE.search(code):
+            continue
+        header = _enclosing_header(code_lines, index)
+        if header and header[0] not in rows and CLOCK_TYPE_HEADER.search(header[1]):
+            rows.append(header[0])
+    return rows
+
+
 def scan_text(path: str, text: str) -> list[Hit]:
     patterns = CS_PATTERNS if path.endswith(".cs") else TS_PATTERNS
     raw_lines = text.splitlines()
@@ -167,6 +217,10 @@ def scan_text(path: str, text: str) -> list[Hit]:
                 if not (rule == "real-wait" and strict) and _opted_out(raw_lines, index, rule):
                     continue
                 hits.append(Hit(rule, index + 1))
+    if path.endswith(".cs"):
+        for row in _clock_classes(code_lines):
+            if not _opted_out(raw_lines, row, "create-timer"):
+                hits.append(Hit("create-timer", row + 1))
     return hits
 
 
@@ -230,6 +284,18 @@ def base_baseline(merge_base: str | None) -> dict[tuple[str, str], int] | None:
     return parse_baseline(shown.stdout) if shown.returncode == 0 else None
 
 
+def base_rules(merge_base: str | None) -> set[str]:
+    """The rules the merge base's script knew, so a rule this branch adds is seeded rather than read as a raise."""
+    if merge_base is None:
+        return set(RULES)
+    script = Path(__file__).resolve().relative_to(REPO_ROOT).as_posix()
+    shown = subprocess.run(
+        ["git", "show", f"{merge_base}:{script}"], cwd=REPO_ROOT, capture_output=True, text=True, check=False
+    )
+    declared = re.search(r"^RULES = \(([^)]*)\)", shown.stdout, re.MULTILINE) if shown.returncode == 0 else None
+    return set(re.findall(r'"([\w-]+)"', declared.group(1))) if declared else set(RULES)
+
+
 def parse_baseline(text: str) -> dict[tuple[str, str], int]:
     baseline: dict[tuple[str, str], int] = {}
     for number, raw in enumerate(text.splitlines(), start=1):
@@ -276,7 +342,10 @@ def check(base: str | None) -> int:
     raised: list[str] = []
     previous = base_baseline(merge_base)
     if previous is not None:
+        known = base_rules(merge_base)
         for (file, rule), value in sorted(baseline.items()):
+            if rule not in known:
+                continue
             before = previous.get((file, rule), previous.get((renames.get(file, ""), rule), 0))
             if value > before:
                 raised.append(f"  {file}: {rule} {value}, was {before} on the merge base")
@@ -362,11 +431,13 @@ def rewrite() -> int:
         write_baseline(counts)
         print(f"[test-discipline] recorded {sum(counts.values())} findings in {BASELINE.relative_to(REPO_ROOT)}.")
         return 0
-    renames = renamed_paths(_merge_base("origin/main"))
+    merge_base = _merge_base("origin/main")
+    renames = renamed_paths(merge_base)
+    known = base_rules(merge_base)
     entries: dict[tuple[str, str], int] = {}
     for (file, rule), current in counts.items():
         allowed = baseline.get((file, rule), baseline.get((renames.get(file, ""), rule), 0))
-        entries[(file, rule)] = min(current, allowed)
+        entries[(file, rule)] = min(current, allowed) if rule in known else current
     write_baseline(entries)
     held = sum(entries.values())
     over = sum(counts.values()) - held

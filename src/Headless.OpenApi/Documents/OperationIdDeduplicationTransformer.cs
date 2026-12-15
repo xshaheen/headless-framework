@@ -6,11 +6,16 @@ using Microsoft.OpenApi;
 namespace Headless.OpenApi;
 
 /// <summary>
-/// Keeps operation ids unique within a document by numbering repeats (<c>Orders_Get</c>, <c>Orders_Get2</c>, ...).
+/// Keeps operation ids unique within a document by numbering repeats of a derived id (<c>Orders_Get</c>,
+/// <c>Orders_Get2</c>, ...), and refuses a document in which two operations carry the same explicit id.
 /// </summary>
 /// <remarks>
 /// Two MVC overloads, or two endpoints sharing a name, produce the same id. A duplicate id makes generated clients
-/// collide or drop an operation, so the second and later uses get the first free numeric suffix, in path order.
+/// collide or drop an operation, so the second and later uses of a derived id get the first free numeric suffix, in
+/// path order. An explicit id (<c>[OperationId]</c>, <c>WithOperationId(...)</c>) is a name the author pinned so a
+/// generated client keeps its method name: it is never renumbered, a derived id that collides with it is numbered
+/// instead, and two explicit ids that collide fail the document, because numbering either one would rename a client
+/// method whenever an endpoint is added in front of it.
 /// </remarks>
 internal sealed class OperationIdDeduplicationTransformer : IOpenApiDocumentTransformer
 {
@@ -26,15 +31,34 @@ internal sealed class OperationIdDeduplicationTransformer : IOpenApiDocumentTran
         }
 
         var operations = document
-            .Paths.Values.Where(path => path.Operations is not null)
-            .SelectMany(path => path.Operations!.Values)
-            .Where(operation => !string.IsNullOrEmpty(operation.OperationId))
+            .Paths.Where(path => path.Value.Operations is not null)
+            .SelectMany(path =>
+                path.Value.Operations!.Select(entry => (Path: path.Key, Method: entry.Key, Operation: entry.Value))
+            )
+            .Where(entry => !string.IsNullOrEmpty(entry.Operation.OperationId))
             .ToList();
-        var used = new HashSet<string>(operations.Select(operation => operation.OperationId!), StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var operation in operations)
+        var explicitIds = operations
+            .Where(entry => OperationIdTransformer.HasExplicitId(entry.Operation))
+            .GroupBy(entry => entry.Operation.OperationId!, StringComparer.Ordinal)
+            .ToList();
+
+        _ThrowOnRepeatedExplicitIds(explicitIds, context.DocumentName);
+
+        var used = new HashSet<string>(
+            operations.Select(entry => entry.Operation.OperationId!),
+            StringComparer.Ordinal
+        );
+        // Explicit ids are claimed first, so a derived id yields to one wherever it sits in path order.
+        var seen = new HashSet<string>(explicitIds.Select(group => group.Key), StringComparer.Ordinal);
+
+        foreach (var (_, _, operation) in operations)
         {
+            if (OperationIdTransformer.HasExplicitId(operation))
+            {
+                continue;
+            }
+
             var id = operation.OperationId!;
 
             if (seen.Add(id))
@@ -55,5 +79,31 @@ internal sealed class OperationIdDeduplicationTransformer : IOpenApiDocumentTran
         }
 
         return Task.CompletedTask;
+    }
+
+    private static void _ThrowOnRepeatedExplicitIds(
+        List<IGrouping<string, (string Path, HttpMethod Method, OpenApiOperation Operation)>> explicitIds,
+        string documentName
+    )
+    {
+        var repeated = explicitIds
+            .Where(group => group.Skip(1).Any())
+            .Select(group =>
+                $"'{group.Key}' on "
+                + string.Join(", ", group.Select(entry => $"{entry.Method.Method.ToUpperInvariant()} {entry.Path}"))
+            )
+            .ToList();
+
+        if (repeated.Count == 0)
+        {
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"OpenAPI document '{documentName}' sets the same explicit operation id on more than one operation: "
+                + string.Join("; ", repeated)
+                + ". An id set with [OperationId] or WithOperationId(...) must be unique within a document; "
+                + "set a distinct id on each endpoint, including each endpoint under a route group that sets one."
+        );
     }
 }

@@ -8,13 +8,13 @@ namespace Tests.Exceptions;
 public sealed class ForbiddenExceptionTests
 {
     [Fact]
-    public void should_use_shared_general_code_for_message_constructor()
+    public void should_default_to_the_forbidden_code_for_message_constructor()
     {
         // when
         var exception = new ForbiddenException("Only owners can edit.");
 
         // then
-        exception.Error.Code.Should().Be(ApiResultErrorCodes.Default);
+        exception.Error.Code.Should().Be("g:forbidden");
         exception.Error.Description.Should().Be("Only owners can edit.");
     }
 

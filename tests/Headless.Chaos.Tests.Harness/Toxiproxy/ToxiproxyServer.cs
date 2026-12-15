@@ -261,6 +261,7 @@ public sealed class ToxiproxyServer : IAsyncDisposable
 
             try
             {
+                // real-wait: probes the Toxiproxy process over the network, which raises no readiness signal
                 await Task.Delay(_ProbeInterval, deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)

@@ -15,14 +15,12 @@ internal sealed class EntityTagResponseEndpointFilter : IEndpointFilter
             unwrappedResult = nested.Result;
         }
 
-        var entityTagged = unwrappedResult switch
-        {
-            IHasEntityTag direct => direct,
-            IValueHttpResult { Value: IHasEntityTag value } => value,
-            _ => null,
-        };
+        // A typed result carries the body in Value; a handler that returns its body directly is the body itself.
+        var body = unwrappedResult is not IHasEntityTag and IValueHttpResult valueResult
+            ? valueResult.Value
+            : unwrappedResult;
 
-        EntityTagResponseWriter.Register(context.HttpContext, entityTagged);
+        EntityTagResponseWriter.Register(context.HttpContext, body);
 
         return result;
     }

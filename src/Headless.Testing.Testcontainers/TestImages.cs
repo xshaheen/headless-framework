@@ -11,7 +11,7 @@ public static class TestImages
 {
     /// <summary>PostgreSQL image tag.</summary>
     public const string PostgreSql =
-        "postgres:18.1-alpine3.23@sha256:aa6eb304ddb6dd26df23d05db4e5cb05af8951cda3e0dc57731b771e0ef4ab29";
+        "postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328";
 
     /// <summary>Redis image tag.</summary>
     public const string Redis =

@@ -3,7 +3,6 @@
 using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.CompilerServices;
 using FluentValidation;
 using Headless.Api.Resources;
 using Headless.Http;
@@ -51,46 +50,8 @@ internal sealed partial class HeadlessApiExceptionHandler(
     // A path that carries a credential, such as a signed URL's token, is logged with the credential replaced.
     private readonly ILogPathRedactor[] _pathRedactors = [.. pathRedactors];
 
-    private const string _DbUpdateConcurrencyExceptionFullName =
-        "Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException";
-
-    private const string _DbUpdateExceptionFullName = "Microsoft.EntityFrameworkCore.DbUpdateException";
-
-    // Sealed, so an exact name match is complete; matched by name so this package references no lock package.
-    private const string _LockAcquisitionTimeoutExceptionFullName =
-        "Headless.DistributedLocks.LockAcquisitionTimeoutException";
-
     // Bounds the walk from the EF exception to the provider exception; the provider error sits one or two levels down.
     private const int _MaxProviderExceptionDepth = 5;
-
-    // Cached per concrete exception type to avoid re-walking the inheritance chain on every hit.
-    // ConditionalWeakTable lets entries (and their owning AssemblyLoadContext) unload when the
-    // exception type is no longer referenced elsewhere.
-    private static readonly ConditionalWeakTable<Type, StrongBox<bool>> _DbUpdateConcurrencyTypeCache = [];
-
-    private static readonly ConditionalWeakTable<
-        Type,
-        StrongBox<bool>
-    >.CreateValueCallback _DbUpdateConcurrencyFactory = static type =>
-        _MatchesExceptionFullName(type, _DbUpdateConcurrencyExceptionFullName);
-
-    private static readonly ConditionalWeakTable<Type, StrongBox<bool>> _DbUpdateTypeCache = [];
-
-    private static readonly ConditionalWeakTable<Type, StrongBox<bool>>.CreateValueCallback _DbUpdateFactory =
-        static type => _MatchesExceptionFullName(type, _DbUpdateExceptionFullName);
-
-    private static StrongBox<bool> _MatchesExceptionFullName(Type type, string fullName)
-    {
-        for (var t = type; t is not null && t != typeof(Exception); t = t.BaseType)
-        {
-            if (string.Equals(t.FullName, fullName, StringComparison.Ordinal))
-            {
-                return new StrongBox<bool>(value: true);
-            }
-        }
-
-        return new StrongBox<bool>(value: false);
-    }
 
     public async ValueTask<bool> TryHandleAsync(
         HttpContext httpContext,
@@ -106,6 +67,9 @@ internal sealed partial class HeadlessApiExceptionHandler(
         int statusCode;
         int? retryAfterSeconds = null;
         var noStore = false;
+        // A request the server could not read is the client's fault whatever it accepts, so its status survives a
+        // client that takes no JSON instead of becoming the host's 500.
+        var unreadableRequest = false;
 
         try
         {
@@ -145,7 +109,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                         _LogTenantResolutionMiddlewareMissing(logger, _LoggablePath(httpContext));
                     }
 
-                    var tenantRequired = GeneralMessageDescriber.TenantRequired();
+                    var tenantRequired = TenancyErrors.TenantRequired();
                     problemDetails = problemDetailsCreator.Forbidden(
                         detail: tenantRequired.Description,
                         error: tenantRequired
@@ -168,6 +132,24 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     statusCode = StatusCodes.Status403Forbidden;
                     break;
 
+                // A stale versioned write on an endpoint whose If-Match check accepted the request's tag failed that
+                // precondition (412, matching DbUpdateConcurrencyException). Without an accepted If-Match tag (for
+                // example when the version arrived in the body) it stays a 409 carrying the module's descriptors.
+                case VersionMismatchException versionMismatch:
+                    if (_SentIfMatchTag(httpContext))
+                    {
+                        problemDetails = PreconditionProblems.Failed(problemDetailsCreator);
+                        statusCode = StatusCodes.Status412PreconditionFailed;
+                        break;
+                    }
+
+                    problemDetails = ApiResultErrorProblemDetails.Conflict(
+                        problemDetailsCreator,
+                        versionMismatch.Errors
+                    );
+                    statusCode = StatusCodes.Status409Conflict;
+                    break;
+
                 case ConflictException conflict:
                     problemDetails = ApiResultErrorProblemDetails.Conflict(problemDetailsCreator, conflict.Errors);
                     statusCode = StatusCodes.Status409Conflict;
@@ -180,6 +162,20 @@ internal sealed partial class HeadlessApiExceptionHandler(
                         error: tooManyRequests.Error
                     );
                     statusCode = StatusCodes.Status429TooManyRequests;
+                    break;
+
+                // A required version read (IIfMatchContext.GetRequiredEntityTag) on a request that sent no If-Match
+                // tag answers the same 428 the If-Match filters write before a handler runs.
+                case IfMatchRequiredException:
+                    problemDetails = PreconditionProblems.Required(problemDetailsCreator);
+                    statusCode = StatusCodes.Status428PreconditionRequired;
+                    break;
+
+                // A precondition the request carried evaluated to false, such as If-None-Match: * on a create-only
+                // write whose resource already exists. Only the handler knows the resource exists, so it throws.
+                case PreconditionFailedException:
+                    problemDetails = PreconditionProblems.Failed(problemDetailsCreator);
+                    statusCode = StatusCodes.Status412PreconditionFailed;
                     break;
 
                 case ValidationException validation:
@@ -198,7 +194,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // An operation named a tenant other than the caller's. 403, like a missing tenant: the caller may not
                 // act here as it is; neither tenant id reaches the response.
                 case TenantMismatchException:
-                    var tenantMismatch = GeneralMessageDescriber.TenantMismatch();
+                    var tenantMismatch = TenancyErrors.TenantMismatch();
                     problemDetails = problemDetailsCreator.Forbidden(
                         detail: tenantMismatch.Description,
                         error: tenantMismatch
@@ -208,7 +204,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
 
                 case CrossTenantWriteException:
                     _LogCrossTenantWriteException(logger, exception);
-                    problemDetails = problemDetailsCreator.Conflict([GeneralMessageDescriber.CrossTenantWrite()]);
+                    problemDetails = problemDetailsCreator.Conflict([TenancyErrors.CrossTenantWrite()]);
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
@@ -221,7 +217,17 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // the more common real-world risk.
                 case not null when _IsDbUpdateConcurrencyException(exception):
                     _LogDbConcurrencyException(logger, exception);
-                    problemDetails = problemDetailsCreator.Conflict([GeneralMessageDescriber.ConcurrencyFailure()]);
+
+                    // A request that sent an If-Match tag guarded the write with a precondition, so a stale tag is that
+                    // precondition evaluating to false: 412, as RFC 9110 says. Without one it is a plain conflict.
+                    if (_SentIfMatchTag(httpContext))
+                    {
+                        problemDetails = PreconditionProblems.Failed(problemDetailsCreator);
+                        statusCode = StatusCodes.Status412PreconditionFailed;
+                        break;
+                    }
+
+                    problemDetails = problemDetailsCreator.Conflict([GeneralErrors.ConcurrencyFailure()]);
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
@@ -232,7 +238,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // value itself ("The duplicate key value is (...)"), which is often an email or phone number.
                 case not null when _IsUniqueConstraintViolation(exception, out var dbException):
                     _LogUniqueConstraintViolation(logger, dbException.GetType().Name, dbException.SqlState);
-                    problemDetails = problemDetailsCreator.Conflict([GeneralMessageDescriber.UniqueViolation()]);
+                    problemDetails = problemDetailsCreator.Conflict([GeneralErrors.UniqueViolation()]);
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
@@ -242,9 +248,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // synchronize their retries on it.
                 case not null when _IsLockAcquisitionTimeout(exception):
                     _LogLockAcquisitionTimeout(logger, exception);
-                    problemDetails = problemDetailsCreator.ServiceUnavailable(
-                        error: GeneralMessageDescriber.ResourceBusy()
-                    );
+                    problemDetails = problemDetailsCreator.ServiceUnavailable(error: GeneralErrors.ResourceBusy());
                     statusCode = StatusCodes.Status503ServiceUnavailable;
                     break;
 
@@ -275,18 +279,42 @@ internal sealed partial class HeadlessApiExceptionHandler(
 
                 // A request the server could not read: a body that does not bind (malformed JSON, a missing required
                 // member), an unsupported content type, or a body over the size limit. Minimal APIs throw it when
-                // ThrowOnBadRequest is set, the default in Development; without this case it surfaced as a 500.
-                // The exception carries the status (413, 415, and so on), and Normalize fills that status's shape.
+                // ThrowOnBadRequest is set, which UseHeadless turns on with its exception handler; without this case it
+                // surfaced as a 500. The exception carries the status (413, 415, and so on), and Normalize fills that
+                // status's shape. A form over its limits arrives as a 400 wrapping the form reader's error; the body was too
+                // large, not malformed, so it gets the 413 the limit means.
                 case BadHttpRequestException badRequest:
+                    statusCode = FormLimitExceeded.Is(badRequest.InnerException)
+                        ? StatusCodes.Status413PayloadTooLarge
+                        : badRequest.StatusCode;
                     // The reason (the parameter that failed to bind, the JSON parser's position) goes only to the log:
                     // the body keeps exception text out. ASP.NET Core records nothing for an exception an
                     // IExceptionHandler handled, so without this the reason is lost.
-                    _LogBadHttpRequest(logger, badRequest, badRequest.StatusCode);
-                    statusCode = badRequest.StatusCode;
+                    _LogBadHttpRequest(logger, badRequest, statusCode);
+                    unreadableRequest = true;
                     problemDetails =
                         statusCode == StatusCodes.Status400BadRequest
                             ? problemDetailsCreator.BadRequest()
                             : _CreateNormalized(statusCode);
+                    break;
+
+                // Middleware or a handler that reads the form itself gets the form reader's error unwrapped, or the
+                // buffering stream's IOException for a buffered form. Only those errors are matched: an
+                // InvalidDataException or IOException the application throws, or a dropped connection, stays its own.
+                case not null when FormLimitExceeded.Is(exception):
+                    _LogBadHttpRequest(logger, exception, StatusCodes.Status413PayloadTooLarge);
+                    statusCode = StatusCodes.Status413PayloadTooLarge;
+                    unreadableRequest = true;
+                    problemDetails = _CreateNormalized(statusCode);
+                    break;
+
+                // The same reader refusing a form it could not parse: the client's fault, so the 400 an MVC action or a
+                // Minimal API endpoint already gives when it binds that body, instead of the host's 500.
+                case InvalidDataException malformedForm when MalformedForm.Is(malformedForm, httpContext.Request):
+                    _LogBadHttpRequest(logger, malformedForm, StatusCodes.Status400BadRequest);
+                    statusCode = StatusCodes.Status400BadRequest;
+                    unreadableRequest = true;
+                    problemDetails = problemDetailsCreator.BadRequest();
                     break;
 
                 // The application's own exceptions, mapped through AddHeadlessProblemDetails(problems => ...). Every
@@ -322,6 +350,13 @@ internal sealed partial class HeadlessApiExceptionHandler(
         // default page render. Empty/missing Accept counts as "accept everything".
         if (!_AcceptsJsonProblemDetails(httpContext.Request))
         {
+            // The application's error page, if any, renders with the request's status instead of a 500.
+            // UnreadableRequestDiagnostics keeps the middleware from logging it at Error.
+            if (unreadableRequest && !httpContext.Response.HasStarted)
+            {
+                httpContext.Response.StatusCode = statusCode;
+            }
+
             return false;
         }
 
@@ -334,16 +369,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
         }
 
         httpContext.Response.StatusCode = statusCode;
-
-        if (retryAfterSeconds is { } seconds)
-        {
-            httpContext.Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
-        }
-
-        if (noStore)
-        {
-            httpContext.Response.Headers.CacheControl = "no-store";
-        }
+        ApiResultErrorProblemDetails.ApplyResponseHeaders(httpContext.Response, retryAfterSeconds, noStore);
 
         bool written;
         try
@@ -415,12 +441,20 @@ internal sealed partial class HeadlessApiExceptionHandler(
 
     private static bool _IsLockAcquisitionTimeout(Exception ex)
     {
-        return string.Equals(ex.GetType().FullName, _LockAcquisitionTimeoutExceptionFullName, StringComparison.Ordinal);
+        return FrameworkMappedExceptions.IsLockAcquisitionTimeout(ex);
     }
 
     private static bool _IsDbUpdateConcurrencyException(Exception ex)
     {
-        return _DbUpdateConcurrencyTypeCache.GetValue(ex.GetType(), _DbUpdateConcurrencyFactory).Value;
+        return FrameworkMappedExceptions.IsDbUpdateConcurrencyException(ex);
+    }
+
+    // The If-Match check marks the request only after accepting the tag, and only on an endpoint that requires it. It
+    // reads the request's features, not IIfMatchContext: a handler configured with CreateScopeForErrors runs in a fresh
+    // service scope whose IIfMatchContext is empty.
+    private static bool _SentIfMatchTag(HttpContext httpContext)
+    {
+        return httpContext.Features.Get<IfMatchTagAccepted>() is not null;
     }
 
     private string _LoggablePath(HttpContext httpContext)
@@ -432,7 +466,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
     {
         dbException = null;
 
-        if (!_DbUpdateTypeCache.GetValue(ex.GetType(), _DbUpdateFactory).Value)
+        if (!FrameworkMappedExceptions.IsDbUpdateException(ex))
         {
             return false;
         }
@@ -532,7 +566,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
     [LoggerMessage(
         EventId = 5015,
         EventName = "BadHttpRequest",
-        Level = LogLevel.Information,
+        Level = LogLevel.Debug,
         Message = "The request could not be read and was answered with {StatusCode}",
         SkipEnabledCheck = true
     )]

@@ -183,7 +183,11 @@ internal static partial class ArgumentSchemaValidator
 
     // `TryGetDateTimeOffset` reads text without an offset as server-local time instead of refusing it, so this asks
     // whether the text, already proved ISO 8601, ends in an offset after its time.
-    [GeneratedRegex(@"T.*(?:[Zz]|[+-]\d{2}:\d{2})$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+    [GeneratedRegex(
+        @"T.*(?:[Zz]|[+-]\d{2}:\d{2})$",
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
+    )]
     private static partial Regex _OffsetPattern { get; }
 
     private static bool _IsJson(string text)

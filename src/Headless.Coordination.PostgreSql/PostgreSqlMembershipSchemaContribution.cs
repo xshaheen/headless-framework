@@ -7,11 +7,12 @@ namespace Headless.Coordination.PostgreSql;
 
 /// <summary>
 /// The Coordination feature's schema contribution for PostgreSQL: the membership generation, descriptor, and
-/// liveness tables plus the liveness index, as one idempotent step the Headless schema runner applies.
+/// liveness tables plus the liveness index, as idempotent steps the Headless schema runner applies.
 /// </summary>
 internal static class PostgreSqlMembershipSchemaContribution
 {
     public const string TablesStepVersion = "1";
+    public const string DutyAgesStepVersion = "2";
 
     public static SchemaContribution Create(
         PostgreSqlCoordinationOptions providerOptions,
@@ -59,6 +60,11 @@ internal static class PostgreSqlMembershipSchemaContribution
                 ON {t.Liveness} ({t.ClusterName}, {t.LastBeat});
             """;
 
+        // Added after the tables step shipped, so it alters in place rather than editing that step.
+        var dutyAgesSql = $"""
+            ALTER TABLE {t.Liveness} ADD COLUMN IF NOT EXISTS {t.DutyAges} jsonb NULL;
+            """;
+
         return new SchemaContribution(
             feature: "Coordination",
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -70,6 +76,11 @@ internal static class PostgreSqlMembershipSchemaContribution
                     TablesStepVersion,
                     "Create the membership generation, descriptor, and liveness tables.",
                     tablesSql
+                ),
+                new SchemaStep(
+                    DutyAgesStepVersion,
+                    "Add the duty-age column the heartbeat publishes to the liveness table.",
+                    dutyAgesSql
                 ),
             ],
             hostStateTables: [t.GenerationTableName, t.DescriptorTableName, t.LivenessTableName],

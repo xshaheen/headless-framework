@@ -1,150 +1,271 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-namespace Headless.FluentValidation.Resources;
+using Headless.FluentValidation;
+using Headless.Primitives;
+
+[assembly: ResourceCatalog(typeof(FluentValidatorErrorCodesCatalog))]
+
+namespace Headless.FluentValidation;
 
 /// <summary>
-/// Compile-time constants for the <c>errors[].code</c> values emitted by the Headless FluentValidation
-/// extension rules (see <see cref="FluentValidatorErrorDescriber"/>). All codes follow the framework-standard
-/// <c>g:snake_case</c> shape (the <c>g:</c> prefix marks the shared "general" descriptor space). Clients should
-/// branch on these constants rather than inspect the human-readable description, which is localized.
+/// Codes the framework assigns to FluentValidation's built-in validators through
+/// <see cref="global::FluentValidation.HeadlessFluentValidationErrorCodeMapper"/>. FluentValidation localizes their messages itself, so they
+/// have no catalog entry. The Headless extension rules' codes are in <see cref="FluentValidatorErrors.Codes"/>. Branch on
+/// these constants rather than the localized description.
 /// </summary>
 [PublicAPI]
 public static class FluentValidatorErrorCodes
 {
-    // Geographic coordinates
+    /// <summary>An invalid email address.</summary>
+    public const string InvalidEmail = "g:invalid_email";
 
-    /// <summary>An invalid longitude value.</summary>
-    public const string InvalidLongitude = "g:invalid_longitude";
+    /// <summary>An invalid credit card number.</summary>
+    public const string InvalidCreditCard = "g:invalid_credit_card";
 
-    /// <summary>An invalid latitude value.</summary>
-    public const string InvalidLatitude = "g:invalid_latitude";
+    /// <summary>A value below the inclusive lower bound.</summary>
+    public const string GreaterThanOrEqual = "g:greater_than_or_equal";
 
-    // Strings
+    /// <summary>A value at or below the exclusive lower bound.</summary>
+    public const string GreaterThan = "g:greater_than";
 
-    /// <summary>A string that must contain only digits.</summary>
-    public const string OnlyNumbers = "g:only_numbers";
+    /// <summary>A value above the inclusive upper bound.</summary>
+    public const string LessThanOrEqual = "g:less_than_or_equal";
 
-    /// <summary>A string that must contain only a decimal number.</summary>
-    public const string OnlyDecimals = "g:only_decimals";
+    /// <summary>A value at or above the exclusive upper bound.</summary>
+    public const string LessThan = "g:less_than";
 
-    /// <summary>An invalid URL slug.</summary>
-    public const string InvalidSlug = "g:invalid_slug";
+    /// <summary>A string shorter than the minimum length.</summary>
+    public const string MinimumLength = "g:minimum_length";
 
-    /// <summary>An invalid username.</summary>
-    public const string InvalidUsername = "g:invalid_username";
+    /// <summary>A string longer than the maximum length.</summary>
+    public const string MaximumLength = "g:maximum_length";
 
-    /// <summary>An invalid postal/ZIP code.</summary>
-    public const string InvalidZipCode = "g:invalid_zip_code";
+    /// <summary>A string whose length is outside the allowed range.</summary>
+    public const string InvalidLength = "g:invalid_length";
 
-    /// <summary>An invalid hex color.</summary>
-    public const string InvalidHexColor = "g:invalid_hex_color";
+    /// <summary>A string whose length is not the exact required length.</summary>
+    public const string ExactLength = "g:exact_length";
 
-    /// <summary>An invalid Base64 string.</summary>
-    public const string InvalidBase64 = "g:invalid_base64";
+    /// <summary>A value outside the inclusive range.</summary>
+    public const string InclusiveBetween = "g:inclusive_between";
 
-    /// <summary>A string with leading or trailing whitespace.</summary>
-    public const string NotTrimmed = "g:not_trimmed";
+    /// <summary>A value outside the exclusive range.</summary>
+    public const string ExclusiveBetween = "g:exclusive_between";
 
-    /// <summary>An invalid culture/locale name.</summary>
-    public const string InvalidCulture = "g:invalid_culture";
+    /// <summary>A decimal with more digits or decimal places than allowed.</summary>
+    public const string InvalidScalePrecision = "g:invalid_scale_precision";
 
-    /// <summary>A string that contains a <c>&lt;script&gt;</c> element.</summary>
-    public const string ContainsScripts = "g:contains_scripts";
+    /// <summary>A value that must be empty.</summary>
+    public const string MustBeEmpty = "g:must_be_empty";
 
-    // Network
+    /// <summary>A value that must not be empty.</summary>
+    public const string MustBeNotEmpty = "g:must_be_not_empty";
 
-    /// <summary>An invalid IPv4 address.</summary>
-    public const string InvalidIpv4 = "g:invalid_ipv4";
+    /// <summary>A value that must be null.</summary>
+    public const string MustBeNull = "g:must_be_null";
 
-    /// <summary>An invalid IPv6 address.</summary>
-    public const string InvalidIpv6 = "g:invalid_ipv6";
+    /// <summary>A value that must not be null.</summary>
+    public const string MustBeNotNull = "g:must_be_not_null";
 
-    /// <summary>An invalid IP address.</summary>
-    public const string InvalidIp = "g:invalid_ip";
+    /// <summary>A value that must equal the expected value.</summary>
+    public const string MustEqual = "g:must_equal";
 
-    // Enums
+    /// <summary>A value that must not equal the given value.</summary>
+    public const string MustNotEqual = "g:must_not_equal";
 
-    /// <summary>A string that is not a defined enum member name.</summary>
-    public const string InvalidEnumName = "g:invalid_enum_name";
+    /// <summary>A value that is not a defined enum member.</summary>
+    public const string EnumOutOfRange = "g:enum_out_of_range";
 
-    // Relative date/time
+    /// <summary>A string that does not match the required pattern.</summary>
+    public const string InvalidPattern = "g:invalid_pattern";
 
-    /// <summary>A value that must be in the past.</summary>
-    public const string MustBeInPast = "g:must_be_in_past";
+    /// <summary>A value that failed a custom predicate rule.</summary>
+    public const string InvalidCondition = "g:invalid_condition";
+}
 
-    /// <summary>A value that must be in the future.</summary>
-    public const string MustBeInFuture = "g:must_be_in_future";
+internal sealed class FluentValidatorErrorCodesCatalog : IResourceCatalog
+{
+    private const string _Package = "Headless.FluentValidation";
+    private const string _TypeName = "Headless.FluentValidation.FluentValidatorErrorCodes";
+    private const string _Group = nameof(FluentValidatorErrorCodes);
 
-    /// <summary>A value that must not be in the past.</summary>
-    public const string MustNotBeInPast = "g:must_not_be_in_past";
-
-    /// <summary>A value that must not be in the future.</summary>
-    public const string MustNotBeInFuture = "g:must_not_be_in_future";
-
-    /// <summary>A date that does not meet the minimum age requirement.</summary>
-    public const string MinimumAge = "g:minimum_age";
-
-    // Collections
-
-    /// <summary>A collection that exceeds the maximum element count.</summary>
-    public const string MaximumElements = "g:maximum_elements";
-
-    /// <summary>A collection that is below the minimum element count.</summary>
-    public const string MinimumElements = "g:minimum_elements";
-
-    /// <summary>A collection that contains duplicate elements.</summary>
-    public const string UniqueElements = "g:unique_elements";
-
-    // Phone numbers
-
-    /// <summary>An invalid phone number.</summary>
-    public const string InvalidPhoneNumber = "g:invalid_phone_number";
-
-    /// <summary>A missing or invalid country code.</summary>
-    public const string InvalidCountryCode = "g:invalid_country_code";
-
-    /// <summary>A local-only phone number that is not valid internationally.</summary>
-    public const string LocalPhoneNumber = "g:local_phone_number";
-
-    /// <summary>A number that is not a valid mobile phone number.</summary>
-    public const string InvalidMobileNumber = "g:invalid_mobile_number";
-
-    // National IDs
-
-    /// <summary>An invalid Egyptian national ID.</summary>
-    public const string InvalidEgyptianNationalId = "g:invalid_egyptian_national_id";
-
-    // URLs and CORS origins
-
-    /// <summary>An invalid URL.</summary>
-    public const string InvalidUrl = "g:invalid_url";
-
-    /// <summary>A malformed CORS origin.</summary>
-    public const string InvalidOriginFormat = "g:invalid_origin_format";
-
-    /// <summary>A CORS origin whose scheme is not <c>http</c> or <c>https</c>.</summary>
-    public const string InvalidOriginScheme = "g:invalid_origin_scheme";
-
-    /// <summary>A CORS origin that includes a path, query, or fragment.</summary>
-    public const string InvalidOriginPath = "g:invalid_origin_path";
-
-    /// <summary>A CORS origin that ends with a trailing slash.</summary>
-    public const string InvalidOriginTrailingSlash = "g:invalid_origin_trailing_slash";
-
-    // Files
-
-    /// <summary>A file that has zero bytes.</summary>
-    public const string FileNotEmpty = "g:file_not_empty";
-
-    /// <summary>A file whose size is below the required minimum.</summary>
-    public const string FileGreaterThanOrEqualTo = "g:file_greater_than_or_equal_to";
-
-    /// <summary>A file whose size exceeds the allowed maximum.</summary>
-    public const string FileLessThanOrEqualTo = "g:file_less_than_or_equal_to";
-
-    /// <summary>A file whose declared content type is not in the accepted list.</summary>
-    public const string FileUnexpectedContentType = "g:file_unexpected_content_type";
-
-    /// <summary>A file whose binary signature does not match an accepted format.</summary>
-    public const string FileUnexpectedSignature = "g:file_unexpected_signature";
+    public IReadOnlyList<ResourceCatalogEntry> Entries { get; } =
+    [
+        new(
+            FluentValidatorErrorCodes.InvalidEmail,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InvalidEmail),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.InvalidCreditCard,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InvalidCreditCard),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.GreaterThanOrEqual,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.GreaterThanOrEqual),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.GreaterThan,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.GreaterThan),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.LessThanOrEqual,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.LessThanOrEqual),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.LessThan,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.LessThan),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MinimumLength,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MinimumLength),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MaximumLength,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MaximumLength),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.InvalidLength,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InvalidLength),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.ExactLength,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.ExactLength),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.InclusiveBetween,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InclusiveBetween),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.ExclusiveBetween,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.ExclusiveBetween),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.InvalidScalePrecision,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InvalidScalePrecision),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MustBeEmpty,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MustBeEmpty),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MustBeNotEmpty,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MustBeNotEmpty),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MustBeNull,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MustBeNull),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MustBeNotNull,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MustBeNotNull),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MustEqual,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MustEqual),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.MustNotEqual,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.MustNotEqual),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.EnumOutOfRange,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.EnumOutOfRange),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.InvalidPattern,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InvalidPattern),
+            _Group
+        ),
+        new(
+            FluentValidatorErrorCodes.InvalidCondition,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(FluentValidatorErrorCodes.InvalidCondition),
+            _Group
+        ),
+    ];
 }

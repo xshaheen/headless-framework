@@ -18,7 +18,7 @@ namespace Headless;
 public static partial class RegexPatterns
 {
     /// <summary>Match-timeout, in milliseconds, applied to every pattern in this class to bound worst-case matching time.</summary>
-    public const int MatchTimeoutMilliseconds = 100;
+    public const int MatchTimeoutMilliseconds = 200;
 
     /// <summary><see cref="MatchTimeoutMilliseconds"/> expressed as a <see cref="TimeSpan"/>, for APIs that take a timeout duration.</summary>
     public static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(MatchTimeoutMilliseconds);

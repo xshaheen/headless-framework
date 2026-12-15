@@ -18,7 +18,7 @@
     <ProjectReference Include="..\Headless.RateLimiting\Headless.RateLimiting.csproj" />
   </ItemGroup>
   <!--
-    The front end is the Rate limits dashboard module, a member of the repository-root npm workspace. Its build writes
+    The front end is the Rate limits dashboard module, a member of the repository-root pnpm workspace. Its build writes
     wwwroot/dist/modules/ratelimiting, which embeds as Headless.RateLimiting.wwwroot.dist.modules.ratelimiting.*
     (RateLimitingAssets), then holds the module to its size budgets and writes .build-complete last, so a build whose
     budget step failed is not up to date. The stamp itself is not embedded.

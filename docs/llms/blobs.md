@@ -575,7 +575,7 @@ if (manager is not null)
 await storage.UploadAsync(new BlobLocation("my-bucket", "reports/q1.pdf"), stream);
 ```
 
-**Verify:** invalid options fail the host start with `OptionsValidationException`. In an integration test against LocalStack or MinIO, assert `ContainerExistsAsync("my-bucket")` returns `true` after `EnsureContainerAsync`, and `ExistsAsync` returns `true` after an upload.
+**Verify:** the readiness health check `blobs-s3` (default store) or `blobs-s3-{name}` (named store), tagged `ready`, `headless`, and `blobs`, reports `Healthy`; `dotnet MyApp.dll check` runs it before a rollout ([Health checks](utilities.md#health-checks)). Invalid options fail the host start with `OptionsValidationException`. In an integration test against LocalStack or MinIO, assert `ContainerExistsAsync("my-bucket")` returns `true` after `EnsureContainerAsync`, and `ExistsAsync` returns `true` after an upload.
 
 ### MinIO and other S3-compatible servers
 
@@ -626,7 +626,7 @@ builder.Services.AddHeadlessBlobs(blobs =>
 
 `ServiceUrl`, `AccessKeyId`, and `SecretAccessKey` are required, and `ServiceUrl` must be an absolute `http` or `https` URL. When a server needs a setting the helper fixes, use `UseS3(options => { ... }, awsOptions)` and configure the SDK yourself.
 
-**Verify:** a missing required value, or a plain `http://` endpoint without `AllowInsecureHttp`, fails the host start with `OptionsValidationException`. Against the server, `EnsureContainerAsync("my-bucket")` followed by `ContainerExistsAsync("my-bucket")` returns `true`.
+**Verify:** a missing required value, or a plain `http://` endpoint without `AllowInsecureHttp`, fails the host start with `OptionsValidationException`. The readiness health check `blobs-s3` (or `blobs-s3-{name}`) reports `Healthy` with the configured credentials. Against the server, `EnsureContainerAsync("my-bucket")` followed by `ContainerExistsAsync("my-bucket")` returns `true`.
 
 ### Configuration
 
@@ -640,8 +640,9 @@ builder.Services.AddHeadlessBlobs(blobs =>
 | `MaxBulkParallelism` | `10` | Parallel requests in bulk operations and metadata listings. |
 | `CacheControl` | `must-revalidate, max-age=7776000` | `Cache-Control` set on uploaded objects (90 days). Set to `null` or empty to omit the header. |
 | `PublicContainerBaseUrls` | `{}` | Maps container names to absolute HTTPS public base URLs. When non-empty, the store implements `IPublicUrlBlobStorage`. |
+| `HealthCheckContainerName` | `null` | When set, the health check lists one key of this bucket instead of listing buckets. |
 
-`S3CompatibleBlobStorageOptions` (`UseS3Compatible`): `ServiceUrl`, `AccessKeyId`, `SecretAccessKey`, `AuthenticationRegion` (default `us-east-1`), `AllowInsecureHttp` (default `false`), `MaxBulkParallelism` (default `10`), `CacheControl` (default `must-revalidate, max-age=7776000`), and `PublicContainerBaseUrls` (default `{}`).
+`S3CompatibleBlobStorageOptions` (`UseS3Compatible`): `ServiceUrl`, `AccessKeyId`, `SecretAccessKey`, `AuthenticationRegion` (default `us-east-1`), `AllowInsecureHttp` (default `false`), `MaxBulkParallelism` (default `10`), `CacheControl` (default `must-revalidate, max-age=7776000`), `PublicContainerBaseUrls` (default `{}`), and `HealthCheckContainerName` (default `null`).
 
 `awsOptions` (`AWSOptions` from `AWSSDK.Extensions.NETCore.Setup`) overrides the SDK's credential and region chain. Each store builds its own `IAmazonS3`; none is registered in DI.
 
@@ -654,6 +655,7 @@ builder.Services.AddHeadlessBlobs(blobs =>
 - **Metadata.** `GetBlobInfoAsync` reads metadata from the HEAD response. In listings, `Created` is the object's `LastModified`.
 - **Presigned URLs.** An upload `ContentType` constraint is signed into the URL. `MaxLength` is ignored, because a presigned PUT cannot bound its size. `PresignedDownloadOptions` are signed in as `response-content-disposition` and `response-content-type`. SigV4 expiry is computed against the AWS SDK's UTC clock (`AWSSDKUtils.CorrectedUtcNow`) rather than the DI `TimeProvider`, matching how `AWSSDK.S3` stamps `X-Amz-Date` and `X-Amz-Expires`.
 - **Containers.** `EnsureContainerAsync` remembers the buckets it ensured for the life of the store.
+- **Health check permissions.** The probe uses the store's own client and credentials. By default it lists one page of buckets, so the credentials need `s3:ListAllMyBuckets`. A bucket-scoped IAM policy usually lacks it and makes the check report `Unhealthy`: set `HealthCheckContainerName`, and the probe lists one key of that bucket, which needs only `s3:ListBucket` on it and also proves the bucket exists. To drop the check, set `Headless:HealthChecks:blobs-s3:Enabled` to `false`.
 
 ---
 

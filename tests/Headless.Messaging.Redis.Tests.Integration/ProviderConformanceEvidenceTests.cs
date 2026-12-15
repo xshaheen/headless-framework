@@ -59,6 +59,7 @@ public sealed class ProviderConformanceEvidenceTests(RedisMessagingFixture fixtu
                 StaleSettlement,
                 HandlerFailureRedelivery,
                 BoundedGracefulShutdown,
+                HeaderBuilderFailureRedelivery,
                 StandardHeaderRoundTrip,
                 HandlerConcurrencyCap
             ),

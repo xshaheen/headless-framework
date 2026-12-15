@@ -45,6 +45,11 @@ public sealed class RedisConsumerConformanceTests(RedisMessagingFixture fixture)
                         return [];
                     };
                 }
+
+                if (options.DeliveryLimit is { } deliveryLimit)
+                {
+                    redis.MaxDeliveryCount = deliveryLimit;
+                }
             }
         );
     }

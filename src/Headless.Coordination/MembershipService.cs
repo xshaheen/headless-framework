@@ -18,6 +18,7 @@ namespace Headless.Coordination;
 /// Real elapsed time (<see cref="CoordinationRealTimeClock"/>): the fence anchors, the budget left on them, and the
 /// fence timer, because the store judges this node dead on its own clock however a test moves the app clock.
 /// </param>
+/// <param name="dutyRegistry">The duties whose ages each heartbeat publishes; none when absent.</param>
 internal sealed class MembershipService(
     IMembershipStore store,
     INodeIdProvider nodeIdProvider,
@@ -26,7 +27,8 @@ internal sealed class MembershipService(
     TimeProvider timeProvider,
     TimeProvider realTimeProvider,
     IHostApplicationLifetime? hostApplicationLifetime,
-    ILogger<MembershipService> logger
+    ILogger<MembershipService> logger,
+    ClusterDutyRegistry? dutyRegistry = null
 ) : INodeMembership, IDisposable
 {
     private readonly CancellationTokenSource _localMembershipLost = new();
@@ -56,6 +58,10 @@ internal sealed class MembershipService(
     // reconcile from it instead of each repeating the same store read.
     private volatile LivenessRead? _lastLivenessRead;
 
+    // The latest accepted heartbeat on the registered app clock, paired with the incarnation it refreshed, so the duty
+    // election can advance this host's own beat stamp even when a non-heartbeat reader refreshes _lastLivenessRead.
+    private volatile AcceptedBeat? _lastAcceptedBeat;
+
     public string ClusterName => options.ClusterName;
 
     public NodeIdentity? Identity => _lease is { } lease && !_IsPastFence(lease) ? lease.Identity : null;
@@ -68,6 +74,13 @@ internal sealed class MembershipService(
     /// peer can classify it dead.
     /// </summary>
     internal TimeSpan FenceBudget => options.DeadThreshold - SelfFenceMargin.Resolve(options);
+
+    /// <summary>
+    /// Runs inside <see cref="RegisterAsync"/> between its lost-membership check and its lease read. That gap is the
+    /// only place a loss can land and still let a new registration start: a loss needs a held lease, and a
+    /// registration starts only once the lease is gone. A test sets it to make that race happen on every run.
+    /// </summary>
+    internal Action? RegisterLossCheckedHookForTest { get; set; }
 
     public ValueTask<NodeIdentity> RegisterAsync(CancellationToken cancellationToken = default)
     {
@@ -83,6 +96,8 @@ internal sealed class MembershipService(
             {
                 throw _MembershipLostException();
             }
+
+            RegisterLossCheckedHookForTest?.Invoke();
 
             // Single flight: the Jobs startup gate and the heartbeat service can both ask to register, and two
             // concurrent allocations would leave this process holding an incarnation the store already superseded.
@@ -165,7 +180,11 @@ internal sealed class MembershipService(
         // LastBeat + DeadThreshold, so anchoring the next fence to the call's return would grant this node overhang
         // equal to the beat's completion latency.
         var started = realTimeProvider.GetTimestamp();
-        var accepted = await store.HeartbeatAsync(lease.Identity, cancellationToken).ConfigureAwait(false);
+        var request = dutyRegistry is null
+            ? new MembershipHeartbeatRequest { Identity = lease.Identity }
+            : new MembershipHeartbeatRequest { Identity = lease.Identity, DutyAges = dutyRegistry.GetAges() };
+
+        var accepted = await store.HeartbeatAsync(request, cancellationToken).ConfigureAwait(false);
 
         if (!accepted)
         {
@@ -197,6 +216,10 @@ internal sealed class MembershipService(
         {
             return false;
         }
+
+        // Capture AFTER the beat returned: elapsed time from here never overestimates how long ago the store stamped
+        // this host's LastBeat, so peer progress ages anchored to it never trigger a premature takeover.
+        _lastAcceptedBeat = new AcceptedBeat(renewed.Identity, timeProvider.GetTimestamp());
 
         _ArmFence(renewed);
 
@@ -358,6 +381,47 @@ internal sealed class MembershipService(
 
         snapshot = null;
         startedAt = 0;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns the latest liveness snapshot read through this service, however old, with the registered-clock timestamp
+    /// taken just before that read started. The duty election judges the read's age against its own bound.
+    /// </summary>
+    internal bool TryGetLatestLivenessRead(
+        [NotNullWhen(true)] out IReadOnlyList<NodeLivenessSnapshot>? snapshot,
+        out long startedAt
+    )
+    {
+        if (_lastLivenessRead is { } read)
+        {
+            snapshot = read.Snapshot;
+            startedAt = read.StartedAt;
+
+            return true;
+        }
+
+        snapshot = null;
+        startedAt = 0;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns the registered-clock timestamp recorded right after <paramref name="identity"/>'s latest accepted
+    /// heartbeat completed.
+    /// </summary>
+    internal bool TryGetLastAcceptedBeat(NodeIdentity identity, out long completedAt)
+    {
+        if (_lastAcceptedBeat is { } beat && beat.Identity == identity)
+        {
+            completedAt = beat.CompletedAt;
+
+            return true;
+        }
+
+        completedAt = 0;
 
         return false;
     }
@@ -541,4 +605,7 @@ internal sealed class MembershipService(
 
     /// <summary>A liveness snapshot and the registered-clock timestamp taken just before its read started.</summary>
     private sealed record LivenessRead(IReadOnlyList<NodeLivenessSnapshot> Snapshot, long StartedAt);
+
+    /// <summary>An accepted heartbeat incarnation and the registered-clock timestamp taken when it completed.</summary>
+    private sealed record AcceptedBeat(NodeIdentity Identity, long CompletedAt);
 }

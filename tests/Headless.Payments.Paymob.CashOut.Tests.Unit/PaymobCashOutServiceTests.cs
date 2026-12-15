@@ -4,7 +4,6 @@ using System.Net;
 using Headless.Payments.Paymob;
 using Headless.Payments.Paymob.CashOut;
 using Headless.Payments.Paymob.CashOut.Internal;
-using Headless.Payments.Paymob.Resources;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -30,7 +29,7 @@ public sealed class PaymobCashOutServiceTests : TestBase
 
         // then: an exhausted payout wallet is the operator's problem, not an invalid request from the caller
         result.IsRejected.Should().BeTrue();
-        result.Error!.Code.Should().Be(PaymobMessageDescriptor.CashOut.ProviderConnectionFailed().Code);
+        result.Error!.Code.Should().Be(PaymobErrors.Codes.CashOut.ProviderConnectionFailed);
     }
 
     [Fact]
@@ -51,7 +50,7 @@ public sealed class PaymobCashOutServiceTests : TestBase
         var result = await service.DisburseAsync(new VodafoneCashOutRequest(150m, "01012345678"), AbortToken);
 
         // then
-        result.Error!.Code.Should().Be(PaymobMessageDescriptor.CashOut.ProviderConnectionFailed().Code);
+        result.Error!.Code.Should().Be(PaymobErrors.Codes.CashOut.ProviderConnectionFailed);
     }
 
     [Fact]
@@ -66,7 +65,7 @@ public sealed class PaymobCashOutServiceTests : TestBase
 
         // then
         result.IsRejected.Should().BeTrue();
-        result.Error!.Code.Should().Be(PaymobMessageDescriptor.CashOut.InvalidRequest().Code);
+        result.Error!.Code.Should().Be(PaymobErrors.Codes.CashOut.InvalidRequest);
     }
 
     [Fact]
@@ -86,7 +85,7 @@ public sealed class PaymobCashOutServiceTests : TestBase
         // then - the caller must not see this as a rejection it can retry
         result.Outcome.Should().Be(PaymobCashOutOutcome.Unknown);
         result.IsRejected.Should().BeFalse();
-        result.Error!.Code.Should().Be(PaymobMessageDescriptor.CashOut.OutcomeUnknown().Code);
+        result.Error!.Code.Should().Be(PaymobErrors.Codes.CashOut.OutcomeUnknown);
         result.Response.Should().Be("upstream");
     }
 
@@ -106,7 +105,7 @@ public sealed class PaymobCashOutServiceTests : TestBase
 
         // then
         result.IsRejected.Should().BeTrue();
-        result.Error!.Code.Should().Be(PaymobMessageDescriptor.CashOut.ProviderConnectionFailed().Code);
+        result.Error!.Code.Should().Be(PaymobErrors.Codes.CashOut.ProviderConnectionFailed);
     }
 
     [Fact]
@@ -163,7 +162,7 @@ public sealed class PaymobCashOutServiceTests : TestBase
 
         // then
         result.IsUnknown.Should().BeTrue();
-        result.Error!.Code.Should().Be(PaymobMessageDescriptor.CashOut.OutcomeUnknown().Code);
+        result.Error!.Code.Should().Be(PaymobErrors.Codes.CashOut.OutcomeUnknown);
     }
 
     private static KioskCashOutRequest _KioskRequest()

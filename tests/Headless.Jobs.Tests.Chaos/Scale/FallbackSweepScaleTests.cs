@@ -25,9 +25,9 @@ namespace Tests.Scale;
 /// <para>
 /// The capture is on the server, not in the client, because the claims, lease transitions, and fenced writes run as raw
 /// SQL on the context's connection and bypass EF Core interceptors. PostgreSQL loads <c>auto_explain</c> into every
-/// session of the scenario's database and logs each statement's executed plan; SQL Server keeps each statement's plan
-/// in its plan cache, read back from <c>sys.dm_exec_query_stats</c>. Either way the plans judged are the ones the store
-/// actually ran, with the parameters it was given, not plans re-derived from source text.
+/// session of the scenario's database and logs each statement's executed plan; SQL Server records each statement's plan
+/// in the scenario database's Query Store. Either way the plans judged are the ones the store actually ran, with the
+/// parameters it was given, not plans re-derived from source text.
 /// </para>
 /// </remarks>
 public abstract class FallbackSweepScaleTests<TFixture>(TFixture fixture) : TestBase
@@ -238,7 +238,7 @@ public abstract class FallbackSweepScaleTests<TFixture>(TFixture fixture) : Test
             await connection.OpenAsync(ct);
             await using var command = connection.CreateCommand();
             command.CommandText = fixture.Sql(
-                $"/* {PlanScanOracle.ProbeMarker} */ SELECT "
+                $"SELECT /* {PlanScanOracle.ProbeMarker} */ "
                     + $"(SELECT COUNT(*) FROM {fixture.QualifiedTimeJobsTable} WHERE \"Id\" IN ({_List(due)}) AND \"Status\" NOT IN ('Succeeded', 'DueDone')), "
                     + $"(SELECT COUNT(*) FROM {fixture.QualifiedTimeJobsTable} WHERE \"Id\" IN ({_List(orphaned)}) AND \"LeaseHolder\" = '{_Ghost}' AND \"LeaseState\" = 1)"
             );
@@ -303,7 +303,7 @@ public abstract class FallbackSweepScaleTests<TFixture>(TFixture fixture) : Test
         await using var connection = fixture.CreateConnection();
         await connection.OpenAsync(ct);
         await using var command = connection.CreateCommand();
-        command.CommandText = $"/* {PlanScanOracle.ProbeMarker} */ SELECT {fixture.UtcNowSqlExpression}";
+        command.CommandText = $"SELECT /* {PlanScanOracle.ProbeMarker} */ {fixture.UtcNowSqlExpression}";
         var value = await command.ExecuteScalarAsync(ct);
 
         return value switch

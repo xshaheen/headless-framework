@@ -285,6 +285,136 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
             .ContainSingle(x => x.Name == "Users.Delete");
     }
 
+    [Fact]
+    public async Task should_delete_multiple_provider_keys_autonomously_and_inside_a_unit_syncing_cache_on_commit()
+    {
+        // given — three roles with warm cache entries
+        using var host = await _StartHostAsync();
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var store = host.Services.GetRequiredService<IPermissionGrantStore>();
+        await manager.GrantToRoleAsync("Users.Create", "batch-1", AbortToken);
+        await manager.GrantToRoleAsync("Users.Delete", "batch-2", AbortToken);
+        await manager.GrantToRoleAsync("Users.Create", "batch-3", AbortToken);
+        await manager.GrantToRoleAsync("Users.Create", "batch-keep", AbortToken);
+
+        (await store.IsGrantedAsync("Users.Create", "Role", "batch-1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+        (await store.IsGrantedAsync("Users.Delete", "Role", "batch-2", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+        (await store.IsGrantedAsync("Users.Create", "Role", "batch-3", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+
+        // when — autonomous multi-key delete removes batch-1 and batch-2
+        await manager.DeleteAsync("Role", ["batch-1", "batch-2"], AbortToken);
+
+        // then
+        (await store.IsGrantedAsync("Users.Create", "Role", "batch-1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await store.IsGrantedAsync("Users.Delete", "Role", "batch-2", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await store.IsGrantedAsync("Users.Create", "Role", "batch-3", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+
+        // when — enlisted delete of batch-3 rolls back, then commits
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using (var rolledBack = await _BeginAsync(host, connection))
+        {
+            await rolledBack.Permissions.DeleteAsync("Role", ["batch-3"], AbortToken);
+            await rolledBack.RollbackAsync();
+        }
+
+        (await store.IsGrantedAsync("Users.Create", "Role", "batch-3", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+
+        await using (var committed = await _BeginAsync(host, connection))
+        {
+            await committed.Permissions.DeleteAsync("Role", ["batch-3"], AbortToken);
+            await committed.CompleteAsync(AbortToken);
+        }
+
+        // then — only batch-keep remains
+        (await store.IsGrantedAsync("Users.Create", "Role", "batch-3", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await store.IsGrantedAsync("Users.Create", "Role", "batch-keep", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+        (await _CountGrantsAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_delete_by_provider_key_prefix_escaping_wildcards_autonomously_and_inside_a_unit()
+    {
+        // given — composite keys including SQL LIKE wildcards (%, _, [, \)
+        using var host = await _StartHostAsync();
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var store = host.Services.GetRequiredService<IPermissionGrantStore>();
+        await manager.GrantToRoleAsync("Users.Create", "ws_a:u1", AbortToken);
+        await manager.GrantToRoleAsync("Users.Delete", "ws_a:u2", AbortToken);
+        await manager.GrantToRoleAsync("Users.Create", "ws_ab:u1", AbortToken);
+        await manager.GrantToRoleAsync("Users.Create", "ws_%_a[1]\\:u1", AbortToken);
+        await manager.GrantToRoleAsync("Users.Create", "ws_XX_a1\\:u1", AbortToken);
+
+        // Warm caches
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_a:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_%_a[1]\\:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_XX_a1\\:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+
+        // when — autonomous prefix delete with literal wildcard characters
+        await manager.DeleteByProviderKeyPrefixAsync("Role", "ws_%_a[1]\\:", AbortToken);
+
+        // then — only the literal-matching key is removed; wildcard-expanding lookalike survives
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_%_a[1]\\:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_XX_a1\\:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+
+        // when — enlisted prefix delete rolls back, then commits
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using (var rolledBack = await _BeginAsync(host, connection))
+        {
+            await rolledBack.Permissions.DeleteByProviderKeyPrefixAsync("Role", "ws_a:", AbortToken);
+            await rolledBack.RollbackAsync();
+        }
+
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_a:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+
+        await using (var committed = await _BeginAsync(host, connection))
+        {
+            await committed.Permissions.DeleteByProviderKeyPrefixAsync("Role", "ws_a:", AbortToken);
+            await committed.CompleteAsync(AbortToken);
+        }
+
+        // then — ws_a:* deleted and cache synced; ws_ab:u1 and ws_XX_a1\:u1 remain
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_a:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await store.IsGrantedAsync("Users.Delete", "Role", "ws_a:u2", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+        (await store.IsGrantedAsync("Users.Create", "Role", "ws_ab:u1", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+        (await _CountGrantsAsync()).Should().Be(2);
+    }
+
     private async Task<IHost> _StartHostAsync()
     {
         await fixture.DropSchemaAsync(_Schema, AbortToken);

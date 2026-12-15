@@ -41,6 +41,39 @@ public sealed class MembershipServiceTests : TestBase
     }
 
     [Fact]
+    public async Task should_publish_each_declared_duty_age_with_the_heartbeat()
+    {
+        // given
+        var store = new FakeMembershipStore();
+        var clock = new FakeTimeProvider();
+        var registry = new ClusterDutyRegistry(clock);
+        using var sut = _CreateService(store, timeProvider: clock, dutyRegistry: registry);
+        await sut.RegisterAsync(AbortToken);
+        var stalled = registry.Add("jobs.stall-reclaim", initialAge: TimeSpan.FromSeconds(90));
+        registry.Add("messaging.collector", initialAge: TimeSpan.Zero).RecordProgress();
+        clock.Advance(TimeSpan.FromSeconds(4));
+
+        // when
+        await sut.HeartbeatAsync(AbortToken);
+        registry.Remove(stalled);
+        await sut.HeartbeatAsync(AbortToken);
+
+        // then
+        store.HeartbeatRequests.Should().HaveCount(2);
+        store
+            .HeartbeatRequests[0]
+            .DutyAges.Should()
+            .Equal(
+                new Dictionary<string, TimeSpan>(StringComparer.Ordinal)
+                {
+                    ["jobs.stall-reclaim"] = TimeSpan.FromSeconds(94),
+                    ["messaging.collector"] = TimeSpan.FromSeconds(4),
+                }
+            );
+        store.HeartbeatRequests[1].DutyAges.Should().ContainSingle().Which.Key.Should().Be("messaging.collector");
+    }
+
+    [Fact]
     public async Task should_return_only_alive_nodes_in_deterministic_order()
     {
         // given
@@ -647,6 +680,44 @@ public sealed class MembershipServiceTests : TestBase
         sut.Identity.Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_not_publish_a_fresh_identity_when_membership_is_lost_while_a_registration_starts()
+    {
+        // given: a registered, fenced node
+        var realTime = new FakeTimeProvider();
+        var store = new FakeMembershipStore();
+        var source = new MembershipEventSource(NullLogger<MembershipEventSource>.Instance, new FakeTimeProvider());
+        using var sut = _CreateService(store, _FenceOptions(), source: source, realTimeProvider: realTime);
+        sut.EnableSelfFence();
+        var first = await sut.RegisterAsync(AbortToken);
+        store.NextIncarnation = new NodeIncarnation(2);
+
+        // when: the node fail-stops after RegisterAsync found no loss but before it read the lease, so it sees the
+        // dropped lease and starts a new registration that runs through its store write after the loss
+        Task? loss = null;
+        sut.RegisterLossCheckedHookForTest = () =>
+        {
+            sut.RegisterLossCheckedHookForTest = null;
+            loss = sut.FailStopAsync(first).AsTask();
+        };
+
+        var act = async () => await sut.RegisterAsync(AbortToken);
+
+        // then: the registration reached the store but refuses to publish its identity
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        loss.Should().NotBeNull();
+        await loss!.WaitAsync(AbortToken);
+        store.AllocateIncarnationCalls.Should().Be(2);
+        store.Descriptors.Should().HaveCount(2);
+        sut.Identity.Should().BeNull();
+        sut.TryGetFence(out _, out _).Should().BeFalse();
+        sut.LocalMembershipLostToken.IsCancellationRequested.Should().BeTrue();
+
+        // and: no fence was armed for an unpublished identity, so nothing follows the one loss
+        realTime.Advance(TimeSpan.FromSeconds(10));
+        source.GetEntries().Select(static entry => entry.Event).Should().Equal(new LocalMembershipLost(first));
+    }
+
     // DeadThreshold 3s with a 1s margin: the fence budget is 2s.
     private static CoordinationOptions _FenceOptions()
     {
@@ -683,7 +754,8 @@ public sealed class MembershipServiceTests : TestBase
         string nodeId = "node-a",
         TimeProvider? timeProvider = null,
         MembershipEventSource? source = null,
-        TimeProvider? realTimeProvider = null
+        TimeProvider? realTimeProvider = null,
+        ClusterDutyRegistry? dutyRegistry = null
     )
     {
         return new MembershipService(
@@ -694,7 +766,8 @@ public sealed class MembershipServiceTests : TestBase
             timeProvider ?? new FakeTimeProvider(),
             realTimeProvider ?? new FakeTimeProvider(),
             lifetime,
-            NullLogger<MembershipService>.Instance
+            NullLogger<MembershipService>.Instance,
+            dutyRegistry
         );
     }
 

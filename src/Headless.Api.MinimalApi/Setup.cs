@@ -2,25 +2,41 @@
 
 using Headless.Api.Options;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.Api;
 
 [PublicAPI]
 public static class SetupMinimalApi
 {
-    /// <summary>Registers request-scoped services used by Minimal API entity-tag concurrency filters.</summary>
+    /// <summary>
+    /// Registers the request-scoped services the Minimal API entity-tag concurrency filters use, and the check that
+    /// enforces <see cref="RequireIfMatchAttribute"/> on a Minimal API endpoint that carries it only as metadata.
+    /// </summary>
+    /// <remarks>
+    /// An endpoint carries the attribute as metadata through <c>WithMetadata(new RequireIfMatchAttribute())</c>, its route
+    /// group's metadata, or the attribute on the handler method. Such an endpoint answers a missing or invalid
+    /// <c>If-Match</c> as <see cref="RouteBuilderExtensions.RequireIfMatch(RouteHandlerBuilder)"/> does.
+    /// </remarks>
     /// <param name="services">The service collection to configure.</param>
     /// <returns><paramref name="services"/> for chaining.</returns>
     public static IServiceCollection AddHeadlessMinimalApiEntityTagConcurrency(this IServiceCollection services)
     {
-        return services.AddHeadlessEntityTagConcurrencyCore();
+        return services.AddHeadlessEntityTagConcurrencyCore()._AddIfMatchMetadataCheck();
     }
 
     /// <summary>
-    /// Registers request-scoped services used by Minimal API entity-tag concurrency filters with
-    /// representation-specific validation.
+    /// Registers the request-scoped services the Minimal API entity-tag concurrency filters use, with
+    /// representation-specific validation, and the check that enforces <see cref="RequireIfMatchAttribute"/> on a
+    /// Minimal API endpoint that carries it only as metadata.
     /// </summary>
+    /// <remarks>
+    /// An endpoint carries the attribute as metadata through <c>WithMetadata(new RequireIfMatchAttribute())</c>, its route
+    /// group's metadata, or the attribute on the handler method. Such an endpoint answers a missing or invalid
+    /// <c>If-Match</c> as <see cref="RouteBuilderExtensions.RequireIfMatch(RouteHandlerBuilder)"/> does.
+    /// </remarks>
     /// <param name="services">The service collection to configure.</param>
     /// <param name="configure">Configures entity-tag concurrency validation.</param>
     /// <returns><paramref name="services"/> for chaining.</returns>
@@ -29,7 +45,14 @@ public static class SetupMinimalApi
         Action<EntityTagConcurrencyOptions> configure
     )
     {
-        return services.AddHeadlessEntityTagConcurrencyCore(configure);
+        return services.AddHeadlessEntityTagConcurrencyCore(configure)._AddIfMatchMetadataCheck();
+    }
+
+    private static IServiceCollection _AddIfMatchMetadataCheck(this IServiceCollection services)
+    {
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<MatcherPolicy, IfMatchMatcherPolicy>());
+
+        return services;
     }
 
     /// <summary>

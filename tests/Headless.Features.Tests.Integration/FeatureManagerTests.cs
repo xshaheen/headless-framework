@@ -35,7 +35,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         // then
         await act.Should()
             .ThrowAsync<ConflictException>()
-            .WithMessage("Conflict: features:undefined: The feature 'NotDefined' is undefined.");
+            .WithMessage("Conflict: g:feature_not_defined: The feature 'NotDefined' is undefined.");
     }
 
     [Fact]
@@ -430,7 +430,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         // then the read showed only what the edition stores (nothing yet), and only the first save landed
         read.Values.Should()
             .BeEquivalentTo([new FeatureValue("Feature1", Value: null), new FeatureValue("Feature2", Value: null)]);
-        var exception = (await act.Should().ThrowAsync<ConflictException>()).Which;
+        var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
         exception
             .Errors.Should()
             .ContainSingle()

@@ -119,4 +119,44 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
         string providerKey,
         CancellationToken cancellationToken = default
     );
+
+    /// <summary>
+    /// Deletes every grant and denial of all specified <paramref name="providerKeys" /> for
+    /// <paramref name="providerName" /> inside <paramref name="unitOfWork" />'s transaction, syncing the grant cache
+    /// and announcing affected subjects after the unit commits.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
+    /// <param name="providerName">The grant provider name.</param>
+    /// <param name="providerKeys">The provider-specific subject keys to delete.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" />, <paramref name="providerName" />, or <paramref name="providerKeys" /> is <see langword="null" />.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    Task DeleteAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Deletes every grant and denial whose provider key starts with <paramref name="providerKeyPrefix" /> for
+    /// <paramref name="providerName" /> inside <paramref name="unitOfWork" />'s transaction, syncing the grant cache
+    /// and announcing affected subjects after the unit commits.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
+    /// <param name="providerName">The grant provider name.</param>
+    /// <param name="providerKeyPrefix">The literal provider-key prefix to match.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" />, <paramref name="providerName" />, or <paramref name="providerKeyPrefix" /> is <see langword="null" />.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    Task DeleteByProviderKeyPrefixAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    );
 }

@@ -1,8 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Amazon.Extensions.NETCore.Setup;
+using Amazon.S3;
+using Amazon.S3.Model;
 using Headless.Blobs.S3;
 using Headless.Checks;
+using Headless.Hosting;
 using Headless.IO;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,6 +20,9 @@ namespace Headless.Blobs;
 [PublicAPI]
 public static class SetupS3Blob
 {
+    private const string _CheckName = "blobs-s3";
+    private static readonly S3BlobNamingNormalizer _Normalizer = new();
+
     extension(HeadlessBlobsSetupBuilder setup)
     {
         /// <summary>
@@ -191,9 +197,15 @@ public static class SetupS3Blob
     private static IServiceCollection _AddS3CompatibleDefaultCore(IServiceCollection services)
     {
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton(serviceProvider => new S3ClientHolder(
+            S3ClientFactory.CreateS3Compatible(
+                serviceProvider.GetRequiredService<IOptions<S3CompatibleBlobStorageOptions>>().Value
+            )
+        ));
         services.AddSingleton<IBlobStorage>(serviceProvider =>
             _CreateS3CompatibleStorage(
                 serviceProvider,
+                serviceProvider.GetRequiredService<S3ClientHolder>().Client,
                 serviceProvider.GetRequiredService<IOptions<S3CompatibleBlobStorageOptions>>().Value
             )
         );
@@ -206,17 +218,38 @@ public static class SetupS3Blob
             new S3BlobNamingNormalizer()
         ));
 
+        _AddHealthCheck(
+            services,
+            _CheckName,
+            storeKey: null,
+            static serviceProvider =>
+                serviceProvider
+                    .GetRequiredService<IOptionsMonitor<S3CompatibleBlobStorageOptions>>()
+                    .Get(Options.DefaultName)
+                    .HealthCheckContainerName
+        );
+
         return services;
     }
 
     internal static IServiceCollection AddS3CompatibleNamedCore(IServiceCollection services, string name)
     {
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddKeyedSingleton(
+            name,
+            (serviceProvider, _) =>
+                new S3ClientHolder(
+                    S3ClientFactory.CreateS3Compatible(
+                        serviceProvider.GetRequiredService<IOptionsMonitor<S3CompatibleBlobStorageOptions>>().Get(name)
+                    )
+                )
+        );
         services.AddKeyedSingleton<IBlobStorage>(
             name,
             (serviceProvider, _) =>
                 _CreateS3CompatibleStorage(
                     serviceProvider,
+                    serviceProvider.GetRequiredKeyedService<S3ClientHolder>(name).Client,
                     serviceProvider.GetRequiredService<IOptionsMonitor<S3CompatibleBlobStorageOptions>>().Get(name)
                 )
         );
@@ -238,11 +271,23 @@ public static class SetupS3Blob
                 )
         );
 
+        _AddHealthCheck(
+            services,
+            _CheckName + "-" + name,
+            storeKey: name,
+            serviceProvider =>
+                serviceProvider
+                    .GetRequiredService<IOptionsMonitor<S3CompatibleBlobStorageOptions>>()
+                    .Get(name)
+                    .HealthCheckContainerName
+        );
+
         return services;
     }
 
     private static S3BlobStorage _CreateS3CompatibleStorage(
         IServiceProvider serviceProvider,
+        IAmazonS3 s3Client,
         S3CompatibleBlobStorageOptions options
     )
     {
@@ -253,15 +298,12 @@ public static class SetupS3Blob
         var logger = serviceProvider.GetService<ILogger<S3BlobStorage>>() ?? NullLogger<S3BlobStorage>.Instance;
         var wrappedOptions = Options.Create(storageOptions);
         var normalizer = new S3BlobNamingNormalizer();
-#pragma warning disable CA2000 // False positive: ownership transfers to S3BlobStorage, which disposes the client.
-        var s3Client = S3ClientFactory.CreateS3Compatible(options);
-#pragma warning restore CA2000
 
         return _CreateS3Storage(s3Client, mimeTypeProvider, timeProvider, wrappedOptions, normalizer, logger);
     }
 
     private static S3BlobStorage _CreateS3Storage(
-        Amazon.S3.IAmazonS3 s3Client,
+        IAmazonS3 s3Client,
         IMimeTypeProvider mimeTypeProvider,
         TimeProvider timeProvider,
         IOptions<S3BlobStorageOptions> options,
@@ -269,9 +311,16 @@ public static class SetupS3Blob
         ILogger<S3BlobStorage> logger
     )
     {
+        // The store's S3ClientHolder owns and disposes the client, which the readiness check also probes.
         return options.Value.PublicContainerBaseUrls.Count > 0
             ? new S3PublicUrlBlobStorage(s3Client, mimeTypeProvider, timeProvider, options, normalizer, logger)
-            : new S3BlobStorage(s3Client, mimeTypeProvider, timeProvider, options, normalizer, logger);
+            {
+                OwnsClient = false,
+            }
+            : new S3BlobStorage(s3Client, mimeTypeProvider, timeProvider, options, normalizer, logger)
+            {
+                OwnsClient = false,
+            };
     }
 
     private static IServiceCollection _AddBlobsDefaultCore(IServiceCollection services, AWSOptions? awsOptions)
@@ -280,13 +329,14 @@ public static class SetupS3Blob
         // installing the package standalone (no ServiceDefaults, no sibling that happens to register it) throws
         // 'No service for type TimeProvider' at resolve time.
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton(_ => new S3ClientHolder(S3ClientFactory.Create(awsOptions)));
         services.AddSingleton<IBlobStorage>(serviceProvider =>
         {
             var mimeTypeProvider = serviceProvider.GetRequiredService<IMimeTypeProvider>();
             var timeProvider = serviceProvider.GetRequiredService<TimeProvider>();
             var options = serviceProvider.GetRequiredService<IOptions<S3BlobStorageOptions>>();
             var logger = serviceProvider.GetService<ILogger<S3BlobStorage>>() ?? NullLogger<S3BlobStorage>.Instance;
-            var s3Client = S3ClientFactory.Create(awsOptions);
+            var s3Client = serviceProvider.GetRequiredService<S3ClientHolder>().Client;
 
             return _CreateS3Storage(
                 s3Client,
@@ -306,6 +356,17 @@ public static class SetupS3Blob
             new S3BlobNamingNormalizer()
         ));
 
+        _AddHealthCheck(
+            services,
+            _CheckName,
+            storeKey: null,
+            static serviceProvider =>
+                serviceProvider
+                    .GetRequiredService<IOptionsMonitor<S3BlobStorageOptions>>()
+                    .Get(Options.DefaultName)
+                    .HealthCheckContainerName
+        );
+
         return services;
     }
 
@@ -316,6 +377,7 @@ public static class SetupS3Blob
     )
     {
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddKeyedSingleton(name, (_, _) => new S3ClientHolder(S3ClientFactory.Create(awsOptions)));
         services.AddKeyedSingleton<IBlobStorage>(
             name,
             (serviceProvider, _) =>
@@ -326,7 +388,7 @@ public static class SetupS3Blob
                     serviceProvider.GetRequiredService<IOptionsMonitor<S3BlobStorageOptions>>().Get(name)
                 );
                 var logger = serviceProvider.GetService<ILogger<S3BlobStorage>>() ?? NullLogger<S3BlobStorage>.Instance;
-                var s3Client = S3ClientFactory.Create(awsOptions);
+                var s3Client = serviceProvider.GetRequiredKeyedService<S3ClientHolder>(name).Client;
 
                 return _CreateS3Storage(
                     s3Client,
@@ -353,7 +415,63 @@ public static class SetupS3Blob
             (_, _) => new S3BlobContainerManager(S3ClientFactory.Create(awsOptions), new S3BlobNamingNormalizer())
         );
 
+        _AddHealthCheck(
+            services,
+            _CheckName + "-" + name,
+            storeKey: name,
+            serviceProvider =>
+                serviceProvider
+                    .GetRequiredService<IOptionsMonitor<S3BlobStorageOptions>>()
+                    .Get(name)
+                    .HealthCheckContainerName
+        );
+
         return services;
+    }
+
+    private static void _AddHealthCheck(
+        IServiceCollection services,
+        string checkName,
+        string? storeKey,
+        Func<IServiceProvider, string?> getContainerName
+    )
+    {
+        services.AddHeadlessHealthCheck(
+            checkName,
+            (serviceProvider, cancellationToken) =>
+                _ProbeAsync(serviceProvider, storeKey, getContainerName(serviceProvider), cancellationToken),
+            HeadlessHealthCheckTags.Blobs
+        );
+    }
+
+    private static async Task _ProbeAsync(
+        IServiceProvider services,
+        string? storeKey,
+        string? containerName,
+        CancellationToken cancellationToken
+    )
+    {
+        var client = storeKey is null
+            ? services.GetRequiredService<S3ClientHolder>().Client
+            : services.GetRequiredKeyedService<S3ClientHolder>(storeKey).Client;
+
+        if (containerName is not null)
+        {
+            // Listing one key needs only s3:ListBucket on that bucket, and fails when the bucket is missing.
+            var bucket = BlobLocationResolver.ResolveContainer(containerName, _Normalizer);
+
+            await client
+                .ListObjectsV2Async(new ListObjectsV2Request { BucketName = bucket, MaxKeys = 1 }, cancellationToken)
+                .ConfigureAwait(false);
+
+            return;
+        }
+
+        // One page of the bucket list is an authenticated round trip that needs no bucket name. It needs
+        // s3:ListAllMyBuckets, which a bucket-scoped policy often lacks: set HealthCheckContainerName for those.
+        await client
+            .ListBucketsAsync(new ListBucketsRequest { MaxBuckets = 1 }, cancellationToken)
+            .ConfigureAwait(false);
     }
 }
 

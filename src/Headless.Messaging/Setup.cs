@@ -199,6 +199,9 @@ public static class SetupMessaging
         services.TryAddKeyedSingleton<IDistributedLock, NullDistributedLock>(MessagingKeys.LockProvider);
         services.TryAddSingleton<INodeMembership, NullNodeMembership>();
 
+        // Every host cleans every store until AddHeadlessCoordination replaces this with the cluster-wide election.
+        services.TryAddSingleton<IClusterDutyElection, LocalClusterDutyElection>();
+
         //Processors
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IProcessingServer, IDispatcher>(sp => sp.GetRequiredService<IDispatcher>())
@@ -227,6 +230,7 @@ public static class SetupMessaging
         services.TryAddSingleton<BacklogSamplingProcessor>();
 
         //Sender
+        services.TryAddSingleton<MessageStateObservers>();
         services.TryAddSingleton<IMessageSender, MessageSender>();
 
         // Resolved only by a responder host, which bootstrap admits only on a transport that registers IReplyTransport.
@@ -310,7 +314,8 @@ public static class SetupMessaging
                 sp.GetRequiredService<ConsumerRegistry>().DeclaredRoutes,
                 sp.GetService<ILogger<MessagePublisher>>(),
                 ResolveNamedTarget,
-                BackoffClock.Resolve(sp)
+                BackoffClock.Resolve(sp),
+                sp.GetService<IMessageClaimCheck>()
             );
         });
         // Singleton: these facades are autonomous, so they hold no scope-bound state and framework singletons

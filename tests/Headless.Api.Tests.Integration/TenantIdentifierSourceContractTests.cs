@@ -8,7 +8,6 @@ using Headless.Api;
 using Headless.Api.ServiceDefaults;
 using Headless.Caching;
 using Headless.MultiTenancy;
-using Headless.MultiTenancy.Resources;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -53,7 +52,7 @@ public sealed class TenantIdentifierSourceContractTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.IdentifierInvalid);
+            .Be(TenancyErrors.Codes.TenantIdentifierInvalid);
 
         // The rejection happens before any catalog call, and later sources never run.
         store.IdentifierLookups.Should().Be(0);

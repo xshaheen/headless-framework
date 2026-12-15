@@ -71,6 +71,7 @@ internal sealed class AzureServiceBusTransport(
             var producer = CreateProducerForMessage(transportMessage);
             var message = AzureServiceBusMessageBuilder.Build(
                 transportMessage,
+                MessageLane.Bus,
                 busOptions.Value.EnableSessions || producer.EnableSessions,
                 _timeProvider.GetUtcNow()
             );

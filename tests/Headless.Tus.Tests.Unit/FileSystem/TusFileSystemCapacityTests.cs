@@ -177,8 +177,11 @@ public sealed class TusFileSystemCapacityTests : TestBase
         // when
         using var response = await host.CreateAsync(10);
 
-        // then
+        // then - ignore the transient `.write-probe-*` file created by TusFileSystemProvisioner's background GateReadiness check.
         response.StatusCode.Should().Be(HttpStatusCode.InsufficientStorage);
-        Directory.EnumerateFiles(host.Directory).Should().BeEmpty();
+        Directory
+            .EnumerateFiles(host.Directory)
+            .Should()
+            .NotContain(static path => !Path.GetFileName(path).StartsWith(".write-probe-", StringComparison.Ordinal));
     }
 }

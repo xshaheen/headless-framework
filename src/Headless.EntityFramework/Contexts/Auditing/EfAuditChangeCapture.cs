@@ -337,6 +337,8 @@ internal sealed class EfAuditChangeCapture(
 
             _CaptureActionFlags(actionContext, propertyName, property);
 
+            var isChanged = changeType == AuditChangeType.Updated ? _HasValueChanged(property) : property.IsModified;
+
             if (policy.IsSensitive)
             {
                 var strategy = policy.SensitiveDataStrategy!.Value;
@@ -349,7 +351,8 @@ internal sealed class EfAuditChangeCapture(
                     propertyName,
                     oldValues,
                     newValues,
-                    changedFields
+                    changedFields,
+                    isChanged
                 );
                 continue;
             }
@@ -363,7 +366,7 @@ internal sealed class EfAuditChangeCapture(
                 propertyName,
                 property.OriginalValue,
                 property.CurrentValue,
-                property.IsModified
+                isChanged
             );
 
             // Store-generated keys and FKs pointing at just-added principals hold EF temporary
@@ -371,10 +374,7 @@ internal sealed class EfAuditChangeCapture(
             // can patch in the real value post-save.
             if (
                 property.IsTemporary
-                && (
-                    changeType is AuditChangeType.Created
-                    || (changeType is AuditChangeType.Updated && property.IsModified)
-                )
+                && (changeType is AuditChangeType.Created || (changeType is AuditChangeType.Updated && isChanged))
             )
             {
                 (temporaryValuePatches ??= []).Add(new TemporaryValuePatch(newValues, propertyName, property));
@@ -483,6 +483,31 @@ internal sealed class EfAuditChangeCapture(
         };
     }
 
+    /// <summary>
+    /// Returns <see langword="true"/> when EF marked the property modified and its value actually moved. Full-entity
+    /// updates such as <c>DbContext.Update</c> or ASP.NET Core Identity's <c>UserManager.UpdateAsync</c> mark every
+    /// property modified even when its value stayed identical; checking the property's EF <c>ValueComparer</c> keeps
+    /// unchanged fields out of <c>ChangedFields</c>, <c>OldValues</c>, and <c>NewValues</c>.
+    /// </summary>
+    private static bool _HasValueChanged(PropertyEntry property)
+    {
+        if (!property.IsModified)
+        {
+            return false;
+        }
+
+        if (property.IsTemporary)
+        {
+            return true;
+        }
+
+        var comparer = property.Metadata.GetValueComparer();
+
+        return comparer is not null
+            ? !comparer.Equals(property.OriginalValue, property.CurrentValue)
+            : !Equals(property.OriginalValue, property.CurrentValue);
+    }
+
     private void _ApplySensitiveValues(
         AuditChangeType changeType,
         SensitiveDataStrategy strategy,
@@ -492,25 +517,22 @@ internal sealed class EfAuditChangeCapture(
         string propertyName,
         Dictionary<string, object?> oldValues,
         Dictionary<string, object?> newValues,
-        List<string> changedFields
+        List<string> changedFields,
+        bool isChanged
     )
     {
+        if (changeType == AuditChangeType.Updated && !isChanged)
+        {
+            return;
+        }
+
         switch (strategy)
         {
             case SensitiveDataStrategy.Exclude:
                 return;
 
             case SensitiveDataStrategy.Redact:
-                _ApplyValues(
-                    changeType,
-                    oldValues,
-                    newValues,
-                    changedFields,
-                    propertyName,
-                    "***",
-                    "***",
-                    property.IsModified
-                );
+                _ApplyValues(changeType, oldValues, newValues, changedFields, propertyName, "***", "***", isChanged);
                 break;
 
             case SensitiveDataStrategy.Transform:
@@ -549,7 +571,7 @@ internal sealed class EfAuditChangeCapture(
                         propertyName,
                         transformedOld,
                         transformedNew,
-                        property.IsModified
+                        isChanged
                     );
                 }
                 catch (Exception ex)
@@ -564,7 +586,7 @@ internal sealed class EfAuditChangeCapture(
                         propertyName,
                         "***",
                         "***",
-                        property.IsModified
+                        isChanged
                     );
                 }
 

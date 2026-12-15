@@ -89,4 +89,27 @@ public sealed class ThreadCurrentPrincipalAccessorTests
         var oldName = originalPrincipal.Claims.First().Value;
         _accessor.Principal.Claims.First().Value.Should().Be(oldName);
     }
+
+    [Fact]
+    public async Task should_stop_a_task_that_outlives_the_scope_from_seeing_the_override()
+    {
+        // given
+        var overridden = _FakerClaimsPrincipal();
+        var scope = _accessor.Change(overridden);
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var task = Task.Run(async () =>
+        {
+            await closed.Task;
+            return _accessor.Principal;
+        });
+
+        // when
+        scope.Dispose();
+        closed.SetResult();
+
+        // then
+        (await task)
+            .Should()
+            .NotBeSameAs(overridden);
+    }
 }

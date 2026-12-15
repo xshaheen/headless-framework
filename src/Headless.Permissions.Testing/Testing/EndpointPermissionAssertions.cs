@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Permissions.Testing;
 
@@ -18,7 +19,7 @@ namespace Headless.Permissions.Testing;
 /// <see cref="ExemptFromPermissionsAttribute"/>.
 /// </summary>
 /// <remarks>
-/// <para>An endpoint passes when its metadata holds any of these:</para>
+/// <para>By default, an endpoint passes when its metadata holds any of these:</para>
 /// <list type="bullet">
 ///   <item><description>
 ///     a policy name, from <c>[Authorize("Orders.Edit")]</c> or <c>RequireAuthorization("Orders.Edit")</c>, that the
@@ -48,6 +49,10 @@ namespace Headless.Permissions.Testing;
 /// it is not declared on the endpoint. Only endpoint metadata is read: an MVC <c>AuthorizeFilter</c> added to
 /// <c>MvcOptions.Filters</c> is not seen.
 /// </para>
+/// <para>
+/// Enable <see cref="EndpointPermissionAssertionOptions.RequirePermissionName"/> to require a policy name that matches
+/// a defined permission, while retaining anonymous endpoints and authorized exemptions.
+/// </para>
 /// </remarks>
 [PublicAPI]
 public static class EndpointPermissionAssertions
@@ -65,7 +70,37 @@ public static class EndpointPermissionAssertions
     /// <exception cref="InvalidOperationException">
     /// An endpoint names a policy and the host registers no <see cref="IAuthorizationPolicyProvider"/>.
     /// </exception>
-    public static async Task ShouldDeclarePermissionOnEveryEndpointAsync(IServiceProvider services)
+    public static Task ShouldDeclarePermissionOnEveryEndpointAsync(IServiceProvider services) =>
+        _AssertAsync(services, new EndpointPermissionAssertionOptions());
+
+    /// <summary>
+    /// Checks the started host's endpoint inventory using the supplied options. A failure lists each failing
+    /// endpoint's HTTP methods, route pattern, and reason.
+    /// </summary>
+    /// <param name="services">The services of a started host.</param>
+    /// <param name="configure">Configures permission-name requirements and endpoint exclusions.</param>
+    /// <returns>A task that faults with an assertion failure when an included endpoint fails the check.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="services"/> or <paramref name="configure"/> is <see langword="null"/>.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// An included endpoint names a policy and the host registers no <see cref="IAuthorizationPolicyProvider"/>,
+    /// or strict mode needs to verify a permission definition and the host registers no
+    /// <see cref="IPermissionDefinitionManager"/>.
+    /// </exception>
+    public static async Task ShouldDeclarePermissionOnEveryEndpointAsync(
+        IServiceProvider services,
+        Action<EndpointPermissionAssertionOptions> configure
+    )
+    {
+        Argument.IsNotNull(services);
+        Argument.IsNotNull(configure);
+        var options = new EndpointPermissionAssertionOptions();
+        configure(options);
+        await _AssertAsync(services, options).ConfigureAwait(false);
+    }
+
+    private static async Task _AssertAsync(IServiceProvider services, EndpointPermissionAssertionOptions options)
     {
         Argument.IsNotNull(services);
 
@@ -85,7 +120,15 @@ public static class EndpointPermissionAssertions
 
         foreach (var endpoint in endpoints)
         {
-            if (await _FindGapAsync(endpoint.Metadata, services).ConfigureAwait(false) is { } gap)
+            if (options.Exclude?.Invoke(endpoint) == true)
+            {
+                continue;
+            }
+
+            var gap = await _FindGapAsync(endpoint.Metadata, services, options.RequirePermissionName)
+                .ConfigureAwait(false);
+
+            if (gap is not null)
             {
                 undeclared.Add($"  {_Describe(endpoint)}: {gap}");
             }
@@ -109,7 +152,11 @@ public static class EndpointPermissionAssertions
         );
     }
 
-    private static async Task<string?> _FindGapAsync(EndpointMetadataCollection metadata, IServiceProvider services)
+    private static async Task<string?> _FindGapAsync(
+        EndpointMetadataCollection metadata,
+        IServiceProvider services,
+        bool requirePermissionName
+    )
     {
         var authorizeData = metadata.GetOrderedMetadata<IAuthorizeData>();
         var policyNames = authorizeData
@@ -124,7 +171,6 @@ public static class EndpointPermissionAssertions
         if (policyNames.Count > 0)
         {
             var policyProvider = services.GetRequiredService<IAuthorizationPolicyProvider>();
-
             foreach (var policyName in policyNames)
             {
                 if (await policyProvider.GetPolicyAsync(policyName).ConfigureAwait(false) is null)
@@ -140,12 +186,16 @@ public static class EndpointPermissionAssertions
                 + "anonymous callers reach it";
         }
 
-        if (
-            metadata.GetMetadata<IAllowAnonymous>() is not null
-            || policyNames.Count > 0
-            || metadata.GetMetadata<AuthorizationPolicy>() is not null
-            || metadata.GetOrderedMetadata<IAuthorizationRequirementData>().Any(data => data.GetRequirements().Any())
-        )
+        if (metadata.GetMetadata<IAllowAnonymous>() is not null || (!requirePermissionName && policyNames.Count > 0))
+        {
+            return null;
+        }
+
+        var hasAttachedAuthorization =
+            metadata.GetMetadata<AuthorizationPolicy>() is not null
+            || metadata.GetOrderedMetadata<IAuthorizationRequirementData>().Any(data => data.GetRequirements().Any());
+
+        if (!requirePermissionName && hasAttachedAuthorization)
         {
             return null;
         }
@@ -153,10 +203,42 @@ public static class EndpointPermissionAssertions
         // An exemption waives the permission, not sign-in: without authorization data the endpoint is anonymous.
         if (metadata.GetMetadata<ExemptFromPermissionsAttribute>() is not null)
         {
-            return authorizeData.Count > 0
+            return authorizeData.Count > 0 || hasAttachedAuthorization
                 ? null
                 : "[ExemptFromPermissions] waives the permission, not sign-in; add [Authorize] beside it, or use "
                     + "[AllowAnonymous]";
+        }
+
+        if (requirePermissionName && policyNames.Count > 0)
+        {
+            var definitions = services.GetRequiredService<IPermissionDefinitionManager>();
+            var prefix = services.GetService<IOptions<PermissionManagementOptions>>()?.Value.PolicyNamePrefix;
+
+            foreach (var policyName in policyNames)
+            {
+                if (
+                    prefix is not null
+                    && (!policyName.StartsWith(prefix, StringComparison.Ordinal) || policyName.Length == prefix.Length)
+                )
+                {
+                    continue;
+                }
+
+                var permissionName = prefix is null ? policyName : policyName[prefix.Length..];
+                if (await definitions.FindAsync(permissionName).ConfigureAwait(false) is not null)
+                {
+                    return null;
+                }
+            }
+
+            return policyNames.Count == 1
+                ? $"policy '{policyNames[0]}' is not a permission name"
+                : $"none of the policies '{string.Join("', '", policyNames)}' names a permission";
+        }
+
+        if (hasAttachedAuthorization)
+        {
+            return "attached authorization declares no permission name";
         }
 
         if (authorizeData.Count == 0)

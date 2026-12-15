@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -57,7 +58,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         StatusCodes.Status403Forbidden,
         HeadlessProblemDetailsConstants.Titles.Forbidden,
         "error",
-        GeneralErrorCodes.TenantRequired,
+        TenancyErrors.Codes.TenantRequired,
         null
     )]
     [InlineData("conflict", StatusCodes.Status409Conflict, null, "errors", null, null)]
@@ -65,6 +66,22 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     [InlineData("validation", StatusCodes.Status422UnprocessableEntity, null, "errors", null, null)]
     [InlineData("entity-not-found", StatusCodes.Status404NotFound, null, null, null, null)]
     [InlineData("not-implemented", StatusCodes.Status501NotImplemented, null, null, null, null)]
+    [InlineData(
+        "if-match-required",
+        StatusCodes.Status428PreconditionRequired,
+        HeadlessProblemDetailsConstants.Titles.PreconditionRequired,
+        "error",
+        GeneralErrors.Codes.IfMatchRequired,
+        null
+    )]
+    [InlineData(
+        "precondition-failed",
+        StatusCodes.Status412PreconditionFailed,
+        HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
+        "error",
+        ApiResultErrorCodes.PreconditionFailed,
+        null
+    )]
     public async Task should_map_known_exceptions_to_expected_status_and_problem_details(
         string scenario,
         int expectedStatus,
@@ -87,6 +104,8 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             ]),
             "entity-not-found" => new EntityNotFoundException("User", "123"),
             "not-implemented" => new NotImplementedException(),
+            "if-match-required" => new IfMatchRequiredException(),
+            "precondition-failed" => new PreconditionFailedException(),
             _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
         };
 
@@ -117,6 +136,142 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             harness
                 .Logger.Entries.Should()
                 .Contain(e => e.EventId.Id == expectedWarningLogEventId.Value && e.Level == LogLevel.Warning);
+        }
+    }
+
+    // The precondition exceptions promise their message stays in server logs; the body carries only the descriptor.
+    [Theory]
+    [InlineData("if-match-required")]
+    [InlineData("precondition-failed")]
+    public async Task should_keep_a_precondition_exception_message_out_of_the_problem(string scenario)
+    {
+        // given
+        const string message = "order 42 is stored at revision 7";
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        Exception exception = scenario switch
+        {
+            "if-match-required" => new IfMatchRequiredException(message),
+            "precondition-failed" => new PreconditionFailedException(message),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
+        };
+
+        // when
+        _ = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
+
+        // then
+        var problem = harness.Written.Should().ContainSingle().Subject;
+        problem.Detail.Should().NotContain(message);
+        problem.Title.Should().NotContain(message);
+        problem
+            .Extensions.Values.OfType<ErrorDescriptor>()
+            .Should()
+            .AllSatisfy(error => error.Description.Should().NotContain(message));
+    }
+
+    // A stale If-Match tag is the precondition the request sent evaluating to false, so it is a 412, not a conflict.
+    [Theory]
+    [InlineData(true, StatusCodes.Status412PreconditionFailed)]
+    [InlineData(false, StatusCodes.Status409Conflict)]
+    public async Task should_answer_a_concurrency_failure_by_whether_the_request_sent_an_if_match_tag(
+        bool sentIfMatch,
+        int expectedStatus
+    )
+    {
+        // given
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        if (sentIfMatch)
+        {
+            httpContext.Features.Set(IfMatchTagAccepted.Instance);
+        }
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(
+            httpContext,
+            new DbUpdateConcurrencyException("Concurrency conflict"),
+            AbortToken
+        );
+
+        // then
+        result.Should().BeTrue();
+        var problem = _AssertWrittenProblem(harness, httpContext, expectedStatus);
+
+        if (sentIfMatch)
+        {
+            problem
+                .Extensions["error"]
+                .Should()
+                .BeOfType<ErrorDescriptor>()
+                .Which.Code.Should()
+                .Be(ApiResultErrorCodes.PreconditionFailed);
+        }
+        else
+        {
+            problem
+                .Extensions["errors"]
+                .Should()
+                .BeAssignableTo<IEnumerable<ErrorDescriptor>>()
+                .Which.Should()
+                .ContainSingle(error => error.Code == GeneralErrors.Codes.ConcurrencyFailure);
+        }
+
+        harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5003 && e.Level == LogLevel.Warning);
+    }
+
+    // A stale versioned write (Settings, Features, Permissions, or consumer stores) answers 412 when RequireIfMatch
+    // accepted an If-Match tag, and preserves the module's g:*_version_mismatch descriptor as 409 otherwise.
+    [Theory]
+    [InlineData("g:setting_version_mismatch", true, StatusCodes.Status412PreconditionFailed)]
+    [InlineData("g:setting_version_mismatch", false, StatusCodes.Status409Conflict)]
+    [InlineData("g:feature_version_mismatch", true, StatusCodes.Status412PreconditionFailed)]
+    [InlineData("g:feature_version_mismatch", false, StatusCodes.Status409Conflict)]
+    [InlineData("g:permission_version_mismatch", true, StatusCodes.Status412PreconditionFailed)]
+    [InlineData("g:permission_version_mismatch", false, StatusCodes.Status409Conflict)]
+    public async Task should_answer_version_mismatch_by_whether_the_request_sent_an_if_match_tag(
+        string moduleCode,
+        bool sentIfMatch,
+        int expectedStatus
+    )
+    {
+        // given
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        if (sentIfMatch)
+        {
+            httpContext.Features.Set(IfMatchTagAccepted.Instance);
+        }
+
+        var descriptor = new ErrorDescriptor(moduleCode, "The version changed.");
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(
+            httpContext,
+            new VersionMismatchException(descriptor),
+            AbortToken
+        );
+
+        // then
+        result.Should().BeTrue();
+        var problem = _AssertWrittenProblem(harness, httpContext, expectedStatus);
+
+        if (sentIfMatch)
+        {
+            problem
+                .Extensions["error"]
+                .Should()
+                .BeOfType<ErrorDescriptor>()
+                .Which.Code.Should()
+                .Be(ApiResultErrorCodes.PreconditionFailed);
+        }
+        else
+        {
+            problem
+                .Extensions["errors"]
+                .Should()
+                .BeAssignableTo<IEnumerable<ErrorDescriptor>>()
+                .Which.Should()
+                .ContainSingle(error => error.Code == moduleCode);
         }
     }
 
@@ -151,10 +306,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
 
         // then
         harness.Written.Should().HaveCount(2);
-        var arabicDescription = Messages.ResourceManager.GetString(
-            GeneralErrorCodes.TenantRequired,
-            CultureInfo.GetCultureInfo("ar")
-        );
+        var arabicDescription = TenancyErrors.TenantRequired(CultureInfo.GetCultureInfo("ar")).Description;
         harness.Written[1].Detail.Should().Be(arabicDescription);
         harness
             .Written[1]
@@ -184,7 +336,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         await harness.Handler.TryHandleAsync(httpContext, new MissingTenantContextException(), AbortToken);
 
         // then
-        var arabicDescription = Messages.ResourceManager.GetString(GeneralErrorCodes.TenantRequired, arabic);
+        var arabicDescription = TenancyErrors.TenantRequired(arabic).Description;
         var written = harness.Written.Should().ContainSingle().Subject;
         written.Detail.Should().Be(arabicDescription);
         written
@@ -222,6 +374,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .Be(expectedSeconds.ToString(CultureInfo.InvariantCulture));
         problem.Extensions["retryAfter"].Should().Be(expectedSeconds);
         problem.Extensions["error"].Should().Be(error);
+        problem.Detail.Should().Be(error.Description);
     }
 
     [Fact]
@@ -237,6 +390,12 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             (new UnauthorizedException(reason), new UnauthorizedError(reason)),
             (new ForbiddenException(reason), new ForbiddenError(reason)),
             (new ConflictException(conflicts), new ConflictError(conflicts)),
+            (new PreconditionFailedException(), PreconditionFailedError.Instance),
+            (
+                new TooManyRequestsException(TimeSpan.FromSeconds(15), reason),
+                new TooManyRequestsError(TimeSpan.FromSeconds(15), reason)
+            ),
+            (new ServiceUnavailableException("Dependency unavailable.", reason), new ServiceUnavailableError(reason)),
             (
                 new FluentValidation.ValidationException(failures),
                 new ValidationError
@@ -256,9 +415,36 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             await harness.Handler.TryHandleAsync(httpContext, thrown, AbortToken);
 
             // then
-            var expected = ApiResultErrorProblemDetails.Create(returned, creator, mappings: null);
+            var expected = ApiResultErrorProblemDetails.Create(
+                returned,
+                creator,
+                mappings: null,
+                out var expectedRetryAfter,
+                out var expectedNoStore
+            );
             httpContext.Response.StatusCode.Should().Be(expected.Status, thrown.GetType().Name);
             harness.Written.Should().ContainSingle().Which.Should().BeEquivalentTo(expected, thrown.GetType().Name);
+
+            if (expectedRetryAfter is { } seconds)
+            {
+                httpContext
+                    .Response.Headers.RetryAfter.ToString()
+                    .Should()
+                    .Be(seconds.ToString(CultureInfo.InvariantCulture), thrown.GetType().Name);
+            }
+            else
+            {
+                httpContext.Response.Headers.RetryAfter.Should().BeEmpty(thrown.GetType().Name);
+            }
+
+            if (expectedNoStore)
+            {
+                httpContext.Response.Headers.CacheControl.ToString().Should().Be("no-store", thrown.GetType().Name);
+            }
+            else
+            {
+                httpContext.Response.Headers.CacheControl.Should().BeEmpty(thrown.GetType().Name);
+            }
         }
     }
 
@@ -453,7 +639,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .Should()
             .BeOfType<ErrorDescriptor>()
             .Which.Code.Should()
-            .Be(GeneralErrorCodes.ResourceBusy);
+            .Be(GeneralErrors.Codes.ResourceBusy);
         problem.Detail.Should().NotContain("secret-42");
         problem
             .Extensions.Values.OfType<ErrorDescriptor>()
@@ -484,6 +670,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         httpContext.Response.Headers.CacheControl.ToString().Should().Be("no-store");
         httpContext.Response.Headers.RetryAfter.Should().BeEmpty();
         written.Extensions["error"].Should().BeSameAs(error);
+        written.Detail.Should().Be(error.Description);
         written.Detail.Should().NotContain("redis-prod-01");
         harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5016 && e.Level == LogLevel.Warning);
     }
@@ -510,7 +697,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .Should()
             .BeOfType<ErrorDescriptor>()
             .Which.Code.Should()
-            .Be(GeneralErrorCodes.TenantMismatch);
+            .Be(TenancyErrors.Codes.TenantMismatch);
         written.Detail.Should().NotContain("charity-a").And.NotContain("charity-b");
     }
 
@@ -563,10 +750,118 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .Logger.Entries.Should()
             .Contain(e =>
                 e.EventId.Id == 5015
-                && e.Level == LogLevel.Information
+                && e.Level == LogLevel.Debug
                 && e.Exception is BadHttpRequestException
                 && string.Equals(e.Exception.Message, sentinel, StringComparison.Ordinal)
             );
+    }
+
+    [Theory]
+    [InlineData("unwrapped")]
+    [InlineData("wrapped-by-minimal-api")]
+    public async Task should_map_a_form_over_its_limits_to_413_without_the_exception_message(string scenario)
+    {
+        // given - the form reader's own limit error, thrown directly or wrapped in the 400 a Minimal API throws
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        var formLimit = _CreateFormLimitException();
+        Exception exception = scenario switch
+        {
+            "unwrapped" => formLimit,
+            "wrapped-by-minimal-api" => new BadHttpRequestException(
+                "Failed to read parameter from the request body as form.",
+                StatusCodes.Status400BadRequest,
+                formLimit
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
+        };
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
+
+        // then
+        result.Should().BeTrue();
+        var problem = _AssertWrittenProblem(harness, httpContext, StatusCodes.Status413PayloadTooLarge);
+        problem.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.PayloadTooLarge);
+        problem.Detail.Should().Be(ApiMessagesText.Problem.PayloadTooLarge());
+        harness
+            .Logger.Entries.Should()
+            .Contain(e => e.EventId.Id == 5015 && e.Level == LogLevel.Debug && e.Exception == exception);
+    }
+
+    [Fact]
+    public async Task should_leave_an_invalid_data_exception_the_application_throws_to_the_next_handler()
+    {
+        // given - a BCL type the application can throw for its own reasons
+        var harness = _CreateHarness();
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(
+            new DefaultHttpContext(),
+            new InvalidDataException("The archive is corrupt."),
+            AbortToken
+        );
+
+        // then
+        result.Should().BeFalse();
+        await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+    }
+
+    [Fact]
+    public async Task should_keep_400_for_a_bad_request_wrapping_a_malformed_form()
+    {
+        // given - the form reader's error for a malformed form, not one over its limits
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        var exception = new BadHttpRequestException(
+            "Failed to read parameter from the request body as form.",
+            StatusCodes.Status400BadRequest,
+            new InvalidDataException("Missing content-type boundary.")
+        );
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
+
+        // then
+        result.Should().BeTrue();
+        _AssertWrittenProblem(harness, httpContext, StatusCodes.Status400BadRequest);
+    }
+
+    [Fact]
+    public async Task should_keep_413_without_a_body_when_the_client_takes_no_json()
+    {
+        // given - a browser form post that accepts only HTML
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Headers.Accept = "text/html";
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(httpContext, _CreateFormLimitException(), AbortToken);
+
+        // then - left to the host's error page with the request's status, not a 500, and logged as a client error
+        result.Should().BeFalse();
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status413PayloadTooLarge);
+        await harness.ProblemDetailsService.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+        harness
+            .Logger.Entries.Should()
+            .ContainSingle(e => e.EventId.Id == 5015)
+            .Which.Level.Should()
+            .Be(LogLevel.Debug);
+    }
+
+    private static InvalidDataException _CreateFormLimitException()
+    {
+        try
+        {
+            using var reader = new FormReader("a=1&b=2&c=3") { ValueCountLimit = 2 };
+            reader.ReadForm();
+        }
+        catch (InvalidDataException e)
+        {
+            return e;
+        }
+
+        throw new InvalidOperationException("The form reader accepted a form over its value count limit.");
     }
 
     [Theory]
@@ -674,7 +969,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(GeneralErrorCodes.TenantRequired);
+            .Be(TenancyErrors.Codes.TenantRequired);
     }
 
     [Fact]
@@ -703,7 +998,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         body.Should().NotContain("CUSTOM_OUTER_MESSAGE");
         body.Should().NotContain("SENSITIVE_LAYER_TAG");
         body.Should().NotContain("Sensitive.Layer.Tag");
-        body.Should().Contain(GeneralErrorCodes.TenantRequired);
+        body.Should().Contain(TenancyErrors.Codes.TenantRequired);
     }
 
     [Theory]
@@ -799,7 +1094,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         creator
             .Forbidden(
                 detail: Arg.Any<string?>(),
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == GeneralErrorCodes.TenantRequired)
+                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(_ => throw new InvalidOperationException("creator failure"));
         var harness = _CreateHarness(creator: creator);

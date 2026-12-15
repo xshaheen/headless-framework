@@ -1,0 +1,26 @@
+<Project>
+  <!-- Auto-include **/*.res.json as AdditionalFiles without modifying AdditionalFileItemNames,
+       which avoids conflicts with Microsoft.CodeAnalysis.Analyzers under dotnet format. -->
+  <Target
+    Name="_HeadlessResourcesIncludeAdditionalFiles"
+    BeforeTargets="GenerateMSBuildEditorConfigFileCore;CoreCompile"
+    Condition="'$(HeadlessResourcesAutoInclude)' != 'false'"
+  >
+    <ItemGroup>
+      <_HeadlessResourceCandidateFiles
+        Include="**\*.res.json"
+        Exclude="$(BaseIntermediateOutputPath)**;$(BaseOutputPath)**;obj\**;bin\**;node_modules\**;@(AdditionalFiles)"
+      />
+      <AdditionalFiles Include="@(_HeadlessResourceCandidateFiles)" HeadlessResource="true" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Nest localized *.{culture}.res.json files under their sibling neutral file in IDE explorers. -->
+  <ItemGroup Condition="'$(HeadlessResourcesAutoInclude)' != 'false'">
+    <None
+      Update="**\*.??.res.json;**\*.??-??.res.json;**\*.??-????.res.json;**\*.??-????-??.res.json"
+      DependentUpon="$([System.IO.Path]::GetFileNameWithoutExtension($([System.IO.Path]::GetFileNameWithoutExtension('%(Filename)')))).$(HeadlessResourcesNeutralCulture).res.json"
+    />
+    <None Update="**\*.$(HeadlessResourcesNeutralCulture).res.json" DependentUpon="" />
+  </ItemGroup>
+</Project>

@@ -2,6 +2,8 @@
   <PropertyGroup>
     <RootNamespace>Tests</RootNamespace>
     <OutputType>Exe</OutputType>
+    <!-- Required by DocumentCommentTests so Microsoft.AspNetCore.OpenApi's XML-comment source generator runs on this test assembly. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
     <!-- Referenced directly so its build targets enable the XML-comment interceptors for the native AddOpenApi call. -->

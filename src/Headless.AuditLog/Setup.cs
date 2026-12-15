@@ -59,9 +59,12 @@ public static class SetupAuditLog
 
             services.Configure<AuditLogStorageOptions>(options => setup.StorageOptions.CopyTo(options));
 
-            foreach (var extension in setup.Extensions)
+            var storageExtension = setup.Extensions[0];
+            storageExtension.AddServices(services);
+
+            foreach (var postStorageAction in setup.PostStorageActions)
             {
-                extension.AddServices(services);
+                postStorageAction(services, storageExtension);
             }
 
             return new HeadlessAuditLogBuilder(services);

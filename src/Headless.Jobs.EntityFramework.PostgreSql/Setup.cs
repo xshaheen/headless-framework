@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Coordination;
+using Headless.Sql.PostgreSql;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -113,10 +114,15 @@ public static class SetupPostgreSqlJobsEntityFramework
         /// Uses PostgreSQL atomic, skip-locked claims for the Jobs Entity Framework persistence provider.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+        /// <exception cref="InvalidOperationException">A claim strategy has already been selected.</exception>
         public JobsEfCoreOptionBuilder<TTimeJob, TCronJob> UsePostgreSqlClaims()
         {
             Argument.IsNotNull(builder);
-            builder.UseClaimStrategy(typeof(PostgreSqlJobsClaimStrategy<,,>), GuidGeneratorKey);
+            builder.UseClaimStrategy(
+                typeof(PostgreSqlJobsClaimStrategy<,,>),
+                GuidGeneratorKey,
+                PostgreSqlDialect.Instance
+            );
             return builder;
         }
     }

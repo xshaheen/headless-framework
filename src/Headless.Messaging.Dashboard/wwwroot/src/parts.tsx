@@ -49,9 +49,14 @@ import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery, useQueryClient } from '@headless/dashboard-sdk/query'
 import { Link, useSearchParams } from '@headless/dashboard-sdk/router'
 import { useModuleStale, useNodeStale, useStreamEvent, useStreamStatus } from '@headless/dashboard-sdk/stream'
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
+  claimCheckOf,
+  claimedBodyTooLargeContentType,
+  claimedBodyUnavailableContentType,
   countMessages,
+  fetchClaimCheckState,
+  fetchClaimedBody,
   fetchGenerations,
   fetchMessage,
   markDone,
@@ -61,6 +66,8 @@ import {
   topicOf,
   useMessagingCommands,
   versionsOf,
+  type ClaimCheck,
+  type ClaimCheckState,
   type MessageCommandName,
   type GenerationRow,
   type MessageKind,
@@ -645,22 +652,169 @@ type MessageDetail = NonNullable<ReturnType<typeof useMessageDetail>['data']>
 /** The row's own fields, under what the detail read says when it could not be read. */
 function MessageOverview({
   kind,
+  node,
   row,
   headers,
   correlationId,
+  claim,
   notice,
 }: {
   kind: MessageKind
+  node: string
   row: MessageRow
   headers?: Readonly<Record<string, string | null>>
   correlationId?: string
+  claim?: ClaimCheck
   notice?: ReactNode
 }) {
   return (
     <div>
       {notice}
       <MessageFields kind={kind} row={row} headers={headers} correlationId={correlationId} />
+      {claim ? <ClaimCheckFields kind={kind} node={node} row={row} claim={claim} /> : null}
     </div>
+  )
+}
+
+function claimCheckStateKey(kind: MessageKind, node: string, row: Pick<MessageRow, 'id' | 'version'>) {
+  return ['messaging', 'claim-check', kind, node, row.id, row.version ?? '']
+}
+
+const claimCheckStateText: Readonly<Record<ClaimCheckState, string>> = {
+  exists: 'Stored',
+  missing: 'Blob no longer exists',
+  // The node has no claim check, or its store did not answer within the server's bound.
+  unknown: 'Could not check',
+}
+
+/**
+ * Where a claimed body is stored, for every user who may open the message: the reference is not the body. Whether the
+ * blob still exists is asked of the store once the group shows, so a slow store delays only that field.
+ */
+function ClaimCheckFields({
+  kind,
+  node,
+  row,
+  claim,
+}: {
+  kind: MessageKind
+  node: string
+  row: MessageRow
+  claim: ClaimCheck
+}) {
+  const { api } = useDashboard()
+  const format = useFormat()
+  const state = useQuery({
+    queryKey: claimCheckStateKey(kind, node, row),
+    queryFn: () => fetchClaimCheckState(api, kind, node, row.id),
+    retry: false,
+  })
+
+  return (
+    <FieldGrid label="Claim check">
+      <GridField label="Location" span={2}>
+        <Mono isPath>{claim.location}</Mono>
+      </GridField>
+      <GridField label="Size">{format.size(claim.length)}</GridField>
+      <GridField label="Blob">
+        {state.isPending ? (
+          <Skeleton label="Checking the blob" shape="lines" rows={1} />
+        ) : state.isError ? (
+          claimCheckStateText.unknown
+        ) : (
+          claimCheckStateText[state.data]
+        )}
+      </GridField>
+    </FieldGrid>
+  )
+}
+
+/**
+ * A claimed row's body, which the store holds outside the message: read only when asked, through the payload
+ * endpoint and its permission, because each read costs a store call. The query is keyed by the row, so an answer that
+ * arrives after another row opened lands on the row that asked for it.
+ */
+function ClaimedBody({
+  kind,
+  node,
+  row,
+  claim,
+}: {
+  kind: MessageKind
+  node: string
+  row: MessageRow
+  claim: ClaimCheck
+}) {
+  const { api } = useDashboard()
+  const module = useModule()
+  const format = useFormat()
+  const queryClient = useQueryClient()
+  const [requested, setRequested] = useState(false)
+  // Pressing Show body replaces the button, so focus moves to the region that now holds the loading, body, or error.
+  const region = useRef<HTMLElement>(null)
+  const body = useQuery({
+    queryKey: ['payload', module.id, kind, row.id, row.version ?? ''],
+    queryFn: async () => {
+      try {
+        return await fetchClaimedBody(api, module.id, kind, row.id)
+      } catch (error) {
+        // A gone blob answers 404: the Overview's state says so too, without asking the store again.
+        if (error instanceof DashboardApiError && error.status === 404) {
+          queryClient.setQueryData<ClaimCheckState>(claimCheckStateKey(kind, node, row), 'missing')
+        }
+
+        throw error
+      }
+    },
+    enabled: requested,
+    retry: false,
+  })
+  const size = format.size(claim.length)
+
+  return (
+    <section aria-label="Body" ref={region} tabIndex={-1}>
+      {!requested ? (
+        <EmptyState
+          title="Body stored in the claim check"
+          action={
+            <Button
+              variant="primary"
+              onPress={() => {
+                setRequested(true)
+                region.current?.focus()
+              }}
+            >
+              Show body
+            </Button>
+          }
+        >
+          {`The ${size} body is stored outside the message. Showing it reads it from the claim-check store.`}
+        </EmptyState>
+      ) : body.isPending ? (
+        <Skeleton label="Loading the body" shape="lines" rows={4} />
+      ) : body.isError ? (
+        body.error instanceof DashboardApiError && body.error.status === 403 ? (
+          <PayloadWithheld part="body" />
+        ) : body.error instanceof DashboardApiError && body.error.status === 404 ? (
+          <EmptyState role="alert" title="Blob no longer exists">
+            The claim-check store no longer holds this body, so it cannot be shown or replayed.
+          </EmptyState>
+        ) : (
+          <LoadError message={body.error.message} onRetry={() => void body.refetch()} />
+        )
+      ) : body.data.contentType === claimedBodyUnavailableContentType ? (
+        <LoadError
+          message="This node could not read the body from the claim-check store."
+          onRetry={() => void body.refetch()}
+        />
+      ) : body.data.contentType === claimedBodyTooLargeContentType ? (
+        <EmptyState title="Body too large to show">
+          {`The ${size} body is over the dashboard's response limit. Read it from the store at its location.`}
+        </EmptyState>
+      ) : (
+        <PayloadView content={body.data.content} contentType={body.data.contentType} />
+      )}
+    </section>
   )
 }
 
@@ -862,6 +1016,7 @@ export function MessagePanel({
   // Until the detail is read the id is unknown, and `T` waits rather than falling through to another view.
   useTraceKey(data?.correlationId ?? data?.headers[correlationIdHeader])
   const withheld = data?.payloadWithheld === true
+  const claim = data ? claimCheckOf(data) : undefined
 
   return (
     <DetailPanel
@@ -880,9 +1035,11 @@ export function MessagePanel({
           content: (
             <MessageOverview
               kind={kind}
+              node={node}
               row={row}
               headers={data?.headers}
               correlationId={data?.correlationId}
+              claim={claim}
               notice={
                 gone ? (
                   <EmptyState role="alert" title="This message no longer exists." />
@@ -909,7 +1066,14 @@ export function MessagePanel({
         {
           id: 'body',
           label: 'Body',
-          content: withheld ? <PayloadWithheld part="body" /> : data?.content ? <MessageBody detail={data} /> : null,
+          content: withheld ? (
+            <PayloadWithheld part="body" />
+          ) : claim && data ? (
+            // Keyed by row, so a body shown for one row is not shown, or asked for, on the next one J/K opens.
+            <ClaimedBody key={row.id} kind={kind} node={node} row={row} claim={claim} />
+          ) : data?.content ? (
+            <MessageBody detail={data} />
+          ) : null,
         },
       ]}
     />

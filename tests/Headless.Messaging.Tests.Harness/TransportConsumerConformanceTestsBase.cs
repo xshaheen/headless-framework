@@ -544,6 +544,7 @@ public abstract class TransportConsumerConformanceSessionTestsBase : TestBase
         }
 
         var evidence = support.IssueUrl is null ? support.Rationale : $"{support.Rationale} {support.IssueUrl}";
+        // skip: the conformance manifest marks the scenario unsupported, with a rationale or issue
         Assert.Skip($"{ProviderName} {scenario}: {support.Status}. {evidence}");
     }
 }

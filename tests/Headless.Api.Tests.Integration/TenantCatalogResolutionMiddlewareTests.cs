@@ -11,7 +11,6 @@ using Headless.Api;
 using Headless.Api.ServiceDefaults;
 using Headless.Caching;
 using Headless.MultiTenancy;
-using Headless.MultiTenancy.Resources;
 using Headless.Security;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -137,7 +136,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -175,7 +174,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.Unknown);
+            .Be(TenancyErrors.Codes.TenantUnknown);
 
         disabledResponse.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         var disabledBody = await disabledResponse.Content.ReadAsStringAsync(AbortToken);
@@ -185,7 +184,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.Disabled);
+            .Be(TenancyErrors.Codes.TenantDisabled);
     }
 
     [Fact]
@@ -206,7 +205,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.IdentifierInvalid);
+            .Be(TenancyErrors.Codes.TenantIdentifierInvalid);
     }
 
     [Fact]
@@ -276,7 +275,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.Unknown);
+            .Be(TenancyErrors.Codes.TenantUnknown);
 
         disabledResponse.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         var disabledBody = await disabledResponse.Content.ReadAsStringAsync(AbortToken);
@@ -286,7 +285,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.Disabled);
+            .Be(TenancyErrors.Codes.TenantDisabled);
     }
 
     [Fact]
@@ -307,7 +306,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -336,7 +335,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -354,7 +353,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.IdentifierMismatch);
+            .Be(TenancyErrors.Codes.TenantIdentifierMismatch);
     }
 
     [Fact]
@@ -372,7 +371,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -469,7 +468,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -489,7 +488,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]
@@ -514,7 +513,7 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             .GetProperty("code")
             .GetString()
             .Should()
-            .Be(TenancyErrorCodes.ResolutionFailed);
+            .Be(TenancyErrors.Codes.TenantResolutionFailed);
     }
 
     [Fact]

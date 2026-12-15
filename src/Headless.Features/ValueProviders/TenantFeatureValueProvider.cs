@@ -45,19 +45,17 @@ public sealed class TenantFeatureValueProvider(IFeatureValueStore store, ICurren
         // Acting for another tenant: the current principal's claims (its edition) describe the caller's tenant, not
         // this one, so the lower providers must not read them for it.
         var switched = !string.Equals(providerKey, currentTenant.Id, StringComparison.Ordinal);
-        var previousSwitch = switched ? FeatureTenantSwitch.Enter(providerKey) : null;
-
         var asyncDisposable = DisposableFactory.Create(
-            // ReSharper disable once NotDisposedResource -- the returned IAsyncDisposable is disposed by the caller, which restores the original tenant context.
-            (TenantScope: currentTenant.Change(providerKey), Switched: switched, PreviousSwitch: previousSwitch),
+            // ReSharper disable NotDisposedResource -- the returned IAsyncDisposable is disposed by the caller, which ends both scopes.
+            (
+                TenantScope: currentTenant.Change(providerKey),
+                SwitchScope: switched ? FeatureTenantSwitch.Enter(providerKey) : null
+            ),
+            // ReSharper restore NotDisposedResource
             static scopes =>
             {
+                scopes.SwitchScope?.Dispose();
                 scopes.TenantScope.Dispose();
-
-                if (scopes.Switched)
-                {
-                    FeatureTenantSwitch.Restore(scopes.PreviousSwitch);
-                }
 
                 return ValueTask.CompletedTask;
             }

@@ -8,6 +8,7 @@ using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
@@ -35,7 +36,8 @@ public sealed class ProblemDetailsCreatorTests : TestBase
     private static ProblemDetailsCreator _CreateCreator(
         TimeProvider? timeProvider = null,
         IBuildInformationAccessor? buildInfo = null,
-        IHttpContextAccessor? httpContextAccessor = null
+        IHttpContextAccessor? httpContextAccessor = null,
+        IOptions<ApiBehaviorOptions>? apiBehaviorOptions = null
     )
     {
         timeProvider ??= new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -49,7 +51,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
 
         httpContextAccessor ??= _CreateHttpContextAccessor();
 
-        var apiBehaviorOptions = Options.Create(new ApiBehaviorOptions());
+        apiBehaviorOptions ??= Options.Create(new ApiBehaviorOptions());
 
         return new ProblemDetailsCreator(
             timeProvider,
@@ -83,49 +85,61 @@ public sealed class ProblemDetailsCreatorTests : TestBase
                 nameof(IProblemDetailsCreator.EntityNotFound),
                 StatusCodes.Status404NotFound,
                 HeadlessProblemDetailsConstants.Titles.EntityNotFound,
-                Messages.problem_entity_not_found
+                ApiMessagesText.Problem.EntityNotFound()
             },
             {
                 nameof(IProblemDetailsCreator.BadRequest),
                 StatusCodes.Status400BadRequest,
                 HeadlessProblemDetailsConstants.Titles.BadRequest,
-                Messages.problem_bad_request
+                ApiMessagesText.Problem.BadRequest()
             },
             {
                 nameof(IProblemDetailsCreator.Forbidden),
                 StatusCodes.Status403Forbidden,
                 HeadlessProblemDetailsConstants.Titles.Forbidden,
-                Messages.problem_forbidden
+                ApiMessagesText.Problem.Forbidden()
             },
             {
                 nameof(IProblemDetailsCreator.Unauthorized),
                 StatusCodes.Status401Unauthorized,
                 HeadlessProblemDetailsConstants.Titles.Unauthorized,
-                Messages.problem_unauthorized
+                ApiMessagesText.Problem.Unauthorized()
             },
             {
                 nameof(IProblemDetailsCreator.RequestTimeout),
                 StatusCodes.Status408RequestTimeout,
                 HeadlessProblemDetailsConstants.Titles.RequestTimeout,
-                Messages.problem_request_timeout
+                ApiMessagesText.Problem.RequestTimeout()
+            },
+            {
+                nameof(IProblemDetailsCreator.PreconditionFailed),
+                StatusCodes.Status412PreconditionFailed,
+                HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
+                ApiMessagesText.Problem.PreconditionFailed()
+            },
+            {
+                nameof(IProblemDetailsCreator.PreconditionRequired),
+                StatusCodes.Status428PreconditionRequired,
+                HeadlessProblemDetailsConstants.Titles.PreconditionRequired,
+                ApiMessagesText.Problem.PreconditionRequired()
             },
             {
                 nameof(IProblemDetailsCreator.NotImplemented),
                 StatusCodes.Status501NotImplemented,
                 HeadlessProblemDetailsConstants.Titles.NotImplemented,
-                Messages.problem_not_implemented
+                ApiMessagesText.Problem.NotImplemented()
             },
             {
                 nameof(IProblemDetailsCreator.TooManyRequests),
                 StatusCodes.Status429TooManyRequests,
                 HeadlessProblemDetailsConstants.Titles.TooManyRequests,
-                Messages.problem_too_many_requests
+                ApiMessagesText.Problem.TooManyRequests()
             },
             {
                 nameof(IProblemDetailsCreator.ServiceUnavailable),
                 StatusCodes.Status503ServiceUnavailable,
                 HeadlessProblemDetailsConstants.Titles.ServiceUnavailable,
-                Messages.problem_service_unavailable
+                ApiMessagesText.Problem.ServiceUnavailable()
             },
         };
 
@@ -150,6 +164,8 @@ public sealed class ProblemDetailsCreatorTests : TestBase
             nameof(IProblemDetailsCreator.Forbidden) => creator.Forbidden(),
             nameof(IProblemDetailsCreator.Unauthorized) => creator.Unauthorized(),
             nameof(IProblemDetailsCreator.RequestTimeout) => creator.RequestTimeout(),
+            nameof(IProblemDetailsCreator.PreconditionFailed) => creator.PreconditionFailed(),
+            nameof(IProblemDetailsCreator.PreconditionRequired) => creator.PreconditionRequired(),
             nameof(IProblemDetailsCreator.NotImplemented) => creator.NotImplemented(),
             nameof(IProblemDetailsCreator.TooManyRequests) => creator.TooManyRequests(60),
             nameof(IProblemDetailsCreator.ServiceUnavailable) => creator.ServiceUnavailable(),
@@ -195,8 +211,52 @@ public sealed class ProblemDetailsCreatorTests : TestBase
 
         // then - an absent key, not a zero, so a client cannot read a promise the server never made
         tooMany.Extensions.Should().ContainKey("retryAfter").WhoseValue.Should().Be(120);
+        tooMany.Extensions.Should().NotContainKey("limit").And.NotContainKey("windowSeconds");
         unavailableWithoutDuration.Extensions.Should().NotContainKey("retryAfter");
         unavailableWithDuration.Extensions.Should().ContainKey("retryAfter").WhoseValue.Should().Be(30);
+    }
+
+    [Fact]
+    public void should_include_optional_quota_metadata_on_too_many_requests_only_when_supplied()
+    {
+        // given
+        var creator = _CreateCreator();
+
+        // when
+        var withBoth = creator.TooManyRequests(retryAfterSeconds: 17, limit: 5, windowSeconds: 60);
+        var withLimitOnly = creator.TooManyRequests(retryAfterSeconds: 1, limit: 10);
+        var withWindowOnly = creator.TooManyRequests(retryAfterSeconds: 30, windowSeconds: 300);
+
+        // then
+        withBoth.Extensions.Should().ContainKey("limit").WhoseValue.Should().Be(5);
+        withBoth.Extensions.Should().ContainKey("windowSeconds").WhoseValue.Should().Be(60);
+
+        withLimitOnly.Extensions.Should().ContainKey("limit").WhoseValue.Should().Be(10);
+        withLimitOnly.Extensions.Should().NotContainKey("windowSeconds");
+
+        withWindowOnly.Extensions.Should().NotContainKey("limit");
+        withWindowOnly.Extensions.Should().ContainKey("windowSeconds").WhoseValue.Should().Be(300);
+    }
+
+    [Theory]
+    [InlineData(0, 60, "limit")]
+    [InlineData(-5, 60, "limit")]
+    [InlineData(5, 0, "windowSeconds")]
+    [InlineData(5, -1, "windowSeconds")]
+    public void should_reject_non_positive_quota_metadata_in_too_many_requests(
+        int limit,
+        int windowSeconds,
+        string expectedParam
+    )
+    {
+        // given
+        var creator = _CreateCreator();
+
+        // when
+        var act = () => creator.TooManyRequests(retryAfterSeconds: 10, limit: limit, windowSeconds: windowSeconds);
+
+        // then
+        act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName(expectedParam);
     }
 
     [Fact]
@@ -216,7 +276,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         // then
         result.Status.Should().Be(StatusCodes.Status422UnprocessableEntity);
         result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.UnprocessableEntity);
-        result.Detail.Should().Be(Messages.problem_unprocessable_entity);
+        result.Detail.Should().Be(ApiMessagesText.Problem.UnprocessableEntity());
         result.Extensions.Should().ContainKey("errors").WhoseValue.Should().BeEquivalentTo(errors);
         _AssertNormalized(result);
     }
@@ -238,7 +298,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         // then
         result.Status.Should().Be(StatusCodes.Status409Conflict);
         result.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.Conflict);
-        result.Detail.Should().Be(Messages.problem_conflict);
+        result.Detail.Should().Be(ApiMessagesText.Problem.Conflict());
         result.Extensions.Should().ContainKey("errors").WhoseValue.Should().BeEquivalentTo(errors);
         _AssertNormalized(result);
     }
@@ -275,6 +335,16 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         HeadlessProblemDetailsConstants.Titles.RequestTimeout
     )]
     [InlineData(
+        nameof(IProblemDetailsCreator.PreconditionFailed),
+        StatusCodes.Status412PreconditionFailed,
+        HeadlessProblemDetailsConstants.Titles.PreconditionFailed
+    )]
+    [InlineData(
+        nameof(IProblemDetailsCreator.PreconditionRequired),
+        StatusCodes.Status428PreconditionRequired,
+        HeadlessProblemDetailsConstants.Titles.PreconditionRequired
+    )]
+    [InlineData(
         nameof(IProblemDetailsCreator.NotImplemented),
         StatusCodes.Status501NotImplemented,
         HeadlessProblemDetailsConstants.Titles.NotImplemented
@@ -309,6 +379,8 @@ public sealed class ProblemDetailsCreatorTests : TestBase
             nameof(IProblemDetailsCreator.Forbidden) => creator.Forbidden(detail, error),
             nameof(IProblemDetailsCreator.Unauthorized) => creator.Unauthorized(detail, error),
             nameof(IProblemDetailsCreator.RequestTimeout) => creator.RequestTimeout(detail, error),
+            nameof(IProblemDetailsCreator.PreconditionFailed) => creator.PreconditionFailed(detail, error),
+            nameof(IProblemDetailsCreator.PreconditionRequired) => creator.PreconditionRequired(detail, error),
             nameof(IProblemDetailsCreator.NotImplemented) => creator.NotImplemented(detail, error),
             nameof(IProblemDetailsCreator.TooManyRequests) => creator.TooManyRequests(60, detail, error),
             nameof(IProblemDetailsCreator.ServiceUnavailable) => creator.ServiceUnavailable(30, detail, error),
@@ -321,6 +393,44 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         result.Detail.Should().Be(detail);
         result.Extensions.Should().ContainKey("error").WhoseValue.Should().Be(error);
         result.Extensions.Should().NotContainKey("errors");
+        _AssertNormalized(result);
+    }
+
+    [Theory]
+    [MemberData(nameof(DefaultSingleErrorFactories))]
+    public void should_promote_error_description_into_detail_when_detail_is_omitted(
+        string factory,
+        int expectedStatus,
+        string expectedTitle,
+        string? _
+    )
+    {
+        // given
+        var creator = _CreateCreator();
+        var error = new ErrorDescriptor("app:reason", "Specific failure reason.");
+
+        // when
+        var result = factory switch
+        {
+            nameof(IProblemDetailsCreator.EndpointNotFound) => creator.EndpointNotFound(error: error),
+            nameof(IProblemDetailsCreator.EntityNotFound) => creator.EntityNotFound(error: error),
+            nameof(IProblemDetailsCreator.BadRequest) => creator.BadRequest(error: error),
+            nameof(IProblemDetailsCreator.Forbidden) => creator.Forbidden(error: error),
+            nameof(IProblemDetailsCreator.Unauthorized) => creator.Unauthorized(error: error),
+            nameof(IProblemDetailsCreator.RequestTimeout) => creator.RequestTimeout(error: error),
+            nameof(IProblemDetailsCreator.PreconditionFailed) => creator.PreconditionFailed(error: error),
+            nameof(IProblemDetailsCreator.PreconditionRequired) => creator.PreconditionRequired(error: error),
+            nameof(IProblemDetailsCreator.NotImplemented) => creator.NotImplemented(error: error),
+            nameof(IProblemDetailsCreator.TooManyRequests) => creator.TooManyRequests(60, error: error),
+            nameof(IProblemDetailsCreator.ServiceUnavailable) => creator.ServiceUnavailable(30, error: error),
+            _ => throw new ArgumentOutOfRangeException(nameof(factory), factory, message: null),
+        };
+
+        // then
+        result.Status.Should().Be(expectedStatus);
+        result.Title.Should().Be(expectedTitle);
+        result.Detail.Should().Be(error.Description);
+        result.Extensions.Should().ContainKey("error").WhoseValue.Should().Be(error);
         _AssertNormalized(result);
     }
 
@@ -398,7 +508,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
 
         // then
         problemDetails.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.InternalError);
-        problemDetails.Detail.Should().Be(Messages.problem_internal_error);
+        problemDetails.Detail.Should().Be(ApiMessagesText.Problem.InternalError());
     }
 
     [Fact]
@@ -422,19 +532,31 @@ public sealed class ProblemDetailsCreatorTests : TestBase
                 StatusCodes.Status408RequestTimeout,
                 HeadlessProblemDetailsConstants.Titles.RequestTimeout,
                 HeadlessProblemDetailsConstants.Types.RequestTimeout,
-                Messages.problem_request_timeout
+                ApiMessagesText.Problem.RequestTimeout()
+            },
+            {
+                StatusCodes.Status412PreconditionFailed,
+                HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
+                HeadlessProblemDetailsConstants.Types.PreconditionFailed,
+                ApiMessagesText.Problem.PreconditionFailed()
             },
             {
                 StatusCodes.Status413PayloadTooLarge,
                 HeadlessProblemDetailsConstants.Titles.PayloadTooLarge,
                 HeadlessProblemDetailsConstants.Types.PayloadTooLarge,
-                Messages.problem_payload_too_large
+                ApiMessagesText.Problem.PayloadTooLarge()
+            },
+            {
+                StatusCodes.Status428PreconditionRequired,
+                HeadlessProblemDetailsConstants.Titles.PreconditionRequired,
+                HeadlessProblemDetailsConstants.Types.PreconditionRequired,
+                ApiMessagesText.Problem.PreconditionRequired()
             },
             {
                 StatusCodes.Status501NotImplemented,
                 HeadlessProblemDetailsConstants.Titles.NotImplemented,
                 HeadlessProblemDetailsConstants.Types.NotImplemented,
-                Messages.problem_not_implemented
+                ApiMessagesText.Problem.NotImplemented()
             },
         };
 
@@ -461,8 +583,33 @@ public sealed class ProblemDetailsCreatorTests : TestBase
     }
 
     [Theory]
+    [MemberData(nameof(BackfilledStatuses))]
+    public void should_backfill_the_framework_title_and_type_when_mvc_maps_the_status(
+        int status,
+        string expectedTitle,
+        string expectedType,
+        string expectedDetail
+    )
+    {
+        // given - with MVC registered, ApiBehaviorOptions maps 413 (and others) in ASP.NET Core's own wording
+        using var services = new ServiceCollection().AddControllers().Services.BuildServiceProvider();
+        var creator = _CreateCreator(apiBehaviorOptions: services.GetRequiredService<IOptions<ApiBehaviorOptions>>());
+        var problemDetails = new ProblemDetails { Status = status };
+
+        // when
+        creator.Normalize(problemDetails);
+
+        // then - the same shape an app without MVC writes
+        problemDetails.Title.Should().Be(expectedTitle);
+        problemDetails.Type.Should().Be(expectedType);
+        problemDetails.Detail.Should().Be(expectedDetail);
+    }
+
+    [Theory]
     [InlineData(StatusCodes.Status408RequestTimeout)]
+    [InlineData(StatusCodes.Status412PreconditionFailed)]
     [InlineData(StatusCodes.Status413PayloadTooLarge)]
+    [InlineData(StatusCodes.Status428PreconditionRequired)]
     [InlineData(StatusCodes.Status501NotImplemented)]
     public void should_preserve_existing_title_type_and_detail_for_backfilled_statuses(int status)
     {

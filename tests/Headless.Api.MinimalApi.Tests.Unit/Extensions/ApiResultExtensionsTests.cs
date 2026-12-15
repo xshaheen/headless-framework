@@ -189,6 +189,25 @@ public sealed class ApiResultExtensionsTests : TestBase
     }
 
     [Fact]
+    public void should_pass_each_status_default_code_for_message_only_results()
+    {
+        // given - a client tells a 401, a 403, and a 409 apart by code alone
+        var creator = _CreateProblemDetailsCreator();
+
+        // when
+        _ = ApiResult.Unauthorized("Session expired").Error.ToHttpResult(_RequestFor(creator));
+        _ = ApiResult.Forbidden("Only owners can edit").Error.ToHttpResult(_RequestFor(creator));
+        _ = ApiResult.Conflict("Email already exists").Error.ToHttpResult(_RequestFor(creator));
+
+        // then
+        creator.Received(1).Unauthorized(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:unauthorized"));
+        creator.Received(1).Forbidden(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:forbidden"));
+        creator
+            .Received(1)
+            .Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.Single().Code == "g:conflict"));
+    }
+
+    [Fact]
     public void should_preserve_unauthorized_descriptor_when_mapping_to_401()
     {
         // given

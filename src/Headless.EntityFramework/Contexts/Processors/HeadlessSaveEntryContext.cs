@@ -5,8 +5,6 @@ using Headless.Context;
 using Headless.Domain;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
-using AccountId = Headless.Primitives.AccountId;
-using UserId = Headless.Primitives.UserId;
 
 namespace Headless.EntityFramework;
 
@@ -29,7 +27,9 @@ public sealed class HeadlessSaveEntryContext(DbContext dbContext, string? tenant
     private List<EmitterIntegrationEvents>? _integrationEventEmitters;
     private List<EventContext<object>>? _pendingDomainEvents;
     private HashSet<string>? _queuedDomainIds;
-    private (UserId? UserId, AccountId? AccountId)? _actor;
+    private StampActor? _stampActor;
+    private StampActor? _principalIds;
+    private List<object>? _stampOverrides;
 
     /// <summary>
     /// Domain-event emitters collected during processing. Internal plumbing between the terminal
@@ -89,11 +89,38 @@ public sealed class HeadlessSaveEntryContext(DbContext dbContext, string? tenant
     }
 
     /// <summary>
-    /// The current actor's user and account ids, read from <paramref name="currentUser"/> once per save: an
-    /// <see cref="ICurrentUser"/> may re-scan its claims on every read.
+    /// The actor this save stamps in audit actor ids, resolved once per save: the scope open when the save runs governs
+    /// every entry. Outside every scope it is the signed-in user's ids, read once and shared with the audit log, because
+    /// an <see cref="ICurrentUser"/> may re-scan its claims on every read.
     /// </summary>
-    internal (UserId? UserId, AccountId? AccountId) GetActor(ICurrentUser currentUser) =>
-        _actor ??= (currentUser.UserId, currentUser.AccountId);
+    internal StampActor GetStampActor(ICurrentStampActor stampActor, ICurrentUser currentUser) =>
+        _stampActor ??= stampActor.Override ?? GetPrincipalIds(currentUser);
+
+    /// <summary>
+    /// The signed-in user's ids the audit log records for this save, read from <paramref name="currentUser"/> once per
+    /// save. They stay the acting principal's even inside an <see cref="ICurrentStampActor.Change"/> scope.
+    /// </summary>
+    internal StampActor GetPrincipalIds(ICurrentUser currentUser) =>
+        _principalIds ??= new StampActor(currentUser.UserId, currentUser.AccountId);
+
+    /// <summary>Records that this save stamps <paramref name="entity"/> with its own actor override.</summary>
+    internal void TrackStampOverride(object entity) => (_stampOverrides ??= []).Add(entity);
+
+    /// <summary>Removes the actor overrides this save used, once the save has succeeded.</summary>
+    internal void ReleaseStampOverrides()
+    {
+        if (_stampOverrides is null)
+        {
+            return;
+        }
+
+        foreach (var entity in _stampOverrides)
+        {
+            HeadlessEntryStampActors.Remove(entity);
+        }
+
+        _stampOverrides = null;
+    }
 
     internal int DomainEventCursor { get; set; }
 

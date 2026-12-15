@@ -145,7 +145,7 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
         while (host.Clock.GetUtcNow() - storedAt < grace * 4)
         {
             var mark = host.Clock.WaitMark;
-            host.Advance(keeperTick);
+            await host.AdvanceAsync(keeperTick, AbortToken);
 
             // A pass arms the next one only once its hold is written, so the pickup this advance fired never meets a
             // hold in flight.

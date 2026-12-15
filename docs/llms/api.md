@@ -35,11 +35,12 @@ Other packages:
 
 - Install `Headless.Api.ServiceDefaults` for a new API. Do not register compression, security headers, JSON defaults, OpenTelemetry, OpenAPI, or problem details by hand: `AddHeadless()` and `UseHeadless()` do it. The security headers are listed in [Standard middleware order](#standard-middleware-order). Pass toggles through `AddHeadless(configureServices: options => ...)`.
 - Call `UseHeadless()` first in the pipeline, then add the app's own middleware after it. To drop an edge step, turn off its switch in `UseHeadless(options => ...)`. Do not turn a step off and re-add it by hand, because that breaks the fixed order. See [Standard middleware order](#standard-middleware-order).
-- Configure proxies (`KnownProxies`, `KnownIPNetworks`, `ForwardLimit`, `ForwardedHeaders`) with `builder.Services.Configure<ForwardedHeadersOptions>(...)`. Do not call `app.UseForwardedHeaders()` a second time: each pass consumes one more `X-Forwarded-For` hop.
+- Configure proxies (`KnownProxies`, `KnownIPNetworks`, `ForwardLimit`, `ForwardedHeaders`) with `builder.Services.Configure<ForwardedHeadersOptions>(...)`. Do not call `app.UseForwardedHeaders()` a second time (except when stripping an internal load balancer hop ahead of `app.UseCloudflareProxy()` with `app.UseHeadless(o => o.UseForwardedHeaders = false)`): each pass consumes one more `X-Forwarded-For` hop.
 - Keep `TrustForwardedHeadersFromAnyProxy` off unless only trusted proxy infrastructure can reach the service. With it on, any client can spoof the forwarded host and scheme.
 - Antiforgery is off by default. For cookie-authenticated apps, set `options.Antiforgery.Enabled = true` and call `app.UseAntiforgery()` yourself after `UseAuthentication()` and `UseAuthorization()`. Bearer-token APIs leave it off.
 - Inject `IRequestContext` for the request's user, tenant, locale, time zone, and correlation ID. Do not read `HttpContext` in service code.
-- Branch on a problem's `error.code`, `title`, or `type`, never on `detail` or a description: those are localized. Call a `*MessageDescriber` factory per response, never cache its result in a `static`. See [What clients branch on, and what is localized](#what-clients-branch-on-and-what-is-localized).
+- Branch on a problem's `error.code`, `title`, or `type`, never on `detail` or a description: those are localized. Call a generated `*Errors` catalog method per response, never cache its result in a `static`. See [What clients branch on, and what is localized](#what-clients-branch-on-and-what-is-localized).
+- Mark an endpoint whose body follows the request culture with `.VaryByAcceptLanguage()` (Minimal API, route group, or `MapControllers()`) or `[VaryByAcceptLanguage]` (one MVC action or controller). Do not add `Accept-Language` by assigning `Response.Headers.Vary` or with `[ResponseCache(VaryByHeader = ...)]`: both replace the names already listed. Mark an action that carries `[ResponseCache]` with `[VaryByAcceptLanguage]`, not the convention. See [Vary on the request language](#vary-on-the-request-language).
 - Write a CORS policy in code with ASP.NET Core's `AddCors`, or bind it from configuration with `services.AddHeadlessCors(configuration.GetSection("Cors"))`. Never combine `SetIsOriginAllowed(_ => true)` with `AllowCredentials()`: that reflects every origin and hands it the user's session. Approve origins known only at request time (tenant custom domains) through an `ICorsOriginSource`. See [CORS](#cors).
 - Use `AddHeadlessAllowAnyCors()` in Development only. It never allows credentials and fails startup outside Development unless `AllowAnyOriginOutsideDevelopment` is set for a deliberately public API.
 - Do not treat CORS as protection from non-browser callers. Native mobile clients send no `Origin` header, so no policy applies to them.
@@ -69,19 +70,32 @@ Other packages:
 
 ### Problem details and error codes
 
-`AddHeadlessProblemDetails()`, which `AddHeadless()` calls, registers `IProblemDetailsCreator` and one exception handler for every exception the framework knows (see [the exception table](#map-your-own-exceptions-and-errors)). Every problem body carries the extensions `traceId`, `buildNumber`, `commitNumber`, `instance`, and `timestamp`. Every framework error code, FluentValidation failures included, has the shape `g:lower_snake_case` (`g:tenant_required`, `g:cross_tenant_write`, `g:idempotency_key_reused`) and appears in `error.code` or `errors[].code`. Branch on the `public const string` values of the `*ErrorCodes` holders: `GeneralErrorCodes` and `IdentityErrorCodes` (in `Headless.Api.Resources`), and `HttpIdempotencyErrorCodes`.
+`AddHeadlessProblemDetails()`, which `AddHeadless()` calls, registers `IProblemDetailsCreator` and one exception handler for every exception the framework knows (see [the exception table](#map-your-own-exceptions-and-errors)). Every problem body carries the extensions `traceId`, `buildNumber`, `commitNumber`, `instance`, and `timestamp`. Every framework error code uses `prefix:lower_snake_case` (`g:` for general and domain modules such as `g:tenant_required`, `g:cross_tenant_write`, `g:idempotency_key_reused`, `g:setting_version_mismatch`; `auth:` and `user:` for Identity) and appears in `error.code` or `errors[].code`. Branch on the `public const string` values in `ApiResultErrorCodes` (`Headless.Primitives`), `FluentValidatorErrorCodes` (FluentValidation's built-in validators), and the `Codes` class of each module's generated catalog: `GeneralErrors` (`Headless.Api`), `IdentityErrors` (`Headless.Api.Identity`), `HttpIdempotencyErrors` (`Headless.Idempotency`), `FluentValidatorErrors` (`Headless.FluentValidation`), `TenancyErrors` (`Headless.MultiTenancy`), `CaptchaErrors` (`Headless.Captcha`), `FeatureErrors` (`Headless.Features`), `PermissionErrors` (`Headless.Permissions`), `SettingErrors` (`Headless.Settings`), and `PaymobErrors` (`Headless.Payments.Paymob`). Each code has one constant.
+
+#### The wire contract for non-.NET clients
+
+A client written in another language, such as a TypeScript web client, reads codes and header names from the OpenAPI document your server serves, such as `GET /openapi/v1.json` (see [Client semantics extensions](openapi.md#client-semantics-extensions)). Never copy a code or header string into client code by hand: a renamed code then fails only at run time. Generate from the document of the build you deploy, because the document is built from the running code and so is the only copy that cannot drift from it.
+
+- `x-headless-error-codes` (document root): each `code` and the `constants` that declare it, each with its NuGet `package`, `type`, `group`, and `name`. `type` is the declaring class's full name (`MyApp.Orders.OrderErrors.Codes`). `group` is the name to give the constants in a client: a generated catalog's class and nested groups without the namespace or `Codes` (`OrderErrors`, `OrderErrors.Payment`), or an `*ErrorCodes` class without the namespace (`ApiResultErrorCodes`). Error definitions are decoupled from HTTP statuses; HTTP status mapping is owned by `ApiResult`, the exception handler, and per-endpoint `ProducesErrorCode` declarations.
+- `x-headless-message-codes` (document root, present when generated message catalogs are registered): each message `code` from `*Messages` catalogs with its `constants`.
+- `x-headless-headers` (document root): every `HttpHeaderNames` constant (`If-Match`, `If-None-Match`, `Retry-After`, `WWW-Authenticate`, `Idempotency-Key`, `Idempotent-Replayed`, ...), with its `package` and `constant` name.
+- `x-headless-problem-codes` (each operation): the codes that one operation can answer, paired with the HTTP statuses that operation returns them under.
+
+Document tables are read by `HeadlessWireContract` (`Headless.Api`) from zero-reflection assembly-level `[assembly: ResourceCatalogAttribute]` registrations emitted by `Headless.Generator.Resources` and from public static `*ErrorCodes` classes in your application's assemblies. Discovery follows the host's dependency graph so unrelated third-party packages are excluded and the output does not vary with assembly load order. For an external package or unloaded assembly outside that set, add it to `HeadlessOpenApiOptions.ErrorCodeAssemblies` (see [Client semantics extensions](openapi.md#client-semantics-extensions)). Declare your own endpoint's codes with `ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.AlreadyCancelled)` (`Headless.Api.Abstractions`), and they join that operation's `x-headless-problem-codes` under that status.
+
+**Verify:** `GET /openapi/v1.json` on your running host returns a document whose `x-headless-error-codes` includes `g:idempotency_key_reused` and whose `x-headless-headers` lists `If-Match`.
 
 #### What clients branch on, and what is localized
 
 `type`, `status`, `title`, and every error `code` never vary by culture or release. `title` is a kebab-case identifier from `HeadlessProblemDetailsConstants.Titles` (`entity-not-found`, `validation-problem`), not prose. Clients branch on `code`, `title`, and `type`, never on `detail` or an error `description`.
 
-- **Default details are localized per call.** Every `IProblemDetailsCreator` factory, and `Normalize` when it fills a missing `Detail` for 404, 408, 413, 500, or 501, resolves the default text under `CultureInfo.CurrentUICulture` at the moment it runs. English, formal Arabic (`ar`), and Egyptian Arabic (`ar-EG`) ship with the framework. See [Regional Arabic](utilities.md#regional-arabic). A culture without a translation, or an app without `UseRequestLocalization()`, gets English.
+- **Default details are localized per call.** Every `IProblemDetailsCreator` factory, and `Normalize` when it fills a missing `Detail` for 404, 408, 412, 413, 428, 500, or 501, resolves the default text under `CultureInfo.CurrentUICulture` at the moment it runs. When a single-error factory (or `Normalize`) carries an `ErrorDescriptor` in `Extensions["error"]` and no explicit `detail` was supplied, `Detail` takes that descriptor's localized `Description` instead of the generic status text. English, formal Arabic (`ar`), and Egyptian Arabic (`ar-EG`) ship with the framework. See [Regional Arabic](utilities.md#regional-arabic). A culture without a translation, or an app without `UseRequestLocalization()`, gets English.
 - **Responses written by `UseHeadless()` follow the request culture.** The exception handler, the status-code rewriter, and status-code pages re-apply the culture the request negotiated (`IRequestCultureFeature`), so an Arabic request gets Arabic problem details whether `UseRequestLocalization()` runs before or after `UseHeadless()`. A request that request localization never reached keeps `CurrentUICulture`. Your own `CustomizeProblemDetails` delegates and `IProblemDetailsWriter` implementations do not get this. Read `IRequestCultureFeature` there yourself.
 - **Your own `IExceptionHandler` runs in the request culture too.** `AddHeadlessProblemDetails()` registers a handler first in the `IExceptionHandler` list that applies the culture the request negotiated and handles nothing, so every handler after it, yours included, reads that culture whether you register it before or after `AddHeadless()`. Read `CultureInfo.CurrentUICulture` in your handler, as the framework's own handler does. Code outside the exception handler, such as middleware registered ahead of `UseHeadless()`, is back on its own culture once the handlers finish or one of them throws. ASP.NET Core's `aspnetcore.diagnostics.exceptions` metric reports the type of the handler that handled the exception as `aspnetcore.diagnostics.handler.type`. Two limits apply:
   - A handler you insert at the front of the service collection after `AddHeadless()` runs before the culture is applied, so it reads the server culture. Register it with `AddExceptionHandler<T>()` instead.
   - A handler that is not an `async` method and sets `CultureInfo.CurrentCulture` or `CurrentUICulture`, then returns `false`, passes that culture to the handlers after it. An `async` handler's change ends when it returns.
 - **A caller-supplied `detail` passes through unchanged.** `creator.Forbidden(detail: "...")` writes exactly that string under every culture, and `Normalize` never replaces a `Detail` that is already set. A decorator that rewrites `Detail` unconditionally overwrites the caller's text.
-- **Framework error descriptions are localized the same way.** `GeneralMessageDescriber`, `IdentityMessageDescriber`, `TenancyMessageDescriber`, and the other `*MessageDescriber` factories build a new descriptor per call. Call them per response: a descriptor cached in a `static` keeps the culture of its first caller.
+- **Framework error descriptions are localized the same way.** `GeneralErrors`, `IdentityErrors`, `TenancyErrors`, and the other generated `*Errors` catalogs return the descriptor for the current UI culture on each call. Call them per response: a descriptor cached in a `static` keeps the culture of its first caller.
 - **Localize your own codes through `IErrorDescriptionLocalizer`.** `Normalize`, which every factory and the `ToHttpResult` and `ToActionResult` bridges run, passes each `ErrorDescriptor` in the `error` and `errors` extensions to the localizer. A returned string replaces the description on a copy of the descriptor: code, severity, and params are kept, and the caller's instance is never changed. `null` keeps the original. `AddHeadlessProblemDetails()` registers a no-op default with `TryAddSingleton`, so register yours before or after it. The localizer is a singleton called concurrently, so read the culture per call.
 
 ```csharp
@@ -101,6 +115,34 @@ builder.Services.AddSingleton<IErrorDescriptionLocalizer, AppErrorLocalizer>();
 
 **Verify:** send a request with `Accept-Language: ar` to an endpoint that returns one of your codes, and assert that `errors[].description` is the Arabic text while `errors[].code` is unchanged.
 
+#### Vary on the request language
+
+Every problem response written through `AddHeadlessProblemDetails()` carries `Vary: Accept-Language`, because its `detail` and descriptions follow the request culture. That holds whatever the client's `Accept` header: when no problem-details writer accepts the request (`Accept: text/html`, or an app writer that declines), the body that `Results.Problem`, the status-code rewriter, or the exception handler writes instead carries it too. An `IProblemDetailsService` you register after `AddHeadless()` replaces the one that adds it on those fallback bodies. A shared cache or CDN then stores one copy per requested language. The name is appended once, after any names the response already lists.
+
+Your own endpoints do not vary by language unless you mark them. Mark each endpoint whose success body is localized:
+
+```csharp
+// Minimal API: one endpoint, or every endpoint of a group.
+app.MapGet("/products/{id}", GetProduct).VaryByAcceptLanguage();
+app.MapGroup("/catalog").VaryByAcceptLanguage();
+
+// Every controller action at once.
+app.MapControllers().VaryByAcceptLanguage();
+
+// MVC: one action or one controller (Headless.Api.Mvc).
+[HttpGet("{id}")]
+[VaryByAcceptLanguage]
+public IActionResult GetProduct(int id) => Ok(_products.Find(id));
+```
+
+- The convention adds the name before the handler runs, so `UseResponseCaching()` stores one entry per language. It adds it again just before the response sends its headers, so a handler that assigns `Response.Headers.Vary = "Origin"` still sends `Origin, Accept-Language`. That repair reaches the wire only: a server-side cache already read the assigned value, so append to `Vary` in a handler instead of assigning it.
+- MVC's `[ResponseCache]` clears `Vary` on every action it marks, after the convention's first append, so under `UseResponseCaching()` the convention cannot key that action by language. Mark such an action `[VaryByAcceptLanguage]` instead.
+- The attribute adds the name when the action's result runs, after action filters, `[ResponseCache]` included, so the response cache stores one entry per language.
+- A name already listed is never added twice, whatever its casing and whether it sits in its own header line or a comma-joined one.
+- ASP.NET Core output caching ignores the response `Vary` header. To cache a localized endpoint with `CacheOutput(...)`, also call `SetVaryByHeader("Accept-Language")` on its policy.
+
+**Verify:** request the endpoint and a route that returns 422 or 404, and assert that each response's `Vary` header lists `Accept-Language` exactly once. An endpoint you did not mark lists none.
+
 The framework logs problem-details failures by event ID and exception type, never by the localized `detail` or `description`. Log your own failures by `code` for the same reason.
 
 The exception handler covers MVC actions, Minimal API endpoints, and middleware that runs inside `UseExceptionHandler()`. Middleware before it, hosted and background services, and SignalR hubs need their own catch sites.
@@ -113,8 +155,8 @@ The exception handler covers MVC actions, Minimal API endpoints, and middleware 
 | --- | --- | --- |
 | 1 | `UseForwardedHeaders()` with the app's `ForwardedHeadersOptions` from DI, then `TrustForwardedHeadersFromAnyProxy` and `ConfigureForwardedHeaders` | `UseForwardedHeaders` |
 | 2 | `UseResponseCompression()` | `UseResponseCompression` |
-| 3 | `UseStatusCodePages()`, then `UseStatusCodesRewriter()`, which writes bare 400, 401, 403, and 404 responses as `application/problem+json` | `UseStatusCodePages` |
-| 4 | `UseExceptionHandler()`, which maps framework-known exceptions | `UseExceptionHandler` |
+| 3 | `UseStatusCodePages()`, then `UseStatusCodesRewriter()`, which writes bare 400, 401, 403, 404, and 413 responses as `application/problem+json` | `UseStatusCodePages` |
+| 4 | `UseExceptionHandler()`, which maps framework-known exceptions. Inside it, a bare 400 that a Minimal API endpoint answers for a buffered form over `FormOptions.BufferBodyLengthLimit` is handed to it as a 413 | `UseExceptionHandler` |
 | 5 | `UseHttpsRedirection()`, never in Development or Test | `UseHttpsRedirection` |
 | 6 | `UseHsts()`, never in Development or Test | `UseHsts` |
 | 7 | Adds `Cache-Control: no-cache,no-store,must-revalidate` when the response sets no `Cache-Control` | `SetNoCacheWhenMissingCacheHeaders` |
@@ -154,6 +196,41 @@ app.MapControllers();
 
 Idempotency is HTTP middleware, not a Mediator pipeline behavior, because only the middleware sees the full HTTP response (status, allowlisted headers, body bytes) it must replay byte for byte. See [idempotency.md § Headless.Idempotency.ResponseReplay](idempotency.md#headlessidempotencyresponsereplay) for setup and the admission contract, and [mediator.md](mediator.md) for the request pipeline.
 
+### Moving from MVC to Minimal API
+
+A controller action moved to a Minimal API endpoint keeps its route but not all of its behavior. Clients see the difference as renamed generated-client methods, new 400 answers, or a failing form endpoint. For each action you move, check every row and apply the fix in the last column.
+
+| Area | MVC | Minimal API | Fix |
+| --- | --- | --- | --- |
+| Operation id | `{Controller}_{Action}`, or the `[HttpGet(Name = ...)]` route name | Method plus path (`GetOrdersById`), so every generated client method is renamed | `.WithOperationId("Orders_Get")` with the old id. Never `WithName`: see below |
+| Missing query value | `[FromQuery]` binds the default, a property initializer included | `[AsParameters]` answers 400 when a non-nullable member is missing, even one a property initializer sets | Make the member nullable (`int? Size`), or give a positional record's constructor parameter a default (`int Take = 20`) |
+| Query collections | `List<T>` and `IReadOnlyCollection<T>` bind repeated values | `List<T>`, `IReadOnlyList<T>`, and `IReadOnlyCollection<T>` fail with `InvalidOperationException` when the app builds its endpoints, so the endpoint never serves. `IEnumerable<T>` starts but binds an empty sequence whatever the query holds | Declare an array (`string[] Tags`). A missing array binds empty, not 400 |
+| Missing form value | `[FromForm]` binds the default | Answers 400 when a non-nullable member is missing | Make optional members nullable. Nested types, `required` members, lists of records, and `IFormFile` members all bind, so keep the form type's shape |
+| Form limits | `[RequestFormLimits(...)]` on the action | Per-endpoint limits come from endpoint metadata. A form over them answers the same 413 `payload-too-large` problem on both stacks, as [Map your own exceptions and errors](#map-your-own-exceptions-and-errors) describes | `.WithFormOptions(...)` on the endpoint with the same limits |
+| Antiforgery | An `[ApiController]` form action runs without a token | An endpoint that binds `[FromForm]` or `IFormFile` validates antiforgery. Without `app.UseAntiforgery()`, every request to it fails with `InvalidOperationException`. With it, a request without a token answers 400 | Bearer-token APIs chain `.DisableAntiforgery()` on the endpoint or its group, because `UseHeadless()` never adds the middleware. A cookie-authenticated app keeps the check and sends the token |
+| Enum values outside the body | Bind by name in any casing | Bind only the name exactly as declared, and answer a generic 400 otherwise | Send names as declared. See the `RejectEnumNumbers()` constraint under [Headless.Api.MinimalApi](#headlessapiminimalapi) |
+| Argument validation | `AddHeadlessMvcArgumentValidation()` | No validation until the endpoint or group opts in | `.ValidateArguments()` on the route group |
+| MVC filters and filter attributes | Run around the action | Never run: endpoints take endpoint filters and conventions. `RequireIfMatchAttribute` is the exception: as endpoint metadata it is enforced once `AddHeadlessMinimalApiEntityTagConcurrency()` is registered | Use the Minimal API convention, such as `.RequireIfMatch()` and `.WithEntityTag()` for [ETag concurrency](#etag-concurrency) |
+| API surfaces | `[ApiSurface("portal")]` with `AddHeadlessMvcApiSurfaces()` | Endpoints join no surface on their own | `app.MapApiSurface("portal")` |
+| `ApiResult` | `ToActionResult(this, problems)` | Not an action result | `ToHttpResult()`, `sender.DispatchAsync(...)`, or a `Map*Request` helper |
+
+- **Keep operation ids with `WithOperationId`, never `WithName`.** `WithName` registers an endpoint name for link generation, and ASP.NET Core requires endpoint names to be unique across the app: a repeated name fails every request with `InvalidOperationException` (`Duplicate endpoint name`). The same id therefore cannot appear in two surface documents through `WithName`. `WithOperationId(...)` registers nothing, wins over an endpoint name, and may repeat across documents, but not inside one: a repeat in one document fails that document. See [openapi.md § Operation ids](openapi.md#operation-ids).
+- **Output caching ignores `Vary` on both stacks.** `.CacheOutput()` and `[OutputCache]` key only on what the policy names. A response's `Vary: Accept-Language` header does not split the cache, so the first culture's response is served for every `Accept-Language`. Name the header in the policy: `.CacheOutput(policy => policy.SetVaryByHeader("Accept-Language"))`, or `[OutputCache(VaryByHeaderNames = ["Accept-Language"])]`.
+
+```csharp
+public sealed record ListOrders(int? Size, string[] Statuses, int Page = 1);
+
+var orders = app.MapGroup("/orders").ValidateArguments();
+
+orders.MapGet("/", ([AsParameters] ListOrders query) => TypedResults.Ok(query)).WithOperationId("Orders_List");
+orders.MapPost("/{id:guid}/attachments", (Guid id, IFormFile file) => TypedResults.NoContent())
+    .WithFormOptions(multipartBodyLengthLimit: 10 * 1024 * 1024)
+    .DisableAntiforgery()
+    .WithOperationId("Orders_Attach");
+```
+
+**Verify:** diff the OpenAPI document from before the move against the one after it: every `operationId` and every parameter's `required` flag matches. Then call each moved endpoint without its optional query values, and expect the status the action answered.
+
 ---
 
 ## Headless.Api.Abstractions
@@ -169,12 +246,16 @@ Interfaces and contracts for request context, client information, problem detail
 - `ITimezoneProvider` and `TimezoneOption`: time-zone enumeration and conversion.
 - `IEnumLocaleAccessor`: localized enum display names.
 - `IErrorDescriptionLocalizer`: `string? Localize(ErrorDescriptor error)`, the hook that localizes your own error codes. See [What clients branch on, and what is localized](#what-clients-branch-on-and-what-is-localized).
-- `IProblemDetailsCreator`: builds normalized RFC 7807 `ProblemDetails`. Every single-error factory takes its type-specific arguments first, then an optional `string? detail` that replaces the default `Detail`, then an optional `ErrorDescriptor? error` written to `Extensions["error"]`: `EndpointNotFound`, `EntityNotFound`, `BadRequest`, `Forbidden`, `Unauthorized`, `RequestTimeout`, `NotImplemented`, `TooManyRequests(retryAfterSeconds, detail, error)`, and `ServiceUnavailable(retryAfterSeconds, detail, error)`. To attach only a descriptor, name it: `EntityNotFound(error: descriptor)`. `Conflict(errors)` and `UnprocessableEntity(errors)` write a descriptor collection to `Extensions["errors"]` and keep the default `Detail`.
+- `IProblemDetailsCreator`: builds normalized RFC 9457 `ProblemDetails`. Every single-error factory takes its type-specific arguments first, then an optional `string? detail` that replaces the default `Detail`, then an optional `ErrorDescriptor? error` written to `Extensions["error"]` (whose localized `Description` also becomes `Detail` when `detail` is omitted): `EndpointNotFound`, `EntityNotFound`, `BadRequest`, `Forbidden`, `Unauthorized`, `RequestTimeout`, `PreconditionFailed`, `PreconditionRequired`, `NotImplemented`, `TooManyRequests(retryAfterSeconds, detail, error, limit, windowSeconds)`, and `ServiceUnavailable(retryAfterSeconds, detail, error)`. To attach only a descriptor, name it: `EntityNotFound(error: descriptor)`. `Conflict(errors)` and `UnprocessableEntity(errors)` write a descriptor collection to `Extensions["errors"]` and keep the default `Detail`.
   - Never put an entity name or key in an `EntityNotFound` detail. It belongs in server logs.
+  - `TooManyRequests` also accepts optional positive `limit` and `windowSeconds`, written to `Extensions["limit"]` and `Extensions["windowSeconds"]` only when supplied.
   - `ServiceUnavailable` is the 503 for a control that fails closed, such as a limiter whose counter store is unreachable. It writes `Extensions["retryAfter"]` only when you pass `retryAfterSeconds`. Set the matching `Retry-After` header yourself, as with `TooManyRequests`.
+- `HeadlessRateLimitMetadata` (`System.Threading.RateLimiting`): typed `MetadataName<int>` (`Limit`) and `MetadataName<TimeSpan>` (`Window`) keys backed by `RateLimitMetadataNames`. Custom `RateLimitLease` implementations can publish them so `UseHeadlessProblemDetails()` includes `limit` and `windowSeconds` in 429 responses.
 - `IAbsoluteUrlFactory`: builds absolute URLs from the current request.
-- `RequireIfMatchAttribute`: marks a conditional write for the MVC and OpenAPI concurrency profiles.
-- `HttpContractMetadata`: endpoint metadata that a middleware or filter you write attaches to describe HTTP behavior the handler's signature does not show. It has `RequestHeaders` (`HttpRequestHeaderDescription(name, required, description)`), `Responses` (`HttpResponseDescription(statusCode, description)`), and `ResponseHeaders` (`HttpResponseHeaderDescription(name, statusCode, description)`, or `(name, minStatusCode, maxStatusCode, description)` for a range such as `200` to `299`, with an optional `Required`). It describes and never enforces. An endpoint may carry several. `Headless.OpenApi` renders them as header parameters, problem responses, and response headers.
+- `RequireIfMatchAttribute`: marks a conditional write for the MVC, Minimal API, and OpenAPI concurrency profiles. Set `AllowCreateOnly = true` to also accept `If-None-Match: *` as a create-only write. See [ETag concurrency](#etag-concurrency).
+- `IIfMatchContext`: the scoped precondition of the current request. `EntityTag` is the strong `If-Match` tag, and `IsCreateOnly` is `true` for an accepted `If-None-Match: *`. Read a tag the write needs with `GetRequiredEntityTag()`, never `EntityTag!`: it throws `IfMatchRequiredException`, which the exception handler answers with 428 `g:if_match_required`. The filters fill the context only on an endpoint that carries `RequireIfMatchAttribute`; on any other endpoint `GetRequiredEntityTag()` always answers 428.
+- `PreconditionFailedException`: throw it when a precondition the request sent evaluates to false, such as `If-None-Match: *` on a create-only write whose resource already exists. The exception handler answers 412 `g:precondition_failed`, and the message stays in the logs.
+- `HttpContractMetadata`: endpoint metadata that a middleware or filter you write attaches to describe HTTP behavior the handler's signature does not show. It has `RequestHeaders` (`HttpRequestHeaderDescription(name, required, description)`), `IdempotencyKey` (an `HttpRequestHeaderDescription` for the header that makes a retry safe, rendered as a header parameter and as `x-headless-idempotency`; do not repeat it in `RequestHeaders`), `Responses` (`HttpResponseDescription(statusCode, description)`, with optional `ErrorCodes` that `Headless.OpenApi` lists in `x-headless-problem-codes`), and `ResponseHeaders` (`HttpResponseHeaderDescription(name, statusCode, description)`, or `(name, minStatusCode, maxStatusCode, description)` for a range such as `200` to `299`, with an optional `Required`). It describes and never enforces. An endpoint may carry several. `Headless.OpenApi` renders them as header parameters, problem responses, and response headers.
 - Documentation contracts that `Headless.OpenApi` reads:
   - `IEnvironmentRestrictionMetadata.IsAvailableIn(IHostEnvironment)`: endpoint metadata for an endpoint that answers 404 outside some environments. The endpoint is left out of documents generated there.
   - `IHttpCredentialSchemeOptions.Credentials`: implement it on an authentication scheme's options. Each `HttpCredentialDescription.Header(name, description)`, `.Query(...)`, or `.Authorization(scheme, description)` becomes a security scheme.
@@ -236,12 +317,13 @@ The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: s
 
 ### API and behavior
 
-- `AddHeadlessProblemDetails()`: registers `IProblemDetailsCreator`, a no-op `IErrorDescriptionLocalizer` (`TryAddSingleton`), the framework exception handler, and the `CustomizeProblemDetails` hook that normalizes every response. `AddHeadlessProblemDetails(problems => ...)` adds the application's own mappings (`MapException<TException>(status, describe)`, `MapError<TError>(status)`, read-only `MappedStatusCodes`). See [Map your own exceptions and errors](#map-your-own-exceptions-and-errors).
-- `GeneralMessageDescriber.TenantRequired()` (`g:tenant_required`), `CrossTenantWrite()` (`g:cross_tenant_write`), `TenantMismatch()` (`g:tenant_mismatch`), `InvalidRequestType()` (`g:invalid_request_type`), and `InvalidParameterValue(parameter)` (`g:invalid_parameter_value`, which MVC answers when a request value cannot be bound): per-call localized descriptors. Their codes are on `GeneralErrorCodes`.
+- `AddHeadlessProblemDetails()`: registers `IProblemDetailsCreator`, a no-op `IErrorDescriptionLocalizer` (`TryAddSingleton`), the framework exception handler, and the `CustomizeProblemDetails` hook that normalizes every response. Every problem response it writes adds `Accept-Language` to its `Vary` header. When `UseHeadless` adds the exception handler middleware, it also turns on `RouteHandlerOptions.ThrowOnBadRequest` in every environment, so a Minimal API binding failure reaches the exception handler with its cause instead of ending as a bare 400. To keep ASP.NET Core's bare status codes, set `app.Services.GetRequiredService<IOptions<RouteHandlerOptions>>().Value.ThrowOnBadRequest = false` after `UseHeadless` and before you map endpoints. `UseHeadless` overwrites a `services.Configure<RouteHandlerOptions>` value. An app that builds its own pipeline without `UseHeadless`, or turns off its exception handler step with `UseHeadless(options => options.UseExceptionHandler = false)`, keeps ASP.NET Core's default, because a thrown binding failure needs the exception handler middleware. ASP.NET Core reads the option at the first `Map*` call, so call `UseHeadless` before you map endpoints. `AddHeadlessProblemDetails(problems => ...)` adds the application's own mappings (`MapException<TException>(status, describe)`, `MapError<TError>(status)`, read-only `MappedStatusCodes`). See [Map your own exceptions and errors](#map-your-own-exceptions-and-errors).
+- `GeneralErrors` (`Headless.Api`): localized descriptors for general cross-cutting failures (`ConcurrencyFailure()`, `UniqueViolation()`, `ResourceBusy()`, `Unauthorized()`, `PreconditionFailed()`, `RateLimitExceeded()`, `IfMatchRequired()`, `IfMatchInvalid()`, `IfNoneMatchInvalid()`, `UnknownError()`, `InvalidRequestType()`, and `InvalidParameterValue(parameter)`). Their codes are on `GeneralErrors.Codes`, except `Unauthorized`, `PreconditionFailed`, and `RateLimitExceeded`, whose codes are on `ApiResultErrorCodes`. Tenancy descriptors (`TenantRequired()`, `CrossTenantWrite()`, `TenantMismatch()`) and their codes are on `TenancyErrors` (`Headless.MultiTenancy`, in `Headless.MultiTenancy.Abstractions`).
 - `AddHeadlessApiResponseCompression()`: Brotli and Gzip at `Fastest` level. Adds `application/problem+json`, `image/svg+xml`, and `image/x-icon` to the compressed MIME types.
 - `AddHeadlessAntiforgery()`: registers antiforgery services.
-- `AddStatusCodesRewriterMiddleware()` and `UseStatusCodesRewriter()`: rewrite bare 400, 401, 403, and 404 responses as `application/problem+json`.
-  - The 400 case covers a Minimal API body that cannot be bound while `RouteHandlerOptions.ThrowOnBadRequest` is off (the default outside Development), so it answers with the same `bad-request` problem as the thrown path.
+- `AddStatusCodesRewriterMiddleware()` and `UseStatusCodesRewriter()`: rewrite bare 400, 401, 403, 404, and 413 responses as `application/problem+json`.
+  - The 400 case covers a Minimal API body that cannot be bound when `RouteHandlerOptions.ThrowOnBadRequest` is off, because your app turned it back off or `UseHeadless` runs no exception handler, so it answers with the same `bad-request` problem as the thrown path.
+  - The 413 case covers a body over Kestrel's `MaxRequestBodySize` that a Minimal API form binding answers itself, so it gets the same `payload-too-large` problem as the thrown path.
   - When authorization forbids a request and a handler called `Fail(new AuthorizationFailureReason(...))`, the 403 problem carries the reasons' messages as `detail`. The caller sees those messages, so keep internal detail out of them.
   - This covers the authorization middleware and MVC's `AuthorizeFilter` (`options.Filters.Add(new AuthorizeFilter(policy))`), because both evaluate through `IPolicyEvaluator`. A 403 from a failed `IAuthorizationService.AuthorizeAsync` call followed by `Forbid()` carries no reasons.
   - A challenge (401) is unchanged. A handler that set its own rejection keeps its response.
@@ -251,8 +333,12 @@ The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: s
 - `AddHeadlessJsonService()`: `IJsonOptionsProvider`, `IJsonSerializer`, `ITextSerializer`, and `ISerializer`, all `TryAddSingleton`, so a registration you make first wins.
 - `AddHeadlessTimeService()`: `TimeProvider.System` and `ITimezoneProvider` as `TzConvertTimezoneProvider`, both `TryAddSingleton`. Windows and IANA ID mapping comes from the TimeZoneConverter package's embedded CLDR data. Offsets and DST rules come from the host OS time-zone database.
 - `DefaultEnumLocaleAccessor`: the `IEnumLocaleAccessor` implementation.
+- Response envelopes (`Headless.Primitives` namespace): `DataEnvelope<T>` (`{ "data": ... }`), `ValueEnvelope<T>`, `IdEnvelope`, `MessageEnvelope`, `IdMessageEnvelope`, `OperationsDataEnvelope<T>`, and `OperationsCollectionEnvelope<T>`. `CollectionEnvelope<T>` (`{ "items": [...] }`) ships in `Headless.Primitives` ([extensions.md](extensions.md#headlessprimitives)).
 - `MapHostRedirects(mainHost, redirectHosts)`: maps an anonymous catch-all `GET` that answers 301 to the same path and query under `mainHost` for requests whose host is in `redirectHosts`. The entries are host names (`www.example.com`, `example.net:8080`), not URLs.
 - `UseNoCacheWhenMissingCacheHeaders()`: adds `Cache-Control: no-cache,no-store,must-revalidate` when the response sets no `Cache-Control`.
+- `HttpContext.ApplyCacheProfile(cacheProfile)`: writes `Cache-Control` (and `Pragma` for `ResponseCacheLocation.None`) from an MVC `CacheProfile`. It appends each comma-separated `VaryByHeader` name to the response's `Vary` header after the names already listed, and skips a name already listed in any case. A response that already sends `Vary: Origin` and applies `VaryByHeader = "Accept-Encoding"` sends both. It never removes a name that tenant, CORS, or language handling added.
+- `.VaryByAcceptLanguage()`: an endpoint convention that adds `Accept-Language` to the `Vary` header of every response from the endpoint or group. See [Vary on the request language](#vary-on-the-request-language).
+- CDN caching: `WithCdnCacheControl(CdnCacheControlOptions)` and `WithNoCdnCache()` on an endpoint or route group, `[CdnCacheControl(seconds)]` and `[NoCdnCache]` on a controller or action, and `HttpContext.SetCdnCacheControl(options)` and `SetNoCdnCache()` during a request. They write the RFC 9213 `CDN-Cache-Control` header. See [CDN caching](#cdn-caching).
 - HTTP tenant resolution: `ResolveFromClaims()`, `UseHeadlessTenancy()`, `[SkipTenantResolution]`, and `.SkipTenantResolution()`.
 - HTTP tenant catalog resolution (pre-authentication): `ResolveFromCatalog(...)`, `UseHeadlessTenantCatalogResolution()`, and `ITenantIdentifierSource` returning `TenantIdentifierSourceResult` (`None`, `Found`, or `Invalid`). The `HeadlessTenantCatalogResolutionBuilder` members are `AddHostSource(...)`, `AddRouteSource(...)`, `AddHeaderSource(...)`, `AddSource<T>()`, `AddSource(instance)`, and `AddSource(Func<HttpContext, string?>)`. See [Tenant identifier sources](#tenant-identifier-sources).
 - HTTP tenant authorization: `TenantRequirement`, `[AllowMissingTenant]`, `.AllowMissingTenant()`, `[RequireTenant]`, and `.RequireTenant()`.
@@ -396,7 +482,7 @@ Each built-in source has a validated options type. Startup fails on an invalid v
 
 | Options | Property | Default | Notes |
 |---|---|---|---|
-| `HostTenantIdentifierSourceOptions` | `Templates` | `[]` (at least one required) | Matched in order against the post-forwarding `Request.Host`. `{tenant}` captures one label, `?` matches one label, `*` matches zero or more labels, and a bare `{tenant}` captures the whole host. Case-insensitive, port excluded, one trailing dot stripped. IP literals and hosts over 253 characters yield `None`. Each template has a 100 ms match timeout. The string overload appends to the list. |
+| `HostTenantIdentifierSourceOptions` | `Templates` | `[]` (at least one required) | Matched in order against the post-forwarding `Request.Host`. `{tenant}` captures one label, `?` matches one label, `*` matches zero or more labels, and a bare `{tenant}` captures the whole host. Case-insensitive, port excluded, one trailing dot stripped. IP literals and hosts over 253 characters yield `None`. Each template has a 200 ms match timeout. The string overload appends to the list. |
 | `RouteTenantIdentifierSourceOptions` | `RouteValueName` | `tenant` (`DefaultRouteValueName`) | Read from `Request.RouteValues`. A non-string value is `None`. Needs `UseHeadlessTenantCatalogResolution()` after `UseRouting()`. The last contribution wins. |
 | `RouteTenantIdentifierSourceOptions` | `PromoteAmbientRouteValue` | `true` | Keeps the current request's tenant segment in generated links. Read per call. |
 | `HeaderTenantIdentifierSourceOptions` | `HeaderNames` | `["X-Tenant"]` (`DefaultHeaderName`) | Names must be HTTP tokens. A requested name replaces the untouched default, and later names append (`AddHeaderSource("X-Legacy")` reads only `X-Legacy`). A second value across all configured names is `Invalid`. A single line `a,b` is one value. Blank lines count as absent. |
@@ -534,21 +620,31 @@ Exception mapping from `AddHeadlessProblemDetails()`:
 |-----------|----------|
 | `MissingTenantContextException` | 403 with `error.code: g:tenant_required` |
 | `TenantMismatchException` (thrown by `ICurrentTenant.EnterOrVerify`) | 403 with `error.code: g:tenant_mismatch`. Neither tenant id reaches the response |
-| `CrossTenantWriteException` | 409 with `error.code: g:cross_tenant_write` |
-| `UnauthorizedException` | 401. A descriptor's description becomes `detail` |
-| `ForbiddenException` | 403 with `error`. Its description becomes `detail` |
-| `ConflictException` | 409 with `errors` |
-| `TooManyRequestsException` | 429 with a `Retry-After` header (whole seconds, rounded up, at least 1), `retryAfter`, and an optional `error` |
+| `CrossTenantWriteException` | 409 with `errors[].code: g:cross_tenant_write` |
+| `UnauthorizedException` | 401. A descriptor's description becomes `detail`. Created from a message alone, `error.code` is `g:unauthorized` |
+| `ForbiddenException` | 403 with `error`. Its description becomes `detail`. Created from a message alone, `error.code` is `g:forbidden` |
+| `VersionMismatchException` (subclass of `ConflictException`, thrown by versioned saves in Settings, Features, and Permissions) | 412 with `error.code: g:precondition_failed` when the endpoint's `If-Match` check accepted the request's tag. A tag set on `IIfMatchContext` by hand does not count. Otherwise 409 with `errors` carrying the exception's descriptors (for example `g:setting_version_mismatch`, `g:feature_version_mismatch`, or `g:permission_version_mismatch`) |
+| `ConflictException` | 409 with `errors`. Created from a message alone, `errors[].code` is `g:conflict` |
+| `TooManyRequestsException` | 429 with a `Retry-After` header (whole seconds, rounded up, at least 1), `retryAfter`, and an optional `error`. A descriptor's description becomes `detail` |
+| `IfMatchRequiredException` (thrown by `IIfMatchContext.GetRequiredEntityTag()`) | 428 `precondition-required` with `error.code: g:if_match_required` |
+| `PreconditionFailedException` | 412 `precondition-failed` with `error.code: g:precondition_failed`. Throw it when a precondition the request sent evaluates to false, such as a create-only write whose resource already exists ([ETag concurrency](#etag-concurrency)) |
 | `FluentValidation.ValidationException` | 422 with field errors |
 | `EntityNotFoundException` | 404 |
-| EF Core `DbUpdateConcurrencyException` | 409 with a concurrency-failure error |
+| EF Core `DbUpdateConcurrencyException` | 412 with `error.code: g:precondition_failed` when the endpoint's `If-Match` check accepted the request's tag. A tag set on `IIfMatchContext` by hand does not count. Otherwise 409 with `errors[].code: g:concurrency_failure`, including a request that sent `If-Match` to an endpoint that does not require it |
 | EF Core `DbUpdateException` whose provider exception is a unique-constraint violation: PostgreSQL SQLSTATE `23505`, SQL Server error `2627` or `2601`, SQLite extended code `2067` or `1555` (`RelationalFaults.IsUniqueViolation` in `Headless.Extensions` tests the same) | 409 with `errors[].code: g:unique_violation`. To return your own error for a named index instead, save with `SaveChangesOrConflictAsync` ([Unique conflicts](orm.md#unique-conflicts)). Event 5013 (Warning) logs only the provider exception type and SQLSTATE, never the message, which on SQL Server carries the duplicate value |
 | `LockAcquisitionTimeoutException` from `Headless.DistributedLocks` | 503 with `error.code: g:resource_busy` and no `Retry-After`, because the lock wait says nothing about when the holder finishes. The resource name stays in the logs (event 5014) |
-| `ServiceUnavailableException` and derived types, such as `AttemptLimiterUnavailableException` | 503 with `Cache-Control: no-store`, the exception's `Error` descriptor when it has one, and no `Retry-After`. The message and inner exception stay in the logs (event 5016). Throw it, or a derived type, when a dependency the request needs cannot answer. Keep its message safe to log |
+| `ServiceUnavailableException` and derived types, such as `AttemptLimiterUnavailableException` | 503 with `Cache-Control: no-store`, the exception's `Error` descriptor when it has one (whose localized description becomes `detail`), and no `Retry-After`. The message and inner exception stay in the logs (event 5016). Throw it, or a derived type, when a dependency the request needs cannot answer. Keep its message safe to log |
 | `TimeoutException` | 503 with no `Retry-After`. A timeout while serving the request (a cache factory, Redis, a database command) is the server's wait running out. A 408 would invite clients to resend a request whose writes may have committed. Only ASP.NET Core's request-timeout middleware answers 408 |
 | `NotImplementedException` | 501 |
-| `BadHttpRequestException` (a Minimal API body that cannot be bound while `ThrowOnBadRequest` is on, as in Development, an unsupported content type, or an oversized body) | Its `StatusCode`: 400 `bad-request`, or 413 `payload-too-large`. The exception message, which names the failed parameter or the JSON parse position, stays out of the body and is logged at Information (event 5015) |
+| `BadHttpRequestException` (a Minimal API body that cannot be bound, an unsupported content type, or an oversized body) | Its `StatusCode`: 400 `bad-request`, or 413 `payload-too-large`. A 400 that wraps a form over its `FormOptions` limits answers 413 `payload-too-large`. The exception message, which names the failed parameter or the JSON parse position, stays out of the body and is logged at Debug (event 5015), never as an unhandled error. A client that does not accept JSON gets the status and your `ExceptionHandlerPath` page when you set one |
+| `InvalidDataException` with the message ASP.NET Core's form reader writes for a form over its `FormOptions` limits (value count, key or value length, multipart body, headers, or boundary length) | 413 `payload-too-large`, logged like the row above. One your own code throws with another message is passed on, like any exception the table does not list |
+| `IOException` with the message `Buffer limit exceeded.`, thrown by the stream that buffers a form over `FormOptions.BufferBodyLengthLimit` when `FormOptions.BufferBody` is `true` | 413 `payload-too-large`, logged like the rows above. Any other `IOException`, such as a dropped connection, one your own code throws with the same message, or the same message from `FileBufferingWriteStream` while writing a response, is passed on, like any exception the table does not list |
+| Any other `InvalidDataException` ASP.NET Core's form or multipart reader throws, for a form it cannot parse (multipart without a boundary, a malformed section header), on a request whose content type is a form | 400 `bad-request`, logged like the rows above. Your own code's `InvalidDataException` is passed on, like any exception the table does not list, whatever its message. So is a `MultipartReader` error your code hits reading another service's response while serving a request that is not a form |
 | `OperationCanceledException`, or an inner one at any depth, when `HttpContext.RequestAborted` is the source | 499 with no body |
+
+A form over its `FormOptions` limits, `BufferBodyLengthLimit` included when `BufferBody` is `true`, or over Kestrel's `MaxRequestBodySize`, answers the same 413 `payload-too-large` problem on every path: an MVC action that binds it (`ConfigureHeadlessMvc()` reads the form ahead of MVC's own form value providers, which would file the error as a 400), a Minimal API endpoint that binds it (for a buffered form, whose read the endpoint answers with a bare 400 instead of throwing, `UseHeadless` turns that 400 into the 413), and middleware that reads it first with `ReadFormAsync`. A malformed form, such as multipart without a boundary, answers 400 `bad-request` on the same paths, middleware that reads it first included. An MVC action whose filters remove the form value provider factories, to stream a large upload, is not read early. Both stacks follow `RouteHandlerOptions.ThrowOnBadRequest` as `UseHeadless` sets it: when your app turns it back off, or `UseHeadless` runs no exception handler, a form over its limits answers 400 `bad-request` on both. Without `UseHeadless`, both answer ASP.NET Core's own 400.
+
+**Verify:** post a form with one field more than `FormOptions.ValueCountLimit` to an MVC action and to a Minimal API endpoint that bind it, and assert both answer 413 with `title` `payload-too-large`.
 
 Each row also matches a type derived from the exception it names. To give a business failure its own type that your code catches by name, derive it from `ConflictException`, `ForbiddenException`, `UnauthorizedException`, `TooManyRequestsException`, or `EntityNotFoundException` and pass your message and descriptors to the protected constructor: `class OrderAlreadyShippedException(ErrorDescriptor error) : ConflictException("Order already shipped.", [error])`. The response is the base type's body, with the descriptors in `errors` (or `error`), and the message stays in the logs. Do not register an `IExceptionHandler` or a `MapException<TException>` mapping for it: the framework handler answers it first, and `MapException` throws for a derived type.
 
@@ -574,8 +670,39 @@ builder.Services.AddHeadlessProblemDetails(problems =>
 
 - A mapping covers the registered type and every type derived from it. The most derived registration wins, and registering a type again replaces its mapping.
 - Without `describe`, a mapped exception writes only the standard fields. Its message never reaches the response. A mapped error always carries its `ToErrorDescriptor()`.
-- Mapping a failure the framework already maps throws `InvalidOperationException`: every exception in the table above or derived from one, and `NotFoundError`, `ValidationError`, `ForbiddenError`, `UnauthorizedError`, `ConflictError`, and `AggregateError`. The framework's statuses never change.
+- Mapping a failure the framework already maps throws `InvalidOperationException`: every exception in the table above or derived from one, and `NotFoundError`, `ValidationError`, `ForbiddenError`, `UnauthorizedError`, `ConflictError`, `PreconditionFailedError`, `TooManyRequestsError`, `ServiceUnavailableError`, and `AggregateError`. The framework's statuses never change.
 - The status must be 400 to 599. `Headless.OpenApi` lists every mapped status on every operation, under the same switch as 404, 409, and 422. See [openapi.md](openapi.md#headlessopenapi).
+
+#### CDN caching
+
+Use the `CDN-Cache-Control` helpers when a CDN in front of the app should cache a response that browsers must not. Browsers ignore the header, so `UseHeadless()`'s `Cache-Control: no-cache,no-store,must-revalidate` fallback still reaches them.
+
+```csharp
+var catalog = app.MapGroup("/catalog").WithCdnCacheControl(new CdnCacheControlOptions
+{
+    MaxAge = TimeSpan.FromMinutes(5),
+    StaleWhileRevalidate = TimeSpan.FromMinutes(1),
+});
+catalog.MapGet("/products", GetProducts);
+catalog.MapGet("/products/{id}/price", GetPrice).WithNoCdnCache(); // overrides the group
+
+[CdnCacheControl(300, StaleIfErrorSeconds = 600)]
+public sealed class ProductsController : ControllerBase
+{
+    [HttpGet("cart"), NoCdnCache] // overrides the controller
+    public CartView Cart() => ...;
+}
+```
+
+- The innermost setting wins: `SetCdnCacheControl()` or `SetNoCdnCache()` during the request, then an action attribute, its controller's attribute, an endpoint convention, and its group's convention, outermost last. A convention on `MapControllers()` loses to every controller and action attribute.
+- `NoStore` and `Private` go out on every response. The lifetimes (`max-age`, `stale-while-revalidate`, `stale-if-error`, `must-revalidate`) go out only on a `GET` or `HEAD` 2xx response. Such a response gets `no-store` instead when it sets a cookie, the user is signed in and `AllowAuthenticated` is `false` (the default), or the endpoint's own `Cache-Control` holds `no-store` or `private`. Other methods and statuses get no header.
+- `HttpContext.AddNoCacheHeaders()` in a handler under a cached group therefore answers `CDN-Cache-Control: no-store`. The `UseHeadless()` fallback does not: the header is decided before the fallback fills `Cache-Control`.
+- `[CdnCacheControl]` and `[NoCdnCache]` are MVC resource filters for controllers and actions; Minimal API endpoints and groups use `.WithCdnCacheControl(...)` and `.WithNoCdnCache()`.
+- When `UseHeadless()` (`NoCacheHeadersMiddleware`) runs outside cookie-writing middleware (such as session middleware), it also catches `Set-Cookie` headers added during `Response.OnStarting` and replaces public `CDN-Cache-Control` lifetimes with `no-store`. Avoid cookie-writing middleware registered *outside* `UseHeadless()` on cached routes.
+- A CDN keys its cache by URL. Do not cache a response that varies by `ICurrentTenant`, by `Accept-Language` or another request culture, or by any other header, unless the CDN's cache key includes that input (a tenant host name, a culture route segment). Otherwise one tenant's or locale's response reaches every caller.
+- Setting `SetCdnCacheControl()` after the response started throws `InvalidOperationException`. A negative lifetime throws `ArgumentOutOfRangeException`.
+
+**Verify:** `curl -sI https://<host>/catalog/products` shows `CDN-Cache-Control: max-age=300, stale-while-revalidate=60`, and the same request with an `Authorization` header shows `CDN-Cache-Control: no-store`.
 
 `TenantRequirement` and `[AllowMissingTenant]` work whether authorization passes the `HttpContext` or, under the `Microsoft.AspNetCore.Authorization.SuppressUseHttpContextAsAuthorizationResource` switch, the `Endpoint` as its resource.
 
@@ -646,6 +773,7 @@ Forwarded headers:
 - To process no forwarded headers, set `UseForwardedHeaders = false`.
 - `TrustForwardedHeadersFromAnyProxy` (default `false`) and `ConfigureForwardedHeaders` adjust the same options when `UseHeadless()` runs. Turn the trust switch on only when untrusted clients cannot reach the app directly. Otherwise clients can spoof the forwarded host and scheme.
 - Do not add a second `app.UseForwardedHeaders()`. Each pass consumes one more `X-Forwarded-For` hop, and a pass with default options trusts only loopback.
+- Behind Cloudflare, call `app.UseCloudflareProxy()` from `Headless.Cloudflare.AspNetCore` before `UseHeadless()` and set `UseForwardedHeaders = false`. `UseHeadless()` throws `InvalidOperationException` when the Cloudflare step ran and `UseForwardedHeaders` is still `true`. See [Cloudflare](cloudflare.md#headlesscloudflareaspnetcore).
 
 Antiforgery is opt-in and app-owned. `AddHeadless()` registers antiforgery services only when `options.Antiforgery.Enabled = true`, and `UseHeadless()` never calls `app.UseAntiforgery()`. A cookie-authenticated app calls it after `UseAuthentication()` and `UseAuthorization()`, so the middleware sees the authenticated principal. Bearer-token APIs have no CSRF exposure and leave it off.
 
@@ -935,7 +1063,7 @@ public sealed class ProfileRequestValidator : AbstractValidator<ProfileRequest>
 
 ### Configuration
 
-No configuration. The file-validation extensions are in the `FluentValidation` namespace. The file error-code constants and localized descriptor factories are in `Headless.FluentValidation.Resources`.
+No configuration. The file-validation extensions are in the `FluentValidation` namespace. The file errors and their codes are on `FluentValidatorErrors` and `FluentValidatorErrors.Codes` (namespace `Headless.FluentValidation`).
 
 ### Runtime behavior
 
@@ -951,7 +1079,7 @@ ASP.NET Core Identity integration. Apps that do not use ASP.NET Core Identity do
 
 - `IdentityBuilder.AddHeadlessLookupNormalizer()`: replaces Identity's upper-invariant `ILookupNormalizer` with `HeadlessLookupNormalizer`, so stored usernames and emails normalize the same way as `Headless.Text.LookupNormalizer`.
 - `IdentityBuilder.AddPasswordResetTokenProvider<TUser>()`, `AddPasswordResetCodeProvider<TUser>()`, `AddEmailConfirmationTokenProvider<TUser>()`, and `AddEmailConfirmationCodeProvider<TUser>()`: register the provider and make it Identity's password-reset or email-confirmation provider. The code providers share one RFC 6238 `TotpRfc6238Generator`.
-- `HeadlessIdentityErrorDescriber`, `IdentityResultExtensions`, and `IdentityMessageDescriber` with `IdentityErrorCodes` (`Headless.Api.Identity.Resources`): localized `auth:` and `user:` error descriptors.
+- `HeadlessIdentityErrorDescriber`, `IdentityResultExtensions`, and `IdentityErrors` (`Headless.Api.Identity`): localized `auth:` and `user:` error descriptors, grouped as `IdentityErrors.Auth` and `IdentityErrors.User`, with their codes on `IdentityErrors.Codes`.
 - `ConfigureApiApplicationCookie()`: answers the Identity cookie's login and access-denied redirects with 401 and 403 instead of a redirect.
 - `AddBasicSchema()` and `AddApiKey()`: register the `Basic` and `ApiKey` schemes. Each handler authenticates only credentials sent for its own scheme. Both also register `DynamicAuthenticationSchemeProvider`, which picks the API-key, Basic, or bearer scheme per request from the credentials it carries, for authenticate, challenge, and forbid, whatever name each scheme was registered under (rules under this section's Runtime behavior). Sign-in and sign-out keep the configured defaults, because none of those schemes can sign in or out.
 
@@ -962,7 +1090,8 @@ ASP.NET Core Identity integration. Apps that do not use ASP.NET Core Identity do
   - A Basic cache hit skips the reset of the user's failed-attempt count, so failures from elsewhere add up toward lockout until the next full check.
   - Only successes are cached. A failed credential always runs the full check, so it still counts toward lockout.
   - Entries expire a fixed time after the request that created them. Hits do not extend them. Each scheme holds at most `CredentialCacheMaxEntries` (default 1000) in a private cache, not the application's `IMemoryCache`. The cache never holds the secret and empties on restart. Each request gets its own copy of the cached principal, so claims a request changes do not reach the next cache hit. Expiry follows the registered `TimeProvider`.
-- `IdentityMessageDescriber`'s password-reset and email-verification throttling messages format durations with Humanizer in the current UI culture. The package ships `Humanizer.Core.ar`, so any Arabic request, `ar-EG` included, gets Arabic durations. Any other culture gets English unless the application references the matching `Humanizer.Core.<culture>` package.
+- Throw the request-limit descriptors (`IdentityErrors.Auth.RequestForgetPasswordAttemptsExceeded` and `RequestForgetPasswordCooldown`, `IdentityErrors.Auth.RequestVerifyEmailAttemptsExceeded` and `RequestVerifyEmailCooldown`) in a `TooManyRequestsException` with the time left as `retryAfter`, or pass them to `AttemptResult.ThrowIfRejected(error)`. The response is 429 with `Retry-After`. Do not throw them in a `ConflictException`: that answers 409 instead of 429.
+- The `IdentityErrors` password-reset and email-verification throttling messages format durations with Humanizer in the current UI culture. The package ships `Humanizer.Core.ar`, so any Arabic request, `ar-EG` included, gets Arabic durations. Any other culture gets English unless the application references the matching `Humanizer.Core.<culture>` package.
 
 ### Install
 
@@ -1029,17 +1158,19 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Ap
   - Before it executes, a result reports `IStatusCodeHttpResult.StatusCode` for the framework's errors only. An application error reports `null`, because only the request's mappings know its status.
 - `ApiResult<T>.ToAcceptedHttpResult()`, `ToAcceptedHttpResult(value => location)`, `ApiResult.ToAcceptedHttpResult()`, and `ToAcceptedHttpResult(location)`: 202 Accepted for work that continues after the response, such as an enqueued job. The valued form writes the value, and the unit form writes no body. The `location` overloads add a `Location` field. They return `ApiResultAcceptedHttpResult<T>` and `ApiResultAcceptedHttpResult`, which publish only the 202 response to OpenAPI. On failure they answer the error's problem with no `Location`, and the location callback never runs.
 - `ISender.DispatchAsync(message, ct)`, `ISender.DispatchCreatedAsync(message, value => location, ct)`, and `ISender.DispatchAcceptedAsync(message, ct)` or `DispatchAcceptedAsync(message, location, ct)`: send a `Mediator` `IRequest`, `ICommand`, or `IQuery` (`DispatchAsync` only for queries) whose handler returns `ApiResult` or `ApiResult<T>`, and return the matching result type. A `null` message answers 400 without reaching the mediator.
-- `MapGetRequest`, `MapDeleteRequest`, `MapPostRequest`, `MapPutRequest`, and `MapPatchRequest` (for `IRequest`), `MapGetQuery` and `MapPostQuery` (for `IQuery`), and `MapDeleteCommand`, `MapPostCommand`, `MapPutCommand`, and `MapPatchCommand` (for `ICommand`): map a route whose whole handler is bind, dispatch, respond. `<TMessage, TResponse>` returns 200 with the value. `<TMessage>` returns 204. The `MapPost*<TMessage, TResponse>(pattern, value => location)` overloads return 201.
+- `MapGetRequest`, `MapDeleteRequest`, `MapPostRequest`, `MapPutRequest`, and `MapPatchRequest` (for `IRequest`), `MapGetQuery` and `MapPostQuery` (for `IQuery`), and `MapDeleteCommand`, `MapPostCommand`, `MapPutCommand`, and `MapPatchCommand` (for `ICommand`): map a route whose whole handler is bind, dispatch, respond. `<TMessage, TResponse>` returns 200 with the value. `<TMessage>` returns 204. The `MapPost*<TMessage, TResponse>(pattern, value => location)` overloads return 201. The message's handler may return `ApiResult<TResponse>` or `ApiResult`, or the plain `TResponse` or Mediator `Unit`: the same call maps either, because the compiler picks the overload whose constraint the message's response type meets. A plain handler reports a failure by throwing, and the Headless exception handler writes the problem response.
+- `MapGetLocaleValues<TEnum>(pattern)`: maps a GET route that reads `IEnumLocaleAccessor`, returns 200 OK with `CollectionEnvelope<EnumLocale<TEnum>>` (`{ "items": [...] }`), and applies `VaryByAcceptLanguage()` so shared caches vary by `Accept-Language`.
 - `.ValidateArguments()` on a route group or endpoint: validates each handler argument that has a registered `IValidator<T>`. `.Validate<T>()` on one endpoint: validates one argument type with `MinimalApiValidatorFilter<T>`. Both answer 422. `.Validate<T>()` also answers 400 when the argument is missing. `Headless.OpenApi` documents the 400 on every operation that binds a value and the 422 on every operation.
 - `.RejectEnumNumbers()` on a route group or endpoint: answers 400 `g:invalid_parameter_value` naming the value when an enum arrives as a number in a route, query, header, or form value. `MapApiSurface(...)` applies it to every surface endpoint.
 - `.WithoutStandardProblemResponses()` and `.WithStandardProblemResponses()` on a route group, endpoint, or `MapApiSurface(...)`: leave the 404, 409, and 422 problem responses out of the OpenAPI document, or put them back. The innermost setting wins.
 - `app.MapApiSurface(name)`: maps a surface's route group with its prefix, authorization, tenancy, and OpenAPI tag defaults.
-- `.WithEntityTag()` and `.RequireIfMatch()`: entity-tag concurrency filters.
+- `.WithEntityTag()` and `.RequireIfMatch()`: entity-tag concurrency filters. An endpoint that carries `RequireIfMatchAttribute` as metadata instead, through `.WithMetadata(new RequireIfMatchAttribute())`, its route group, or the attribute on the handler method, gets the same `If-Match` check once `AddHeadlessMinimalApiEntityTagConcurrency()` is registered. Combining both on one endpoint checks the request once.
 - The extensions and result types are in the `Headless.Api` namespace. Import `Headless.Api` and `Headless.Primitives` (for `ApiResult`). Do not write a local bridge.
 
 ### Design constraints
 
-- **The dispatch helpers require `ApiResult` or `ApiResult<T>`.** Send a `Mediator` message that returns a plain value directly with `sender.Send(...)`.
+- **The `ISender.Dispatch*Async` helpers require `ApiResult` or `ApiResult<T>`.** In your own handler, send a `Mediator` message that returns a plain value with `sender.Send(...)` and return `TypedResults.Ok(value)`, or map the route with a `Map*` helper.
+- **The `Map*` helpers answer what the plain handler returned.** A `null` value answers 200 with no body. They never turn a value into an error, so a missing entity throws `EntityNotFoundException` rather than returning `null`. The location callback of a 201 route receives the value as the handler returned it. Naming `ApiResult<T>` or `ApiResult` as the `TResponse` of a plain call throws `InvalidOperationException` when the route is mapped: name `T` instead.
 - **No envelope-specific dispatch.** A handler that returns `ApiResult<DataEnvelope<T>>`, `ApiResult<CollectionEnvelope<T>>`, or `ApiResult<MessageEnvelope>` gets that envelope as the 200 body and the OpenAPI schema.
 - **The `Map*Request`, `Map*Query`, and `Map*Command` helpers bind the whole message from one source.** GET and DELETE use `[AsParameters]` (route values and the query string). POST, PUT, and PATCH use the JSON body. A message whose body also needs a route value, such as `PUT /orders/{id}`, needs its own handler that binds both and calls `DispatchAsync`.
 - **A failed result's `Value` is `null`.** The problem body exists only once the result executes against a request. To assert a failure's body in a test, execute the result or call `ApiResultError.ToHttpResult(httpContext)`.
@@ -1075,6 +1206,9 @@ orders.MapGetRequest<GetOrder, OrderView>("/{id:guid}").WithEntityTag();
 orders.MapPostRequest<CreateOrder, OrderView>("/", order => $"/orders/{order.Id}");
 orders.MapDeleteRequest<DeleteOrder>("/{id:guid}");
 
+// A handler that returns the value itself maps the same way, and throws to report a failure.
+orders.MapGetQuery<GetOrderLines, IReadOnlyList<OrderLineView>>("/{id:guid}/lines");
+
 // A handler that binds from two sources dispatches itself.
 orders.MapPut(
     "/{id:guid}",
@@ -1091,8 +1225,18 @@ orders.MapGet(
 app.MapPut(
     "/orders/{id:guid}/lines",
     async (Guid id, UpdateOrder request, IIfMatchContext ifMatch, IOrderService service, CancellationToken ct) =>
-        await service.UpdateAsync(id, request, ifMatch.EntityTag!, ct)
+        await service.UpdateAsync(id, request, ifMatch.GetRequiredEntityTag(), ct)
 ).RequireIfMatch();
+
+// Create the notes only when none exist (If-None-Match: *), or replace them at the version the client read.
+// CreateNotesAsync inserts, never upserts, and throws PreconditionFailedException (412) when the notes already exist.
+app.MapPut(
+    "/orders/{id:guid}/notes",
+    async (Guid id, UpdateOrder request, IIfMatchContext ifMatch, IOrderService service, CancellationToken ct) =>
+        ifMatch.IsCreateOnly
+            ? await service.CreateNotesAsync(id, request, ct)
+            : await service.UpdateNotesAsync(id, request, ifMatch.GetRequiredEntityTag(), ct)
+).RequireIfMatch(allowCreateOnly: true);
 
 app.Run();
 
@@ -1101,6 +1245,8 @@ public sealed record GetOrder(Guid Id) : IRequest<ApiResult<OrderView>>;
 public sealed record CreateOrder(string Name) : IRequest<ApiResult<OrderView>>;
 
 public sealed record DeleteOrder(Guid Id) : IRequest<ApiResult>;
+
+public sealed record GetOrderLines(Guid Id) : IQuery<IReadOnlyList<OrderLineView>>;
 
 public sealed record RenameOrderBody(string Name);
 
@@ -1142,10 +1288,11 @@ builder.Services.AddHeadlessMinimalApiEntityTagConcurrency(options =>
 - `MapApiSurface` adds the surface's route, authorization, tenancy, and default-tag conventions, and applies `RejectEnumNumbers()` to every surface endpoint.
 - `ConfigureHeadlessMinimalApi` configures `JsonOptions` and nothing else.
 - An `ApiResult` result type publishes its success response to OpenAPI with no `.Produces(...)` call. The error responses come from `Headless.OpenApi`, so no endpoint needs `.ProducesProblem(...)` for 404, 409, or 422.
-- A `ForbiddenError` writes its descriptor's description, after `IErrorDescriptionLocalizer`, as the problem `detail`, and so does an `UnauthorizedError` that carries a descriptor. A thrown `UnauthorizedException`, `ForbiddenException`, `ConflictException`, FluentValidation `ValidationException`, or `EntityNotFoundException` writes the same status and body as the returned `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `ValidationError`, or `NotFoundError`. MVC `ToActionResult` shares the mapping.
+- Single-error results (`UnauthorizedError`, `ForbiddenError`, `PreconditionFailedError`, `TooManyRequestsError`, `ServiceUnavailableError`, and custom mapped errors) write their descriptor's localized description (after `IErrorDescriptionLocalizer`) as the problem `detail`. Returning `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `PreconditionFailedError`, `ValidationError`, `TooManyRequestsError`, or `ServiceUnavailableError` produces the same status, body, and response headers (`Retry-After`, `Cache-Control: no-store`) as throwing `EntityNotFoundException`, `UnauthorizedException`, `ForbiddenException`, `ConflictException`, `PreconditionFailedException`, FluentValidation `ValidationException`, `TooManyRequestsException`, or `ServiceUnavailableException`. MVC `ToActionResult` shares the mapping.
 - An empty body on a `Map{Post,Put,Patch}Request` route, or a JSON `null`, answers a 400 problem before the mediator runs. A body that is not valid JSON gets ASP.NET Core's bare 400, which `UseStatusCodesRewriter()` turns into a problem.
 - `ValidateArguments()` runs every validator of every validated argument in turn, each with its own validation context, and returns all failures as one 422. An optional argument the request omitted is skipped.
-- The entity-tag filters write an `ETag` for a successful `IHasEntityTag` result and reject a missing or invalid `If-Match` before the handler runs.
+- The entity-tag filters write an `ETag` for a successful `IHasEntityTag` result, or for a `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` whose value implements `IHasEntityTag`. They reject a missing or invalid `If-Match` before the handler runs, with the responses listed under [ETag concurrency](#etag-concurrency).
+- On an endpoint that carries `RequireIfMatchAttribute` only as metadata, the `If-Match` check runs after the authorization middleware and before the handler's arguments bind, so a request that also has a malformed body answers 428 rather than 400. `.RequireIfMatch()` checks after binding, as endpoint filters do.
 
 ---
 
@@ -1155,7 +1302,7 @@ ASP.NET Core MVC integration: controllers, filters, JSON configuration, and URL 
 
 ### API and behavior
 
-- `ApiControllerBase`: base controller with common helpers.
+- `ApiControllerBase`: base controller with common helpers, including `OkCollection<T>(items)` (wraps a collection in `CollectionEnvelope<T>` as `{ "items": [...] }`), `LocaleValuesEnvelope<T>()` (returns `CollectionEnvelope<EnumLocale<T>>`), and `LocaleValues<T>()` (returns a raw `EnumLocale<T>[]`).
 - `BlockInEnvironmentAttribute` and `RequireEnvironmentAttribute`: answer 404 outside their environment, and `Headless.OpenApi` leaves the action out of documents generated there.
 - `UseRedirectToCanonicalUrl()`: URL canonicalization (`RedirectToCanonicalUrlRule`). See [URL Canonicalization](#url-canonicalization).
 - Preconfigured JSON and MVC options.
@@ -1169,6 +1316,7 @@ ASP.NET Core MVC integration: controllers, filters, JSON configuration, and URL 
   - `ApiResultError.ToActionResult(...)` returns a plain `ActionResult` and publishes nothing.
 - API versioning integration with API Explorer.
 - Opt-in strong `ETag` responses and `If-Match` validation.
+- `[VaryByAcceptLanguage]`: adds `Accept-Language` to the `Vary` header of the action's or controller's responses. See [Vary on the request language](#vary-on-the-request-language).
 
 ### Install
 
@@ -1217,13 +1365,29 @@ public sealed class OrdersController(IOrderService service, IProblemDetailsCreat
 
 #### ETag concurrency
 
-`AddHeadlessMvcEntityTagConcurrency()` writes an `ETag` for a successful `ObjectResult` whose value implements `IHasEntityTag`. Add `[RequireIfMatch]` to write actions, or attach it to many actions with a `MapControllers().WithMetadata(new RequireIfMatchAttribute())` convention. The filter accepts exactly one strong tag and exposes it through the scoped `IIfMatchContext`.
+`AddHeadlessMvcEntityTagConcurrency()` writes an `ETag` for a successful `ObjectResult` whose value implements `IHasEntityTag`. A `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` sends the `ETag` of the value it wraps, and sends none when that value is not tagged. Add `[RequireIfMatch]` to write actions, or attach it to many actions with a `MapControllers().WithMetadata(new RequireIfMatchAttribute())` convention. The filter accepts exactly one strong tag and exposes it through the scoped `IIfMatchContext`. Read it with `ifMatch.GetRequiredEntityTag()`.
+
+On Minimal APIs, `.RequireIfMatch()` and `RequireIfMatchAttribute` carried as metadata (`.WithMetadata(new RequireIfMatchAttribute())`, a route group's metadata, or `[RequireIfMatch]` on the handler) enforce the same check, once `AddHeadlessMinimalApiEntityTagConcurrency()` is registered.
+
+Both entity-tag setups register `IProblemDetailsCreator` themselves, so an app without `AddHeadlessProblemDetails()` still answers a missing or invalid `If-Match` with the 428 and 400 problems below, in the same body. The rows that come from a thrown exception (`GetRequiredEntityTag()`, `PreconditionFailedException`, `VersionMismatchException`, and `DbUpdateConcurrencyException`) need the exception handler: register `AddHeadlessProblemDetails()` and call `UseExceptionHandler()`, or use `AddHeadless()` and `UseHeadless()`.
+
+To let a write create the resource only when none exists, use `[RequireIfMatch(AllowCreateOnly = true)]` (Minimal APIs: `.RequireIfMatch(allowCreateOnly: true)`). The most specific requirement decides: an action's attribute over its controller's, and either over a `MapControllers()` convention, so one action can opt in under a stricter controller attribute or a blanket convention. On a Minimal API endpoint, the last `RequireIfMatch(...)` call decides. A request with `If-None-Match: *` and no `If-Match` then reaches the handler with `IIfMatchContext.IsCreateOnly` set to `true` and no tag.
+
+When `IsCreateOnly` is `true` and the resource already exists, throw `PreconditionFailedException` instead of replacing the resource. The exception handler answers it with 412 `g:precondition_failed`. Create the resource with an insert the store refuses on a duplicate key, never an upsert: two concurrent create-only requests can both pass an existence check, and an upsert lets the second silently replace the first. The losing insert answers 409 `g:unique_violation`. To answer it with 412 as well, catch the duplicate on the resource's own key and throw `PreconditionFailedException`. Do not throw `ConflictException` here: a 409 tells the client a business rule failed, not that its precondition did.
 
 | Condition | Response |
 | --- | --- |
-| `If-Match` missing | 428 `g:if_match_required` |
+| `If-Match` missing (and no `If-None-Match: *` where the endpoint allows create-only) | 428 `g:if_match_required` |
 | `If-Match` invalid | 400 `g:if_match_invalid` |
-| Persistence conflict | 409 `g:concurrency_failure` |
+| Create-only endpoint: `If-None-Match` other than `*`, or sent beside `If-Match` | 400 `g:if_none_match_invalid` |
+| `GetRequiredEntityTag()` on a request without a tag | 428 `g:if_match_required` |
+| Create-only write whose resource already exists (`PreconditionFailedException`) | 412 `g:precondition_failed` |
+| `DbUpdateConcurrencyException` on a request that sent an accepted `If-Match` tag (the tag is stale) | 412 `g:precondition_failed` |
+| `DbUpdateConcurrencyException` on a request without an accepted `If-Match` tag | 409 `g:concurrency_failure` |
+| `VersionMismatchException` on a request that sent an accepted `If-Match` tag (for example a stale `SetVersionedAsync` save) | 412 `g:precondition_failed` |
+| `VersionMismatchException` on a request without an accepted `If-Match` tag | 409 with the exception's `errors` (such as `g:setting_version_mismatch`, `g:feature_version_mismatch`, or `g:permission_version_mismatch`) |
+
+A 412 for `DbUpdateConcurrencyException` or `VersionMismatchException` means only that the request carried an accepted `If-Match` tag and the save hit a concurrency conflict. When one save writes several rows, a conflict on a row the tag does not guard also answers 412.
 
 To check the tag's representation after it is parsed, pass `AddHeadlessMvcEntityTagConcurrency(options => ...)`. For PostgreSQL `xmin`, set `options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)`. The same option exists for Minimal APIs.
 

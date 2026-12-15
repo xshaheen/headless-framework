@@ -35,9 +35,12 @@ Headless.Caching.OutputCache
 Headless.Caching.Redis
 Headless.Captcha
 Headless.Captcha.Abstractions
+Headless.Captcha.AspNetCore
 Headless.Captcha.ReCaptcha
 Headless.Captcha.Turnstile
 Headless.Checks
+Headless.Cloudflare
+Headless.Cloudflare.AspNetCore
 Headless.Cluster.Dashboard
 Headless.Context
 Headless.Context.Abstractions
@@ -98,6 +101,7 @@ Headless.Fencing.Sqlite
 Headless.FluentValidation
 Headless.Generator.Primitives
 Headless.Generator.Primitives.Abstractions
+Headless.Generator.Resources
 Headless.Hashing
 Headless.Hashing.Abstractions
 Headless.Hashing.Argon2
@@ -138,6 +142,7 @@ Headless.Messaging.Abstractions
 Headless.Messaging.Aws
 Headless.Messaging.AzureServiceBus
 Headless.Messaging.Bus.Abstractions
+Headless.Messaging.ClaimCheck
 Headless.Messaging.Dashboard
 Headless.Messaging.InMemory
 Headless.Messaging.Kafka

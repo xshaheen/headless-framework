@@ -550,7 +550,13 @@ Every storage method must be safe to call concurrently. Keys and resources arriv
 | `ExistsAsync(key, ct)`, `GetAsync(key, ct)` | Whether the key exists; its lease id or `null`. |
 | `GetAllByPrefixAsync(prefix, ct)`, `GetAllWithExpirationByPrefixAsync(prefix, ct)`, `GetCountAsync(prefix, ct)` | Inspection by key prefix; an empty prefix means every key in scope. |
 
-To wire it, build the public `DistributedLock` over your storage. Its constructor takes `IDistributedLockStorage`, `IDistributedLockReleaseSignal`, `DistributedLockOptions`, `IGuidGenerator`, `TimeProvider`, and `ILogger<DistributedLock>`. Register it as a singleton for both `IDistributedLock` and `IDistributedLockReleaseListener` from your own `IDistributedLocksOptionsExtension`, and call `setup.RegisterExtension(...)` on `HeadlessDistributedLocksSetupBuilder` from a `Use…` extension. `AddHeadlessDistributedLocks` registers the release signal, `TimeProvider`, and `IGuidGenerator`.
+To wire any of the three storages, implement `IDistributedLocksOptionsExtension` and register it with `setup.RegisterExtension(...)` from a `Use…` extension on `HeadlessDistributedLocksSetupBuilder`. Inside `AddServices(IServiceCollection services)`, call the public core registration helpers in `DistributedLockCoreServiceCollectionExtensions`:
+
+- `services.AddDistributedLockCore<TStorage>()` (or the `Func<IServiceProvider, IDistributedLockStorage>` overload) registers `IDistributedLock`.
+- `services.AddDistributedReadWriteLockCore<TStorage>()` (or the `Func<IServiceProvider, IDistributedReadWriteLockStorage>` overload) registers `IDistributedReadWriteLock`.
+- `services.AddDistributedSemaphoreCore<TStorage>()` (or the `Func<IServiceProvider, IDistributedSemaphoreStorage>` overload) registers `IDistributedSemaphoreProvider`.
+
+Each helper registers the shared lock infrastructure (`DistributedLockOptions`, `TimeProvider`, `IGuidGenerator`, and the default local release signal) and wires the provider as an `IDistributedLockReleaseListener` so release wake-ups reach waiters across all three primitives.
 
 **Reader-writer storage: `IDistributedReadWriteLockStorage`.**
 
@@ -564,8 +570,6 @@ To wire it, build the public `DistributedLock` over your storage. Its constructo
 
 - `TryAcquireAsync(resource, leaseId, maxCount, ttl, ct)` prunes expired slots, then grants one slot only while live slots are below `maxCount`, atomically. `ttl` is always finite and positive. Return `DistributedLockAcquireResult`.
 - `TryExtendAsync`, `ValidateAsync`, and `ReleaseAsync` act on the slot `leaseId` holds. `ReleaseAsync` is idempotent. `GetCountAsync` prunes expired slots before it counts.
-
-The reader-writer and semaphore providers that consume these two storages are not public, so a third-party package cannot yet wire them; only the mutex storage is wirable today.
 
 **Verify:** in a test against your store, a second `TryAcquireAsync` on a held resource with `AcquireTimeout = TimeSpan.Zero` returns `null`, a lease renewed with `RenewAsync` stays held past its first TTL, and a disposed lease frees the resource.
 

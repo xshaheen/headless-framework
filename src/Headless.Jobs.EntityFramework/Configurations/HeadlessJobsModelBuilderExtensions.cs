@@ -22,6 +22,9 @@ public static class HeadlessJobsModelBuilderExtensions
     /// each attempt cascades from its run.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="context"/> is null.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The context's application services lack <see cref="JobsSqlDialect"/> or its dialect does not match the provider.
+    /// </exception>
     /// <exception cref="NotSupportedException">
     /// The context's provider is not PostgreSQL, SQL Server, or SQLite, the databases whose lease SQL Jobs renders.
     /// </exception>

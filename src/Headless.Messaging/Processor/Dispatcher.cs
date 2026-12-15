@@ -33,6 +33,7 @@ internal sealed class Dispatcher
     private readonly TimeProvider _backoffClock;
     private readonly ICircuitBreakerStateManager? _circuitBreaker;
     private readonly IConsumeBatchExecutor? _batchExecutor;
+    private readonly IMessageWorkObserver? _workObserver;
 #pragma warning disable CA2213 // Disposed by deadline-bounded asynchronous finalization.
     private readonly ScheduledMediumMessageQueue _schedulerQueue;
 #pragma warning restore CA2213
@@ -158,6 +159,7 @@ internal sealed class Dispatcher
         _backoffClock = serviceProvider is null ? TimeProvider.System : BackoffClock.Resolve(serviceProvider);
         _circuitBreaker = serviceProvider?.GetService<ICircuitBreakerStateManager>();
         _batchExecutor = serviceProvider?.GetService<IConsumeBatchExecutor>();
+        _workObserver = serviceProvider?.GetService<IMessageWorkObserver>();
         _schedulerQueue = new ScheduledMediumMessageQueue(timeProvider, _options.SchedulerBatchSize);
         _enableParallelExecute = _options.EnableSubscriberParallelExecute;
         _enableParallelSend = _options.EnablePublishParallelSend;
@@ -281,6 +283,7 @@ internal sealed class Dispatcher
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
 
         message.ExpiresAt = publishTime;
 
@@ -323,6 +326,8 @@ internal sealed class Dispatcher
 
     bool ICommittedDelayedMessageDispatcher.EnqueueCommittedDelayedMessage(MediumMessage message)
     {
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
+
         if (_IsCancellationRequested())
         {
             _logger.MessagePersistButSystemStopped();
@@ -357,6 +362,8 @@ internal sealed class Dispatcher
 
     async ValueTask ICommittedMessageDispatcher.EnqueueCommittedMessageAsync(MediumMessage message, long waitStartedAt)
     {
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
+
         if (_IsCancellationRequested())
         {
             _logger.MessagePersistButSystemStopped();
@@ -395,6 +402,8 @@ internal sealed class Dispatcher
 
     public async ValueTask EnqueueToPublish(MediumMessage message, CancellationToken cancellationToken = default)
     {
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
+
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -431,6 +440,8 @@ internal sealed class Dispatcher
         CancellationToken cancellationToken = default
     )
     {
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Subscribe, message.StorageId);
+
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -501,6 +512,8 @@ internal sealed class Dispatcher
 
     async ValueTask IRetryDispatcher.DispatchPublishedAsync(MediumMessage message, CancellationToken cancellationToken)
     {
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
+
         var attempt = RetryDispatchAttempt.TryCreate(message.OutboxStorage ?? _storage, MessageType.Publish, message);
         if (attempt is null)
         {
@@ -559,6 +572,8 @@ internal sealed class Dispatcher
         CancellationToken cancellationToken
     )
     {
+        IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Subscribe, message.StorageId);
+
         // A retry of a sequential consumer takes its turn behind whatever its key has queued, so it never runs beside
         // another message of that key on this host. A batch consumer's row that never ran joins a batch; any other
         // retry of a batch consumer runs as a batch of one.
@@ -1352,6 +1367,19 @@ internal sealed class Dispatcher
     internal Task WhenRetryQueuesIdleAsync()
     {
         return _retryQueues?.WhenIdleAsync() ?? Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Completes once the stop that began has ended every attempt it cancelled, including one it stopped waiting for at
+    /// its bound; at once when no stop began. A stop that returns at its bound leaves such an attempt running until the
+    /// cancellation reaches it, renewing its lease all the while, so a simulated run that moves the clock next awaits this.
+    /// </summary>
+    internal Task WhenStopCompletedAsync()
+    {
+        lock (_shutdownGate)
+        {
+            return _eventualCleanupTask ?? Task.CompletedTask;
+        }
     }
 
     /// <summary>

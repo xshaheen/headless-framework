@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
-using Headless.FluentValidation.Resources;
+using Headless.FluentValidation;
 
 namespace FluentValidation;
 
@@ -46,7 +46,7 @@ public static class HeadlessCollectionValidators
                         return false;
                     }
                 )
-                .WithErrorDescriptor(FluentValidatorErrorDescriber.Collections.MaximumElementsValidator);
+                .WithErrorDescriptor(() => FluentValidatorErrors.MaximumElements());
         }
 
         /// <summary>Validates that the collection contains at least <paramref name="minElements"/> elements.</summary>
@@ -83,7 +83,7 @@ public static class HeadlessCollectionValidators
                         return false;
                     }
                 )
-                .WithErrorDescriptor(FluentValidatorErrorDescriber.Collections.MinimumElementsValidator);
+                .WithErrorDescriptor(() => FluentValidatorErrors.MinimumElements());
         }
 
         /// <summary>Validates that all elements in the collection are distinct.</summary>
@@ -124,7 +124,7 @@ public static class HeadlessCollectionValidators
                         return false;
                     }
                 )
-                .WithErrorDescriptor(FluentValidatorErrorDescriber.Collections.UniqueElementsValidator);
+                .WithErrorDescriptor(() => FluentValidatorErrors.UniqueElements());
         }
 
         /// <summary>
@@ -171,7 +171,7 @@ public static class HeadlessCollectionValidators
                         return false;
                     }
                 )
-                .WithErrorDescriptor(FluentValidatorErrorDescriber.Collections.UniqueElementsValidator);
+                .WithErrorDescriptor(() => FluentValidatorErrors.UniqueElements());
         }
     }
 }

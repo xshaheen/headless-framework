@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="InvalidJsonTitle" xml:space="preserve">
+    <value>Invalid resource catalog JSON</value>
+  </data>
+  <data name="InvalidJsonMessage" xml:space="preserve">
+    <value>Resource catalog '{0}' could not be parsed: {1}</value>
+  </data>
+  <data name="MissingNeutralLocaleTitle" xml:space="preserve">
+    <value>Missing neutral locale resource catalog</value>
+  </data>
+  <data name="MissingNeutralLocaleMessage" xml:space="preserve">
+    <value>Resource catalog group '{0}' has no neutral file (expected bare file or culture '{1}')</value>
+  </data>
+  <data name="MissingLocaleKeyTitle" xml:space="preserve">
+    <value>Missing translation key in sibling locale</value>
+  </data>
+  <data name="MissingLocaleKeyMessage" xml:space="preserve">
+    <value>Locale '{0}' in catalog '{1}' is missing key '{2}'</value>
+  </data>
+  <data name="OrphanLocaleKeyTitle" xml:space="preserve">
+    <value>Orphan translation key in sibling locale</value>
+  </data>
+  <data name="OrphanLocaleKeyMessage" xml:space="preserve">
+    <value>Locale '{0}' in catalog '{1}' defines key '{2}' which does not exist in the neutral catalog</value>
+  </data>
+  <data name="PlaceholderMismatchTitle" xml:space="preserve">
+    <value>Placeholder mismatch between locales</value>
+  </data>
+  <data name="PlaceholderMismatchMessage" xml:space="preserve">
+    <value>Locale '{0}' for key '{1}' has mismatched placeholders compared to the neutral catalog: {2}</value>
+  </data>
+  <data name="InvalidPlaceholderTitle" xml:space="preserve">
+    <value>Invalid template placeholder syntax</value>
+  </data>
+  <data name="InvalidPlaceholderMessage" xml:space="preserve">
+    <value>Key '{0}' in locale '{1}' has an invalid placeholder: {2}</value>
+  </data>
+  <data name="EmptyTranslationValueTitle" xml:space="preserve">
+    <value>Empty or whitespace translation value</value>
+  </data>
+  <data name="EmptyTranslationValueMessage" xml:space="preserve">
+    <value>Key '{0}' in locale '{1}' has an empty or whitespace-only translation value</value>
+  </data>
+  <data name="ParamPlaceholderOutsideErrorsTitle" xml:space="preserve">
+    <value>Parameter capture placeholder used outside errors section</value>
+  </data>
+  <data name="ParamPlaceholderOutsideErrorsMessage" xml:space="preserve">
+    <value>Placeholder '{{@{0}}}' in key '{1}' ({2}) is only supported in the 'errors' section</value>
+  </data>
+  <data name="InvalidPluralEntryTitle" xml:space="preserve">
+    <value>Invalid CLDR plural entry</value>
+  </data>
+  <data name="InvalidPluralEntryMessage" xml:space="preserve">
+    <value>Plural entry '{0}' in locale '{1}' is invalid: {2}</value>
+  </data>
+  <data name="DuplicateWireCodeTitle" xml:space="preserve">
+    <value>Duplicate wire code</value>
+  </data>
+  <data name="DuplicateWireCodeMessage" xml:space="preserve">
+    <value>Wire code '{0}' is declared more than once: '{1}' and '{2}'</value>
+  </data>
+  <data name="CollidingMemberNameTitle" xml:space="preserve">
+    <value>Colliding or invalid generated C# member name</value>
+  </data>
+  <data name="CollidingMemberNameMessage" xml:space="preserve">
+    <value>Catalog '{0}' produces a colliding or invalid C# member name '{1}': {2}</value>
+  </data>
+  <data name="InconsistentMetadataTitle" xml:space="preserve">
+    <value>Inconsistent metadata across sibling resource catalogs</value>
+  </data>
+  <data name="InconsistentMetadataMessage" xml:space="preserve">
+    <value>Sibling file '{0}' specifies '{1}' = '{2}', conflicting with '{3}' in the neutral catalog</value>
+  </data>
+  <data name="MissingPrimitivesReferenceTitle" xml:space="preserve">
+    <value>Missing Headless.Primitives reference</value>
+  </data>
+  <data name="MissingPrimitivesReferenceMessage" xml:space="preserve">
+    <value>Catalog '{0}' defines '{1}' entries, which require a reference to Headless.Primitives</value>
+  </data>
+  <data name="InvalidErrorLocalizerTargetTitle" xml:space="preserve">
+    <value>Invalid [GenerateErrorLocalizer] target type</value>
+  </data>
+  <data name="InvalidErrorLocalizerTargetMessage" xml:space="preserve">
+    <value>Type '{0}' marked with [GenerateErrorLocalizer] must be a non-static, non-generic, top-level partial class</value>
+  </data>
+  <data name="MissingApiAbstractionsReferenceTitle" xml:space="preserve">
+    <value>Missing Headless.Api.Abstractions reference</value>
+  </data>
+  <data name="MissingApiAbstractionsReferenceMessage" xml:space="preserve">
+    <value>[GenerateErrorLocalizer] on '{0}' requires a reference to Headless.Api.Abstractions (Headless.Api.IErrorDescriptionLocalizer)</value>
+  </data>
+  <data name="RawErrorCodeLiteralTitle" xml:space="preserve">
+    <value>Avoid raw string literals for error codes</value>
+  </data>
+  <data name="RawErrorCodeLiteralMessage" xml:space="preserve">
+    <value>Use a catalog constant (*Errors.Codes.* or *ErrorCodes.*) instead of raw error-code string literal '{0}'</value>
+  </data>
+</root>

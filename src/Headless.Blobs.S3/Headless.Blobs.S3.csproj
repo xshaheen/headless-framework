@@ -8,6 +8,7 @@
     <InternalsVisibleTo Include="Headless.Blobs.S3.Tests.Integration" />
     <!-- CloudflareR2 reuses the internal S3BlobStorage engine; its tests construct it directly. -->
     <InternalsVisibleTo Include="Headless.Blobs.CloudflareR2" />
+    <InternalsVisibleTo Include="Headless.Blobs.CloudflareR2.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Blobs.CloudflareR2.Tests.Integration" />
   </ItemGroup>
   <ItemGroup>

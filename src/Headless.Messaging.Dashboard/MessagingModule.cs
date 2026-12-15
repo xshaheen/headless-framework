@@ -4,6 +4,8 @@ using Headless.Checks;
 using Headless.Dashboard;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging.Dashboard;
 
@@ -67,7 +69,14 @@ internal sealed class MessagingModule
         Argument.IsNotNull(services);
 
         LocalCounts = new MessagingCounts(stores);
-        LocalSources = new MessagingSources(stores, LocalCounts, metrics);
+        LocalSources = new MessagingSources(
+            stores,
+            LocalCounts,
+            metrics,
+            services.GetService<IMessageClaimCheck>(),
+            services.GetService<IOptions<HeadlessDashboardOptions>>()?.Value.Forwarding.MaxResponseBytes
+                ?? DashboardForwardingOptions.DefaultMaxResponseBytes
+        );
         LocalChanges = new MessagingChangeSource(stores, options.ChangePageSize, options.ChangeOverlapWindow);
         PeerChanges = new PeerChangeFeed(LocalChanges, circuitChanges);
         SequentialStates = new MessagingSequentialStates(services, options.NodeName, forwarding);

@@ -34,7 +34,7 @@ Prerequisites: Docker (for Azurite), Node 20+ (frontend build).
 docker run -d --name azurite -p 10000:10000 mcr.microsoft.com/azure-storage/azurite azurite-blob --blobHost 0.0.0.0
 
 # 2. Frontend (one-time, or after frontend changes) — emits into wwwroot/
-cd demo/Headless.Tus.Demo/frontend && npm install && npm run build && cd ..
+cd demo/Headless.Tus.Demo/frontend && pnpm install && pnpm run build && cd ..
 
 # 3. Backend (serves the built SPA at http://localhost:5273)
 dotnet run
@@ -44,7 +44,7 @@ Frontend development with hot reload (backend running separately):
 
 ```bash
 cd demo/Headless.Tus.Demo/frontend
-npm run dev   # http://localhost:5173, proxies /files and /api to :5273
+pnpm run dev   # http://localhost:5173, proxies /files and /api to :5273
 ```
 
 To run against a real storage account instead of Azurite, set the

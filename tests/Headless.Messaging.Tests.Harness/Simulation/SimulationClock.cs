@@ -4,6 +4,16 @@ using Headless.Checks;
 
 namespace Tests.Simulation;
 
+/// <summary>A pending timer as <see cref="SimulationClock.PendingTimers"/> and <see cref="SimulationClock.WhenTimersAsync"/> report it.</summary>
+/// <param name="State">The state the timer's creator passed, which tells whose timer it is.</param>
+/// <param name="DueAt">The simulated instant it fires.</param>
+/// <param name="ArmedAt">
+/// The <see cref="SimulationClock.WaitMark"/> its latest arming took, so a caller can tell which of two timers was armed
+/// later.
+/// </param>
+[PublicAPI]
+public readonly record struct PendingTimer(object? State, DateTimeOffset DueAt, long ArmedAt);
+
 /// <summary>
 /// The one clock a simulation runs on. Time moves only when a test calls <see cref="Advance"/>, and the clock keeps a
 /// record of every wait armed on it, so a run stuck on simulated time can be told apart from slow work.
@@ -72,6 +82,9 @@ public sealed class SimulationClock(DateTimeOffset start) : TimeProvider
         lock (_gate)
         {
             _now += delta;
+
+            // A timer's distance from now changed even when none falls due, which a condition on the timers may read.
+            _NotifyTimersChangedLocked();
         }
 
         // The callbacks run the code under test inline, so the gate is not held across them: a continuation that arms
@@ -170,7 +183,7 @@ public sealed class SimulationClock(DateTimeOffset start) : TimeProvider
     /// <param name="window">How far ahead of now a matching timer must not be due.</param>
     /// <param name="matches">Selects the timers to watch by the state their creator passed.</param>
     /// <param name="cancellationToken">Abandons the wait.</param>
-    public async Task WhenNoTimerDueWithinAsync(
+    public Task WhenNoTimerDueWithinAsync(
         TimeSpan window,
         Func<object?, bool> matches,
         CancellationToken cancellationToken = default
@@ -178,23 +191,65 @@ public sealed class SimulationClock(DateTimeOffset start) : TimeProvider
     {
         Argument.IsNotNull(matches);
 
+        return WhenTimersAsync(
+            (now, timers) => !timers.Any(timer => timer.DueAt <= now + window && matches(timer.State)),
+            cancellationToken
+        );
+    }
+
+    /// <summary>Lists every pending timer, nearest first, with the state its creator passed and when it was armed.</summary>
+    public IReadOnlyList<PendingTimer> PendingTimers()
+    {
+        lock (_gate)
+        {
+            return _SnapshotTimersLocked();
+        }
+    }
+
+    /// <summary>
+    /// Completes once <paramref name="reached"/> holds for the current time and the pending timers, at once when it
+    /// already does. It is checked again each time a timer is armed, re-armed, disposed, or fired, and each time the
+    /// clock moves, so a driver can hold an advance until the code under test has armed or moved a timer it owes.
+    /// </summary>
+    /// <param name="reached">Reads the current time and the pending timers, nearest first.</param>
+    /// <param name="cancellationToken">Abandons the wait.</param>
+    public async Task WhenTimersAsync(
+        Func<DateTimeOffset, IReadOnlyList<PendingTimer>, bool> reached,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(reached);
+
         while (true)
         {
             Task changed;
+            DateTimeOffset now;
+            IReadOnlyList<PendingTimer> timers;
             lock (_gate)
             {
-                var until = _now + window;
-                if (!_timers.Exists(timer => timer.DueAt <= until && matches(timer.State)))
-                {
-                    return;
-                }
-
+                now = _now;
+                timers = _SnapshotTimersLocked();
                 changed = _timersChanged.Task;
+            }
+
+            // Checked outside the gate: the condition is the caller's code, and a change after the snapshot has already
+            // completed the task read with it, so it is checked again.
+            if (reached(now, timers))
+            {
+                return;
             }
 
             await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
+
+    private List<PendingTimer> _SnapshotTimersLocked() =>
+        [
+            .. _timers
+                .Select(timer => new PendingTimer(timer.State, timer.DueAt!.Value, timer.ArmedAt))
+                .OrderBy(timer => timer.DueAt)
+                .ThenBy(timer => timer.ArmedAt),
+        ];
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {

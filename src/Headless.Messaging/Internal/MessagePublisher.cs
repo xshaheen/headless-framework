@@ -23,7 +23,8 @@ internal sealed class MessagePublisher(
     IEnumerable<MessageRegistration>? registrations = null,
     ILogger? logger = null,
     Func<string, PublishTarget?>? namedTargetResolver = null,
-    TimeProvider? backoffClock = null
+    TimeProvider? backoffClock = null,
+    IMessageClaimCheck? claimCheck = null
 )
 {
     private const string _ReplayPreventedReason =
@@ -251,6 +252,23 @@ internal sealed class MessagePublisher(
                                 _transportPublishTimeout,
                                 timeProvider,
                                 _backoffClock,
+                                prepared.ClaimCheckThreshold is null
+                                    ? null
+                                    : async (serialized, token) =>
+                                        (
+                                            await ClaimCheckEnvelope
+                                                .ClaimAsync(
+                                                    claimCheck,
+                                                    prepared.ClaimCheckThreshold,
+                                                    prepared.Message,
+                                                    prepared.MessageName,
+                                                    prepared.Lane,
+                                                    notBefore: null,
+                                                    serialized,
+                                                    token
+                                                )
+                                                .ConfigureAwait(false)
+                                        ).Transport,
                                 ct
                             )
                             .ConfigureAwait(false);

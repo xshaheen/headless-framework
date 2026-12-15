@@ -95,6 +95,18 @@ await publisher.PublishAsync(message, new PublishOptions { DeliverWithin = TimeS
 await queue.EnqueueAsync(message, o => o.WithDeliverWithin(TimeSpan.FromSeconds(30)), cancellationToken);
 ```
 
+When every publish of a message type needs a deadline, declare it once on the contract with `DeliverWithin(TimeSpan)`, so a call site that forgets the option still gets one:
+
+```csharp
+services.ConfigureMessaging(messaging =>
+    messaging.Message<PriceChanged>("prices.changed").DeliverWithin(TimeSpan.FromMinutes(2))
+);
+```
+
+- **A per-call value wins over the contract default,** shorter or longer. A publish that sets no `DeliverWithin` uses the default on both lanes, outbox writes included. There is no per-call way to remove the default: pass a longer `DeliverWithin` instead.
+- **The contract default obeys the same publish-time rules.** A non-positive default throws `ArgumentOutOfRangeException` when the contract is declared. A `Delay` or `ScheduledAt` due at or after the default deadline throws `ArgumentException` naming the contract's `DeliverWithin`, so a scheduled publish of such a message passes a longer per-call value.
+- **Two declarations of one contract must agree on it.** Declarations that differ only in `DeliverWithin` fail as conflicting, like any other contract setting.
+
 - **The deadline is absolute and stamped once.** The publisher's registered `TimeProvider` adds `DeliverWithin` to the time the publish builds its envelope (after publish middleware) and writes it as the reserved `headless-deliver-by` header (`Headers.DeliverBy`, UTC ISO 8601). Retries and redeliveries read that one instant; nothing extends it.
 - **Validated at publish, before any side effect.** A non-positive `DeliverWithin` throws `ArgumentOutOfRangeException`. A `Delay` or `ScheduledAt` due at or after the deadline throws `ArgumentException`. A shorter delay is fine: the deadline counts from publish time.
 - **Each side checks it on its own clock.** Clock skew shifts the window, so keep host clocks synchronized and leave headroom in short deadlines. An unreadable `headless-deliver-by` value (a foreign producer's) is ignored.
@@ -109,8 +121,9 @@ await queue.EnqueueAsync(message, o => o.WithDeliverWithin(TimeSpan.FromSeconds(
 | An operator force-reprocesses a received message | The replayed generation drops `headless-deliver-by` and runs: the operator works past the deadline on purpose |
 
 - **Dropped rows are `Failed` with a reason**, not a separate status. Their `FailureFingerprint` is `v1:expired`. Requeuing a dropped published row does not deliver it, because the stored deadline still applies. To run a dropped received message anyway, force-reprocess it.
-- **Native broker TTL.** RabbitMQ and Azure Service Bus receive the remaining time at send, so an unconsumed message expires inside the broker. The framework never sees a broker expiry, so watch the broker's own metrics. With RabbitMQ dead-lettering on, or a Service Bus entity that dead-letters on expiry, an expired message goes to the dead-letter queue. RabbitMQ expires a message only at the head of its queue, so behind a backlog the consumer check drops it. Kafka, Redis Streams, NATS JetStream, Amazon SQS, and the in-memory transport get no broker TTL; the relay and consumer checks still apply.
-- **Requests use their own deadline.** `RequestOptions` has no `DeliverWithin`; see [request-reply.md § Deadlines](request-reply.md#deadlines-timeouts-and-clock-skew). A `DeliverWithin` that publish middleware sets on a request is ignored.
+- **Native broker TTL.** RabbitMQ and Azure Service Bus receive the remaining time at send, so an unconsumed message expires inside the broker. The framework never sees a broker expiry, so watch the broker's own metrics. A Service Bus entity that dead-letters on expiry moves an expired message to its dead-letter subqueue. RabbitMQ expires a message only at the head of its queue, so behind a backlog the consumer check drops it. Kafka, Redis Streams, NATS JetStream, Amazon SQS, and the in-memory transport get no broker TTL; the relay and consumer checks still apply.
+- **RabbitMQ with dead-lettering on sets no broker TTL.** When `QueueArguments.EnableDeadLettering` is on, an expired message would land in a `headless_dlq.` queue nothing reads, so the transport sends it without `expiration` and the consumer drops it when it reads it. See [rabbitmq.md](rabbitmq.md) for what that costs a queue nobody consumes.
+- **Requests use their own deadline.** `RequestOptions` has no `DeliverWithin`, and a contract's `DeliverWithin` default does not apply to a request; see [request-reply.md § Deadlines](request-reply.md#deadlines-timeouts-and-clock-skew). A `DeliverWithin` that publish middleware sets on a request is ignored.
 
 ## Scheduling and revocation
 

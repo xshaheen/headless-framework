@@ -6,6 +6,7 @@ using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -1022,7 +1023,9 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
         var claimTimeDeadline = (await _ReadNodeAsync(child.Id, ct)).Lease.ExpiresAt;
 
-        (await persistence.RenewTimeJobLeaseAsync(rootRow, owner, ct)).Should().Be(1);
+        (await persistence.RenewTimeJobLeaseAsync(rootRow, owner, cancellationToken: ct))
+            .Should()
+            .Be(JobLeaseRenewalResult.Active);
 
         var renewedRoot = await _ReadNodeAsync(root.Id, ct);
         renewedRoot.Lease.ExpiresAt.Should().BeAfter(claimTimeDeadline!.Value);
@@ -1524,23 +1527,15 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         CancellationToken ct
     )
     {
-        var deadline = DateTime.UtcNow.AddSeconds(20);
-        while (true)
-        {
-            var claimed = await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
-            var match = Array.Find(claimed, x => x.Id == childId);
-            if (match is not null)
-            {
-                return match;
-            }
+        var claimed = await Eventually.UntilAsync(
+            async token => await persistence.QueueTimedOutTimeJobsAsync(token).ToArrayAsync(token),
+            batch => batch.Any(x => x.Id == childId),
+            timeout: TimeSpan.FromSeconds(20),
+            interval: TimeSpan.FromMilliseconds(250),
+            cancellationToken: ct
+        );
 
-            if (DateTime.UtcNow > deadline)
-            {
-                return null;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
-        }
+        return Array.Find(claimed, x => x.Id == childId);
     }
 
     private sealed record ChainNode(

@@ -25,7 +25,7 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
         // then
         nextCalled.Should().BeFalse();
         context.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.KeyRequired);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyRequired);
         operations.ReceivedCalls().Should().BeEmpty();
     }
 
@@ -44,7 +44,7 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
         // then
         nextCalled.Should().BeFalse();
         context.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrorCodes.KeyRequired);
+        (await ReadResponseAsync(context)).Should().Contain(HttpIdempotencyErrors.Codes.IdempotencyKeyRequired);
         operations.ReceivedCalls().Should().BeEmpty();
     }
 
@@ -147,7 +147,8 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
             .Should()
             .ContainSingle()
             .Subject;
-        contract.RequestHeaders.Should().ContainSingle().Which.Required.Should().BeTrue();
+        contract.RequestHeaders.Should().BeEmpty();
+        contract.IdempotencyKey!.Required.Should().BeTrue();
         getAction.Selectors[0].EndpointMetadata.OfType<Headless.Api.HttpContractMetadata>().Should().BeEmpty();
         disabledAction.Selectors[0].EndpointMetadata.OfType<Headless.Api.HttpContractMetadata>().Should().BeEmpty();
     }

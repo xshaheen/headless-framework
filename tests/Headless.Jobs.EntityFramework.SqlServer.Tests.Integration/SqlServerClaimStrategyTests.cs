@@ -11,6 +11,7 @@ using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 using Headless.Messaging;
 using Headless.Sql;
+using Headless.Sql.SqlServer;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -638,6 +639,8 @@ internal sealed class SqlServerNativeClaimsFixture(string connectionString) : IJ
     {
         db.UseSqlServer(ConnectionString);
     }
+
+    public ISqlDialect Dialect => SqlServerDialect.Instance;
 
     public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder)
     {

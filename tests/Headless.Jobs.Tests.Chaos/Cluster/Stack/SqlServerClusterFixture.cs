@@ -5,6 +5,8 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Sql;
+using Headless.Sql.SqlServer;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -102,6 +104,8 @@ public sealed class SqlServerClusterFixture : ClusterStoreFixture
             setup.UseSqlServer(connectionString);
 
         public void ConfigureStore(DbContextOptionsBuilder db) => db.UseSqlServer(connectionString);
+
+        public ISqlDialect Dialect => SqlServerDialect.Instance;
 
         public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder) =>
             builder.UseSqlServerClaims();

@@ -2,6 +2,7 @@
 
 using System.Threading.RateLimiting;
 using Headless.Checks;
+using Headless.Primitives;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.RateLimiting;
@@ -22,7 +23,9 @@ namespace Headless.RateLimiting;
 /// <para>
 /// When <c>partitionSelector</c> returns <see langword="null" /> for a resource, the request is admitted without
 /// touching the counter store. Rejected leases expose <see cref="MetadataName.RetryAfter" /> from
-/// <see cref="AttemptResult.RetryAfter" />.
+/// <see cref="AttemptResult.RetryAfter" />, <see cref="RateLimitMetadataNames.Limit" /> from
+/// <see cref="AttemptResult.Limit" />, and <see cref="RateLimitMetadataNames.Window" /> from
+/// <see cref="AttemptQuota.Window" />.
 /// </para>
 /// <para>
 /// Every acquisition charges exactly one attempt, so a <c>permitCount</c> other than 1 throws
@@ -32,8 +35,8 @@ namespace Headless.RateLimiting;
 [PublicAPI]
 public sealed class PartitionedAttemptRateLimiter<TResource> : PartitionedRateLimiter<TResource>
 {
-    private static readonly RateLimitLease _Admitted = new AttemptRateLimitLease(isAcquired: true, retryAfter: null);
-    private static readonly RateLimitLease _Deferred = new AttemptRateLimitLease(isAcquired: false, retryAfter: null);
+    private static readonly RateLimitLease _Admitted = new AttemptRateLimitLease(isAcquired: true);
+    private static readonly RateLimitLease _Deferred = new AttemptRateLimitLease(isAcquired: false);
 
     private readonly IAttemptLimiter _attemptLimiter;
     private readonly Func<TResource, AttemptPartition?> _partitionSelector;
@@ -151,7 +154,9 @@ public sealed class PartitionedAttemptRateLimiter<TResource> : PartitionedRateLi
             throw;
         }
 
-        return attempt.IsAllowed ? _Admitted : new AttemptRateLimitLease(isAcquired: false, attempt.RetryAfter);
+        return attempt.IsAllowed
+            ? _Admitted
+            : new AttemptRateLimitLease(attempt.RetryAfter, attempt.Limit, partition.Quota.Window);
     }
 
     // IAttemptLimiter counts one attempt per call and has no availability probe, so a zero-permit check or a
@@ -196,23 +201,59 @@ public sealed class PartitionedAttemptRateLimiter<TResource> : PartitionedRateLi
         );
     }
 
-    private sealed class AttemptRateLimitLease(bool isAcquired, TimeSpan? retryAfter) : RateLimitLease
+    private sealed class AttemptRateLimitLease : RateLimitLease
     {
-        private static readonly string[] _RetryAfterMetadataNames = [MetadataName.RetryAfter.Name];
+        private static readonly string[] _RejectedMetadataNames =
+        [
+            MetadataName.RetryAfter.Name,
+            RateLimitMetadataNames.Limit,
+            RateLimitMetadataNames.Window,
+        ];
 
-        public override bool IsAcquired => isAcquired;
+        private readonly bool _isAcquired;
+        private readonly bool _hasMetadata;
+        private readonly TimeSpan _retryAfter;
+        private readonly int _limit;
+        private readonly TimeSpan _window;
 
-        public override IEnumerable<string> MetadataNames => retryAfter.HasValue ? _RetryAfterMetadataNames : [];
+        public AttemptRateLimitLease(bool isAcquired)
+        {
+            _isAcquired = isAcquired;
+        }
+
+        public AttemptRateLimitLease(TimeSpan retryAfter, int limit, TimeSpan window)
+        {
+            _hasMetadata = true;
+            _retryAfter = retryAfter;
+            _limit = limit;
+            _window = window;
+        }
+
+        public override bool IsAcquired => _isAcquired;
+
+        public override IEnumerable<string> MetadataNames => _hasMetadata ? _RejectedMetadataNames : [];
 
         public override bool TryGetMetadata(string metadataName, out object? metadata)
         {
-            if (
-                retryAfter is { } delay
-                && string.Equals(metadataName, MetadataName.RetryAfter.Name, StringComparison.Ordinal)
-            )
+            if (_hasMetadata)
             {
-                metadata = delay;
-                return true;
+                if (string.Equals(metadataName, MetadataName.RetryAfter.Name, StringComparison.Ordinal))
+                {
+                    metadata = _retryAfter;
+                    return true;
+                }
+
+                if (string.Equals(metadataName, RateLimitMetadataNames.Limit, StringComparison.Ordinal))
+                {
+                    metadata = _limit;
+                    return true;
+                }
+
+                if (string.Equals(metadataName, RateLimitMetadataNames.Window, StringComparison.Ordinal))
+                {
+                    metadata = _window;
+                    return true;
+                }
             }
 
             metadata = null;

@@ -25,6 +25,18 @@ public sealed class HttpContractMetadata
     /// <summary>The request headers the endpoint reads. Default is empty.</summary>
     public IReadOnlyList<HttpRequestHeaderDescription> RequestHeaders { get; init; } = [];
 
+    /// <summary>
+    /// The request header that carries the endpoint's idempotency key, or <see langword="null"/> when the endpoint takes
+    /// none. Default is <see langword="null"/>.
+    /// </summary>
+    /// <remarks>
+    /// A retry that sends the same key and body is safe: the server replays the first response instead of running the
+    /// operation again. Headless.OpenApi documents the header like an entry of <see cref="RequestHeaders"/>, and adds the
+    /// operation's <c>x-headless-idempotency</c> extension, so a generated client can require or offer the key. Do not
+    /// list the header in <see cref="RequestHeaders"/> as well.
+    /// </remarks>
+    public HttpRequestHeaderDescription? IdempotencyKey { get; init; }
+
     /// <summary>The responses the endpoint may return besides the handler's own. Default is empty.</summary>
     public IReadOnlyList<HttpResponseDescription> Responses { get; init; } = [];
 

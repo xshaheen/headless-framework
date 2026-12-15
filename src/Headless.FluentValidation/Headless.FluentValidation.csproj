@@ -14,7 +14,4 @@
   <ItemGroup>
     <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
   </ItemGroup>
-  <ItemGroup Label="Resources">
-    <EmbeddedResource Update="Resources\FluentValidatorErrors.resx" />
-  </ItemGroup>
 </Project>

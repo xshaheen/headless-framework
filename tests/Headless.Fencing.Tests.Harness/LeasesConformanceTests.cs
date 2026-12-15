@@ -397,6 +397,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         var pending = host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken).AsTask();
         var first = await Task.WhenAny(
             pending,
+            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
             Task.Delay(LeasesFixtureExtensions.BlockedObservationWindow, AbortToken)
         );
 

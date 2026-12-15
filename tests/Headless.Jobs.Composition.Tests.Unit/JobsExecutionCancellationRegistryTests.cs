@@ -201,6 +201,7 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
         var signalTask = Task.Run(() => registry.TrySignalDurableCancellation(registration), AbortToken);
         callbackEntered.Wait(AbortToken);
         var removeTask = Task.Run(() => registry.TryRemove(registration), AbortToken);
+        // real-wait: a negative check; nothing signals that the removal is waiting on the callback
         await Task.Delay(TimeSpan.FromMilliseconds(25), AbortToken);
         removeTask.IsCompleted.Should().BeFalse();
 

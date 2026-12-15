@@ -12,7 +12,8 @@ internal sealed class RabbitMqTransport(
     ILogger<RabbitMqTransport> logger,
     IConnectionChannelPool connectionChannelPool,
     MessageLane lane = MessageLane.Bus,
-    TimeProvider? timeProvider = null
+    TimeProvider? timeProvider = null,
+    bool deadLettering = false
 ) : IBusTransport, IQueueTransport
 {
     private readonly IConnectionChannelPool _connectionChannelPool = connectionChannelPool;
@@ -71,19 +72,20 @@ internal sealed class RabbitMqTransport(
                 Headers = message.Headers.ToDictionary(x => x.Key, object? (x) => x.Value, StringComparer.Ordinal),
             };
 
-            // A delivery deadline the broker can enforce itself: with a per-message TTL an undelivered message
-            // expires inside the queue instead of lingering past the instant nobody may consume it at. The relay
-            // drops an already-expired message before it ever reaches this send, so the remaining time is positive.
-            if (DeliverByEnvelope.GetDeadline(message.Headers) is { } deliverBy)
+            // A deadline the broker can enforce itself: with a per-message TTL an undelivered message, or a request
+            // whose caller stopped waiting, expires inside the queue instead of lingering past the instant nobody may
+            // consume it at.
+            // With dead-lettering on, a message the broker expires moves to a dead-letter queue nothing reads, so the
+            // host sets no TTL and the consumer's deadline check drops the message when it reads it instead.
+            if (
+                !deadLettering
+                && DeliverByEnvelope.GetTimeToLive(_lane, message.Headers, _timeProvider.GetUtcNow()) is { } remaining
+            )
             {
-                var remaining = deliverBy - _timeProvider.GetUtcNow();
-                if (remaining > TimeSpan.Zero)
-                {
-                    // RabbitMQ takes the TTL in milliseconds as a string. A sub-millisecond remainder would truncate
-                    // to "0", which RabbitMQ reads as "expire unless a consumer takes it at once", so it rounds up.
-                    props.Expiration = Math.Max(1L, (long)remaining.TotalMilliseconds)
-                        .ToString(CultureInfo.InvariantCulture);
-                }
+                // RabbitMQ takes the TTL in milliseconds as a string. A sub-millisecond remainder would truncate to
+                // "0", which RabbitMQ reads as "expire unless a consumer takes it at once", so it rounds up.
+                props.Expiration = Math.Max(1L, (long)remaining.TotalMilliseconds)
+                    .ToString(CultureInfo.InvariantCulture);
             }
 
             // A Queue-lane message must reach its queue, so the broker returns one it cannot route instead of dropping

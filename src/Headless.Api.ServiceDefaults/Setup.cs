@@ -27,6 +27,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -192,6 +193,7 @@ public static class SetupApi
             // EF and relational audit-log storage register NullCurrentUser as a fallback for hosts without HTTP; a
             // web host replaces it here whichever ran first, and a consumer-supplied ICurrentUser is kept.
             builder.Services.AddOrReplaceFallbackSingleton<ICurrentUser, NullCurrentUser, HttpCurrentUser>();
+            builder.Services.TryAddSingleton<ICurrentStampActor, CurrentStampActor>();
             builder.Services.TryAddSingleton<ICurrentTimeZone, LocalCurrentTimeZone>();
             builder.Services.TryAddSingleton<ICurrentTenantAccessor>(AsyncLocalCurrentTenantAccessor.Instance);
             // Removes NullCurrentTenant fallback; preserves consumer-supplied ICurrentTenant.
@@ -402,6 +404,10 @@ public static class SetupApi
     /// </param>
     /// <returns><paramref name="app"/> for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="app"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <c>UseCloudflareProxy()</c> ran first and <see cref="HeadlessApiDefaultsOptions.UseForwardedHeaders"/> is still
+    /// <see langword="true"/>.
+    /// </exception>
     /// <remarks>
     /// <para>
     /// The steps run in a fixed order as the outer block of the pipeline: forwarded headers, response compression,
@@ -433,6 +439,20 @@ public static class SetupApi
         var options = new HeadlessApiDefaultsOptions();
         configure?.Invoke(options);
 
+        // Two passes over the forwarded headers would let a client's own X-Forwarded-For entry pass as the peer
+        // address the Cloudflare proxy step already verified.
+        if (
+            options.UseForwardedHeaders
+            && applicationBuilder.Properties.ContainsKey(HeadlessApiPipelineKeys.CloudflareProxyApplied)
+        )
+        {
+            throw new InvalidOperationException(
+                "UseCloudflareProxy() already resolves the client address and scheme, so UseHeadless() must not run its "
+                    + "forwarded-headers step after it. Call app.UseCloudflareProxy() first, then "
+                    + "app.UseHeadless(options => options.UseForwardedHeaders = false)."
+            );
+        }
+
         applicationBuilder.Properties[HeadlessApiDefaultsOptions.AppliedKey] = true;
 
         // Development and Test hosts usually serve plain HTTP (local Kestrel, TestServer); redirecting them breaks
@@ -461,6 +481,15 @@ public static class SetupApi
         if (options.UseExceptionHandler)
         {
             _UseExceptionHandler(app, options);
+
+            // A Minimal API endpoint answers a buffered form over its buffer limit with a bare 400 instead of throwing;
+            // this hands it to the handler above as the 413 every other form limit gets.
+            app.UseMiddleware<BufferedFormLimitMiddleware>();
+
+            // A Minimal API binding failure must reach the handler: a bare 400 hides a form over its limits. Only now can
+            // it be thrown safely, since without this middleware it reaches the server, which closes the connection.
+            // ASP.NET Core reads the option at the first Map* call, after this one.
+            app.Services.GetRequiredService<IOptions<RouteHandlerOptions>>().Value.ThrowOnBadRequest = true;
         }
 
         if (options.UseHttpsRedirection && enforceHttps)
@@ -557,7 +586,17 @@ public static class SetupApi
         }
         else
         {
-            app.UseExceptionHandler(options.ExceptionHandlerPath, options.CreateScopeForErrors);
+            // ASP.NET Core's path overload builds fresh options and ignores the configured ones, so they are built here
+            // the same way, carrying the diagnostics callback that keeps unreadable requests out of the error log.
+            var configured = app.ApplicationServices.GetRequiredService<IOptions<ExceptionHandlerOptions>>().Value;
+            app.UseExceptionHandler(
+                new ExceptionHandlerOptions
+                {
+                    ExceptionHandlingPath = new PathString(options.ExceptionHandlerPath),
+                    CreateScopeForErrors = options.CreateScopeForErrors,
+                    SuppressDiagnosticsCallback = configured.SuppressDiagnosticsCallback,
+                }
+            );
         }
     }
 

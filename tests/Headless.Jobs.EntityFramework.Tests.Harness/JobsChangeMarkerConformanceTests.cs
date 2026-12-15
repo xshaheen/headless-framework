@@ -424,6 +424,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                     // On PostgreSQL the read returns the late row at once and passes the early stamp; on a store that
                     // locks rows on read it waits for the commit. Either way the early row must arrive afterwards.
                     var pending = store.ReadChangesAsync(cursor, pageSize: 10, _WideOverlap, ct);
+                    // real-wait: the read must reach the store first, and a read waiting on a lock raises no signal
                     _ = await Task.WhenAny(pending, Task.Delay(TimeSpan.FromSeconds(1), ct));
                     await transaction.CommitAsync(ct);
                     var first = await pending;

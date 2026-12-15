@@ -2,6 +2,7 @@
 
 using System.ComponentModel;
 using System.Threading.RateLimiting;
+using Headless.Primitives;
 using Headless.RateLimiting;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -35,15 +36,36 @@ public sealed class PartitionedAttemptRateLimiterTests : TestBase
         syncLease.IsAcquired.Should().BeFalse();
         syncLease.MetadataNames.Should().BeEmpty();
         syncLease.TryGetMetadata(MetadataName.RetryAfter, out _).Should().BeFalse();
+        syncLease.TryGetMetadata(RateLimitMetadataNames.Limit, out _).Should().BeFalse();
+        syncLease.TryGetMetadata(RateLimitMetadataNames.Window, out _).Should().BeFalse();
 
         using var allowed = await partitioned.AcquireAsync("user-1", cancellationToken: AbortToken);
         allowed.IsAcquired.Should().BeTrue();
+        allowed.MetadataNames.Should().BeEmpty();
+        allowed.TryGetMetadata(RateLimitMetadataNames.Limit, out _).Should().BeFalse();
 
         using var rejected = await partitioned.AcquireAsync("user-1", cancellationToken: AbortToken);
         rejected.IsAcquired.Should().BeFalse();
-        rejected.MetadataNames.Should().Contain(MetadataName.RetryAfter.Name);
+        rejected
+            .MetadataNames.Should()
+            .BeEquivalentTo([
+                MetadataName.RetryAfter.Name,
+                RateLimitMetadataNames.Limit,
+                RateLimitMetadataNames.Window,
+            ]);
         rejected.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter).Should().BeTrue();
         retryAfter.Should().Be(TimeSpan.FromSeconds(17));
+        rejected
+            .TryGetMetadata(MetadataName.Create<int>(RateLimitMetadataNames.Limit), out var limit)
+            .Should()
+            .BeTrue();
+        limit.Should().Be(5);
+        rejected
+            .TryGetMetadata(MetadataName.Create<TimeSpan>(RateLimitMetadataNames.Window), out var window)
+            .Should()
+            .BeTrue();
+        window.Should().Be(TimeSpan.FromMinutes(1));
+        rejected.TryGetMetadata(MetadataName.ReasonPhrase, out _).Should().BeFalse();
     }
 
     [Fact]

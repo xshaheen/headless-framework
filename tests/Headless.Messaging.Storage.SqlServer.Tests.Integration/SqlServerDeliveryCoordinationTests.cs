@@ -100,6 +100,7 @@ public sealed class SqlServerDeliveryCoordinationTests(SqlServerTestFixture fixt
             return $"localhost{dataSource.AsSpan("127.0.0.1".Length)}";
         }
 
+        // skip: needs a loopback container host, which has a second alias to connect through
         Assert.Skip($"The container host '{dataSource}' is not a loopback address, so there is no alias to swap.");
 
         return dataSource;

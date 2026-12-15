@@ -4,6 +4,7 @@ using Headless.DistributedLocks;
 using Headless.Hosting;
 using Headless.Sequences;
 using Headless.Sql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -137,38 +138,37 @@ public sealed class PostgreSqlForeignSchemaCreatorTests(PostgreSqlSharedSchemaFi
         Task initialization
     )
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(_BlockTimeout);
-
         await using var observer = new NpgsqlConnection(connectionString);
-        await observer.OpenAsync(timeout.Token);
+        await observer.OpenAsync(AbortToken);
 
-        while (true)
-        {
-            if (initialization.IsCompleted)
+        await Eventually.UntilAsync(
+            async ct =>
             {
-                // Surface the initializer's own failure rather than a timeout.
-                await initialization;
+                if (initialization.IsCompleted)
+                {
+                    // Surface the initializer's own failure rather than a timeout.
+                    await initialization;
 
-                throw new InvalidOperationException("The initializer finished without blocking on the foreign schema.");
-            }
+                    throw new InvalidOperationException(
+                        "The initializer finished without blocking on the foreign schema."
+                    );
+                }
 
-            await using var probe = new NpgsqlCommand(
-                """
-                SELECT count(*)::int FROM pg_stat_activity
-                WHERE datname = @database AND wait_event_type = 'Lock';
-                """,
-                observer
-            );
-            probe.Parameters.AddWithValue(nameof(database), database);
+                await using var probe = new NpgsqlCommand(
+                    """
+                    SELECT count(*)::int FROM pg_stat_activity
+                    WHERE datname = @database AND wait_event_type = 'Lock';
+                    """,
+                    observer
+                );
+                probe.Parameters.AddWithValue(nameof(database), database);
 
-            if ((int)(await probe.ExecuteScalarAsync(timeout.Token))! > 0)
-            {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(50), timeout.Token);
-        }
+                return (int)(await probe.ExecuteScalarAsync(ct))! > 0;
+            },
+            timeout: _BlockTimeout,
+            interval: TimeSpan.FromMilliseconds(50),
+            cancellationToken: AbortToken
+        );
     }
 
     private async Task<bool> _RelationExistsAsync(string connectionString, string qualifiedName)

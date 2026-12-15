@@ -4,6 +4,7 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
+using Headless.Sql.PostgreSql;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,7 +22,7 @@ public sealed class JobsClusterConcurrencyStartupValidatorTests : TestBase
     public async Task should_fail_startup_when_a_cluster_limited_job_has_no_native_claim()
     {
         // when
-        var act = () => _ValidateAsync<PlainJobsDbContext>(ef => { });
+        var act = () => _ValidateAsync<PlainJobsDbContext>(ef => ef.UsePortableClaims(PostgreSqlDialect.Instance));
 
         // then
         await act.Should()
@@ -55,7 +56,11 @@ public sealed class JobsClusterConcurrencyStartupValidatorTests : TestBase
     public async Task should_pass_when_no_job_has_a_cluster_limit()
     {
         // when
-        var act = () => _ValidateAsync<PlainJobsDbContext>(ef => { }, clusterLimit: false);
+        var act = () =>
+            _ValidateAsync<PlainJobsDbContext>(
+                ef => ef.UsePortableClaims(PostgreSqlDialect.Instance),
+                clusterLimit: false
+            );
 
         // then
         await act.Should().NotThrowAsync();
@@ -65,7 +70,11 @@ public sealed class JobsClusterConcurrencyStartupValidatorTests : TestBase
     public async Task should_pass_on_a_host_that_never_claims()
     {
         // when
-        var act = () => _ValidateAsync<PlainJobsDbContext>(ef => { }, runBackgroundServices: false);
+        var act = () =>
+            _ValidateAsync<PlainJobsDbContext>(
+                ef => ef.UsePortableClaims(PostgreSqlDialect.Instance),
+                runBackgroundServices: false
+            );
 
         // then
         await act.Should().NotThrowAsync();
@@ -114,7 +123,7 @@ public sealed class JobsClusterConcurrencyStartupValidatorTests : TestBase
 
             jobs.UseEntityFramework(ef =>
             {
-                ef.UseJobsDbContext<TContext>(db => db.UseSqlite("Data Source=:memory:"));
+                ef.UseJobsDbContext<TContext>(db => db.UseNpgsql("Host=localhost;Database=model_only"));
                 configureClaims(ef);
             });
         });

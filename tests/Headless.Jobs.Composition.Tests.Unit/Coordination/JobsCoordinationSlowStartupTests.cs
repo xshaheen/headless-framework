@@ -153,7 +153,7 @@ public sealed class JobsCoordinationSlowStartupTests : TestBase
             }
         }
 
-        public ValueTask<bool> HeartbeatAsync(NodeIdentity identity, CancellationToken cancellationToken = default)
+        public ValueTask<bool> HeartbeatAsync(MembershipHeartbeatRequest heartbeat, CancellationToken cancellationToken)
         {
             lock (_gate)
             {

@@ -579,28 +579,35 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <summary>
     /// Slides the running time job's lease deadline to <c>now + LeaseDuration</c> on the store clock while the node's
     /// live identity equals <paramref name="claimOwner"/> and the row is still running under the claimed generation
-    /// (#316). Returns the affected row count: <c>1</c> when the lease was renewed, <c>0</c> when it was lost — the
-    /// caller treats <c>0</c> as cancel-on-loss.
+    /// (#316), and reads its durable <c>CancelRequested</c> flag in the same statement.
     /// </summary>
     /// <param name="row">The claimed row whose lease is being renewed (<see cref="JobExecutionState.ClaimedRow"/>).</param>
     /// <param name="claimOwner">The owner that claimed the row (<see cref="JobExecutionState.ClaimOwner"/>).</param>
+    /// <param name="slideDescendants">
+    /// Whether to slide claimed non-timed descendants beneath <paramref name="row"/> after renewal succeeds. Pass
+    /// <see langword="false"/> for leaf jobs so renewal costs a single store statement.
+    /// </param>
     /// <param name="cancellationToken">Token that aborts the renewal.</param>
     /// <returns>
-    /// <c>1</c> renewed; <c>0</c> lost because the lease expired or ended, a later claim replaced it, or because the node
-    /// has no live identity or a different one (it left membership, passed its self-fence deadline, or restarted as
-    /// a new incarnation).
+    /// <see cref="JobLeaseRenewalResult.Active"/> when renewed with no cancellation requested;
+    /// <see cref="JobLeaseRenewalResult.Cancelled"/> when renewed and durable cancellation was requested;
+    /// <see cref="JobLeaseRenewalResult.Lost"/> when the lease expired or ended, a later claim replaced it, or the
+    /// node has no live identity or a different one (it left membership, passed its self-fence deadline, or restarted
+    /// as a new incarnation).
     /// </returns>
     /// <remarks>
     /// Renewal slides a <b>running</b> lease only. Extending an <c>Idle</c> or <c>Queued</c> row would read as
-    /// "lease held" and suppress cancel-on-loss, so those rows must return <c>0</c>. The live-identity check is what
-    /// stops a fenced node keeping its rows alive: renewing on the claim owner alone would let it. This UPDATE is
-    /// itself the loss detector — implementations must not answer from a separate liveness query.
+    /// "lease held" and suppress cancel-on-loss, so those rows must return <see cref="JobLeaseRenewalResult.Lost"/>.
+    /// The live-identity check is what stops a fenced node keeping its rows alive: renewing on the claim owner alone
+    /// would let it. This UPDATE is itself the loss and cancellation detector — implementations must not answer from
+    /// separate queries.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="claimOwner"/> is <see langword="null"/> or empty.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> RenewTimeJobLeaseAsync(
+    Task<JobLeaseRenewalResult> RenewTimeJobLeaseAsync(
         FencedRow<Guid> row,
         string claimOwner,
+        bool slideDescendants = true,
         CancellationToken cancellationToken = default
     );
 
@@ -1168,14 +1175,17 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="row">The claimed occurrence whose lease is being renewed.</param>
     /// <param name="claimOwner">The owner that claimed the row (<see cref="JobExecutionState.ClaimOwner"/>).</param>
     /// <param name="cancellationToken">Token that aborts the renewal.</param>
-    /// <returns><c>1</c> renewed; <c>0</c> lost — see <see cref="RenewTimeJobLeaseAsync"/>.</returns>
+    /// <returns>
+    /// <see cref="JobLeaseRenewalResult.Active"/> when renewed; <see cref="JobLeaseRenewalResult.Lost"/> when lost —
+    /// see <see cref="RenewTimeJobLeaseAsync"/>.
+    /// </returns>
     /// <remarks>
     /// As with time jobs, renewal slides a <b>running</b> lease only: an <c>Idle</c> or <c>Queued</c> occurrence
-    /// must return <c>0</c> so cancel-on-loss is not suppressed.
+    /// must return <see cref="JobLeaseRenewalResult.Lost"/> so cancel-on-loss is not suppressed.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="claimOwner"/> is <see langword="null"/> or empty.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> RenewCronJobOccurrenceLeaseAsync(
+    Task<JobLeaseRenewalResult> RenewCronJobOccurrenceLeaseAsync(
         FencedRow<Guid> row,
         string claimOwner,
         CancellationToken cancellationToken = default

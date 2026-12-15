@@ -145,6 +145,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
             );
         try
         {
+            // real-wait: a negative check; a statement blocked on the snapshot's lock raises no signal
             _ = await Task.WhenAny(edit, Task.Delay(TimeSpan.FromMilliseconds(200), AbortToken));
             edit.IsCompleted.Should().BeFalse();
         }

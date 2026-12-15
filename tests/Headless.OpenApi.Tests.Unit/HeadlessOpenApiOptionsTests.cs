@@ -220,6 +220,33 @@ public sealed class HeadlessOpenApiOptionsTests : TestBase
     }
 
     [Fact]
+    public async Task should_let_endpoints_in_different_surface_documents_share_an_explicit_operation_id()
+    {
+        // An endpoint name must be unique across the app, so only an explicit id can repeat across documents.
+        var documents = await OpenApiTestHost.GetDocumentsAsync(
+            builder =>
+            {
+                builder.Services.AddHeadlessApiSurfaces(surfaces => surfaces.Add("portal").Add("console"));
+                builder.Services.AddHeadlessApiSurfaceDocuments();
+            },
+            app =>
+            {
+                app.MapGet("/portal/orders", () => TypedResults.Ok("portal"))
+                    .WithMetadata(new TestSurfaceMetadata("portal"))
+                    .WithOperationId("Orders_List");
+                app.MapGet("/console/orders", () => TypedResults.Ok("console"))
+                    .WithMetadata(new TestSurfaceMetadata("console"))
+                    .WithOperationId("Orders_List");
+            },
+            ["portal", "console"],
+            AbortToken
+        );
+
+        ((string?)documents["portal"].Operation("/portal/orders", "get")["operationId"]).Should().Be("Orders_List");
+        ((string?)documents["console"].Operation("/console/orders", "get")["operationId"]).Should().Be("Orders_List");
+    }
+
+    [Fact]
     public async Task should_add_the_transformers_once_when_added_again()
     {
         var document = await OpenApiTestHost.GetDocumentAsync(
@@ -342,6 +369,17 @@ public sealed class HeadlessOpenApiOptionsTests : TestBase
         var result = new HeadlessOpenApiOptionsValidator().Validate(options);
 
         result.Errors.Should().ContainSingle().Which.PropertyName.Should().Be("FluentValidationRules[0]");
+    }
+
+    [Fact]
+    public void should_reject_a_null_error_code_assembly()
+    {
+        var options = new HeadlessOpenApiOptions();
+        options.ErrorCodeAssemblies.Add(null!);
+
+        var result = new HeadlessOpenApiOptionsValidator().Validate(options);
+
+        result.Errors.Should().ContainSingle().Which.PropertyName.Should().Be("ErrorCodeAssemblies[0]");
     }
 
     private static string[] _ResponseCodes(JsonNode operation) => operation["responses"]!.ExactStatusCodes();

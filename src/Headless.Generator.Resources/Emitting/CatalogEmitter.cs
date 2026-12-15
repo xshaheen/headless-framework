@@ -1,0 +1,815 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Globalization;
+using System.Text;
+using Headless.Generator.Resources.Parsing;
+using Headless.SourceGenerators;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace Headless.Generator.Resources.Emitting;
+
+internal static class CatalogEmitter
+{
+    private const string _GeneratorName = "Headless.Generator.Resources";
+
+    public static void EmitCatalog(
+        SourceProductionContext context,
+        CatalogEmitModel catalog,
+        HashSet<string> partialOverrides
+    )
+    {
+        var sb = new SourceCodeBuilder();
+        sb.AppendSourceHeader(_GeneratorName);
+        sb.AppendNamespace(catalog.Namespace);
+
+        var first = true;
+        if (catalog.Errors is not null)
+        {
+            _EmitSection(sb, catalog, catalog.Errors, partialOverrides);
+            first = false;
+        }
+
+        if (catalog.Messages is not null)
+        {
+            if (!first)
+            {
+                sb.NewLine();
+            }
+
+            _EmitSection(sb, catalog, catalog.Messages, partialOverrides);
+            first = false;
+        }
+
+        if (catalog.Text is not null)
+        {
+            if (!first)
+            {
+                sb.NewLine();
+            }
+
+            _EmitSection(sb, catalog, catalog.Text, partialOverrides);
+        }
+
+        context.AddSource($"{catalog.HintNameBase}.g.cs", sb.ToSourceText());
+    }
+
+    public static void EmitAssemblyWireCatalog(
+        SourceProductionContext context,
+        string assemblyName,
+        bool hasHeadlessPrimitives,
+        EquatableArray<CatalogWireCodeRegistration> wireCodes
+    )
+    {
+        if (!hasHeadlessPrimitives || wireCodes.Count == 0)
+        {
+            return;
+        }
+
+        var ns = NamespaceName.From(assemblyName);
+        var sb = new SourceCodeBuilder();
+        sb.AppendSourceHeader(_GeneratorName);
+        sb.AppendLine(
+            $"[assembly: global::Headless.Primitives.ResourceCatalogAttribute(typeof(global::{ns}.__HeadlessResourceCatalog))]"
+        );
+        sb.NewLine();
+        sb.AppendNamespace(ns);
+        sb.AppendLine(
+            "[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]"
+        );
+        sb.AppendLine($"[global::System.CodeDom.Compiler.GeneratedCode(\"{_GeneratorName}\", \"1.0.0\")]");
+        sb.AppendLine("internal sealed class __HeadlessResourceCatalog : global::Headless.Primitives.IResourceCatalog");
+        sb.OpenBracket();
+        sb.AppendLine("private static readonly global::Headless.Primitives.ResourceCatalogEntry[] _Entries =");
+        sb.AppendLine("[");
+
+        var ordered = wireCodes
+            .OrderBy(c => c.Kind)
+            .ThenBy(c => c.Code, StringComparer.Ordinal)
+            .ThenBy(c => c.TypeFullName, StringComparer.Ordinal)
+            .ThenBy(c => c.ConstantName, StringComparer.Ordinal);
+
+        foreach (var entry in ordered)
+        {
+            var kindExpr =
+                entry.Kind == CatalogSectionKind.Errors
+                    ? "global::Headless.Primitives.ResourceCatalogKind.Error"
+                    : "global::Headless.Primitives.ResourceCatalogKind.Message";
+
+            sb.AppendIndentation()
+                .ContinueLine(
+                    $"new({SymbolDisplay.FormatLiteral(entry.Code, quote: true)}, {kindExpr}, {SymbolDisplay.FormatLiteral(assemblyName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.TypeFullName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.ConstantName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.Group, quote: true)}),"
+                );
+        }
+
+        sb.AppendLine("];");
+        sb.NewLine();
+        sb.AppendLine(
+            "public global::System.Collections.Generic.IReadOnlyList<global::Headless.Primitives.ResourceCatalogEntry> Entries => _Entries;"
+        );
+        sb.CloseBracket();
+
+        context.AddSource("HeadlessResourceCatalog.g.cs", sb.ToSourceText());
+    }
+
+    public static void EmitErrorLocalizer(
+        SourceProductionContext context,
+        ErrorLocalizerTargetModel target,
+        EquatableArray<CatalogEmitModel> catalogs,
+        HashSet<string> partialOverrides
+    )
+    {
+        if (!target.IsValid)
+        {
+            return;
+        }
+
+        var selectedSet =
+            target.SelectedCatalogFullNames.Count > 0
+                ? new HashSet<string>(target.SelectedCatalogFullNames, StringComparer.Ordinal)
+                : null;
+
+        var matchingCatalogs = catalogs
+            .Where(c => c.Errors is not null)
+            .Where(c =>
+            {
+                if (selectedSet is null)
+                {
+                    return true;
+                }
+
+                var fullName = string.IsNullOrEmpty(c.Namespace)
+                    ? c.Errors!.ClassName
+                    : $"{c.Namespace}.{c.Errors!.ClassName}";
+                return selectedSet.Contains(fullName) || selectedSet.Contains("*" + c.Errors!.ClassName);
+            })
+            .ToList();
+
+        var sb = new SourceCodeBuilder();
+        sb.AppendSourceHeader(_GeneratorName);
+        sb.AppendNamespace(target.Namespace);
+        sb.AppendLine($"[global::System.CodeDom.Compiler.GeneratedCode(\"{_GeneratorName}\", \"1.0.0\")]");
+        sb.AppendLine(
+            $"{target.Accessibility} partial class {target.ClassName} : global::Headless.Api.IErrorDescriptionLocalizer"
+        );
+        sb.OpenBracket();
+        sb.AppendLine("/// <inheritdoc/>");
+        sb.AppendLine("public string? Localize(global::Headless.Primitives.ErrorDescriptor error)");
+        sb.OpenBracket();
+        sb.AppendLine("if (error is null)");
+        sb.OpenBracket();
+        sb.AppendLine("return null;");
+        sb.CloseBracket();
+        sb.NewLine();
+        sb.AppendLine("var uiCulture = global::System.Globalization.CultureInfo.CurrentUICulture;");
+        sb.AppendLine("var formatCulture = global::System.Globalization.CultureInfo.CurrentCulture;");
+        sb.NewLine();
+        sb.AppendLine("switch (error.Code)");
+        sb.OpenBracket();
+
+        var emittedCodes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var catalog in matchingCatalogs)
+        {
+            var rootPrefix = string.IsNullOrEmpty(catalog.Namespace)
+                ? $"global::{catalog.Errors!.ClassName}"
+                : $"global::{catalog.Namespace}.{catalog.Errors!.ClassName}";
+
+            _EmitLocalizerCases(sb, catalog.Errors!.Root, rootPrefix, rootPrefix, partialOverrides, emittedCodes);
+        }
+
+        sb.AppendLine("default:");
+        sb.AppendIndentation().ContinueLine("return null;");
+        sb.CloseBracket();
+        sb.CloseBracket();
+        sb.CloseBracket();
+
+        var hintName = string.IsNullOrEmpty(target.Namespace)
+            ? $"{target.ClassName}.ErrorLocalizer.g.cs"
+            : $"{target.Namespace}.{target.ClassName}.ErrorLocalizer.g.cs";
+
+        context.AddSource(hintName, sb.ToSourceText());
+    }
+
+    private static void _EmitLocalizerCases(
+        SourceCodeBuilder sb,
+        CatalogNodeModel node,
+        string typeExprPrefix,
+        string codesExprPrefix,
+        HashSet<string> partialOverrides,
+        HashSet<string> emittedCodes
+    )
+    {
+        foreach (var entry in node.Entries)
+        {
+            if (entry.WireCode is null || !emittedCodes.Add(entry.WireCode))
+            {
+                continue;
+            }
+
+            // Skip entries overridden with a private _Method (not callable from another class unless same class)
+            // or parameterized entries with non-captured placeholders (their values are not in error.Params).
+            var typeFullNameNoGlobal = typeExprPrefix.Substring("global::".Length);
+            if (partialOverrides.Contains($"{typeFullNameNoGlobal}::{entry.MemberName}"))
+            {
+                continue;
+            }
+
+            if (entry.Parameters.Count == 0)
+            {
+                sb.AppendLine($"case {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)}:");
+                sb.AppendIndentation()
+                    .ContinueLine($"return {typeExprPrefix}.{entry.MemberName}(uiCulture).Description;");
+                continue;
+            }
+
+            // Can localize parameterized errors when every parameter is captured via {@param} (available in error.Params).
+            if (entry.Parameters.All(p => p.IsParam))
+            {
+                sb.AppendLine($"case {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)}:");
+                sb.OpenBracket();
+                sb.AppendLine("if (error.Params is null)");
+                sb.OpenBracket();
+                sb.AppendLine("return null;");
+                sb.CloseBracket();
+
+                var args = new List<string>();
+                for (var i = 0; i < entry.Parameters.Count; i++)
+                {
+                    var idx = i.ToString(CultureInfo.InvariantCulture);
+                    var p = entry.Parameters[i];
+                    var varName = $"__p{idx}";
+                    sb.AppendLine(
+                        $"if (!error.Params.TryGetValue({SymbolDisplay.FormatLiteral(p.Name, quote: true)}, out var {varName}))"
+                    );
+                    sb.OpenBracket();
+                    sb.AppendLine("return null;");
+                    sb.CloseBracket();
+
+                    if (p.IsPluralCount)
+                    {
+                        var longName = $"__n{idx}";
+                        sb.AppendLine($"long {longName};");
+                        sb.AppendLine($"if ({varName} is long __l{idx}) {{ {longName} = __l{idx}; }}");
+                        sb.AppendLine($"else if ({varName} is int __i{idx}) {{ {longName} = __i{idx}; }}");
+                        sb.AppendLine($"else if ({varName} is short __s{idx}) {{ {longName} = __s{idx}; }}");
+                        sb.AppendLine($"else if ({varName} is byte __b{idx}) {{ {longName} = __b{idx}; }}");
+                        sb.AppendLine("else { return null; }");
+                        args.Add(longName);
+                    }
+                    else
+                    {
+                        args.Add(varName);
+                    }
+                }
+
+                args.Add("uiCulture");
+                args.Add("formatCulture");
+                sb.AppendLine($"return {typeExprPrefix}.{entry.MemberName}({string.Join(", ", args)}).Description;");
+                sb.CloseBracket();
+            }
+        }
+
+        foreach (var child in node.Children)
+        {
+            _EmitLocalizerCases(
+                sb,
+                child,
+                $"{typeExprPrefix}.{child.Name}",
+                $"{codesExprPrefix}.{child.Name}",
+                partialOverrides,
+                emittedCodes
+            );
+        }
+    }
+
+    private static void _EmitSection(
+        SourceCodeBuilder sb,
+        CatalogEmitModel catalog,
+        CatalogSectionModel section,
+        HashSet<string> partialOverrides
+    )
+    {
+        sb.AppendLine($"[global::System.CodeDom.Compiler.GeneratedCode(\"{_GeneratorName}\", \"1.0.0\")]");
+        sb.AppendLine($"{catalog.Visibility} static partial class {section.ClassName}");
+        sb.OpenBracket();
+
+        var fullTypeName = string.IsNullOrEmpty(catalog.Namespace)
+            ? section.ClassName
+            : $"{catalog.Namespace}.{section.ClassName}";
+
+        if (section.Kind is CatalogSectionKind.Errors or CatalogSectionKind.Messages)
+        {
+            sb.AppendSummary($"Machine-readable wire codes for <see cref=\"{section.ClassName}\"/>.");
+            sb.AppendLine("public static class Codes");
+            sb.OpenBracket();
+            _EmitCodesNode(sb, section.Root);
+            sb.CloseBracket();
+            sb.NewLine();
+        }
+
+        _EmitMembersNode(
+            sb,
+            catalog,
+            section.Kind,
+            section.Root,
+            fullTypeName: fullTypeName,
+            codesPathPrefix: "Codes",
+            partialOverrides: partialOverrides
+        );
+
+        sb.CloseBracket();
+    }
+
+    private static void _EmitCodesNode(SourceCodeBuilder sb, CatalogNodeModel node)
+    {
+        var first = true;
+
+        foreach (var entry in node.Entries)
+        {
+            if (entry.WireCode is null)
+            {
+                continue;
+            }
+
+            if (!first)
+            {
+                sb.NewLine();
+            }
+
+            sb.AppendSummary($"Wire code <c>{_EscapeXml(entry.WireCode)}</c>: {_EscapeXml(entry.NeutralSummary)}");
+            sb.AppendLine(
+                $"public const string {entry.MemberName} = {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)};"
+            );
+            first = false;
+        }
+
+        foreach (var child in node.Children)
+        {
+            if (!first)
+            {
+                sb.NewLine();
+            }
+
+            sb.AppendLine($"public static class {child.Name}");
+            sb.OpenBracket();
+            _EmitCodesNode(sb, child);
+            sb.CloseBracket();
+            first = false;
+        }
+    }
+
+    private static void _EmitMembersNode(
+        SourceCodeBuilder sb,
+        CatalogEmitModel catalog,
+        CatalogSectionKind kind,
+        CatalogNodeModel node,
+        string fullTypeName,
+        string codesPathPrefix,
+        HashSet<string> partialOverrides
+    )
+    {
+        var first = true;
+
+        foreach (var entry in node.Entries)
+        {
+            if (!first)
+            {
+                sb.NewLine();
+            }
+
+            var isOverridden = partialOverrides.Contains($"{fullTypeName}::{entry.MemberName}");
+            var methodVisibility = isOverridden ? "private" : "public";
+            var methodName = isOverridden ? "_" + entry.MemberName : entry.MemberName;
+            var codeExpr = $"{codesPathPrefix}.{entry.MemberName}";
+
+            if (entry.Parameters.Count == 0 && !entry.IsPlural)
+            {
+                _EmitParameterlessEntry(sb, kind, entry, methodVisibility, methodName, codeExpr);
+            }
+            else
+            {
+                _EmitParameterizedEntry(sb, catalog, kind, entry, methodVisibility, methodName, codeExpr);
+            }
+
+            first = false;
+        }
+
+        foreach (var child in node.Children)
+        {
+            if (!first)
+            {
+                sb.NewLine();
+            }
+
+            sb.AppendLine($"public static partial class {child.Name}");
+            sb.OpenBracket();
+            _EmitMembersNode(
+                sb,
+                catalog,
+                kind,
+                child,
+                fullTypeName: $"{fullTypeName}.{child.Name}",
+                codesPathPrefix: $"{codesPathPrefix}.{child.Name}",
+                partialOverrides: partialOverrides
+            );
+            sb.CloseBracket();
+            first = false;
+        }
+    }
+
+    private static void _EmitParameterlessEntry(
+        SourceCodeBuilder sb,
+        CatalogSectionKind kind,
+        CatalogEntryModel entry,
+        string methodVisibility,
+        string methodName,
+        string codeExpr
+    )
+    {
+        var returnType = _ReturnType(kind);
+        var neutralTemplate = entry.Templates.First(t => t.IsNeutral);
+        var localizedTemplates = entry.Templates.Where(t => !t.IsNeutral).ToList();
+
+        if (kind is CatalogSectionKind.Errors or CatalogSectionKind.Messages)
+        {
+            // Emit zero-allocation pre-allocated immutable descriptors per locale.
+            foreach (var tmpl in entry.Templates)
+            {
+                var fieldName = _SingletonFieldName(entry.MemberName, tmpl.Culture, tmpl.IsNeutral);
+                var literal = _RenderPlainLiteral(tmpl.SingleTemplate!);
+                sb.AppendLine($"private static readonly {returnType} {fieldName} = new({codeExpr}, {literal});");
+            }
+
+            sb.NewLine();
+        }
+
+        sb.AppendSummary(_EntrySummary(entry));
+        sb.AppendLine(
+            $"{methodVisibility} static {returnType} {methodName}(global::System.Globalization.CultureInfo? uiCulture = null)"
+        );
+        sb.OpenBracket();
+
+        if (localizedTemplates.Count > 0)
+        {
+            sb.AppendLine("var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;");
+        }
+
+        string ValueExpr(LocaleTemplateModel tmpl) =>
+            kind is CatalogSectionKind.Errors or CatalogSectionKind.Messages
+                ? _SingletonFieldName(entry.MemberName, tmpl.Culture, tmpl.IsNeutral)
+                : _RenderPlainLiteral(tmpl.SingleTemplate!);
+
+        _EmitCultureReturn(sb, localizedTemplates, neutralTemplate, ValueExpr);
+        sb.CloseBracket();
+    }
+
+    private static void _EmitParameterizedEntry(
+        SourceCodeBuilder sb,
+        CatalogEmitModel catalog,
+        CatalogSectionKind kind,
+        CatalogEntryModel entry,
+        string methodVisibility,
+        string methodName,
+        string codeExpr
+    )
+    {
+        var returnType = _ReturnType(kind);
+        var genericParams = entry.Parameters.Where(p => !p.IsPluralCount).Select(p => p.GenericTypeName).ToList();
+        var genericSuffix = genericParams.Count > 0 ? $"<{string.Join(", ", genericParams)}>" : string.Empty;
+
+        var usedParamNames = new HashSet<string>(entry.Parameters.Select(p => p.Name), StringComparer.Ordinal);
+        var uiCultureParamName = usedParamNames.Contains("uiCulture") ? "__uiCulture" : "uiCulture";
+        var formatCultureParamName = usedParamNames.Contains("formatCulture") ? "__formatCulture" : "formatCulture";
+
+        var paramDeclList = entry
+            .Parameters.Select(p =>
+                p.IsPluralCount ? $"long {p.EscapedParameterName}" : $"{p.GenericTypeName} {p.EscapedParameterName}"
+            )
+            .ToList();
+        paramDeclList.Add($"global::System.Globalization.CultureInfo? {uiCultureParamName} = null");
+        paramDeclList.Add($"global::System.Globalization.CultureInfo? {formatCultureParamName} = null");
+
+        var paramDecls = string.Join(", ", paramDeclList);
+
+        sb.AppendSummary(_EntrySummary(entry));
+        sb.AppendLine($"{methodVisibility} static {returnType} {methodName}{genericSuffix}({paramDecls})");
+        sb.OpenBracket();
+
+        var neutralTemplate = entry.Templates.First(t => t.IsNeutral);
+        var localizedTemplates = entry.Templates.Where(t => !t.IsNeutral).ToList();
+        var paramLookup = entry.Parameters.ToDictionary(p => p.Name, StringComparer.Ordinal);
+
+        if (localizedTemplates.Count > 0)
+        {
+            sb.AppendLine(
+                $"var __ui = {uiCultureParamName} ?? global::System.Globalization.CultureInfo.CurrentUICulture;"
+            );
+        }
+
+        sb.AppendLine(
+            $"var __fmt = {formatCultureParamName} ?? global::System.Globalization.CultureInfo.CurrentCulture;"
+        );
+
+        string RenderLocale(LocaleTemplateModel tmpl)
+        {
+            if (entry.IsPlural)
+            {
+                var countParam = paramLookup[entry.PluralParameterName!];
+                return CldrPluralEmitter.BuildPluralExpression(
+                    tmpl.IsNeutral ? catalog.NeutralCulture : tmpl.Culture,
+                    countParam.EscapedParameterName,
+                    tmpl.PluralForms,
+                    formTemplate => _RenderInterpolatedTemplate(formTemplate, paramLookup)
+                );
+            }
+
+            return _RenderInterpolatedTemplate(tmpl.SingleTemplate!, paramLookup);
+        }
+
+        if (kind == CatalogSectionKind.Text)
+        {
+            _EmitCultureReturn(sb, localizedTemplates, neutralTemplate, RenderLocale);
+            sb.CloseBracket();
+            return;
+        }
+
+        _EmitCultureAssignment(sb, "var description", localizedTemplates, neutralTemplate, RenderLocale);
+        sb.NewLine();
+
+        if (kind == CatalogSectionKind.Messages)
+        {
+            sb.AppendLine($"return new {returnType}({codeExpr}, description);");
+        }
+        else
+        {
+            var capturedParams = entry.Parameters.Where(p => p.IsParam).ToList();
+            if (capturedParams.Count == 0)
+            {
+                sb.AppendLine($"return new {returnType}({codeExpr}, description);");
+            }
+            else
+            {
+                var tuples = string.Join(
+                    ", ",
+                    capturedParams.Select(p =>
+                        $"({SymbolDisplay.FormatLiteral(p.Name, quote: true)}, (object?){p.EscapedParameterName})"
+                    )
+                );
+                sb.AppendLine($"return new {returnType}({codeExpr}, description, {tuples});");
+            }
+        }
+
+        sb.CloseBracket();
+    }
+
+    private static void _EmitCultureReturn(
+        SourceCodeBuilder sb,
+        List<LocaleTemplateModel> localized,
+        LocaleTemplateModel neutral,
+        Func<LocaleTemplateModel, string> renderExpr
+    )
+    {
+        if (localized.Count == 0)
+        {
+            sb.AppendLine($"return {renderExpr(neutral)};");
+            return;
+        }
+
+        var hasRegional = localized.Exists(t => t.Culture.IndexOf('-') >= 0);
+
+        if (!hasRegional)
+        {
+            sb.AppendLine("return __ui.TwoLetterISOLanguageName switch");
+            sb.OpenBracket();
+            foreach (var tmpl in localized)
+            {
+                sb.AppendLine(
+                    $"{SymbolDisplay.FormatLiteral(tmpl.Culture.ToLowerInvariant(), quote: true)} => {renderExpr(tmpl)},"
+                );
+            }
+
+            sb.AppendLine($"_ => {renderExpr(neutral)},");
+            sb.CloseExpressionBracket();
+            return;
+        }
+
+        // Multi-level fallback: walk CultureInfo.Parent chain (e.g., ar-EG -> ar -> neutral) with zero allocations.
+        sb.AppendLine("for (var __c = __ui; __c is not null && __c.Name.Length > 0; __c = __c.Parent)");
+        sb.OpenBracket();
+
+        foreach (var tmpl in localized)
+        {
+            sb.AppendLine(
+                $"if (string.Equals(__c.Name, {SymbolDisplay.FormatLiteral(tmpl.Culture, quote: true)}, global::System.StringComparison.OrdinalIgnoreCase))"
+            );
+            sb.OpenBracket();
+            sb.AppendLine($"return {renderExpr(tmpl)};");
+            sb.CloseBracket();
+        }
+
+        sb.CloseBracket();
+        sb.NewLine();
+        sb.AppendLine($"return {renderExpr(neutral)};");
+    }
+
+    private static void _EmitCultureAssignment(
+        SourceCodeBuilder sb,
+        string target,
+        List<LocaleTemplateModel> localized,
+        LocaleTemplateModel neutral,
+        Func<LocaleTemplateModel, string> renderExpr
+    )
+    {
+        if (localized.Count == 0)
+        {
+            sb.AppendLine($"{target} = {renderExpr(neutral)};");
+            return;
+        }
+
+        var hasRegional = localized.Exists(t => t.Culture.IndexOf('-') >= 0);
+
+        if (!hasRegional)
+        {
+            sb.AppendLine($"{target} = __ui.TwoLetterISOLanguageName switch");
+            sb.OpenBracket();
+            foreach (var tmpl in localized)
+            {
+                sb.AppendLine(
+                    $"{SymbolDisplay.FormatLiteral(tmpl.Culture.ToLowerInvariant(), quote: true)} => {renderExpr(tmpl)},"
+                );
+            }
+
+            sb.AppendLine($"_ => {renderExpr(neutral)},");
+            sb.CloseExpressionBracket();
+            return;
+        }
+
+        sb.AppendLine("string? __resolved = null;");
+        sb.AppendLine("for (var __c = __ui; __c is not null && __c.Name.Length > 0; __c = __c.Parent)");
+        sb.OpenBracket();
+
+        foreach (var tmpl in localized)
+        {
+            sb.AppendLine(
+                $"if (string.Equals(__c.Name, {SymbolDisplay.FormatLiteral(tmpl.Culture, quote: true)}, global::System.StringComparison.OrdinalIgnoreCase))"
+            );
+            sb.OpenBracket();
+            sb.AppendLine($"__resolved = {renderExpr(tmpl)};");
+            sb.AppendLine("break;");
+            sb.CloseBracket();
+        }
+
+        sb.CloseBracket();
+        sb.AppendLine($"{target} = __resolved ?? {renderExpr(neutral)};");
+    }
+
+    private static string _RenderInterpolatedTemplate(
+        ParsedTemplateModel template,
+        Dictionary<string, CatalogParameterModel> paramLookup
+    )
+    {
+        if (template.Parameters.Count == 0)
+        {
+            // No placeholders in this form (e.g., plural "zero": "No items.") -> plain string literal, 0 B allocated.
+            return _RenderPlainLiteral(template);
+        }
+
+        var sb = new StringBuilder(template.RawText.Length + 32);
+        sb.Append("string.Create(__fmt, $\"");
+
+        foreach (var seg in template.Segments)
+        {
+            if (!seg.IsPlaceholder)
+            {
+                _AppendEscapedInterpolatedLiteral(sb, seg.LiteralOrName);
+                continue;
+            }
+
+            var param = paramLookup[seg.LiteralOrName];
+            sb.Append('{');
+            sb.Append(param.EscapedParameterName);
+
+            if (seg.Alignment.HasValue)
+            {
+                sb.Append(',');
+                sb.Append(seg.Alignment.Value.ToString(CultureInfo.InvariantCulture));
+            }
+
+            if (seg.Format is not null)
+            {
+                sb.Append(':');
+                _AppendEscapedFormatSpecifier(sb, seg.Format);
+            }
+
+            sb.Append('}');
+        }
+
+        sb.Append("\")");
+        return sb.ToString();
+    }
+
+    private static string _RenderPlainLiteral(ParsedTemplateModel template)
+    {
+        var unescaped = new StringBuilder(template.RawText.Length);
+        foreach (var seg in template.Segments)
+        {
+            unescaped.Append(seg.LiteralOrName);
+        }
+
+        return SymbolDisplay.FormatLiteral(unescaped.ToString(), quote: true);
+    }
+
+    private static void _AppendEscapedInterpolatedLiteral(StringBuilder sb, string text)
+    {
+        foreach (var ch in text)
+        {
+            switch (ch)
+            {
+                case '"':
+                    sb.Append("\\\"");
+                    break;
+                case '\\':
+                    sb.Append("\\\\");
+                    break;
+                case '\r':
+                    sb.Append("\\r");
+                    break;
+                case '\n':
+                    sb.Append("\\n");
+                    break;
+                case '\t':
+                    sb.Append("\\t");
+                    break;
+                case '{':
+                    sb.Append("{{");
+                    break;
+                case '}':
+                    sb.Append("}}");
+                    break;
+                default:
+                    if (char.IsControl(ch))
+                    {
+                        sb.Append("\\u").Append(((int)ch).ToString("X4", CultureInfo.InvariantCulture));
+                    }
+                    else
+                    {
+                        sb.Append(ch);
+                    }
+
+                    break;
+            }
+        }
+    }
+
+    private static void _AppendEscapedFormatSpecifier(StringBuilder sb, string format)
+    {
+        foreach (var ch in format)
+        {
+            switch (ch)
+            {
+                case '"':
+                    sb.Append("\\\"");
+                    break;
+                case '\\':
+                    sb.Append("\\\\");
+                    break;
+                default:
+                    sb.Append(ch);
+                    break;
+            }
+        }
+    }
+
+    private static string _SingletonFieldName(string memberName, string culture, bool isNeutral)
+    {
+        if (isNeutral)
+        {
+            return $"_{memberName}_Neutral";
+        }
+
+        var suffix = TemplateParser.ToPascalCase(culture);
+        return $"_{memberName}_{suffix}";
+    }
+
+    private static string _ReturnType(CatalogSectionKind kind) =>
+        kind switch
+        {
+            CatalogSectionKind.Errors => "global::Headless.Primitives.ErrorDescriptor",
+            CatalogSectionKind.Messages => "global::Headless.Primitives.MessageDescriptor",
+            _ => "string",
+        };
+
+    private static string _EntrySummary(CatalogEntryModel entry) =>
+        entry.WireCode is not null
+            ? $"Looks up localized descriptor for <c>{_EscapeXml(entry.WireCode)}</c> (similar to \"{_EscapeXml(entry.NeutralSummary)}\")."
+            : $"Looks up localized string similar to \"{_EscapeXml(entry.NeutralSummary)}\".";
+
+    private static string _EscapeXml(string text)
+    {
+        return text.Replace("&", "&amp;")
+            .Replace("<", "&lt;")
+            .Replace(">", "&gt;")
+            .Replace('\r', ' ')
+            .Replace('\n', ' ');
+    }
+}

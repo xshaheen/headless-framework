@@ -12,9 +12,11 @@ namespace Tests;
 
 public sealed class OrderCreatedModule : IMessagingModule
 {
+    public const string Identity = "tests.messaging-testing.order-created";
+
     public static void Register(MessagingCatalogBuilder catalog) =>
         catalog.AddBusConsumer<OrderCreatedConsumer, OrderCreatedEvent>(
-            "tests.messaging-testing.order-created",
+            Identity,
             everyInstance: false,
             TestDispatch.FromServices<OrderCreatedConsumer, OrderCreatedEvent>()
         );
