@@ -440,7 +440,7 @@ internal sealed partial class ConsumerRegister
 
     private MessagingTraceHandle _TracingBefore(TransportMessage message, MessageLane lane, BrokerAddress broker)
     {
-        if (!MessagingDiagnostics.IsEnabled)
+        if (!_telemetry.IsEnabled)
         {
             return default;
         }
@@ -461,7 +461,7 @@ internal sealed partial class ConsumerRegister
         }
 
         var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        MessagingTelemetry.ConsumeStop(traceHandle.Activity, message, broker, traceHandle.StartTimestampMs!.Value, now);
+        _telemetry.ConsumeStop(traceHandle.Activity, message, broker, traceHandle.StartTimestampMs!.Value, now);
     }
 
     private void _TracingError(
@@ -477,7 +477,7 @@ internal sealed partial class ConsumerRegister
         }
 
         var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        MessagingTelemetry.ConsumeError(
+        _telemetry.ConsumeError(
             traceHandle.Activity,
             message,
             broker,

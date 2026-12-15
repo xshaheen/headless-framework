@@ -14,7 +14,7 @@ namespace Headless.Messaging.Kafka;
 /// owns a <see cref="KafkaConsumerLagTracker"/> fed by librdkafka's statistics callback; the gauge reads the latest
 /// value every tracker holds when a listener collects.
 /// </summary>
-internal static class KafkaConsumerLagMetrics
+internal sealed class KafkaConsumerLagMetrics
 {
     // OpenTelemetry messaging semantic conventions define no consumer-lag instrument, and messaging.* is reserved for
     // the names they do define, so the instrument carries the framework prefix while its attributes use semconv names.
@@ -26,13 +26,15 @@ internal static class KafkaConsumerLagMetrics
     internal const string TagConsumerGroup = "messaging.consumer.group.name";
     internal const string SystemName = "kafka";
 
-    private static readonly ConcurrentDictionary<KafkaConsumerLagTracker, byte> _Trackers = new();
+    private readonly ConcurrentDictionary<KafkaConsumerLagTracker, byte> _trackers = new();
 
-    // Created once for the process, on first use: the shared meter lives as long as the process, and a gauge per
-    // consumer client would leave an instrument behind for every client ever disposed.
-    static KafkaConsumerLagMetrics()
+    private static readonly Lazy<KafkaConsumerLagMetrics> _Default = new(() => new(MessagingDiagnostics.Meter));
+    internal static KafkaConsumerLagMetrics Default => _Default.Value;
+
+    // One gauge per host keeps a reconnect from leaving an instrument behind for each disposed client.
+    internal KafkaConsumerLagMetrics(Meter meter)
     {
-        MessagingDiagnostics.Meter.CreateObservableGauge(
+        meter.CreateObservableGauge(
             InstrumentName,
             _Observe,
             unit: Unit,
@@ -41,19 +43,19 @@ internal static class KafkaConsumerLagMetrics
         );
     }
 
-    internal static void Register(KafkaConsumerLagTracker tracker)
+    internal void Register(KafkaConsumerLagTracker tracker)
     {
-        _Trackers.TryAdd(tracker, 0);
+        _trackers.TryAdd(tracker, 0);
     }
 
-    internal static void Unregister(KafkaConsumerLagTracker tracker)
+    internal void Unregister(KafkaConsumerLagTracker tracker)
     {
-        _Trackers.TryRemove(tracker, out _);
+        _trackers.TryRemove(tracker, out _);
     }
 
-    private static IEnumerable<Measurement<long>> _Observe()
+    private IEnumerable<Measurement<long>> _Observe()
     {
-        foreach (var tracker in _Trackers.Keys)
+        foreach (var tracker in _trackers.Keys)
         {
             foreach (var entry in tracker.Snapshot.Values)
             {
@@ -71,6 +73,7 @@ internal sealed class KafkaConsumerLagTracker : IDisposable
 {
     private static readonly Dictionary<TopicPartition, LagEntry> _Empty = [];
 
+    private readonly KafkaConsumerLagMetrics _metrics;
     private readonly string _groupId;
     private readonly Lock _lock = new();
 
@@ -78,10 +81,11 @@ internal sealed class KafkaConsumerLagTracker : IDisposable
     private volatile Dictionary<TopicPartition, LagEntry> _snapshot = _Empty;
     private bool _disposed;
 
-    public KafkaConsumerLagTracker(string groupId)
+    public KafkaConsumerLagTracker(string groupId, KafkaConsumerLagMetrics? metrics = null)
     {
         _groupId = Argument.IsNotNullOrEmpty(groupId);
-        KafkaConsumerLagMetrics.Register(this);
+        _metrics = metrics ?? KafkaConsumerLagMetrics.Default;
+        _metrics.Register(this);
     }
 
     internal IReadOnlyDictionary<TopicPartition, LagEntry> Snapshot => _snapshot;
@@ -179,7 +183,7 @@ internal sealed class KafkaConsumerLagTracker : IDisposable
             _snapshot = _Empty;
         }
 
-        KafkaConsumerLagMetrics.Unregister(this);
+        _metrics.Unregister(this);
     }
 
     private KeyValuePair<string, object?>[] _BuildTags(string topic, int partition)

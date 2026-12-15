@@ -34,9 +34,12 @@ namespace Headless.Jobs.BackgroundServices;
 internal sealed partial class JobsPostCommitSignalService(
     JobsActivationBarrier activationBarrier,
     TimeProvider timeProvider,
-    ILogger<JobsPostCommitSignalService> logger
+    ILogger<JobsPostCommitSignalService> logger,
+    JobsMetrics? metrics = null
 ) : BackgroundService
 {
+    private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
+
     /// <summary>
     /// Bounded queue depth. Sized like the messaging dispatcher's publish channel: deep enough to absorb a burst of
     /// commits while a dashboard send is slow, shallow enough that a wedged worker cannot pin unbounded memory.
@@ -97,7 +100,7 @@ internal sealed partial class JobsPostCommitSignalService(
         }
 
         var reason = Volatile.Read(ref _stopping) != 0 ? "stopping" : "full";
-        JobsMetrics.PostCommitSignalDropped(reason);
+        _metrics.PostCommitSignalDropped(reason);
         Log.PostCommitSignalDropped(_logger, signal.JobScope, reason, _channel.Reader.Count);
 
         return false;
@@ -219,7 +222,7 @@ internal sealed partial class JobsPostCommitSignalService(
 
         while (reader.TryRead(out var signal))
         {
-            JobsMetrics.PostCommitSignalDropped("stopping");
+            _metrics.PostCommitSignalDropped("stopping");
             Log.PostCommitSignalDropped(_logger, signal.JobScope, "stopping", reader.Count);
         }
     }

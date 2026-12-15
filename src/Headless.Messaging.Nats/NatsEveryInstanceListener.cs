@@ -320,7 +320,7 @@ internal sealed class NatsEveryInstanceListener
             return ValueTask.CompletedTask;
         }
 
-        TransportMetrics.RecordEveryInstanceDrop(_subscriptionName, DroppedOverflowErrorType);
+        _owner.RecordEveryInstanceDrop(_subscriptionName, DroppedOverflowErrorType);
         Interlocked.Increment(ref _droppedSinceSignal);
 
         if (Interlocked.CompareExchange(ref _dropSignalScheduled, 1, 0) == 0)

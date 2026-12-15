@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.Metrics;
 using Headless.Checks;
 using Headless.Coordination;
 using Headless.DistributedLocks;
@@ -351,6 +352,7 @@ public static class SetupJobs
         }
 
         services.AddSingleton<IJobFunctionConcurrencyGate, JobFunctionConcurrencyGate>();
+        services.TryAddSingleton(sp => JobsMetrics.Create(sp.GetService<IMeterFactory>()));
         services.AddSingleton<IJobsInstrumentation, LoggerInstrumentation>();
         // The host's catalog is built and frozen here, when the registry is first resolved, rather than when this call
         // returns: a ConfigureJobs contribution recorded after AddHeadlessJobs must still count, and building per

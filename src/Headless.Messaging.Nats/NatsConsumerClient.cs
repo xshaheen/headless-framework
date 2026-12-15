@@ -281,6 +281,9 @@ internal sealed class NatsConsumerClient(
     /// <summary>The host isolation prefix this client's subjects and durables carry, or empty for none.</summary>
     internal string HostPrefix => _natsOptions.HostPrefix;
 
+    internal void RecordEveryInstanceDrop(string identity, string errorType) =>
+        TransportMetrics.RecordEveryInstanceDrop(serviceProvider, identity, errorType);
+
     internal NatsExternalBinding? ExternalBinding(string messageName) => _topology.ExternalBinding(messageName);
 
     // Tests build the client without a container; such a client binds no external subject.
@@ -1138,6 +1141,7 @@ internal sealed class NatsConsumerClient(
             // Not rethrown: the message is already handled, and JetStream redelivers an unacknowledged one after its
             // ack wait, which the inbox deduplicates. The operator still needs to see that settlement is failing.
             TransportMetrics.RecordSettlementFailure(
+                serviceProvider,
                 "nats",
                 TransportMetrics.OperationAck,
                 TransportMetrics.ErrorTypeOf(ex)

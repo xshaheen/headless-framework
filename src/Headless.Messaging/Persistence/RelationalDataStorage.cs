@@ -92,6 +92,7 @@ internal sealed partial class RelationalDataStorage
     private readonly bool _holdsReceived;
     private readonly string _terminalGuard;
     private readonly string _terminalGuardWithRetries;
+    private readonly MessagingMetrics _metrics;
     private readonly string _nextRetryAtAssignment;
 
     // The hot-path statements depend only on the dialect and table names, so they are rendered once here instead of
@@ -124,9 +125,11 @@ internal sealed partial class RelationalDataStorage
         TimeProvider timeProvider,
         INodeMembership nodeMembership,
         ILogger<RelationalDataStorage> logger,
-        bool holdsReceived = true
+        bool holdsReceived = true,
+        MessagingMetrics? metrics = null
     )
     {
+        _metrics = metrics ?? MessagingMetrics.Default;
         _storage = Argument.IsNotNull(storage);
         _dialect = storage.Dialect;
         _t = MessagingTables.For(_dialect, Argument.IsNotNull(storageOptions), storage.LeaseHolderMaxLength);
@@ -255,7 +258,8 @@ internal sealed partial class RelationalDataStorage
             services.GetRequiredService<TimeProvider>(),
             services.GetRequiredService<INodeMembership>(),
             services.GetRequiredService<ILogger<RelationalDataStorage>>(),
-            holdsReceived
+            holdsReceived,
+            services.GetService<MessagingMetrics>()
         )
         {
             StoreInterceptor = services.GetService<IOutboxStoreInterceptor>(),

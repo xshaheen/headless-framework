@@ -122,7 +122,8 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         _lagTracker = new KafkaConsumerLagTracker(
             _kafkaOptions.MainConfig.GetValueOrDefault("group.id") is { Length: > 0 } configuredGroupId
                 ? configuredGroupId
-                : _groupId
+                : _groupId,
+            serviceProvider.GetService<KafkaConsumerLagMetrics>()
         );
     }
 

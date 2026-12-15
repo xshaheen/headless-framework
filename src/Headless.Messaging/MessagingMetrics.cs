@@ -9,8 +9,8 @@ using Headless.Messaging.Processor;
 namespace Headless.Messaging;
 
 /// <summary>
-/// OpenTelemetry metric instruments for messaging operations, registered against
-/// <see cref="MessagingDiagnostics.Meter"/>. The client and processing instruments are the OpenTelemetry messaging
+/// OpenTelemetry metric instruments for messaging operations, on the host meter named
+/// <see cref="MessagingDiagnostics.SourceName"/>. The client and processing instruments are the OpenTelemetry messaging
 /// semantic-convention metrics (<c>messaging.client.sent.messages</c>, <c>messaging.client.consumed.messages</c>,
 /// <c>messaging.client.operation.duration</c>, <c>messaging.process.duration</c>) with their standard attributes; a
 /// failed operation is recorded on the same instrument with <c>error.type</c>. Instruments the conventions do not
@@ -22,7 +22,7 @@ namespace Headless.Messaging;
 /// hot-path early-out can read each instrument's <c>Enabled</c> flag and short-circuit before building a
 /// <see cref="TagList"/> when no listener is attached.
 /// </remarks>
-internal static class MessagingMetrics
+internal sealed class MessagingMetrics
 {
     // --- Instrument names -------------------------------------------------------------------------------------
 
@@ -182,194 +182,178 @@ internal static class MessagingMetrics
         10,
     ];
 
-    private static readonly Counter<long> _ClientSentMessages = MessagingDiagnostics.Meter.CreateCounter<long>(
-        ClientSentMessagesName,
-        unit: "{message}",
-        description: "Number of messages producers attempted to send to the broker."
-    );
+    // Standalone callers have no host to own the instruments. Keep their fallback off the DI path.
+    private static readonly Lazy<MessagingMetrics> _Default = new(() => new(MessagingDiagnostics.Meter));
+    internal static MessagingMetrics Default => _Default.Value;
 
-    private static readonly Counter<long> _ClientConsumedMessages = MessagingDiagnostics.Meter.CreateCounter<long>(
-        ClientConsumedMessagesName,
-        unit: "{message}",
-        description: "Number of messages delivered to consumers by the broker."
-    );
+    internal static MessagingMetrics Create(IMeterFactory? factory)
+    {
+#pragma warning disable CA2000 // The factory owns and disposes the meter with its host.
+        return factory is null ? Default : new MessagingMetrics(MessagingDiagnostics.MeterFor(factory));
+#pragma warning restore CA2000
+    }
 
-    private static readonly Histogram<double> _ClientOperationDuration = _CreateDurationHistogram(
-        ClientOperationDurationName,
-        "Duration of messaging operations initiated by a producer or consumer client."
-    );
+    // A collection only reads the snapshots of this host's active samplers and dispatchers.
+    private readonly ConcurrentDictionary<BacklogSamplingProcessor, byte> _backlogSamplers = new();
+    private readonly ConcurrentDictionary<ConsumerKeySequencers, byte> _sequencers = new();
+    private readonly Counter<long> _clientSentMessages;
+    private readonly Counter<long> _clientConsumedMessages;
+    private readonly Histogram<double> _clientOperationDuration;
+    private readonly Histogram<double> _processDuration;
+    private readonly Histogram<double> _persistenceDuration;
+    private readonly Histogram<long> _messageBodySize;
+    private readonly Counter<long> _inboxDuplicates;
+    private readonly Counter<long> _inboxAttempts;
+    private readonly Counter<long> _inboxRecoveries;
+    private readonly Counter<long> _inboxTerminal;
+    private readonly Counter<long> _inboxReplays;
+    private readonly Counter<long> _inboxRetention;
+    private readonly Counter<long> _inboxCapabilities;
+    private readonly Counter<long> _operatorOperations;
+    private readonly Counter<long> _receiveOutcomes;
+    private readonly Counter<long> _sendExpired;
+    private readonly Counter<long> _everyInstanceDeliveries;
+    private readonly Counter<long> _requestReplyDroppedReplies;
+    private readonly Counter<long> _requestReplyRequests;
+    private readonly Histogram<double> _requestReplyDuration;
+    private readonly Counter<long> _settlementFailures;
+    private readonly Counter<long> _outboxTerminal;
+    private readonly Counter<long> _consumeTerminal;
+    private readonly ObservableGauge<long> _backlogPending;
+    private readonly ObservableGauge<double> _backlogOldestAge;
+    private readonly ObservableGauge<long> _sequentialWaiting;
 
-    private static readonly Histogram<double> _ProcessDuration = _CreateDurationHistogram(
-        ProcessDurationName,
-        "Duration of processing operations."
-    );
-
-    private static readonly Histogram<double> _PersistenceDuration = _CreateDurationHistogram(
-        PersistenceDurationName,
-        "Duration of writing a message to the outbox or inbox store."
-    );
-
-    private static readonly Histogram<long> _MessageBodySize = MessagingDiagnostics.Meter.CreateHistogram<long>(
-        MessageBodySizeName,
-        unit: "By",
-        description: "Size of published message bodies."
-    );
-
-    private static readonly Counter<long> _InboxDuplicates = MessagingDiagnostics.Meter.CreateCounter<long>(
-        InboxDuplicatesName
-    );
-
-    private static readonly Counter<long> _InboxAttempts = MessagingDiagnostics.Meter.CreateCounter<long>(
-        InboxAttemptsName
-    );
-
-    private static readonly Counter<long> _InboxRecoveries = MessagingDiagnostics.Meter.CreateCounter<long>(
-        InboxRecoveriesName
-    );
-
-    private static readonly Counter<long> _InboxTerminal = MessagingDiagnostics.Meter.CreateCounter<long>(
-        InboxTerminalName
-    );
-
-    private static readonly Counter<long> _InboxReplays = MessagingDiagnostics.Meter.CreateCounter<long>(
-        InboxReplaysName
-    );
-
-    private static readonly Counter<long> _InboxRetention = MessagingDiagnostics.Meter.CreateCounter<long>(
-        InboxRetentionName
-    );
-
-    private static readonly Counter<long> _InboxCapabilities = MessagingDiagnostics.Meter.CreateCounter<long>(
-        InboxCapabilitiesName
-    );
-
-    private static readonly Counter<long> _OperatorOperations = MessagingDiagnostics.Meter.CreateCounter<long>(
-        OperatorOperationsName
-    );
-
-    private static readonly Counter<long> _ReceiveOutcomes = MessagingDiagnostics.Meter.CreateCounter<long>(
-        ReceiveOutcomesName
-    );
-
-    private static readonly Counter<long> _SendExpired = MessagingDiagnostics.Meter.CreateCounter<long>(
-        SendExpiredName
-    );
-
-    private static readonly Counter<long> _EveryInstanceDeliveries = MessagingDiagnostics.Meter.CreateCounter<long>(
-        EveryInstanceDeliveriesName
-    );
-
-    private static readonly Counter<long> _RequestReplyDroppedReplies = MessagingDiagnostics.Meter.CreateCounter<long>(
-        RequestReplyDroppedRepliesName
-    );
-
-    private static readonly Counter<long> _RequestReplyRequests = MessagingDiagnostics.Meter.CreateCounter<long>(
-        RequestReplyRequestsName
-    );
-
-    private static readonly Histogram<double> _RequestReplyDuration = _CreateDurationHistogram(
-        RequestReplyDurationName,
-        "Duration of request calls, from send to reply or failure."
-    );
-
-    private static readonly Counter<long> _SettlementFailures = MessagingDiagnostics.Meter.CreateCounter<long>(
-        SettlementFailuresName,
-        unit: "{failure}",
-        description: "Number of broker settlements, such as acknowledgements, that did not reach the broker; the broker redelivers the message."
-    );
-
-    private static readonly Counter<long> _OutboxTerminal = MessagingDiagnostics.Meter.CreateCounter<long>(
-        OutboxTerminalName,
-        unit: "{message}",
-        description: "Number of stored published messages the framework stopped trying to send: retries spent, a failure that is not retried, a passed delivery deadline, or no transport for the message's lane."
-    );
-
-    private static readonly Counter<long> _ConsumeTerminal = MessagingDiagnostics.Meter.CreateCounter<long>(
-        ConsumeTerminalName,
-        unit: "{message}",
-        description: "Number of stored received messages the framework stopped trying to handle: retries spent, a failure that is not retried, a passed deadline, or a delivery stored as poison on arrival."
-    );
-
-    // Every running backlog sampler of the process. The gauges are created once, like the meter they belong to, and
-    // read whatever the samplers last stored: a collection never queries storage.
-    private static readonly ConcurrentDictionary<BacklogSamplingProcessor, byte> _BacklogSamplers = new();
-
-    private static readonly ObservableGauge<long> _BacklogPending = MessagingDiagnostics.Meter.CreateObservableGauge(
-        BacklogPendingName,
-        _ObserveBacklogPending,
-        unit: "{message}",
-        description: "Stored messages still waiting, per outbox and inbox, as of the backlog sampler's last read."
-    );
-
-    private static readonly ObservableGauge<double> _BacklogOldestAge =
-        MessagingDiagnostics.Meter.CreateObservableGauge(
+    private MessagingMetrics(Meter meter)
+    {
+        _clientSentMessages = meter.CreateCounter<long>(
+            ClientSentMessagesName,
+            unit: "{message}",
+            description: "Number of messages producers attempted to send to the broker."
+        );
+        _clientConsumedMessages = meter.CreateCounter<long>(
+            ClientConsumedMessagesName,
+            unit: "{message}",
+            description: "Number of messages delivered to consumers by the broker."
+        );
+        _clientOperationDuration = _CreateDurationHistogram(
+            meter,
+            ClientOperationDurationName,
+            "Duration of messaging operations initiated by a producer or consumer client."
+        );
+        _processDuration = _CreateDurationHistogram(meter, ProcessDurationName, "Duration of processing operations.");
+        _persistenceDuration = _CreateDurationHistogram(
+            meter,
+            PersistenceDurationName,
+            "Duration of writing a message to the outbox or inbox store."
+        );
+        _messageBodySize = meter.CreateHistogram<long>(
+            MessageBodySizeName,
+            unit: "By",
+            description: "Size of published message bodies."
+        );
+        _inboxDuplicates = meter.CreateCounter<long>(InboxDuplicatesName);
+        _inboxAttempts = meter.CreateCounter<long>(InboxAttemptsName);
+        _inboxRecoveries = meter.CreateCounter<long>(InboxRecoveriesName);
+        _inboxTerminal = meter.CreateCounter<long>(InboxTerminalName);
+        _inboxReplays = meter.CreateCounter<long>(InboxReplaysName);
+        _inboxRetention = meter.CreateCounter<long>(InboxRetentionName);
+        _inboxCapabilities = meter.CreateCounter<long>(InboxCapabilitiesName);
+        _operatorOperations = meter.CreateCounter<long>(OperatorOperationsName);
+        _receiveOutcomes = meter.CreateCounter<long>(ReceiveOutcomesName);
+        _sendExpired = meter.CreateCounter<long>(SendExpiredName);
+        _everyInstanceDeliveries = meter.CreateCounter<long>(EveryInstanceDeliveriesName);
+        _requestReplyDroppedReplies = meter.CreateCounter<long>(RequestReplyDroppedRepliesName);
+        _requestReplyRequests = meter.CreateCounter<long>(RequestReplyRequestsName);
+        _requestReplyDuration = _CreateDurationHistogram(
+            meter,
+            RequestReplyDurationName,
+            "Duration of request calls, from send to reply or failure."
+        );
+        _settlementFailures = meter.CreateCounter<long>(
+            SettlementFailuresName,
+            unit: "{failure}",
+            description: "Number of broker settlements, such as acknowledgements, that did not reach the broker; the broker redelivers the message."
+        );
+        _outboxTerminal = meter.CreateCounter<long>(
+            OutboxTerminalName,
+            unit: "{message}",
+            description: "Number of stored published messages the framework stopped trying to send: retries spent, a failure that is not retried, a passed delivery deadline, or no transport for the message's lane."
+        );
+        _consumeTerminal = meter.CreateCounter<long>(
+            ConsumeTerminalName,
+            unit: "{message}",
+            description: "Number of stored received messages the framework stopped trying to handle: retries spent, a failure that is not retried, a passed deadline, or a delivery stored as poison on arrival."
+        );
+        _backlogPending = meter.CreateObservableGauge(
+            BacklogPendingName,
+            _ObserveBacklogPending,
+            unit: "{message}",
+            description: "Stored messages still waiting, per outbox and inbox, as of the backlog sampler's last read."
+        );
+        _backlogOldestAge = meter.CreateObservableGauge(
             BacklogOldestAgeName,
             _ObserveBacklogOldestAge,
             unit: "s",
             description: "How long the oldest still-waiting stored message has waited, per outbox and inbox, as of the backlog sampler's last read; zero when none waits."
         );
-
-    // Every running set of sequential-consumer sequencers of the process, one per dispatcher start. A collection reads
-    // their counters, which the sequencers keep under their own locks: it takes no lock and touches no storage.
-    private static readonly ConcurrentDictionary<ConsumerKeySequencers, byte> _Sequencers = new();
-
-    private static readonly ObservableGauge<long> _SequentialWaiting = MessagingDiagnostics.Meter.CreateObservableGauge(
-        SequentialWaitingName,
-        _ObserveSequentialWaiting,
-        unit: "{message}",
-        description: "Messages a sequential consumer has stored and taken in on this host that wait to run, behind an earlier message of their key or for a free concurrency slot."
-    );
+        _sequentialWaiting = meter.CreateObservableGauge(
+            SequentialWaitingName,
+            _ObserveSequentialWaiting,
+            unit: "{message}",
+            description: "Messages a sequential consumer has stored and taken in on this host that wait to run, behind an earlier message of their key or for a free concurrency slot."
+        );
+    }
 
     /// <summary>Whether any messaging instrument currently has a subscribed listener.</summary>
-    internal static bool AnyEnabled =>
-        _ClientSentMessages.Enabled
-        || _ClientConsumedMessages.Enabled
-        || _ClientOperationDuration.Enabled
-        || _ProcessDuration.Enabled
-        || _PersistenceDuration.Enabled
-        || _MessageBodySize.Enabled
-        || _InboxDuplicates.Enabled
-        || _InboxAttempts.Enabled
-        || _InboxRecoveries.Enabled
-        || _InboxTerminal.Enabled
-        || _InboxReplays.Enabled
-        || _InboxRetention.Enabled
-        || _InboxCapabilities.Enabled
-        || _OperatorOperations.Enabled
-        || _ReceiveOutcomes.Enabled
-        || _SendExpired.Enabled
-        || _EveryInstanceDeliveries.Enabled
-        || _RequestReplyDroppedReplies.Enabled
-        || _RequestReplyRequests.Enabled
-        || _RequestReplyDuration.Enabled
-        || _SettlementFailures.Enabled
-        || _OutboxTerminal.Enabled
-        || _ConsumeTerminal.Enabled
-        || _BacklogPending.Enabled
-        || _BacklogOldestAge.Enabled
-        || _SequentialWaiting.Enabled;
+    internal bool AnyEnabled =>
+        _clientSentMessages.Enabled
+        || _clientConsumedMessages.Enabled
+        || _clientOperationDuration.Enabled
+        || _processDuration.Enabled
+        || _persistenceDuration.Enabled
+        || _messageBodySize.Enabled
+        || _inboxDuplicates.Enabled
+        || _inboxAttempts.Enabled
+        || _inboxRecoveries.Enabled
+        || _inboxTerminal.Enabled
+        || _inboxReplays.Enabled
+        || _inboxRetention.Enabled
+        || _inboxCapabilities.Enabled
+        || _operatorOperations.Enabled
+        || _receiveOutcomes.Enabled
+        || _sendExpired.Enabled
+        || _everyInstanceDeliveries.Enabled
+        || _requestReplyDroppedReplies.Enabled
+        || _requestReplyRequests.Enabled
+        || _requestReplyDuration.Enabled
+        || _settlementFailures.Enabled
+        || _outboxTerminal.Enabled
+        || _consumeTerminal.Enabled
+        || _backlogPending.Enabled
+        || _backlogOldestAge.Enabled
+        || _sequentialWaiting.Enabled;
 
-    internal static void RegisterBacklogSampler(BacklogSamplingProcessor sampler)
+    internal void RegisterBacklogSampler(BacklogSamplingProcessor sampler)
     {
-        _BacklogSamplers.TryAdd(sampler, 0);
+        _backlogSamplers.TryAdd(sampler, 0);
     }
 
-    internal static void RegisterSequencers(ConsumerKeySequencers sequencers)
+    internal void RegisterSequencers(ConsumerKeySequencers sequencers)
     {
-        _Sequencers.TryAdd(sequencers, 0);
+        _sequencers.TryAdd(sequencers, 0);
     }
 
-    internal static void UnregisterSequencers(ConsumerKeySequencers sequencers)
+    internal void UnregisterSequencers(ConsumerKeySequencers sequencers)
     {
-        _Sequencers.TryRemove(sequencers, out _);
+        _sequencers.TryRemove(sequencers, out _);
     }
 
-    internal static void UnregisterBacklogSampler(BacklogSamplingProcessor sampler)
+    internal void UnregisterBacklogSampler(BacklogSamplingProcessor sampler)
     {
-        _BacklogSamplers.TryRemove(sampler, out _);
+        _backlogSamplers.TryRemove(sampler, out _);
     }
 
-    internal static void RecordInbox(
+    internal void RecordInbox(
         InboxMetricKind kind,
         string consumerIdentity,
         MessageLane lane,
@@ -382,13 +366,13 @@ internal static class MessagingMetrics
     {
         var instrument = kind switch
         {
-            InboxMetricKind.Duplicate => _InboxDuplicates,
-            InboxMetricKind.Attempt => _InboxAttempts,
-            InboxMetricKind.Recovery => _InboxRecoveries,
-            InboxMetricKind.Terminal => _InboxTerminal,
-            InboxMetricKind.Replay => _InboxReplays,
-            InboxMetricKind.Retention => _InboxRetention,
-            InboxMetricKind.Capability => _InboxCapabilities,
+            InboxMetricKind.Duplicate => _inboxDuplicates,
+            InboxMetricKind.Attempt => _inboxAttempts,
+            InboxMetricKind.Recovery => _inboxRecoveries,
+            InboxMetricKind.Terminal => _inboxTerminal,
+            InboxMetricKind.Replay => _inboxReplays,
+            InboxMetricKind.Retention => _inboxRetention,
+            InboxMetricKind.Capability => _inboxCapabilities,
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, message: null),
         };
         if (!instrument.Enabled)
@@ -412,14 +396,14 @@ internal static class MessagingMetrics
         instrument.Add(1, tags);
     }
 
-    internal static void RecordScheduledOperation(
+    internal void RecordScheduledOperation(
         MessagingOperationType operationType,
         MessageLane lane,
         InboxOperationOutcome outcome,
         string provider
     )
     {
-        if (!_OperatorOperations.Enabled)
+        if (!_operatorOperations.Enabled)
         {
             return;
         }
@@ -433,7 +417,7 @@ internal static class MessagingMetrics
             { MessagingTags.InboxProvider, provider },
         };
 
-        _OperatorOperations.Add(1, tags);
+        _operatorOperations.Add(1, tags);
     }
 
     // --- Record helpers ---------------------------------------------------------------------------------------
@@ -442,7 +426,7 @@ internal static class MessagingMetrics
     /// Records one send attempt on <c>messaging.client.sent.messages</c> and, when timed, its duration on
     /// <c>messaging.client.operation.duration</c>. A failed send carries <paramref name="errorType"/>.
     /// </summary>
-    internal static void RecordPublish(
+    internal void RecordPublish(
         string destinationName,
         BrokerAddress broker,
         MessageLane lane,
@@ -453,8 +437,8 @@ internal static class MessagingMetrics
     {
         // Guard before building tags: with no listener attached, tag construction (TagList array, endpoint lookup,
         // DeliveryMetadata read) is pure per-publish waste.
-        var recordDuration = elapsedMs.HasValue && _ClientOperationDuration.Enabled;
-        if (!_ClientSentMessages.Enabled && !recordDuration)
+        var recordDuration = elapsedMs.HasValue && _clientOperationDuration.Enabled;
+        if (!_clientSentMessages.Enabled && !recordDuration)
         {
             return;
         }
@@ -470,14 +454,14 @@ internal static class MessagingMetrics
         tags.Add(MessagingTags.Lane, LaneTagEnricher.ToTagValues(lane).Lane);
         _AddDeliveryTags(ref tags, delivery);
 
-        if (_ClientSentMessages.Enabled)
+        if (_clientSentMessages.Enabled)
         {
-            _ClientSentMessages.Add(1, tags);
+            _clientSentMessages.Add(1, tags);
         }
 
         if (recordDuration)
         {
-            _ClientOperationDuration.Record(_ToSeconds(elapsedMs!.Value), tags);
+            _clientOperationDuration.Record(_ToSeconds(elapsedMs!.Value), tags);
         }
     }
 
@@ -485,7 +469,7 @@ internal static class MessagingMetrics
     /// Records one transport delivery on <c>messaging.client.consumed.messages</c> and, when timed, its receive
     /// duration on <c>messaging.client.operation.duration</c>. A failed receive carries <paramref name="errorType"/>.
     /// </summary>
-    internal static void RecordReceive(
+    internal void RecordReceive(
         string destinationName,
         BrokerAddress broker,
         string? consumerIdentity,
@@ -493,8 +477,8 @@ internal static class MessagingMetrics
         string? errorType = null
     )
     {
-        var recordDuration = elapsedMs.HasValue && _ClientOperationDuration.Enabled;
-        if (!_ClientConsumedMessages.Enabled && !recordDuration)
+        var recordDuration = elapsedMs.HasValue && _clientOperationDuration.Enabled;
+        if (!_clientConsumedMessages.Enabled && !recordDuration)
         {
             return;
         }
@@ -508,14 +492,14 @@ internal static class MessagingMetrics
             errorType
         );
 
-        if (_ClientConsumedMessages.Enabled)
+        if (_clientConsumedMessages.Enabled)
         {
-            _ClientConsumedMessages.Add(1, tags);
+            _clientConsumedMessages.Add(1, tags);
         }
 
         if (recordDuration)
         {
-            _ClientOperationDuration.Record(_ToSeconds(elapsedMs!.Value), tags);
+            _clientOperationDuration.Record(_ToSeconds(elapsedMs!.Value), tags);
         }
     }
 
@@ -523,7 +507,7 @@ internal static class MessagingMetrics
     /// Records one subscriber invocation on <c>messaging.process.duration</c>. A failed invocation carries
     /// <paramref name="errorType"/>; the histogram's count is the invocation count.
     /// </summary>
-    internal static void RecordProcess(
+    internal void RecordProcess(
         string destinationName,
         string? system,
         string? consumerIdentity,
@@ -532,7 +516,7 @@ internal static class MessagingMetrics
         string? errorType = null
     )
     {
-        if (!_ProcessDuration.Enabled)
+        if (!_processDuration.Enabled)
         {
             return;
         }
@@ -556,10 +540,10 @@ internal static class MessagingMetrics
             tags.Add(TagErrorType, errorType);
         }
 
-        _ProcessDuration.Record(_ToSeconds(elapsedMs), tags);
+        _processDuration.Record(_ToSeconds(elapsedMs), tags);
     }
 
-    internal static void RecordPersistence(
+    internal void RecordPersistence(
         string destinationName,
         long elapsedMs,
         bool isPublish,
@@ -567,7 +551,7 @@ internal static class MessagingMetrics
         DeliveryMetadataValues delivery = default
     )
     {
-        if (!_PersistenceDuration.Enabled)
+        if (!_persistenceDuration.Enabled)
         {
             return;
         }
@@ -583,17 +567,17 @@ internal static class MessagingMetrics
         }
 
         _AddDeliveryTags(ref tags, delivery);
-        _PersistenceDuration.Record(_ToSeconds(elapsedMs), tags);
+        _persistenceDuration.Record(_ToSeconds(elapsedMs), tags);
     }
 
-    internal static void RecordMessageBodySize(long sizeBytes, string destinationName, string system)
+    internal void RecordMessageBodySize(long sizeBytes, string destinationName, string system)
     {
-        if (!_MessageBodySize.Enabled)
+        if (!_messageBodySize.Enabled)
         {
             return;
         }
 
-        _MessageBodySize.Record(
+        _messageBodySize.Record(
             sizeBytes,
             new TagList { { TagDestinationName, destinationName }, { TagSystem, system } }
         );
@@ -606,14 +590,14 @@ internal static class MessagingMetrics
     /// poison-on-arrival (explicit reject, middleware fault, undeclared outcome, or a Stage A deserialization failure),
     /// and <c>cancelled</c> when the receive was aborted by its bound cancellation token.
     /// </summary>
-    internal static void RecordReceiveOutcome(string outcome)
+    internal void RecordReceiveOutcome(string outcome)
     {
-        if (!_ReceiveOutcomes.Enabled)
+        if (!_receiveOutcomes.Enabled)
         {
             return;
         }
 
-        _ReceiveOutcomes.Add(1, new TagList { { TagReceiveOutcome, outcome } });
+        _receiveOutcomes.Add(1, new TagList { { TagReceiveOutcome, outcome } });
     }
 
     /// <summary>
@@ -621,14 +605,14 @@ internal static class MessagingMetrics
     /// passed before the relay or a <c>Direct</c> send could hand it to the transport. Tagged only with the lane: names and ids are unbounded, so they never
     /// become metric tags.
     /// </summary>
-    internal static void RecordSendExpired(MessageLane lane)
+    internal void RecordSendExpired(MessageLane lane)
     {
-        if (!_SendExpired.Enabled)
+        if (!_sendExpired.Enabled)
         {
             return;
         }
 
-        _SendExpired.Add(1, new TagList { { MessagingTags.Lane, LaneTagEnricher.ToTagValues(lane).Lane } });
+        _sendExpired.Add(1, new TagList { { MessagingTags.Lane, LaneTagEnricher.ToTagValues(lane).Lane } });
     }
 
     /// <summary>
@@ -638,9 +622,9 @@ internal static class MessagingMetrics
     /// channel overflow with <c>error.type</c> = <c>overflow</c>), and <c>skipped</c> when receive middleware skipped it.
     /// Every outcome commits the message, except where the transport itself discarded it.
     /// </summary>
-    internal static void RecordEveryInstanceDelivery(string consumerIdentity, string outcome, string? errorType = null)
+    internal void RecordEveryInstanceDelivery(string consumerIdentity, string outcome, string? errorType = null)
     {
-        if (!_EveryInstanceDeliveries.Enabled)
+        if (!_everyInstanceDeliveries.Enabled)
         {
             return;
         }
@@ -651,39 +635,39 @@ internal static class MessagingMetrics
             tags.Add(TagErrorType, errorType);
         }
 
-        _EveryInstanceDeliveries.Add(1, tags);
+        _everyInstanceDeliveries.Add(1, tags);
     }
 
     /// <summary>
     /// Records a reply that was not delivered, tagged only with the drop reason: request and instance identifiers are
     /// unbounded, so they never become metric tags.
     /// </summary>
-    internal static void RecordDroppedReply(string reason)
+    internal void RecordDroppedReply(string reason)
     {
-        if (!_RequestReplyDroppedReplies.Enabled)
+        if (!_requestReplyDroppedReplies.Enabled)
         {
             return;
         }
 
-        _RequestReplyDroppedReplies.Add(1, new KeyValuePair<string, object?>(TagRequestReplyDropReason, reason));
+        _requestReplyDroppedReplies.Add(1, new KeyValuePair<string, object?>(TagRequestReplyDropReason, reason));
     }
 
     /// <summary>
     /// Records how one request call ended and how long it took, tagged only with the outcome: request, correlation, and
     /// instance identifiers are unbounded, so they never become metric tags.
     /// </summary>
-    internal static void RecordRequest(string outcome, TimeSpan elapsed)
+    internal void RecordRequest(string outcome, TimeSpan elapsed)
     {
         var tag = new KeyValuePair<string, object?>(TagRequestReplyOutcome, outcome);
 
-        if (_RequestReplyRequests.Enabled)
+        if (_requestReplyRequests.Enabled)
         {
-            _RequestReplyRequests.Add(1, tag);
+            _requestReplyRequests.Add(1, tag);
         }
 
-        if (_RequestReplyDuration.Enabled)
+        if (_requestReplyDuration.Enabled)
         {
-            _RequestReplyDuration.Record(elapsed.TotalSeconds, tag);
+            _requestReplyDuration.Record(elapsed.TotalSeconds, tag);
         }
     }
 
@@ -692,14 +676,14 @@ internal static class MessagingMetrics
     /// why it failed. The transport does not throw for it: the broker redelivers the message and the inbox deduplicates
     /// the redelivery, so this count is how an operator sees that settlement is failing.
     /// </summary>
-    internal static void RecordSettlementFailure(string system, string operationName, string errorType)
+    internal void RecordSettlementFailure(string system, string operationName, string errorType)
     {
-        if (!_SettlementFailures.Enabled)
+        if (!_settlementFailures.Enabled)
         {
             return;
         }
 
-        _SettlementFailures.Add(
+        _settlementFailures.Add(
             1,
             new TagList
             {
@@ -715,14 +699,14 @@ internal static class MessagingMetrics
     /// its persisted retries were spent, its failure is not retried, its delivery deadline passed, or no transport
     /// serves its lane. Tagged with the message name, lane, and the failure's <c>error.type</c>; ids never become tags.
     /// </summary>
-    internal static void RecordOutboxTerminal(string destinationName, MessageLane lane, string errorType)
+    internal void RecordOutboxTerminal(string destinationName, MessageLane lane, string errorType)
     {
-        if (!_OutboxTerminal.Enabled)
+        if (!_outboxTerminal.Enabled)
         {
             return;
         }
 
-        _OutboxTerminal.Add(
+        _outboxTerminal.Add(
             1,
             new TagList
             {
@@ -739,14 +723,14 @@ internal static class MessagingMetrics
     /// consumer identity, lane, and the failure's <c>error.type</c>; it carries no inbox tags, because a poison or
     /// runtime-subscription row has no inbox admission behind it.
     /// </summary>
-    internal static void RecordConsumeTerminal(string consumerIdentity, MessageLane lane, string errorType)
+    internal void RecordConsumeTerminal(string consumerIdentity, MessageLane lane, string errorType)
     {
-        if (!_ConsumeTerminal.Enabled)
+        if (!_consumeTerminal.Enabled)
         {
             return;
         }
 
-        _ConsumeTerminal.Add(
+        _consumeTerminal.Add(
             1,
             new TagList
             {
@@ -757,9 +741,9 @@ internal static class MessagingMetrics
         );
     }
 
-    private static IEnumerable<Measurement<long>> _ObserveBacklogPending()
+    private IEnumerable<Measurement<long>> _ObserveBacklogPending()
     {
-        foreach (var sampler in _BacklogSamplers.Keys)
+        foreach (var sampler in _backlogSamplers.Keys)
         {
             foreach (var measurement in sampler.Measurements)
             {
@@ -768,12 +752,11 @@ internal static class MessagingMetrics
         }
     }
 
-    private static IEnumerable<Measurement<long>> _ObserveSequentialWaiting()
+    private IEnumerable<Measurement<long>> _ObserveSequentialWaiting()
     {
-        // Summed by consumer, so two dispatchers in one process, such as two hosts in a test, report one value per
-        // consumer instead of two measurements with the same attributes.
+        // Sum by consumer so overlapping dispatchers on this host never duplicate a set of attributes.
         var waiting = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var sequencers in _Sequencers.Keys)
+        foreach (var sequencers in _sequencers.Keys)
         {
             foreach (var (consumerIdentity, count) in sequencers.WaitingByConsumer())
             {
@@ -790,9 +773,9 @@ internal static class MessagingMetrics
         }
     }
 
-    private static IEnumerable<Measurement<double>> _ObserveBacklogOldestAge()
+    private IEnumerable<Measurement<double>> _ObserveBacklogOldestAge()
     {
-        foreach (var sampler in _BacklogSamplers.Keys)
+        foreach (var sampler in _backlogSamplers.Keys)
         {
             foreach (var measurement in sampler.Measurements)
             {
@@ -801,9 +784,9 @@ internal static class MessagingMetrics
         }
     }
 
-    private static Histogram<double> _CreateDurationHistogram(string name, string description)
+    private static Histogram<double> _CreateDurationHistogram(Meter meter, string name, string description)
     {
-        return MessagingDiagnostics.Meter.CreateHistogram(
+        return meter.CreateHistogram(
             name,
             unit: "s",
             description: description,

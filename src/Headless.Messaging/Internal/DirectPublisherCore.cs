@@ -69,14 +69,14 @@ internal static class DirectPublisherCore
                 throw ex;
             }
 
-            _TracingAfterSend(traceHandle, transportMsg, lane, brokerAddress, nowMs);
+            _TracingAfterSend(traceHandle, transportMsg, lane, brokerAddress, nowMs, telemetry);
             return true;
         }
         catch (OperationCanceledException ex)
         {
             // Cancellation can race transport acceptance. Diagnose the outcome as ambiguous while
             // preserving the caller's original cancellation exception.
-            MessagingTelemetry.PublishAmbiguous(
+            telemetry.PublishAmbiguous(
                 traceHandle.Activity,
                 transportMsg,
                 brokerAddress,
@@ -116,7 +116,7 @@ internal static class DirectPublisherCore
     {
         MessageEventCounterSource.Log.WritePublishMetrics();
 
-        if (!MessagingDiagnostics.IsEnabled)
+        if (!telemetry.IsEnabled)
         {
             return default;
         }
@@ -132,7 +132,8 @@ internal static class DirectPublisherCore
         TransportMessage message,
         MessageLane lane,
         BrokerAddress brokerAddress,
-        Func<long> nowMs
+        Func<long> nowMs,
+        MessagingTelemetry telemetry
     )
     {
         if (!traceHandle.IsRecording)
@@ -140,7 +141,7 @@ internal static class DirectPublisherCore
             return;
         }
 
-        MessagingTelemetry.PublishStop(
+        telemetry.PublishStop(
             traceHandle.Activity,
             message,
             brokerAddress,
@@ -165,7 +166,7 @@ internal static class DirectPublisherCore
             return;
         }
 
-        MessagingTelemetry.PublishError(
+        telemetry.PublishError(
             traceHandle.Activity,
             message,
             brokerAddress,

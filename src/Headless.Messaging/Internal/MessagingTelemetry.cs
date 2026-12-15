@@ -22,9 +22,14 @@ internal sealed class MessagingTelemetry(
     IActivityTagEnricher[] enrichers,
     ILogger<MessagingTelemetry>? logger = null,
     TenantTelemetryOptions? tenantTelemetry = null,
-    ILogTextMasker? masker = null
+    ILogTextMasker? masker = null,
+    MessagingMetrics? metrics = null
 )
 {
+    internal MessagingMetrics Metrics { get; } = metrics ?? MessagingMetrics.Default;
+
+    internal bool IsEnabled => MessagingDiagnostics.ActivitySource.HasListeners() || Metrics.AnyEnabled;
+
     /// <summary>
     /// The app's text masker when <c>AddHeadlessRedaction</c> registered one; <see langword="null"/> otherwise, and then
     /// span exception events are recorded from the raw exception.
@@ -116,7 +121,7 @@ internal sealed class MessagingTelemetry(
         return activity;
     }
 
-    public static void PersistStop(
+    public void PersistStop(
         Activity? activity,
         string operation,
         long startTimestampMs,
@@ -135,7 +140,7 @@ internal sealed class MessagingTelemetry(
             )
         );
 
-        MessagingMetrics.RecordPersistence(operation, elapsedMs, isPublish: true, lane, delivery);
+        Metrics.RecordPersistence(operation, elapsedMs, isPublish: true, lane, delivery);
 
         activity?.Stop();
     }
@@ -164,7 +169,7 @@ internal sealed class MessagingTelemetry(
         var extracted = _Extract(message.Headers);
 
         // Message size is a metric regardless of whether a span is sampled (subscribing to the meter is the toggle).
-        MessagingMetrics.RecordMessageBodySize(message.Body.Length, message.Name, broker.Name);
+        Metrics.RecordMessageBodySize(message.Body.Length, message.Name, broker.Name);
 
         var activity = MessagingDiagnostics.Start("message.publish", ActivityKind.Producer, extracted.ActivityContext);
         if (activity is null)
@@ -212,7 +217,7 @@ internal sealed class MessagingTelemetry(
         return activity;
     }
 
-    public static void PublishStop(
+    public void PublishStop(
         Activity? activity,
         TransportMessage message,
         BrokerAddress broker,
@@ -232,12 +237,12 @@ internal sealed class MessagingTelemetry(
         );
 
         var delivery = DeliveryMetadata.Read(message.Headers);
-        MessagingMetrics.RecordPublish(message.Name, broker, lane, delivery, elapsedMs);
+        Metrics.RecordPublish(message.Name, broker, lane, delivery, elapsedMs);
 
         activity?.Stop();
     }
 
-    public static void PublishError(
+    public void PublishError(
         Activity? activity,
         TransportMessage message,
         BrokerAddress broker,
@@ -249,7 +254,7 @@ internal sealed class MessagingTelemetry(
     {
         var errorType = ErrorTypeOf(exception);
         var delivery = DeliveryMetadata.Read(message.Headers);
-        MessagingMetrics.RecordPublish(message.Name, broker, lane, delivery, elapsedMs, errorType);
+        Metrics.RecordPublish(message.Name, broker, lane, delivery, elapsedMs, errorType);
 
         if (activity is null)
         {
@@ -262,7 +267,7 @@ internal sealed class MessagingTelemetry(
         activity.Stop();
     }
 
-    public static void PublishAmbiguous(
+    public void PublishAmbiguous(
         Activity? activity,
         TransportMessage message,
         BrokerAddress broker,
@@ -273,7 +278,7 @@ internal sealed class MessagingTelemetry(
     )
     {
         var delivery = DeliveryMetadata.Read(message.Headers);
-        MessagingMetrics.RecordPublish(
+        Metrics.RecordPublish(
             message.Name,
             broker,
             lane,
@@ -359,7 +364,7 @@ internal sealed class MessagingTelemetry(
         return activity;
     }
 
-    public static void ConsumeStop(
+    public void ConsumeStop(
         Activity? activity,
         TransportMessage message,
         BrokerAddress broker,
@@ -377,13 +382,13 @@ internal sealed class MessagingTelemetry(
             )
         );
 
-        MessagingMetrics.RecordReceive(message.Name, broker, message.GetConsumerIdentity(), elapsedMs);
-        MessagingMetrics.RecordPersistence(message.Name, elapsedMs, isPublish: false);
+        Metrics.RecordReceive(message.Name, broker, message.GetConsumerIdentity(), elapsedMs);
+        Metrics.RecordPersistence(message.Name, elapsedMs, isPublish: false);
 
         activity?.Stop();
     }
 
-    public static void ConsumeError(
+    public void ConsumeError(
         Activity? activity,
         TransportMessage message,
         BrokerAddress broker,
@@ -393,7 +398,7 @@ internal sealed class MessagingTelemetry(
     )
     {
         var errorType = ErrorTypeOf(exception);
-        MessagingMetrics.RecordReceive(message.Name, broker, message.GetConsumerIdentity(), elapsedMs, errorType);
+        Metrics.RecordReceive(message.Name, broker, message.GetConsumerIdentity(), elapsedMs, errorType);
 
         if (activity is null)
         {
@@ -470,7 +475,7 @@ internal sealed class MessagingTelemetry(
         return activity;
     }
 
-    public static void SubscriberInvokeStop(
+    public void SubscriberInvokeStop(
         Activity? activity,
         Message message,
         string method,
@@ -489,12 +494,12 @@ internal sealed class MessagingTelemetry(
             )
         );
 
-        MessagingMetrics.RecordProcess(message.Name, messagingSystem, message.GetConsumerIdentity(), method, elapsedMs);
+        Metrics.RecordProcess(message.Name, messagingSystem, message.GetConsumerIdentity(), method, elapsedMs);
 
         activity?.Stop();
     }
 
-    public static void SubscriberInvokeError(
+    public void SubscriberInvokeError(
         Activity? activity,
         Message message,
         string method,
@@ -505,7 +510,7 @@ internal sealed class MessagingTelemetry(
     )
     {
         var errorType = ErrorTypeOf(exception);
-        MessagingMetrics.RecordProcess(
+        Metrics.RecordProcess(
             message.Name,
             messagingSystem,
             message.GetConsumerIdentity(),
@@ -612,7 +617,7 @@ internal sealed class MessagingTelemetry(
     /// the member's message id, and an error status when it failed every member. The call is one
     /// <c>messaging.process.duration</c> measurement, with the same dimensions a single-message invocation records.
     /// </summary>
-    public static void ConsumeBatchStop(
+    public void ConsumeBatchStop(
         Activity? activity,
         ConsumerExecutorDescriptor descriptor,
         IReadOnlyList<ConsumeContext> members,
@@ -629,7 +634,7 @@ internal sealed class MessagingTelemetry(
             errorType = ErrorTypeOf(first);
         }
 
-        MessagingMetrics.RecordProcess(
+        Metrics.RecordProcess(
             descriptor.MessageName,
             messagingSystem,
             descriptor.ResolvedConsumerIdentity,
@@ -664,7 +669,7 @@ internal sealed class MessagingTelemetry(
     }
 
     /// <summary>Ends the span of a batch handler call that threw: nothing in the batch completed.</summary>
-    public static void ConsumeBatchError(
+    public void ConsumeBatchError(
         Activity? activity,
         ConsumerExecutorDescriptor descriptor,
         string? messagingSystem,
@@ -674,7 +679,7 @@ internal sealed class MessagingTelemetry(
     )
     {
         var errorType = ErrorTypeOf(exception);
-        MessagingMetrics.RecordProcess(
+        Metrics.RecordProcess(
             descriptor.MessageName,
             messagingSystem,
             descriptor.ResolvedConsumerIdentity,

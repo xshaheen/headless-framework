@@ -233,12 +233,15 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
     IJobsOwnerIdentity ownerIdentity,
     SchedulerOptionsBuilder optionsBuilder,
     JobsRunFilter? runFilter = null,
-    JobsClusterConcurrency? clusterConcurrency = null
+    JobsClusterConcurrency? clusterConcurrency = null,
+    JobsMetrics? metrics = null
 ) : IJobsClaimStrategy<TTimeJob, TCronJob>
     where TDbContext : DbContext
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
+    private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
+
     private readonly TimeSpan _leaseDuration = optionsBuilder.LeaseDuration;
 
     // Gates every root claim, including the direct claim whose candidates a filtered peek already chose, so a claim
@@ -313,7 +316,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 // A function the run filter excludes is refused by the gate, not lost to another node.
                 if (_runFilter.Allows(timeJob.Function))
                 {
-                    JobsMetrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, 1);
+                    _metrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, 1);
                 }
 
                 continue;
@@ -409,7 +412,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             if (claim is not { } claimed)
             {
                 // The sweep selected this row as claimable; it is gone because another node claimed it first.
-                JobsMetrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, 1);
+                _metrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, 1);
                 continue;
             }
 
@@ -486,7 +489,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
 
             if (granted.Count == 0)
             {
-                JobsMetrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, 1);
+                _metrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, 1);
                 continue;
             }
 
@@ -680,7 +683,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             )
             .ConfigureAwait(false);
 
-        JobsMetrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, lostCount);
+        _metrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, lostCount);
 
         await using var dbContext = await dbContextFactory
             .CreateDbContextAsync(cancellationToken)

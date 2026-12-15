@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Globalization;
 using Headless.Checks;
 using Headless.Coordination;
@@ -155,11 +156,13 @@ public static class SetupMessaging
                 ).AttributeName
                 : null
         ));
+        services.TryAddSingleton(sp => MessagingMetrics.Create(sp.GetService<IMeterFactory>()));
         services.TryAddSingleton(sp => new MessagingTelemetry(
             messagingEnrichers,
             sp.GetService<ILogger<MessagingTelemetry>>(),
             sp.GetService<IOptions<TenantTelemetryOptions>>()?.Value,
-            sp.GetService<ILogTextMasker>()
+            sp.GetService<ILogTextMasker>(),
+            sp.GetRequiredService<MessagingMetrics>()
         ));
 
         // Resolving it validates the primary storage and every AddOutbox(name) registration together, so the

@@ -315,6 +315,38 @@ None. This is an abstractions-only package.
 
 The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: service registration helpers, middleware, problem details, CORS, tenancy, and API surfaces. ASP.NET Core Identity and user-agent parsing ship in `Headless.Api.Identity` and `Headless.Api.UserAgent`. The framework issues no JWTs: a host that needs them registers ASP.NET Core's `AddJwtBearer` itself.
 
+### Map a request language to formatting and UI cultures
+
+ASP.NET Core can fall back from `ar-SA` to `ar`, but it cannot infer `ar-EG` from either tag. If all Arabic requests should use Egyptian formatting and Arabic resources, configure `MappedAcceptLanguageHeaderRequestCultureProvider` explicitly. Headless adds no language mappings by default.
+
+```csharp
+using Headless.Api;
+using Headless.Api.ServiceDefaults;
+using Microsoft.AspNetCore.Localization;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.AddHeadless();
+builder.Services.Configure<RequestLocalizationOptions>(options =>
+{
+    options.SetDefaultCulture("en")
+        .AddSupportedCultures("en", "ar-EG")
+        .AddSupportedUICultures("en", "ar");
+    options.RequestCultureProviders =
+    [
+        new MappedAcceptLanguageHeaderRequestCultureProvider(
+            new Dictionary<string, RequestCulture> { ["ar"] = new("ar-EG", "ar") }),
+    ];
+});
+
+var app = builder.Build();
+app.UseHeadless();
+app.UseRequestLocalization();
+```
+
+This example uses only the header. To keep query-string or cookie precedence, leave those providers ahead of the mapped provider. It matches the first subtag case-insensitively and passes unmapped tags through unchanged. ASP.NET Core still limits the header to the first three values by default, orders them by quality, and selects supported formatting and UI cultures independently. Include each target in its corresponding supported list.
+
+**Verify:** Send `Accept-Language: ar-SA` and check that `CurrentCulture.Name` is `ar-EG` and `CurrentUICulture.Name` is `ar`. An unhandled exception from an MVC action or Minimal API endpoint returns the Arabic problem `detail` even after localization unwinds.
+
 ### API and behavior
 
 - `AddHeadlessProblemDetails()`: registers `IProblemDetailsCreator`, a no-op `IErrorDescriptionLocalizer` (`TryAddSingleton`), the framework exception handler, and the `CustomizeProblemDetails` hook that normalizes every response. Every problem response it writes adds `Accept-Language` to its `Vary` header. When `UseHeadless` adds the exception handler middleware, it also turns on `RouteHandlerOptions.ThrowOnBadRequest` in every environment, so a Minimal API binding failure reaches the exception handler with its cause instead of ending as a bare 400. To keep ASP.NET Core's bare status codes, set `app.Services.GetRequiredService<IOptions<RouteHandlerOptions>>().Value.ThrowOnBadRequest = false` after `UseHeadless` and before you map endpoints. `UseHeadless` overwrites a `services.Configure<RouteHandlerOptions>` value. An app that builds its own pipeline without `UseHeadless`, or turns off its exception handler step with `UseHeadless(options => options.UseExceptionHandler = false)`, keeps ASP.NET Core's default, because a thrown binding failure needs the exception handler middleware. ASP.NET Core reads the option at the first `Map*` call, so call `UseHeadless` before you map endpoints. `AddHeadlessProblemDetails(problems => ...)` adds the application's own mappings (`MapException<TException>(status, describe)`, `MapError<TError>(status)`, read-only `MappedStatusCodes`). See [Map your own exceptions and errors](#map-your-own-exceptions-and-errors).

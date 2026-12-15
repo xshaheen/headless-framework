@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -561,6 +562,68 @@ public sealed class HeadlessApiDefaultsTests : TestBase
     }
 
     [Theory]
+    [InlineData(false, "ar", "en|ar")]
+    [InlineData(true, "ar", "ar-EG|ar")]
+    [InlineData(true, "AR-sa", "ar-EG|ar")]
+    [InlineData(true, "fr-CA, ar;q=0.5", "fr-CA|fr-CA")]
+    [InlineData(true, "de, ar;q=0.5", "ar-EG|ar")]
+    [InlineData(true, "de", "en|en")]
+    [InlineData(true, null, "en|en")]
+    public async Task should_map_the_language_to_formatting_and_ui_cultures_only_when_configured(
+        bool mapArabic,
+        string? acceptLanguage,
+        string expectedCultures
+    )
+    {
+        // The native provider can fall back to a parent, but cannot infer the region for a neutral language.
+        await using var app = await _CreateAppAsync(application =>
+        {
+            _UseRegionalLocalization(application, mapArabic);
+            application.MapGet(
+                "/cultures",
+                () => $"{CultureInfo.CurrentCulture.Name}|{CultureInfo.CurrentUICulture.Name}"
+            );
+        });
+        using var client = _CreateClient(app);
+        if (acceptLanguage is not null)
+        {
+            client.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLanguage);
+        }
+
+        var cultures = await client.GetStringAsync("/cultures", AbortToken);
+
+        cultures.Should().Be(expectedCultures);
+    }
+
+    [Theory]
+    [InlineData("/culture-probe")]
+    [InlineData("/culture-probe-mvc")]
+    public async Task should_write_problem_details_in_the_mapped_ui_culture_after_localization_has_unwound(string path)
+    {
+        await using var app = await _CreateAppAsync(
+            application =>
+            {
+                _UseRegionalLocalization(application, mapArabic: true);
+                application.MapGet("/culture-probe", IResult () => throw new CultureProbeException());
+                application.MapControllers();
+            },
+            configureAppServices: services =>
+                services.AddControllers().AddApplicationPart(typeof(CultureProbeController).Assembly)
+        );
+        using var client = _CreateClient(app);
+        client.DefaultRequestHeaders.AcceptLanguage.ParseAdd("ar-SA");
+
+        using var response = await client.GetAsync(path, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+        body.RootElement.GetProperty("detail")
+            .GetString()
+            .Should()
+            .Be(ApiMessagesText.Problem.InternalError(CultureInfo.GetCultureInfo("ar")));
+    }
+
+    [Theory]
     [InlineData("/validation", HttpStatusCode.UnprocessableEntity, "problem:unprocessable_entity")]
     [InlineData("/unknown-error", HttpStatusCode.InternalServerError, "problem:internal_error")]
     [InlineData("/unauthorized", HttpStatusCode.Unauthorized, "problem:unauthorized")]
@@ -770,6 +833,28 @@ public sealed class HeadlessApiDefaultsTests : TestBase
         // then
         response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
         handlerTypes.Should().Equal(typeof(CultureProbeExceptionHandler).FullName);
+    }
+
+    private static void _UseRegionalLocalization(WebApplication application, bool mapArabic)
+    {
+        application.UseRequestLocalization(options =>
+        {
+            options
+                .SetDefaultCulture("en")
+                .AddSupportedCultures("en", "ar-EG", "fr-CA")
+                .AddSupportedUICultures("en", "ar", "fr-CA");
+            // Only the mapping can turn ar-SA into ar, so parent fallback cannot mask a missing UI mapping.
+            options.FallBackToParentUICultures = false;
+            if (mapArabic)
+            {
+                options.RequestCultureProviders =
+                [
+                    new MappedAcceptLanguageHeaderRequestCultureProvider(
+                        new Dictionary<string, RequestCulture>(StringComparer.Ordinal) { ["ar"] = new("ar-EG", "ar") }
+                    ),
+                ];
+            }
+        });
     }
 
     private static void _UseEnglishAndArabicLocalization(WebApplication application)

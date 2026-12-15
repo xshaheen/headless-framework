@@ -3,11 +3,12 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Headless.Testing;
+using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Helpers;
 
-public sealed class TelemetryRecorderTests
+public sealed class TelemetryRecorderTests : TestBase
 {
     [Fact]
     public void should_reject_a_blank_source_name()
@@ -78,9 +79,64 @@ public sealed class TelemetryRecorderTests
         using var meter = new Meter("Headless.Testing.RecorderTests");
         var counter = meter.CreateCounter<long>("test.attempts");
 
+        meter.CreateObservableGauge("test.depth", () => 42);
         counter.Add(1);
+        recorder.Observe();
 
         recorder.Measurements.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_append_current_gauge_values_only_when_observed()
+    {
+        const string name = "Headless.Testing.Observable";
+        using var host = _CreateMetricsServices();
+        using var other = _CreateMetricsServices();
+        var depth = 3;
+        _CreateInstrument(host, name, meter => meter.CreateObservableGauge("depth", () => depth, "{item}"));
+        _CreateInstrument(other, name, meter => meter.CreateObservableGauge("depth", () => 99));
+        using var recorder = TelemetryRecorder.ForMeterFactory(host.GetRequiredService<IMeterFactory>(), name);
+
+        recorder.Measurements.Should().BeEmpty();
+        recorder.Observe();
+        depth = 7;
+        recorder.Observe();
+
+        recorder.Of("depth").Select(m => m.Value).Should().Equal(3, 7);
+        recorder.Of("depth").Should().OnlyContain(m => m.Unit == "{item}");
+        recorder.Clear();
+        recorder.Observe();
+        recorder.Of("depth").Should().ContainSingle().Which.Value.Should().Be(7);
+    }
+
+    [Fact]
+    public void should_clear_both_signals_without_changing_snapshots_or_subscriptions()
+    {
+        const string name = "Headless.Testing.Phases";
+        using var recorder = new TelemetryRecorder(name);
+        using var source = new ActivitySource(name);
+        using var meter = new Meter(name);
+        var counter = meter.CreateCounter<int>("attempts");
+        using (source.StartActivity("before"))
+        {
+            counter.Add(1);
+        }
+
+        var activities = recorder.Activities;
+        var measurements = recorder.Measurements;
+        recorder.Clear();
+        recorder.Activities.Should().BeEmpty();
+        recorder.Of("attempts").Should().BeEmpty();
+
+        using (source.StartActivity("after"))
+        {
+            counter.Add(2);
+        }
+
+        activities.Should().ContainSingle().Which.OperationName.Should().Be("before");
+        measurements.Should().ContainSingle().Which.Value.Should().Be(1);
+        recorder.Activities.Should().ContainSingle().Which.OperationName.Should().Be("after");
+        recorder.Measurements.Should().ContainSingle().Which.Value.Should().Be(2);
     }
 
     [Fact]

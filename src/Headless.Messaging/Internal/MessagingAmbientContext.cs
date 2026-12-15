@@ -15,7 +15,7 @@ namespace Headless.Messaging.Internal;
 /// <remarks>
 /// Written by <see cref="MessagingTelemetry.ConsumeStart"/> / <see cref="MessagingTelemetry.SubscriberInvokeStart"/>,
 /// and only when the header extraction yielded a non-default context (those sites already run solely under the
-/// <c>MessagingDiagnostics.IsEnabled</c> caller gate, so a fully-unobserved host never touches this). The value
+/// <c>MessagingTelemetry.IsEnabled</c> caller gate, so a fully-unobserved host never touches this). The value
 /// flows <em>down</em> into the subscriber handler via <see cref="AsyncLocal{T}"/>; it is intentionally never
 /// restored or cleared — callee-side writes do not flow back to the dispatch loop, so there is no cross-message
 /// leakage.

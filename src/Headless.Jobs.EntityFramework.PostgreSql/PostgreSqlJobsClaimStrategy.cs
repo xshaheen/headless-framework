@@ -24,12 +24,15 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
     SchedulerOptionsBuilder optionsBuilder,
     ILogger<PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>> logger,
     JobsRunFilter? runFilter = null,
-    JobsClusterConcurrency? clusterConcurrency = null
+    JobsClusterConcurrency? clusterConcurrency = null,
+    JobsMetrics? metrics = null
 ) : IJobsClaimStrategy<TTimeJob, TCronJob>
     where TDbContext : DbContext
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
+    private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
+
     private static readonly string _DueSlackSeconds = JobsDueSlack.Seconds.ToString(CultureInfo.InvariantCulture);
 
     private static readonly SqlColumnType[] _DirectCandidateTypes = [SqlColumnType.Guid, SqlColumnType.Timestamp];
@@ -98,9 +101,9 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
 
         // Counted once the claim committed, so a transient retry of the claim is not a conflict. Only the candidate page
         // the claim was asked for counts; candidates past it were never attempted.
-        if (JobsMetrics.ClaimConflictsEnabled)
+        if (_metrics.ClaimConflictsEnabled)
         {
-            JobsMetrics.ClaimConflicts(
+            _metrics.ClaimConflicts(
                 JobsMetrics.ClaimStrategyPostgreSql,
                 JobsClaimConflicts.CountLost(
                     timeJobs.Take(JobsClaimStrategyDefaults.MaxCandidatePageSize),
@@ -381,7 +384,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             )
             .ConfigureAwait(false);
 
-        JobsMetrics.ClaimConflicts(JobsMetrics.ClaimStrategyPostgreSql, lostCount);
+        _metrics.ClaimConflicts(JobsMetrics.ClaimStrategyPostgreSql, lostCount);
 
         foreach (var occurrence in claimed)
         {

@@ -10,8 +10,14 @@ namespace Headless.Messaging.Transport;
 /// The single path a reply leaves a responding host by. It refuses any destination outside the reserved reply
 /// namespace before the transport sees it, and it sends each reply at most once.
 /// </summary>
-internal sealed class ReplySender(IReplyTransport transport, ILogger<ReplySender> logger)
+internal sealed class ReplySender(
+    IReplyTransport transport,
+    ILogger<ReplySender> logger,
+    MessagingMetrics? metrics = null
+)
 {
+    private readonly MessagingMetrics _metrics = metrics ?? MessagingMetrics.Default;
+
     /// <summary>Sends <paramref name="reply"/> to the reply address a request carried.</summary>
     /// <param name="address">The request's <see cref="Headers.ReplyTo"/> value, which is untrusted wire data.</param>
     /// <param name="reply">The reply message.</param>
@@ -36,7 +42,7 @@ internal sealed class ReplySender(IReplyTransport transport, ILogger<ReplySender
                 ReplyProtocol.SanitizeRequestId(requestId),
                 LogSanitizer.Sanitize(address, ReplyAddresses.MaxLength)
             );
-            MessagingMetrics.RecordDroppedReply(MessagingMetrics.DropReasonInvalidReplyAddress);
+            _metrics.RecordDroppedReply(MessagingMetrics.DropReasonInvalidReplyAddress);
             return ReplySendOutcome.AddressRefused;
         }
 

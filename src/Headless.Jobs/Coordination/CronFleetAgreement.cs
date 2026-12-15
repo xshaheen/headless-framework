@@ -22,9 +22,12 @@ internal sealed class CronFleetAgreement(
     IOptions<CoordinationOptions> coordinationOptions,
     IJobsOwnerIdentity ownerIdentity,
     TimeProvider timeProvider,
-    ILogger<CronFleetAgreement> logger
+    ILogger<CronFleetAgreement> logger,
+    JobsMetrics? metrics = null
 )
 {
+    private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
+
     // An I/O bound, so it waits real time. A healthy snapshot read is one cheap query; a store that cannot answer in
     // this long is treated as unavailable and the pass retries soon, rather than holding a startup drain open.
     private static readonly TimeSpan _SnapshotTimeout = TimeSpan.FromSeconds(10);
@@ -60,7 +63,7 @@ internal sealed class CronFleetAgreement(
             {
                 // Not a disagreement: no node can be named, so this neither starts nor ends a holdout episode.
                 JobsFingerprintSweepLog.MembershipUnavailable(logger, exception);
-                JobsMetrics.FingerprintSweepDeferred(CronFingerprintSweepDeferralReason.MembershipUnavailable);
+                _metrics.FingerprintSweepDeferred(CronFingerprintSweepDeferralReason.MembershipUnavailable);
 
                 return CronFleetAgreementResult.Unavailable;
             }
@@ -101,7 +104,7 @@ internal sealed class CronFleetAgreement(
             return CronFleetAgreementResult.Agreed;
         }
 
-        JobsMetrics.FingerprintSweepDeferred(CronFingerprintSweepDeferralReason.FleetDisagreement);
+        _metrics.FingerprintSweepDeferred(CronFingerprintSweepDeferralReason.FleetDisagreement);
         _TrackEpisode(disagreeing, local);
 
         return CronFleetAgreementResult.Disagreed(disagreeing);

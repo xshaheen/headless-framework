@@ -46,7 +46,12 @@ public sealed class SecuritySchemeDiscoveryTests : TestBase
                 builder.Services.AddHeadlessOpenApi();
                 configure?.Invoke(builder.Services);
             },
-            app => app.MapGet("/secured", () => TypedResults.Ok("secured")).RequireAuthorization(),
+            app =>
+            {
+                app.MapGet("/secured", () => TypedResults.Ok("secured")).RequireAuthorization();
+                app.MapGet("/key", () => "ok")
+                    .RequireAuthorization(policy => policy.AddAuthenticationSchemes("Key").RequireAuthenticatedUser());
+            },
             "v1",
             AbortToken
         );
@@ -75,6 +80,7 @@ public sealed class SecuritySchemeDiscoveryTests : TestBase
         document.Operation("/secured", "get")["security"]!.ShouldBeJson(
             """[{"Bearer":[]},{"Key":[]},{"KeyQuery":[]},{"Password":[]}]"""
         );
+        document.Operation("/key", "get")["security"].ShouldBeJson("""[{"Key":[]},{"KeyQuery":[]}]""");
         document.ShouldBeValidOpenApi("the discovered schemes");
     }
 
@@ -82,21 +88,33 @@ public sealed class SecuritySchemeDiscoveryTests : TestBase
     public async Task should_let_a_configured_scheme_win_over_a_discovered_scheme_with_the_same_name()
     {
         var document = await _GetDocumentAsync(
-            options => options.Credentials = [HttpCredentialDescription.Header("X-Api-Key", "Discovered.")],
+            options =>
+                options.Credentials = [
+                    HttpCredentialDescription.Header("X-Api-Key", "Discovered."),
+                    HttpCredentialDescription.Query("key", "Discovered query key."),
+                ],
             services =>
                 services.ConfigureHeadlessOpenApi(options =>
+                {
                     options.SecuritySchemes["Key"] = new OpenApiSecurityScheme
                     {
                         Type = SecuritySchemeType.ApiKey,
                         In = ParameterLocation.Header,
                         Name = "X-Custom-Key",
-                    }
-                )
+                    };
+                    options.SecuritySchemes["KeyQuery"] = new OpenApiSecurityScheme
+                    {
+                        Type = SecuritySchemeType.ApiKey,
+                        In = ParameterLocation.Query,
+                        Name = "custom_key",
+                    };
+                })
         );
 
         document["components"]!["securitySchemes"]!
             ["Key"]
             .ShouldBeJson("""{"type":"apiKey","name":"X-Custom-Key","in":"header"}""");
+        document.Operation("/key", "get")["security"].ShouldBeJson("""[{"Key":[]},{"KeyQuery":[]}]""");
     }
 
     public sealed class PlainHandler(
