@@ -150,7 +150,7 @@ internal static class JobsKeyLock
                         SELECT pg_sleep(CASE WHEN attempts.acquired THEN 0 ELSE 0.05 END)
                     ) AS pause
                     WHERE next.position <= cardinality(@keys)
-                      AND clock_timestamp() < statement_timestamp() + make_interval(secs => @timeout / 1000.0)
+                      AND pg_catalog.clock_timestamp() < pg_catalog.statement_timestamp() + make_interval(secs => @timeout / 1000.0)
                 )
                 SELECT COALESCE(max(position) FILTER (WHERE acquired), 0) FROM attempts;
                 """;

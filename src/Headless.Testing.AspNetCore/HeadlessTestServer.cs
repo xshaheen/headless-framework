@@ -33,9 +33,9 @@ namespace Headless.Testing.AspNetCore;
 /// Dispose is idempotent — safe to call from both xUnit lifecycle and consumer code.
 /// </para>
 /// <para>
-/// The server registers a <see cref="FakeTimeProvider"/> before <c>configureTestServices</c> runs, so a host that
-/// must run on another clock replaces the <see cref="System.TimeProvider"/> registration there. The server then
-/// starts on that clock; only <see cref="AdvanceTime"/> and <see cref="SetTime"/> need the fake one.
+/// Unless <see cref="InitialTimeProvider"/> is set, the server registers a <see cref="FakeTimeProvider"/> before
+/// <c>configureTestServices</c> runs, so the delegate can replace it. Only <see cref="AdvanceTime"/> and
+/// <see cref="SetTime"/> need a fake clock.
 /// </para>
 /// </remarks>
 /// <param name="configureTestServices">DI registrations applied after the application's own.</param>
@@ -85,7 +85,6 @@ public sealed class HeadlessTestServer<TProgram>(
     private Func<IServiceProvider, DbConnection>? _resetConnectionProvider;
     private Func<Exception, bool>? _additionalTransientExceptionFilter;
     private volatile bool _disposed;
-    private TimeProvider? _sharedClock;
     private HostIdentityOptions? _hostIdentity;
     private HeadlessTestServer<TProgram>? _owner;
     private int _variantCount;
@@ -106,8 +105,13 @@ public sealed class HeadlessTestServer<TProgram>(
     internal Func<Task>? VariantStarted { get; set; }
 
     /// <summary>
-    /// The <see cref="System.TimeProvider"/> the test host resolves: the <see cref="FakeTimeProvider"/> the server
-    /// registers, unless <c>configureTestServices</c> replaced it.
+    /// The clock to install before provisioning and seeding. An explicit clock wins over the host configuration
+    /// delegates, as it does for <see cref="DeriveAsync"/>. Leave unset for the default fake clock.
+    /// </summary>
+    public TimeProvider? InitialTimeProvider { get; init; }
+
+    /// <summary>
+    /// The <see cref="System.TimeProvider"/> the test host resolves after initialization.
     /// </summary>
     public TimeProvider TimeProvider { get; private set; } = null!;
 
@@ -357,7 +361,7 @@ public sealed class HeadlessTestServer<TProgram>(
             seed
         )
         {
-            _sharedClock = timeProvider ?? TimeProvider,
+            InitialTimeProvider = timeProvider ?? TimeProvider,
             _hostIdentity = hostIdentity,
             _configureDatabaseReset = _configureDatabaseReset,
             _owner = this,
@@ -685,7 +689,7 @@ public sealed class HeadlessTestServer<TProgram>(
                 _configureTestServices,
                 _configureWebHost,
                 _configureHost,
-                _sharedClock,
+                InitialTimeProvider,
                 _hostIdentity,
                 setupResources,
                 seed

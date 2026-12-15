@@ -80,6 +80,18 @@ public sealed class PostgreSqlAuditLogPartitioningTests(PostgreSqlAuditLogFixtur
     }
 
     [Fact]
+    public async Task should_provision_the_default_fake_month_before_the_first_audited_write()
+    {
+        using var host = await _StartHostAsync(new FakeTimeProvider(), monthsAhead: 0);
+        await using var scope = host.Services.CreateAsyncScope();
+        var writer = scope.ServiceProvider.GetRequiredService<IAuditLogWriter<object>>();
+        await writer.WriteAsync(new AuditLogWriteRequest { Action = "test.started" }, AbortToken);
+
+        (await _PartitionsAsync()).Should().Equal("audit_log_entries_2000_01");
+        (await _ActionsInAsync("audit_log_entries_2000_01")).Should().Equal("test.started");
+    }
+
+    [Fact]
     public async Task should_refuse_an_entry_whose_month_has_no_partition()
     {
         // given
