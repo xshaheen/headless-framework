@@ -379,6 +379,34 @@ public sealed class ApiResultErrorTests
     }
 
     [Fact]
+    public void should_preserve_structured_descriptors_when_flattening_412_429_and_503_errors()
+    {
+        var stale = new ErrorDescriptor("app:stale", "Stale version.", ValidationSeverity.Warning, ("version", 7));
+        var limited = new ErrorDescriptor("app:limit", "Slow down.", ValidationSeverity.Warning, ("budget", 3));
+        var down = new ErrorDescriptor("app:down", "Try later.", ValidationSeverity.Information, ("region", "west"));
+        var aggregate = new AggregateError
+        {
+            Errors =
+            [
+                new PreconditionFailedError(stale),
+                new AggregateError
+                {
+                    Errors =
+                    [
+                        new TooManyRequestsError(TimeSpan.FromMinutes(1), limited),
+                        new ServiceUnavailableError(down),
+                    ],
+                },
+            ],
+        };
+
+        aggregate
+            .ToErrorDescriptors()
+            .Should()
+            .BeEquivalentTo(new[] { stale, limited, down }, options => options.WithStrictOrdering());
+    }
+
+    [Fact]
     public void should_create_aggregate_error()
     {
         // given

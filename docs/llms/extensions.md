@@ -56,6 +56,8 @@ The factories carry the same data as the exception path:
 - Not found takes a `string`, `Guid`, `int`, or `long` key.
 - Validation takes a field-keyed descriptor map. A string-only validation pair uses `ApiResultErrorCodes.ValidationFailed`.
 
+To read parameters for one code, call `error.FindDescriptor(code)` after `result.TryGetError(out var error)` succeeds. It returns the first ordinal, case-sensitive match or `null`. It searches nested aggregates depth first and checks individual conflict and validation descriptors in order, skipping group codes. You get the original descriptor with its `Params` and `Severity`. A leaf without a descriptor uses its code, message and metadata. Use `AggregateError.ToErrorDescriptors()` when you need every leaf.
+
 ### Domain primitives and value objects
 
 Two kinds of strongly-typed values exist, and both have value equality:
@@ -296,6 +298,10 @@ var conflicts = ApiResult.Conflict(
     new ErrorDescriptor("user:duplicate_email", "Email already exists", ("email", email)),
     new ErrorDescriptor("user:duplicate_phone", "Phone already exists")
 );
+
+var duplicateEmail = conflicts.TryGetError(out var error)
+    ? error.FindDescriptor("user:duplicate_email")?.Params?.GetValueOrDefault("email")
+    : null;
 
 var contextualError = new ErrorDescriptor(
     "user:conflict",

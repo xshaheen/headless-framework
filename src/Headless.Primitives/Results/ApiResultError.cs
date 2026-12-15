@@ -50,6 +50,86 @@ public abstract record ApiResultError
             : new ErrorDescriptor(Code, Message);
     }
 
+    /// <summary>
+    /// Finds the first leaf descriptor with the given code in depth-first order. Errors without a descriptor
+    /// project their message and metadata through <see cref="ToErrorDescriptor"/>.
+    /// </summary>
+    /// <param name="code">The machine-readable code to match using ordinal comparison.</param>
+    /// <returns>The matching descriptor, or <see langword="null"/> if no leaf matches.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="code"/> is <see langword="null"/>.</exception>
+    public ErrorDescriptor? FindDescriptor(string code)
+    {
+        return VisitDescriptors(Argument.IsNotNull(code), destination: null);
+    }
+
+    // A lookup stops at the first match. Flattening follows the same order and collects every leaf.
+    internal ErrorDescriptor? VisitDescriptors(string? code, List<ErrorDescriptor>? destination)
+    {
+        switch (this)
+        {
+            case AggregateError aggregate:
+                for (var i = 0; i < aggregate.Errors.Count; i++)
+                {
+                    if (aggregate.Errors[i].VisitDescriptors(code, destination) is { } match)
+                    {
+                        return match;
+                    }
+                }
+
+                return null;
+            case ConflictError conflict:
+                return visitList(conflict.Errors);
+            case ValidationError validation:
+                foreach (var field in validation.Errors.Values)
+                {
+                    if (visitList(field) is { } match)
+                    {
+                        return match;
+                    }
+                }
+
+                return null;
+        }
+
+        if (code is not null && !string.Equals(Code, code, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var descriptor =
+            this switch
+            {
+                ForbiddenError forbidden => forbidden.Error,
+                UnauthorizedError unauthorized => unauthorized.Error,
+                PreconditionFailedError precondition => precondition.Error,
+                TooManyRequestsError limited => limited.Error,
+                ServiceUnavailableError unavailable => unavailable.Error,
+                _ => null,
+            } ?? ToErrorDescriptor();
+
+        destination?.Add(descriptor);
+        return destination is null ? descriptor : null;
+
+        ErrorDescriptor? visitList(IReadOnlyList<ErrorDescriptor> descriptors)
+        {
+            if (destination is not null)
+            {
+                destination.AddRange(descriptors);
+                return null;
+            }
+
+            for (var i = 0; i < descriptors.Count; i++)
+            {
+                if (string.Equals(descriptors[i].Code, code, StringComparison.Ordinal))
+                {
+                    return descriptors[i];
+                }
+            }
+
+            return null;
+        }
+    }
+
     private sealed record SimpleError(string Code, string Message) : ApiResultError
     {
         public override string Code { get; } = Code;
@@ -128,11 +208,7 @@ public sealed record AggregateError : ApiResultError
     {
         var descriptors = new List<ErrorDescriptor>();
 
-        foreach (var error in Errors)
-        {
-            _AppendErrorDescriptors(error, descriptors);
-        }
-
+        VisitDescriptors(code: null, descriptors);
         return descriptors;
     }
 
@@ -170,39 +246,6 @@ public sealed record AggregateError : ApiResultError
         }
 
         return true;
-    }
-
-    private static void _AppendErrorDescriptors(ApiResultError error, List<ErrorDescriptor> descriptors)
-    {
-        switch (error)
-        {
-            case AggregateError aggregate:
-                foreach (var nested in aggregate.Errors)
-                {
-                    _AppendErrorDescriptors(nested, descriptors);
-                }
-
-                break;
-            case ConflictError conflict:
-                descriptors.AddRange(conflict.Errors);
-                break;
-            case ForbiddenError forbidden:
-                descriptors.Add(forbidden.Error);
-                break;
-            case UnauthorizedError { Error: not null } unauthorized:
-                descriptors.Add(unauthorized.Error);
-                break;
-            case ValidationError validation:
-                foreach (var validationErrors in validation.Errors.Values)
-                {
-                    descriptors.AddRange(validationErrors);
-                }
-
-                break;
-            default:
-                descriptors.Add(error.ToErrorDescriptor());
-                break;
-        }
     }
 }
 
