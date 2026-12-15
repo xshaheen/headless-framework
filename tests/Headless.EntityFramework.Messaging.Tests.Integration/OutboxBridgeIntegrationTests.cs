@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using System.Diagnostics;
 using Headless.Domain;
 using Headless.EntityFramework;
@@ -132,6 +133,46 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         var rows = await _ReadPublishedAsync(provider, marker);
         rows.Select(row => row.Id).Should().BeEquivalentTo(occurrences);
         (await _CountOrdersAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_roll_back_the_order_and_batch_when_an_after_store_interceptor_throws()
+    {
+        var interceptor = new BatchFault();
+        await using var provider = await _BuildProviderAsync(
+            services => services.AddSingleton<IOutboxStoreInterceptor>(interceptor),
+            tenantPropagation: false
+        );
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<BridgeTestDbContext>();
+        var order = new OrderEntity { Name = "abort-batch" };
+        order.EmitIntegrationEvent(new OrderShipped("abort-batch-1"));
+        order.EmitIntegrationEvent(new OrderShipped("abort-batch-2"));
+        db.Orders.Add(order);
+
+        var save = () => db.SaveChangesAsync(AbortToken);
+        await save.Should().ThrowAsync<IOException>().WithMessage("abort batch");
+
+        interceptor.Calls.Should().Equal("before", "before", "after", "after");
+        (await _CountPublishedContainingAsync("abort-batch")).Should().Be(0);
+        (await _CountOrdersAsync()).Should().Be(0);
+    }
+
+    private sealed class BatchFault : IOutboxStoreInterceptor
+    {
+        public List<string> Calls { get; } = [];
+
+        public void BeforeStore(string name, MediumMessage message, DbTransaction? transaction) => Calls.Add("before");
+
+        public void AfterStore(string name, MediumMessage message, DbTransaction? transaction)
+        {
+            (transaction?.Connection).Should().NotBeNull();
+            Calls.Add("after");
+            if (Calls.Count == 4)
+            {
+                throw new IOException("abort batch");
+            }
+        }
     }
 
     [Theory]

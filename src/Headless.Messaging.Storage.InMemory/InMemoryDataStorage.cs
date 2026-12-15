@@ -18,6 +18,7 @@ internal sealed partial class InMemoryDataStorage(
     IGuidGenerator guidGenerator,
     TimeProvider timeProvider,
     INodeMembership nodeMembership,
+    IOutboxStoreInterceptor? storeInterceptor = null,
     MessagingMetrics? metrics = null
 )
     : IDataStorage,
@@ -80,7 +81,9 @@ internal sealed partial class InMemoryDataStorage(
         // outbox buffer's dispatcher hand-off, which OutboxMessageWriter enlists only after this call returns.
         var buffer = unitOfWork.GetOrAdd(this, static (unit, storage) => new CoordinatedPublishBuffer(unit, storage));
         var (stored, row) = _CreateRow(name, message, publishAt);
+        storeInterceptor?.BeforeStore(name, stored, transaction: null);
         buffer.Add(row);
+        storeInterceptor?.AfterStore(name, stored, transaction: null);
 
         return ValueTask.FromResult(stored);
     }
@@ -884,7 +887,7 @@ internal sealed partial class InMemoryDataStorage(
         CancellationToken cancellationToken = default
     )
     {
-        return _StoreMessageAsync(name, message, publishAt: null, cancellationToken);
+        return StorePublishedAsync(name, message, publishAt: null, prepare: null, cancellationToken);
     }
 
     public ValueTask<MediumMessage> StoreScheduledMessageAsync(
@@ -895,23 +898,42 @@ internal sealed partial class InMemoryDataStorage(
         CancellationToken cancellationToken = default
     )
     {
-        return _StoreMessageAsync(name, message, publishAt, cancellationToken);
+        return StorePublishedAsync(name, message, publishAt, prepare: null, cancellationToken);
     }
 
-    private ValueTask<MediumMessage> _StoreMessageAsync(
+    internal ValueTask<MediumMessage> StorePublishedAsync(
         string name,
         MediumMessage message,
         DateTimeOffset? publishAt,
+        Action<MediumMessage>? prepare,
         CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         var (stored, row) = _CreateRow(name, message, publishAt);
+        storeInterceptor?.BeforeStore(name, stored, transaction: null);
+        if (prepare is not null)
+        {
+            prepare(stored);
+            row.Added = stored.Added;
+            row.NextRetryAt = stored.NextRetryAt;
+        }
+
         _StampChange(row);
         PublishedMessages[stored.StorageId] = row;
+        storeInterceptor?.AfterStore(name, stored, transaction: null);
 
         return ValueTask.FromResult(stored);
+    }
+
+    // A replay replaces the current generation under this lock. A snapshot must see both changes together.
+    internal TResult ReadReceived<TResult>(Func<IEnumerable<MemoryMessage>, TResult> read)
+    {
+        lock (_receivedUpsertLock)
+        {
+            return read(ReceivedMessages.Values);
+        }
     }
 
     private (MediumMessage Stored, MemoryMessage Row) _CreateRow(

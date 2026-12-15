@@ -162,6 +162,7 @@ internal sealed partial class RelationalDataStorage
         for (var i = 0; i < rows.Count; i++)
         {
             var (name, message) = rows[i];
+            StoreInterceptor?.BeforeStore(name, message, transaction);
             binds[i] = command => _BindStorePublished(command, name, message);
         }
 
@@ -183,6 +184,15 @@ internal sealed partial class RelationalDataStorage
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        // An interceptor may inspect the transaction. Release the batch reader before handing it back.
+        if (StoreInterceptor is { } interceptor)
+        {
+            foreach (var (name, message) in rows)
+            {
+                interceptor.AfterStore(name, message, transaction);
+            }
+        }
     }
 
     private async ValueTask<MediumMessage> _StoreMessageAsync(
@@ -194,6 +204,7 @@ internal sealed partial class RelationalDataStorage
     )
     {
         var stored = CreatePublishedMessage(message, publishAt);
+        StoreInterceptor?.BeforeStore(name, stored, transaction);
 
         await using var ownedConnection = transaction is null ? _CreateConnection() : null;
         var connection =
@@ -213,6 +224,7 @@ internal sealed partial class RelationalDataStorage
 
         stored.Added = added;
         stored.NextRetryAt = nextRetryAt;
+        StoreInterceptor?.AfterStore(name, stored, transaction);
 
         return stored;
     }

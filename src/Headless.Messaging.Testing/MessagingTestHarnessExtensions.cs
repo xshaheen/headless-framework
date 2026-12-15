@@ -2,8 +2,11 @@
 
 using System.Runtime.CompilerServices;
 using Headless.Checks;
+using Headless.Messaging.Internal;
+using Headless.Messaging.Persistence;
 using Headless.Messaging.Testing.Internal;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.Messaging.Testing;
 
@@ -11,6 +14,40 @@ namespace Headless.Messaging.Testing;
 [PublicAPI]
 public static class MessagingTestHarnessExtensions
 {
+    /// <summary>Registers the primary storage inspector without changing the transport or starting a harness.</summary>
+    /// <exception cref="ArgumentNullException">The service collection is null.</exception>
+    public static IServiceCollection AddMessagingStorageInspector(this IServiceCollection services)
+    {
+        Argument.IsNotNull(services);
+        services.TryAddSingleton(sp => new MessagingStorageInspector(
+            sp.GetRequiredService<IDataStorage>(),
+            sp.GetRequiredService<IMessagePublishRequestFactory>()
+        ));
+        return services;
+    }
+
+    /// <summary>
+    /// Intercepts outbox writes on the built-in stores. Throw from a callback to fail the call. The last registration wins.
+    /// </summary>
+    /// <remarks>
+    /// Callbacks run synchronously and may run concurrently. A batch runs all before callbacks before writing and
+    /// all after callbacks on success. An after callback runs before an enlisted transaction commits, but a standalone
+    /// write is already durable. The caller owns rollback. In-memory enlistment records the write in the unit's buffer.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The service collection is null.</exception>
+    /// <exception cref="ArgumentException">Neither callback is supplied.</exception>
+    public static IServiceCollection AddMessagingStorageInterceptor(
+        this IServiceCollection services,
+        Action<OutboxStoreContext>? beforeStore = null,
+        Action<OutboxStoreContext>? afterStore = null
+    )
+    {
+        Argument.IsNotNull(services);
+        Argument.IsTrue(beforeStore is not null || afterStore is not null, "Supply at least one store callback.");
+        services.AddSingleton<IOutboxStoreInterceptor>(new OutboxStoreInterceptor(beforeStore, afterStore));
+        return services;
+    }
+
     /// <summary>
     /// Gets the singleton <see cref="TestConsumer{TMessage}"/> registered for <typeparamref name="TMessage"/>.
     /// </summary>
