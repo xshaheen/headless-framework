@@ -54,23 +54,17 @@ public sealed class SetupS3BlobHealthCheckTests : TestBase
             .Returns(new ListBucketsResponse { HttpStatusCode = HttpStatusCode.OK });
 
         var services = _CreateServices();
-        services.AddSingleton(_ => new S3BlobClient(s3, new S3BlobNamingNormalizer()));
-        var applicationClient = Substitute.For<IAmazonS3>();
-        services.AddSingleton(applicationClient);
+        services.AddSingleton(_ => new S3ClientHolder(s3));
         services.AddHeadlessBlobs(blobs => blobs.UseS3(_ => { }));
 
         await using (var provider = services.BuildServiceProvider())
         {
             // when
             var storage = provider.GetRequiredService<IBlobStorage>();
-            await provider.GetRequiredService<IBlobContainerManager>().EnsureContainerAsync("assets", AbortToken);
             var report = await provider.GetRequiredService<HealthCheckService>().CheckHealthAsync(AbortToken);
 
             // then
             storage.Should().NotBeNull();
-            provider.GetRequiredService<IAmazonS3>().Should().BeSameAs(applicationClient);
-            provider.GetRequiredService<S3BlobClient>().Client.Should().BeSameAs(s3);
-            await s3.Received(1).PutBucketAsync(Arg.Is<PutBucketRequest>(r => r.BucketName == "assets"), AbortToken);
             report.Entries["blobs-s3"].Status.Should().Be(HealthStatus.Healthy);
             report.Entries["blobs-s3"].Tags.Should().Contain(HeadlessHealthCheckTags.Blobs);
             probe.Should().NotBeNull();
@@ -92,7 +86,7 @@ public sealed class SetupS3BlobHealthCheckTests : TestBase
             .Returns(new ListObjectsV2Response { HttpStatusCode = HttpStatusCode.OK });
 
         var services = _CreateServices();
-        services.AddKeyedSingleton("media", (_, _) => new S3BlobClient(s3, new S3BlobNamingNormalizer()));
+        services.AddKeyedSingleton("media", (_, _) => new S3ClientHolder(s3));
         services.AddHeadlessBlobs(blobs =>
             blobs.AddNamed(
                 "media",
@@ -128,7 +122,7 @@ public sealed class SetupS3BlobHealthCheckTests : TestBase
             .ThrowsAsync(new AmazonS3Exception("Access Denied"));
 
         var services = _CreateServices();
-        services.AddKeyedSingleton("archive", (_, _) => new S3BlobClient(s3, new S3BlobNamingNormalizer()));
+        services.AddKeyedSingleton("archive", (_, _) => new S3ClientHolder(s3));
         services.AddHeadlessBlobs(blobs =>
             blobs.AddNamed(
                 "archive",

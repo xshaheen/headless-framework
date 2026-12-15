@@ -11,8 +11,8 @@ namespace Headless.Blobs.CloudflareR2;
 /// <remarks>
 /// R2 is accessed via the S3-compatible API using <see cref="AccountId"/>, <see cref="AccessKeyId"/>, and
 /// <see cref="SecretAccessKey"/>. The S3 endpoint is derived from <see cref="Jurisdiction"/> unless
-/// <see cref="EndpointUrl"/> is explicitly set. Uploads omit ACLs and chunked encoding. Only a loopback
-/// HTTP endpoint uses signed payloads, as required by the AWS SDK.
+/// <see cref="EndpointUrl"/> is explicitly set. R2 does not support ACLs, chunked encoding, or payload signing;
+/// these are disabled automatically by the setup registration.
 /// </remarks>
 [PublicAPI]
 public sealed class R2BlobStorageOptions
@@ -34,8 +34,7 @@ public sealed class R2BlobStorageOptions
 
     /// <summary>
     /// Optional explicit endpoint override. When set, it takes precedence over <see cref="Jurisdiction"/>.
-    /// A <c>{0}</c> placeholder is replaced with <see cref="AccountId"/>. Use HTTPS, or HTTP on loopback
-    /// for a local S3-compatible server with development credentials.
+    /// A <c>{0}</c> placeholder is replaced with <see cref="AccountId"/>.
     /// </summary>
     public string? EndpointUrl { get; set; }
 
@@ -65,7 +64,7 @@ public sealed class R2BlobStorageOptions
     /// <see cref="AccountId"/> substituted for <c>{0}</c>) when set; otherwise derives the URL from
     /// <see cref="AccountId"/> and <see cref="Jurisdiction"/>.
     /// </summary>
-    /// <returns>The fully qualified endpoint URL for S3 API calls.</returns>
+    /// <returns>The fully qualified HTTPS endpoint URL to use for S3 API calls against R2.</returns>
     public string GetEffectiveEndpointUrl()
     {
         if (!string.IsNullOrWhiteSpace(EndpointUrl))
@@ -109,9 +108,6 @@ internal sealed class R2BlobStorageOptionsValidator : AbstractValidator<R2BlobSt
         RuleFor(x => x.AccountId).NotEmpty();
         RuleFor(x => x.AccessKeyId).NotEmpty();
         RuleFor(x => x.SecretAccessKey).NotEmpty();
-        RuleFor(x => x.GetEffectiveEndpointUrl())
-            .HttpsOrLoopbackHttpUrl()
-            .OverridePropertyName(nameof(R2BlobStorageOptions.EndpointUrl));
         RuleFor(x => x.HealthCheckContainerName).MustBeValidOptionalContainerName(_Normalizer);
         RuleFor(x => x.PublicContainerBaseUrls).MustBeValidPublicContainerBaseUrls(_Normalizer);
     }

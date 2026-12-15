@@ -885,7 +885,7 @@ The host never creates a resource. It verifies each one, as the provisioner's `S
 | `StartupCheck` | When the resource is missing or changed | Default for |
 | --- | --- | --- |
 | `FailStart` | The host start fails before any hosted service starts, naming every such resource and `resources provision`. | `Schema` (every contribution that is not export-only), `EntityFramework` |
-| `GateReadiness` | The host starts. The `warmup` readiness check stays `Unhealthy`, naming the resource, until it appears. | `RabbitMQ` and any transport topology, `AzureBlob`, `S3Bucket`, `BlobS3Bucket`, `TusDirectory`, and a custom provisioner that does not override it |
+| `GateReadiness` | The host starts. The `warmup` readiness check stays `Unhealthy`, naming the resource, until it appears. | `RabbitMQ` and any transport topology, `AzureBlob`, `S3Bucket`, `TusDirectory`, and a custom provisioner that does not override it |
 | `None` | Nothing at startup. Only `resources verify` checks it. | `MaxMind`, export-only schema contributions |
 
 To change a kind's check, call `services.ConfigureResourceProvisioning(o => o.StartupChecks["RabbitMQ"] = ResourceStartupCheck.None)`. The schema checks read each schema's history once per host. A history row this host does not register logs `SchemaRunnerUnknownStep`.
@@ -912,7 +912,6 @@ These kinds belong to one package each, and its guide describes the operations:
 
 | Kind | Constant | Registered by |
 | --- | --- | --- |
-| `BlobS3Bucket` | `SetupS3Blob.BucketResourceKind` | `AddS3BucketProvisioner` in `AddHeadlessBlobs` ([S3 and R2 buckets](blobs.md#share-an-s3-client-and-provision-buckets)) |
 | `EncryptionKeys` | `SetupEncryption.KeysResourceKind` | `AddHeadlessEncryption` ([Encryption](encryption.md)) |
 | `DataProtectionKeys` | `BlobStorageDataProtectionOptions.KeysResourceKind` | `PersistKeysToBlobStorage` ([Data protection](api.md#headlessdataprotectionblobs)) |
 | `MaxMind` | `SetupMaxMind.DatabasesResourceKind` | `UseMaxMind` ([IP geolocation](ip-geolocation.md)) |

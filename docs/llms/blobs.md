@@ -644,19 +644,7 @@ builder.Services.AddHeadlessBlobs(blobs =>
 
 `S3CompatibleBlobStorageOptions` (`UseS3Compatible`): `ServiceUrl`, `AccessKeyId`, `SecretAccessKey`, `AuthenticationRegion` (default `us-east-1`), `AllowInsecureHttp` (default `false`), `MaxBulkParallelism` (default `10`), `CacheControl` (default `must-revalidate, max-age=7776000`), `PublicContainerBaseUrls` (default `{}`), and `HealthCheckContainerName` (default `null`).
 
-`awsOptions` (`AWSOptions` from `AWSSDK.Extensions.NETCore.Setup`) overrides the SDK's credential and region chain.
-
-### Share an S3 client and provision buckets
-
-`UseS3`, `UseS3Compatible`, and `UseCloudflareR2` each register a singleton `Headless.Blobs.S3.S3BlobClient` per store. Inject it directly for the default store or use `[FromKeyedServices("archive")]` for a named store. Its `Client` is the same `IAmazonS3` the store uses. Leave disposal to DI. Your own `IAmazonS3` registrations stay independent.
-
-Inside `AddHeadlessBlobs`, call `blobs.AddS3BucketProvisioner("assets", createOnLoopback: true)` for the default store. For a named store, pass `storeName: "archive"`. Repeat for each bucket. Use the same container names as in `BlobLocation`. The resource name is the normalized bucket name, prefixed with `archive/` for that named store.
-
-- Startup gates readiness on one `ListObjectsV2` request with `MaxKeys = 1` per bucket. This needs bucket list permission and works with bucket-scoped R2 tokens. On S3 and S3-compatible stores, also set `HealthCheckContainerName` to avoid the separate health check's account-wide `ListBuckets`.
-- `resources provision` verifies existing buckets. On loopback only, `createOnLoopback: true` also creates a missing bucket. It defaults to `false`. Access denied fails provisioning and never triggers creation.
-- For local CORS or a public-read bucket policy, pass an idempotent `configureOnLoopback` callback. It receives the SDK client, normalized bucket name and cancellation token on every local provision, including retries. No policy or CORS rule is applied by default. Remote deployments only verify. Purge and delete are unsupported.
-
-**Verify:** run `resources provision -k BlobS3Bucket`, then `resources verify -k BlobS3Bucket`. Both should report `Ok` for each bucket. Use `resources status -k BlobS3Bucket` to see `exists` or `missing`.
+`awsOptions` (`AWSOptions` from `AWSSDK.Extensions.NETCore.Setup`) overrides the SDK's credential and region chain. Each store builds its own `IAmazonS3`; none is registered in DI.
 
 ### Design and runtime behavior
 
@@ -781,9 +769,7 @@ Or bind a section with `blobs.UseCloudflareR2(builder.Configuration.GetSection("
 }
 ```
 
-Create Cloudflare buckets in the dashboard or with infrastructure as code. To verify them during deployment, use the [S3 bucket provisioner](#share-an-s3-client-and-provision-buckets).
-
-For local RustFS or MinIO, keep `UseCloudflareR2`, set `EndpointUrl` to the container's mapped loopback URL (for example `http://127.0.0.1:9000`), and use local credentials. Set `AccountId` even with an explicit URL. HTTP sends the content in plaintext. Only use development data.
+Create buckets in the Cloudflare dashboard or with infrastructure as code. The app cannot create them.
 
 **Verify:** invalid options fail the host start with `OptionsValidationException`. When `HealthCheckContainerName` is set, the readiness health check `blobs-cloudflare-r2` (default store) or `blobs-cloudflare-r2-{name}` (named store), tagged `ready`, `headless`, and `blobs`, reports `Healthy` via `ListObjectsV2` (`MaxKeys = 1`). When `PublicContainerBaseUrls` maps a bucket, `storage is IPublicUrlBlobStorage publicStorage` is `true` and `publicStorage.GetPublicUrl(...)` returns the mapped custom-domain URL (`null` for unmapped buckets). After you create the bucket, upload a test blob and assert `ExistsAsync` returns `true`; an upload to a missing bucket throws.
 
@@ -795,12 +781,12 @@ For local RustFS or MinIO, keep `UseCloudflareR2`, set `EndpointUrl` to the cont
 | `AccessKeyId` | required | R2 API token access key. |
 | `SecretAccessKey` | required | R2 API token secret. |
 | `Jurisdiction` | `R2Jurisdiction.Default` | Selects the endpoint: default, EU, or FedRAMP. |
-| `EndpointUrl` | `null` | Overrides `Jurisdiction`. After replacing `{0}` with `AccountId`, the URL must use HTTPS or loopback HTTP and contain no user information. |
+| `EndpointUrl` | `null` | Overrides the endpoint. `{0}` is replaced with `AccountId`. Takes precedence over `Jurisdiction`. |
 | `HealthCheckContainerName` | `null` | When set, registers readiness check `blobs-cloudflare-r2` (or `blobs-cloudflare-r2-{name}`) probing `ListObjectsV2` (`MaxKeys = 1`) on that normalized bucket. Omitted when `null`. |
 | `CacheControl` | `must-revalidate, max-age=7776000` | `Cache-Control` set on uploaded objects (90 days). Set to `null` or empty to omit the header so Cloudflare Cache Rules govern caching. |
 | `PublicContainerBaseUrls` | `{}` | Maps bucket names to absolute HTTPS public base URLs (for example R2 custom domains). When non-empty, the store implements `IPublicUrlBlobStorage`; unmapped buckets return `null`. |
 
-The provider uses path-style addressing, the checksum settings R2 accepts, no ACL, and no chunked encoding. HTTPS uses the `auto` region and unsigned payloads. Loopback HTTP uses `us-east-1` and signed payloads.
+The provider always uses path-style addressing, the `auto` region, the checksum settings R2 accepts, no ACL, no chunked encoding, and unsigned payloads.
 
 ### Design and runtime behavior
 

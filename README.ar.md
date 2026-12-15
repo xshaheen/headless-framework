@@ -185,7 +185,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | الـ Feature | نقطة الدخول | الـ Providers المتاحة |
 |------------|------------|---------------------|
 | Caching | `AddHeadlessCaching` | `UseInMemory`، `UseRedis`، `UseHybrid` (L1+L2، مع `UseRedisBackplane` أو `UseMessagingBackplane` أو `UseSingleInstanceBackplane`) |
-| Blob storage | `AddHeadlessBlobs` | `UseS3`، `UseS3Compatible`، `UseAzure`، `UseCloudflareR2`، `UseFileSystem`، `UseRedis`، `UseSsh` (تقدر تضيف `AddS3BucketProvisioner` مع S3 وR2) |
+| Blob storage | `AddHeadlessBlobs` | `UseS3`، `UseS3Compatible`، `UseAzure`، `UseCloudflareR2`، `UseFileSystem`، `UseRedis`، `UseSsh` |
 | Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`، `UseCloudflareR2`، `UseS3`، `UseFileSystem`، `UseStore` (لأي `ITusStore` تاني) |
 | Emails | `AddHeadlessEmails` | `UseAwsSes`، `UseAzure`، `UseMailkit`، `UseDevelopment`، `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`، `UseAwsSns`، `UseInfobip`، `UseCequens`، `UseConnekio`، `UseVictoryLink`، `UseVodafone`، `UseDevelopment` |

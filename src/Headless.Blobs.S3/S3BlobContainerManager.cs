@@ -16,14 +16,13 @@ namespace Headless.Blobs.S3;
 /// </summary>
 /// <remarks>
 /// This is a dedicated type rather than <see cref="S3BlobStorage"/> implementing the interface, so the capability
-/// is discoverable only where it is honestly supported. In DI it borrows the store's shared client.
+/// is discoverable only where it is honestly supported. It owns its own per-store <see cref="IAmazonS3"/>
+/// client (mirroring the storage's per-instance isolation) and releases it on disposal.
 /// </remarks>
 internal sealed class S3BlobContainerManager(IAmazonS3 s3, IBlobNamingNormalizer normalizer)
     : IBlobContainerManager,
         IDisposable
 {
-    internal bool OwnsClient { get; init; } = true;
-
     // Buckets this instance has already ensured exist, so the ensure round trip runs at most once per bucket. A
     // bucket is recorded only after a successful ensure, so a failed ensure is naturally retried (L5). The per-bucket
     // lock serializes concurrent first-time ensures of the same bucket while letting distinct buckets run in
@@ -151,21 +150,20 @@ internal sealed class S3BlobContainerManager(IAmazonS3 s3, IBlobNamingNormalizer
                 return;
             }
 
-            await CreateBucketAsync(s3, bucket, cancellationToken).ConfigureAwait(false);
+            await _CreateBucketAsync(bucket, cancellationToken).ConfigureAwait(false);
 
             // Record only after a successful create so a failed ensure is retried next time.
             _ensuredBuckets.TryAdd(bucket, 0);
         }
     }
 
-    internal static async Task CreateBucketAsync(IAmazonS3 client, string bucket, CancellationToken cancellationToken)
+    private async Task _CreateBucketAsync(string bucket, CancellationToken cancellationToken)
     {
         // Idempotent, cancellation-aware create: PutBucket directly (it carries a CancellationToken, unlike the
         // DoesS3BucketExistV2Async HEAD probe) and treat "already owned by you" as success.
         try
         {
-            await client
-                .PutBucketAsync(new PutBucketRequest { BucketName = bucket }, cancellationToken)
+            await s3.PutBucketAsync(new PutBucketRequest { BucketName = bucket }, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (AmazonS3Exception e)
@@ -192,9 +190,7 @@ internal sealed class S3BlobContainerManager(IAmazonS3 s3, IBlobNamingNormalizer
         _disposed = true;
         _ensureBucketLock.Dispose();
 
-        if (OwnsClient)
-        {
-            s3.Dispose();
-        }
+        // This manager owns its per-store S3 client (built by the DI factory), so it releases the HTTP handler/sockets.
+        s3?.Dispose();
     }
 }

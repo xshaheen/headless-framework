@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.CompilerServices;
+using Amazon.Runtime;
 using Amazon.S3;
-using Headless.Blobs.S3;
 
 [assembly: InternalsVisibleTo("Headless.Blobs.CloudflareR2.Tests.Integration")]
 
@@ -14,21 +14,21 @@ namespace Headless.Blobs.CloudflareR2;
 /// </summary>
 internal static class R2ClientFactory
 {
-    public static bool IsLoopbackHttp(string? url)
-    {
-        return Uri.TryCreate(url, UriKind.Absolute, out var endpoint)
-            && string.Equals(endpoint.Scheme, Uri.UriSchemeHttp, StringComparison.Ordinal)
-            && endpoint.IsLoopback;
-    }
+    /// <summary>Cloudflare R2 signs every request against the <c>auto</c> region.</summary>
+    public const string Region = "auto";
 
     public static IAmazonS3 Create(R2BlobStorageOptions options)
     {
-        var endpoint = options.GetEffectiveEndpointUrl();
-        return S3ClientFactory.CreateS3Compatible(
-            endpoint,
-            options.AccessKeyId,
-            options.SecretAccessKey,
-            IsLoopbackHttp(endpoint) ? "us-east-1" : "auto"
-        );
+        var config = new AmazonS3Config
+        {
+            ServiceURL = options.GetEffectiveEndpointUrl(),
+            ForcePathStyle = true,
+            AuthenticationRegion = Region,
+            // SDK v4 defaults add CRC checksums that R2 rejects; only send them when an operation requires it.
+            RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED,
+            ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED,
+        };
+
+        return new AmazonS3Client(new BasicAWSCredentials(options.AccessKeyId, options.SecretAccessKey), config);
     }
 }

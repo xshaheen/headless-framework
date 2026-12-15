@@ -8,7 +8,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Blobs.S3\Headless.Blobs.S3.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Blobs.CloudflareR2\Headless.Blobs.CloudflareR2.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing.Testcontainers\Headless.Testing.Testcontainers.csproj" />
     <ProjectReference Include="..\Headless.Blobs.Tests.Harness\Headless.Blobs.Tests.Harness.csproj" />
   </ItemGroup>

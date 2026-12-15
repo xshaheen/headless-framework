@@ -44,34 +44,19 @@ internal static class S3ClientFactory
     /// <returns>A configured <see cref="IAmazonS3"/> instance owned by the caller.</returns>
     public static IAmazonS3 CreateS3Compatible(S3CompatibleBlobStorageOptions options)
     {
-        return CreateS3Compatible(
-            options.ServiceUrl,
-            options.AccessKeyId,
-            options.SecretAccessKey,
-            options.AuthenticationRegion
-        );
-    }
-
-    internal static IAmazonS3 CreateS3Compatible(
-        string serviceUrl,
-        string accessKeyId,
-        string secretAccessKey,
-        string region
-    )
-    {
         var config = new AmazonS3Config
         {
-            ServiceURL = serviceUrl,
+            ServiceURL = options.ServiceUrl,
             // Self-hosted endpoints rarely have wildcard DNS for virtual-hosted bucket names.
             ForcePathStyle = true,
-            AuthenticationRegion = region,
+            AuthenticationRegion = options.AuthenticationRegion,
             // SDK v4 defaults add CRC checksum headers and trailers that many S3-compatible servers reject; only
             // send them when an operation requires it.
             RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED,
             ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED,
         };
 
-        return new AmazonS3Client(new BasicAWSCredentials(accessKeyId, secretAccessKey), config);
+        return new AmazonS3Client(new BasicAWSCredentials(options.AccessKeyId, options.SecretAccessKey), config);
     }
 
     /// <summary>Storage behavior forced for every S3-compatible store.</summary>
