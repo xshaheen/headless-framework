@@ -21,6 +21,7 @@ internal sealed class BacklogSamplingProcessor : IProcessor, IDisposable
 {
     private const string _PrimaryName = "the primary storage";
 
+    private readonly MessagingMetrics _metrics;
     private readonly ILogger _logger;
     private readonly IServiceProvider _serviceProvider;
     private readonly TimeSpan _interval;
@@ -36,7 +37,8 @@ internal sealed class BacklogSamplingProcessor : IProcessor, IDisposable
         _logger = logger;
         _serviceProvider = serviceProvider;
         _interval = options.Value.BacklogSamplingInterval ?? TimeSpan.Zero;
-        MessagingMetrics.RegisterBacklogSampler(this);
+        _metrics = serviceProvider.GetService<MessagingMetrics>() ?? MessagingMetrics.Default;
+        _metrics.RegisterBacklogSampler(this);
     }
 
     /// <summary>The measurements of the last sample of every storage; empty until one succeeds.</summary>
@@ -82,7 +84,7 @@ internal sealed class BacklogSamplingProcessor : IProcessor, IDisposable
 
     public void Dispose()
     {
-        MessagingMetrics.UnregisterBacklogSampler(this);
+        _metrics.UnregisterBacklogSampler(this);
     }
 
     private List<StorageSource> _ResolveSources()

@@ -384,7 +384,7 @@ internal sealed partial class RelationalDataStorage
             MessagingOperationType.Purge => InboxMetricOutcome.Purged,
             _ => throw new ArgumentOutOfRangeException(nameof(operationType), operationType, message: null),
         };
-        MessagingMetrics.RecordInbox(
+        _metrics.RecordInbox(
             kind,
             row.ConsumerIdentity,
             row.Lane,

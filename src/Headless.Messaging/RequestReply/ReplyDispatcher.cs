@@ -16,9 +16,12 @@ namespace Headless.Messaging.RequestReply;
 internal sealed class ReplyDispatcher(
     PendingRequests pending,
     IMessageSerializer serializer,
-    ILogger<ReplyDispatcher> logger
+    ILogger<ReplyDispatcher> logger,
+    MessagingMetrics? metrics = null
 )
 {
+    private readonly MessagingMetrics _metrics = metrics ?? MessagingMetrics.Default;
+
     public async ValueTask DispatchAsync(TransportMessage reply, CancellationToken cancellationToken)
     {
         reply.Headers.TryGetValue(Headers.InReplyTo, out var requestId);
@@ -44,7 +47,7 @@ internal sealed class ReplyDispatcher(
         if (!string.Equals(_Normalize(replyTenantId), request.TenantId, StringComparison.Ordinal))
         {
             logger.ReplyTenantMismatch(ReplyProtocol.SanitizeRequestId(requestId));
-            MessagingMetrics.RecordDroppedReply(MessagingMetrics.DropReasonTenantMismatch);
+            _metrics.RecordDroppedReply(MessagingMetrics.DropReasonTenantMismatch);
             return;
         }
 
@@ -145,7 +148,7 @@ internal sealed class ReplyDispatcher(
             logger.ReplyDropped(ReplyProtocol.SanitizeRequestId(requestId), reason);
         }
 
-        MessagingMetrics.RecordDroppedReply(reason);
+        _metrics.RecordDroppedReply(reason);
     }
 
     private static string? _Normalize(string? tenantId)

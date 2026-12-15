@@ -17,7 +17,8 @@ internal sealed partial class InMemoryDataStorage(
     IMessageSerializer serializer,
     IGuidGenerator guidGenerator,
     TimeProvider timeProvider,
-    INodeMembership nodeMembership
+    INodeMembership nodeMembership,
+    MessagingMetrics? metrics = null
 )
     : IDataStorage,
         IDelayedMessageClaimStorage,
@@ -26,6 +27,8 @@ internal sealed partial class InMemoryDataStorage(
         IDeliveryCoordinationResolver,
         ICoordinatedMessageStore
 {
+    private readonly MessagingMetrics _metrics = metrics ?? MessagingMetrics.Default;
+
     public ConcurrentDictionary<Guid, MemoryMessage> PublishedMessages { get; } = new();
 
     public ConcurrentDictionary<Guid, MemoryMessage> ReceivedMessages { get; } = new();
@@ -1403,7 +1406,7 @@ internal sealed partial class InMemoryDataStorage(
                         _RemoveFromIdentityIndex(removedMsg);
                         if (removedMsg.InboxKey is { } key)
                         {
-                            MessagingMetrics.RecordInbox(
+                            _metrics.RecordInbox(
                                 InboxMetricKind.Retention,
                                 key.ConsumerIdentity,
                                 key.Lane,

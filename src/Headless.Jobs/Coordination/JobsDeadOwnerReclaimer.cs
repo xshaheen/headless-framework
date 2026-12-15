@@ -11,9 +11,12 @@ namespace Headless.Jobs.Coordination;
 /// </summary>
 internal sealed class JobsDeadOwnerReclaimer(
     IInternalJobManager internalJobManager,
-    SchedulerOptionsBuilder optionsBuilder
+    SchedulerOptionsBuilder optionsBuilder,
+    JobsMetrics? metrics = null
 ) : IDeadOwnerReclaimer
 {
+    private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
+
     private readonly IInternalJobManager _internalJobManager = internalJobManager;
 
     /// <summary>The configured reconcile cadence; the bridge, and the fallback service's orphaned-owner sweep, clamp it.</summary>
@@ -38,13 +41,13 @@ internal sealed class JobsDeadOwnerReclaimer(
             var reclaimed = await _internalJobManager
                 .ReleaseDeadNodeResources(owners, CancellationToken.None)
                 .ConfigureAwait(false);
-            JobsMetrics.Reclaims(JobsMetrics.ReclaimReasonDeadNode, reclaimed);
+            _metrics.Reclaims(JobsMetrics.ReclaimReasonDeadNode, reclaimed);
         }
         catch (JobReclaimException exception)
         {
             // The rows the owners that succeeded moved stay moved, and the bridge's retry finds them already moved, so
             // count them now; rethrowing keeps the failed owners for that retry.
-            JobsMetrics.Reclaims(JobsMetrics.ReclaimReasonDeadNode, exception.Reclaimed);
+            _metrics.Reclaims(JobsMetrics.ReclaimReasonDeadNode, exception.Reclaimed);
             throw;
         }
     }

@@ -1162,7 +1162,7 @@ internal sealed class SubscribeExecutor(
     {
         var consumerContext = new ConsumerContext(descriptor, message, unitOfWork);
         // Resolved only when observed, so an unobserved host never touches the transport registrations here.
-        var messagingSystem = MessagingDiagnostics.IsEnabled ? _MessagingSystem(message.Lane) : null;
+        var messagingSystem = _telemetry.IsEnabled ? _MessagingSystem(message.Lane) : null;
         var traceHandle = _TracingBefore(
             message.Origin,
             message.Lane,
@@ -1290,7 +1290,7 @@ internal sealed class SubscribeExecutor(
         string? messagingSystem
     )
     {
-        if (!MessagingDiagnostics.IsEnabled)
+        if (!_telemetry.IsEnabled)
         {
             return default;
         }
@@ -1336,7 +1336,7 @@ internal sealed class SubscribeExecutor(
         }
 
         var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        MessagingTelemetry.SubscriberInvokeStop(
+        _telemetry.SubscriberInvokeStop(
             traceHandle.Activity,
             message,
             method,
@@ -1360,7 +1360,7 @@ internal sealed class SubscribeExecutor(
         }
 
         var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        MessagingTelemetry.SubscriberInvokeError(
+        _telemetry.SubscriberInvokeError(
             traceHandle.Activity,
             message,
             method,

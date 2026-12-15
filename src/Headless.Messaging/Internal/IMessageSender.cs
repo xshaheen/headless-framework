@@ -268,7 +268,7 @@ internal sealed class MessageSender : IMessageSender
             // Another node may own the row now, so the attempt writes nothing: any write would carry a lease identity
             // the row no longer has. The broker may still have taken the send, so the row's next dispatch can duplicate
             // it, as after a crash at this point.
-            MessagingTelemetry.PublishAmbiguous(
+            _telemetry.PublishAmbiguous(
                 traceHandle.Activity,
                 transportMsg,
                 brokerAddress,
@@ -290,7 +290,7 @@ internal sealed class MessageSender : IMessageSender
             }
 
             // Timeout or shutdown can race broker acceptance; record the at-least-once duplicate window either way.
-            MessagingTelemetry.PublishAmbiguous(
+            _telemetry.PublishAmbiguous(
                 traceHandle.Activity,
                 transportMsg,
                 brokerAddress,
@@ -345,7 +345,7 @@ internal sealed class MessageSender : IMessageSender
             {
                 // Broker acceptance is known, but durable success-state persistence is not. A retry can
                 // therefore duplicate delivery, so surface the ambiguity before preserving the storage failure.
-                MessagingTelemetry.PublishAmbiguous(
+                _telemetry.PublishAmbiguous(
                     traceHandle.Activity,
                     transportMsg,
                     brokerAddress,
@@ -564,7 +564,7 @@ internal sealed class MessageSender : IMessageSender
 
         if (affected)
         {
-            MessagingMetrics.RecordOutboxTerminal(
+            _telemetry.Metrics.RecordOutboxTerminal(
                 message.Origin.Name,
                 message.Lane,
                 MessagingTelemetry.ErrorTypeOf(ex)
@@ -623,8 +623,8 @@ internal sealed class MessageSender : IMessageSender
         // count; the attempt still ends without sending.
         if (affected)
         {
-            MessagingMetrics.RecordSendExpired(message.Lane);
-            MessagingMetrics.RecordOutboxTerminal(
+            _telemetry.Metrics.RecordSendExpired(message.Lane);
+            _telemetry.Metrics.RecordOutboxTerminal(
                 message.Origin.Name,
                 message.Lane,
                 MessagingTelemetry.ErrorTypeOf(expired)
@@ -891,7 +891,7 @@ internal sealed class MessageSender : IMessageSender
         // replica's terminal write won.
         if (affected && decision.Outcome != MessagingRetryDecision.Kind.Continue)
         {
-            MessagingMetrics.RecordOutboxTerminal(
+            _telemetry.Metrics.RecordOutboxTerminal(
                 message.Origin.Name,
                 message.Lane,
                 MessagingTelemetry.ErrorTypeOf(ex)
@@ -1016,7 +1016,7 @@ internal sealed class MessageSender : IMessageSender
     {
         MessageEventCounterSource.Log.WritePublishMetrics();
 
-        if (!MessagingDiagnostics.IsEnabled)
+        if (!_telemetry.IsEnabled)
         {
             return default;
         }
@@ -1040,14 +1040,7 @@ internal sealed class MessageSender : IMessageSender
         }
 
         var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        MessagingTelemetry.PublishStop(
-            traceHandle.Activity,
-            message,
-            broker,
-            traceHandle.StartTimestampMs!.Value,
-            now,
-            lane
-        );
+        _telemetry.PublishStop(traceHandle.Activity, message, broker, traceHandle.StartTimestampMs!.Value, now, lane);
     }
 
     private void _TracingError(
@@ -1064,7 +1057,7 @@ internal sealed class MessageSender : IMessageSender
         }
 
         var ex = new PublisherSentFailedException(result.ToString(), result.Exception);
-        MessagingTelemetry.PublishError(
+        _telemetry.PublishError(
             traceHandle.Activity,
             message,
             broker,

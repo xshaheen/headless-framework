@@ -149,7 +149,7 @@ public sealed class MessagingInstrumentationTests : TestBase
 
         var message = _CreateTransportMessage("orders.placed");
         var publish = MessagingTelemetry.Default.PublishStart(message, MessageLane.Bus, _Broker, 100);
-        MessagingTelemetry.PublishStop(publish, message, _Broker, 100, 120);
+        MessagingTelemetry.Default.PublishStop(publish, message, _Broker, 100, 120);
 
         tracer!.ForceFlush();
 
@@ -167,7 +167,7 @@ public sealed class MessagingInstrumentationTests : TestBase
 
         var message = _CreateTransportMessage("orders.placed");
         var publish = MessagingTelemetry.Default.PublishStart(message, MessageLane.Bus, _Broker, 100);
-        MessagingTelemetry.PublishStop(publish, message, _Broker, 100, 120);
+        MessagingTelemetry.Default.PublishStop(publish, message, _Broker, 100, 120);
 
         meter!.ForceFlush();
 

@@ -10,6 +10,7 @@ using Headless.Jobs.Dispatcher;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -261,9 +262,16 @@ public sealed class JobsMetricsTests : TestBase
     public async Task should_bound_the_function_tag_per_host_when_two_hosts_share_the_process()
     {
         // given: two hosts in one process, each registering a different function
-        using var recorder = new MetricRecorder();
         await using var alphaHost = _Host<AlphaModule>();
         await using var betaHost = _Host<BetaModule>();
+        using var alpha = TelemetryRecorder.ForMeterFactory(
+            alphaHost.GetRequiredService<IMeterFactory>(),
+            JobsDiagnostics.SourceName
+        );
+        using var beta = TelemetryRecorder.ForMeterFactory(
+            betaHost.GetRequiredService<IMeterFactory>(),
+            JobsDiagnostics.SourceName
+        );
 
         // when: both run a row for the function only the first host registers
         ServiceProvider[] hosts = [alphaHost, betaHost];
@@ -279,7 +287,10 @@ public sealed class JobsMetricsTests : TestBase
         }
 
         // then
-        recorder.Of(_Outcomes).Select(static x => x.Tags[_FunctionTag]).Should().Equal(AlphaModule.Function, "_other");
+        alpha.Of(_Outcomes).Should().ContainSingle().Which.Tags[_FunctionTag].Should().Be(AlphaModule.Function);
+        beta.Of(_Outcomes).Should().ContainSingle().Which.Tags[_FunctionTag].Should().Be("_other");
+        alpha.Of(_Duration).Should().ContainSingle();
+        beta.Of(_Duration).Should().ContainSingle();
     }
 
     [Fact]
@@ -478,8 +489,8 @@ public sealed class JobsMetricsTests : TestBase
         var moved = new JobReclaimCounts { MarkedFailed = 6113 };
 
         // when
-        JobsMetrics.Reclaims(reason, default);
-        JobsMetrics.Reclaims(reason, moved);
+        JobsMetrics.Default.Reclaims(reason, default);
+        JobsMetrics.Default.Reclaims(reason, moved);
 
         // then
         var measurement = recorder
@@ -670,6 +681,7 @@ public sealed class JobsMetricsTests : TestBase
             options.AddModule<TModule>();
         });
 
+        services.AddMetrics();
         return services.BuildServiceProvider();
     }
 

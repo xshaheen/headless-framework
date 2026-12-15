@@ -5,6 +5,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -13,9 +14,6 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Processor;
 
-// The backlog gauges report every sampler registered in the process, and xUnit runs test classes in parallel, so no
-// assertion here reads the gauges unfiltered: a test checks its own sampler's measurements, or looks for readings that
-// carry a value only its own sampler reports.
 public sealed class BacklogSamplingProcessorTests : TestBase
 {
     private static readonly TimeSpan _Interval = TimeSpan.FromSeconds(30);
@@ -73,34 +71,37 @@ public sealed class BacklogSamplingProcessorTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_the_last_sample_on_the_gauges_when_they_are_collected()
+    public async Task should_observe_only_the_last_sample_of_each_host_with_identical_storage_tags()
     {
-        // given: a sample whose count and age no other sampler in the process reports
-        var pending = _UniqueValue();
-        var age = TimeSpan.FromSeconds(_UniqueValue());
-        var monitoring = Substitute.For<IMonitoringApi>();
-        monitoring
-            .GetBacklogAsync(Arg.Any<CancellationToken>())
-            .Returns(_Backlog(published: pending, publishedAge: age));
-        using var sampler = _CreateSampler(monitoring);
-        await sampler.SampleAsync(AbortToken);
+        await using var first = _CreateInMemoryHost();
+        await using var second = _CreateInMemoryHost();
+        using var firstSampler = first.CreateSampler();
+        using var secondSampler = second.CreateSampler();
+        using var firstRecorder = first.RecordMetrics();
+        using var secondRecorder = second.RecordMetrics();
 
-        // when
-        var readings = _CollectGauges();
+        await first.Storage.StoreMessageAsync("backlog.test", _CreateMessage(), cancellationToken: AbortToken);
+        first.Clock.Advance(TimeSpan.FromMinutes(1));
+        await firstSampler.SampleAsync(AbortToken);
+        await secondSampler.SampleAsync(AbortToken);
 
-        // then
-        readings
-            .Should()
-            .ContainEquivalentOf(
-                new GaugeReading(MessagingMetrics.BacklogPendingName, pending, MessagingMetrics.PersistenceTypePublish)
-            )
-            .And.ContainEquivalentOf(
-                new GaugeReading(
-                    MessagingMetrics.BacklogOldestAgeName,
-                    age.TotalSeconds,
-                    MessagingMetrics.PersistenceTypePublish
-                )
-            );
+        firstRecorder.Observe();
+        secondRecorder.Observe();
+
+        firstRecorder.Of(MessagingMetrics.BacklogPendingName).Select(m => m.Value).Should().Equal(1, 0);
+        firstRecorder.Of(MessagingMetrics.BacklogOldestAgeName).Select(m => m.Value).Should().Equal(60, 0);
+        secondRecorder.Of(MessagingMetrics.BacklogPendingName).Select(m => m.Value).Should().Equal(0, 0);
+        secondRecorder.Of(MessagingMetrics.BacklogOldestAgeName).Select(m => m.Value).Should().Equal(0, 0);
+
+        // A collection reads the previous sample until the next storage read.
+        await first.Storage.StoreMessageAsync("backlog.test", _CreateMessage(), cancellationToken: AbortToken);
+        firstRecorder.Clear();
+        firstRecorder.Observe();
+        firstRecorder.Of(MessagingMetrics.BacklogPendingName).Select(m => m.Value).Should().Equal(1, 0);
+        await firstSampler.SampleAsync(AbortToken);
+        firstRecorder.Clear();
+        firstRecorder.Observe();
+        firstRecorder.Of(MessagingMetrics.BacklogPendingName).Select(m => m.Value).Should().Equal(2, 0);
     }
 
     [Fact]
@@ -175,18 +176,19 @@ public sealed class BacklogSamplingProcessorTests : TestBase
     public async Task should_report_nothing_on_the_gauges_when_the_sampler_is_disposed()
     {
         // given
-        var pending = _UniqueValue();
-        var monitoring = Substitute.For<IMonitoringApi>();
-        monitoring.GetBacklogAsync(Arg.Any<CancellationToken>()).Returns(_Backlog(published: pending));
-        var sampler = _CreateSampler(monitoring);
-        await sampler.SampleAsync(AbortToken);
-        _CollectGauges().Should().Contain(reading => reading.Value == pending);
+        await using var host = _CreateInMemoryHost();
+        using var recorder = host.RecordMetrics();
+        using (var sampler = host.CreateSampler())
+        {
+            await sampler.SampleAsync(AbortToken);
+            recorder.Observe();
+            recorder.Of(MessagingMetrics.BacklogPendingName).Should().HaveCount(2);
+        }
 
-        // when
-        sampler.Dispose();
-
-        // then
-        _CollectGauges().Should().NotContain(reading => reading.Value == pending);
+        recorder.Clear();
+        recorder.Observe();
+        recorder.Of(MessagingMetrics.BacklogPendingName).Should().BeEmpty();
+        recorder.Of(MessagingMetrics.BacklogOldestAgeName).Should().BeEmpty();
     }
 
     [Theory]
@@ -251,9 +253,6 @@ public sealed class BacklogSamplingProcessorTests : TestBase
         );
     }
 
-    // Large enough that no other test's backlog reports it, small enough to stay exact as a double.
-    private static long _UniqueValue() => 1_000_000 + (Guid.NewGuid().GetHashCode() & 0x3FFF_FFFF);
-
     private static string _TagText(KeyValuePair<string, object?>[] tags) =>
         string.Join(',', tags.Select(tag => $"{tag.Key}={tag.Value}"));
 
@@ -283,49 +282,17 @@ public sealed class BacklogSamplingProcessorTests : TestBase
         );
     }
 
-    private static List<GaugeReading> _CollectGauges()
-    {
-        var readings = new List<GaugeReading>();
-        using var listener = new MeterListener
-        {
-            InstrumentPublished = (instrument, meterListener) =>
-            {
-                if (instrument.Name is MessagingMetrics.BacklogPendingName or MessagingMetrics.BacklogOldestAgeName)
-                {
-                    meterListener.EnableMeasurementEvents(instrument);
-                }
-            },
-        };
-
-        listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) => capture(instrument, value, tags));
-        listener.SetMeasurementEventCallback<double>((instrument, value, tags, _) => capture(instrument, value, tags));
-        listener.Start();
-        listener.RecordObservableInstruments();
-
-        return readings;
-
-        void capture(Instrument instrument, double value, ReadOnlySpan<KeyValuePair<string, object?>> tags)
-        {
-            string? direction = null;
-            foreach (var tag in tags)
-            {
-                if (string.Equals(tag.Key, MessagingMetrics.TagPersistenceType, StringComparison.Ordinal))
-                {
-                    direction = tag.Value as string;
-                }
-            }
-
-            readings.Add(new GaugeReading(instrument.Name, value, direction));
-        }
-    }
-
-    private sealed record GaugeReading(string Instrument, double Value, string? Direction);
-
     private sealed class InMemoryHost(ServiceProvider provider, FakeTimeProvider clock) : IAsyncDisposable
     {
         public FakeTimeProvider Clock { get; } = clock;
 
         public IDataStorage Storage { get; } = provider.GetRequiredService<IDataStorage>();
+
+        public TelemetryRecorder RecordMetrics() =>
+            TelemetryRecorder.ForMeterFactory(
+                provider.GetRequiredService<IMeterFactory>(),
+                MessagingDiagnostics.SourceName
+            );
 
         public BacklogSamplingProcessor CreateSampler() =>
             ActivatorUtilities.CreateInstance<BacklogSamplingProcessor>(provider);

@@ -78,7 +78,7 @@ Delivery-mode tags (`headless.messaging.delivery.requested`, `headless.messaging
 
 ## Instrument reference
 
-Every instrument registers on the `Headless.Messaging` meter.
+Messaging registers its instruments with the host's `IMeterFactory`. To isolate one host in a test, pass its factory and `MessagingDiagnostics.SourceName` to `TelemetryRecorder.ForMeterFactory`. Call `Observe()` to read gauges. For backlog, this returns the last sample without triggering a storage query.
 
 | Instrument | Kind | Attributes |
 | --- | --- | --- |

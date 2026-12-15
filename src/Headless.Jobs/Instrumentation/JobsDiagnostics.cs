@@ -1,13 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
-using System.Diagnostics.Metrics;
 using Headless.Jobs.Internal;
 
 namespace Headless.Jobs;
 
 /// <summary>
-/// Centralises the <see cref="ActivitySource"/> and <see cref="Meter"/> used by the Jobs subsystem. Both carry
+/// Names the shared activity source and the host's meter for Jobs. Both carry
 /// <see cref="SourceName"/>: consumers subscribe via <c>AddSource</c> / <c>AddMeter</c> with that name, or the typed
 /// <c>AddJobsInstrumentation()</c> extension on <c>TracerProviderBuilder</c>.
 /// </summary>
@@ -18,9 +17,6 @@ public static class JobsDiagnostics
     public const string SourceName = HeadlessDiagnostics.Prefix + "Jobs";
 
     internal static readonly ActivitySource ActivitySource = HeadlessDiagnostics.CreateActivitySource("Jobs");
-
-    /// <summary>Shared <see cref="Meter"/> for Jobs metrics (see <c>JobsMetrics</c> for the instruments).</summary>
-    internal static readonly Meter Meter = HeadlessDiagnostics.CreateMeter("Jobs");
 
     /// <summary>Name of the producer span that wraps every write that schedules a job run.</summary>
     internal const string ScheduleActivityName = "job.schedule";

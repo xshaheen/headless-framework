@@ -41,6 +41,7 @@ internal sealed class JobsExecutionTaskHandler
     // so DI injection is safe. A null tenant on the job (system scope) or a null accessor here is a no-op.
     private readonly ICurrentTenant? _currentTenant;
     private readonly bool _propagateTenant;
+    private readonly JobsMetrics _metrics;
     private readonly JobsFunctionTagBound _functionTags;
 
     // The pool whose graceful drain this handler honors: a run that has not invoked its function yet hands its row
@@ -88,6 +89,7 @@ internal sealed class JobsExecutionTaskHandler
         _progressReportInterval = schedulerOptions.ProgressReportInterval;
         _retryOptions = retryOptions ?? new JobsRetryOptions();
         _retryPipeline = new JobsRetryPipeline(functionRegistry, timeProvider, logger);
+        _metrics = serviceProvider.GetService<JobsMetrics>() ?? JobsMetrics.Default;
         _functionTags = functionTags;
         _taskScheduler = taskScheduler;
         _ownerIdentity = ownerIdentity;
@@ -205,7 +207,7 @@ internal sealed class JobsExecutionTaskHandler
                     // A skipped child never invoked its handler: it counts as an outcome without a duration sample.
                     foreach (var skipped in childrenToSkip)
                     {
-                        JobsMetrics.ExecutionCompleted(
+                        _metrics.ExecutionCompleted(
                             _functionTags,
                             skipped.FunctionName,
                             JobStatus.Skipped,
@@ -255,11 +257,11 @@ internal sealed class JobsExecutionTaskHandler
     {
         if (affected > 0)
         {
-            JobsMetrics.ExecutionCompleted(_functionTags, context.FunctionName, status, error, duration);
+            _metrics.ExecutionCompleted(_functionTags, context.FunctionName, status, error, duration);
         }
         else
         {
-            JobsMetrics.CompletionRejected(_functionTags, context.FunctionName, status);
+            _metrics.CompletionRejected(_functionTags, context.FunctionName, status);
         }
     }
 
@@ -323,7 +325,7 @@ internal sealed class JobsExecutionTaskHandler
             // twice, so the run records it once here, on its way out.
             if (context.LeaseLost)
             {
-                JobsMetrics.LeaseLost(_functionTags, context.FunctionName, context.LeaseLossReason);
+                _metrics.LeaseLost(_functionTags, context.FunctionName, context.LeaseLossReason);
             }
         }
     }
@@ -418,7 +420,7 @@ internal sealed class JobsExecutionTaskHandler
         };
 
         // A recovery run's lateness spans the outage, so it is kept apart from ordinary scheduling lag.
-        JobsMetrics.QueueLag(
+        _metrics.QueueLag(
             jobFunctionContext.Lateness,
             context.RecoveredFromUtc is not null ? JobsMetrics.TriggerRecovery
                 : runNow ? JobsMetrics.TriggerRunNow
@@ -809,7 +811,7 @@ internal sealed class JobsExecutionTaskHandler
             // row: this run is the attempt that replaces it.
             if (context.RetryCount > 0)
             {
-                JobsMetrics.RetryStarted(JobsMetrics.RetryKindRecovery);
+                _metrics.RetryStarted(JobsMetrics.RetryKindRecovery);
             }
 
             // Only a standalone time job owns its due instant outright, so only it waits out a long retry delay in the
@@ -947,7 +949,7 @@ internal sealed class JobsExecutionTaskHandler
 
                             plannedRetryFrom = _timeProvider.GetTimestamp();
                             plannedRetryDelay = retryDelay;
-                            JobsMetrics.RetryStarted(JobsMetrics.RetryKindInProcess);
+                            _metrics.RetryStarted(JobsMetrics.RetryKindInProcess);
 
                             // #278: observe under the job's tenant so a tenant-aware handler is not system-scoped.
                             using (_EnterTenantScope(context))

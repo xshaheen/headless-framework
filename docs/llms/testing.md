@@ -190,6 +190,10 @@ await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
 
 Use `TelemetryRecorder` instead of a hand-written `ActivityListener` that appends to a `List`. Listeners are process-wide, so tests running in parallel fire the callback on their own threads, and the recorder's queues are safe for that. The recorder still receives those tests' telemetry for the same source name. Filter assertions by a tag unique to the test, or run the class in a non-parallel collection. To count one host's measurements, use `TelemetryRecorder.ForMeterFactory` instead.
 
+Call `recorder.Observe()` to read observable instruments such as gauges. Each call appends the current readings to `Measurements`. Counters and histograms record as the application emits them. With `metrics: false`, `Observe()` does nothing.
+
+Call `recorder.Clear()` between phases to discard measurements and stopped activities. It keeps subscriptions active and leaves instruments and earlier snapshots unchanged. Finish any work from the first phase before clearing so late callbacks cannot enter the second phase.
+
 #### Counting one host's measurements
 
 Use `TelemetryRecorder.ForMeterFactory` when a test asserts a total, such as rows written or requests denied, and other tests or hosts in the process emit the same meter. Framework packages create their meters through the host's `IMeterFactory`, so the host's factory tells its measurements apart from every other host's. Do not write a `MeterListener` that filters on `Meter.Scope` yourself.

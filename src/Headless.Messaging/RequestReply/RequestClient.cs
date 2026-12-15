@@ -17,9 +17,12 @@ internal sealed class RequestClient(
     PendingRequests pending,
     IConsumeContextAccessor consumeContextAccessor,
     TimeProvider timeProvider,
-    IOptions<MessagingOptions> messagingOptions
+    IOptions<MessagingOptions> messagingOptions,
+    MessagingMetrics? metrics = null
 ) : IRequestClient
 {
+    private readonly MessagingMetrics _metrics = metrics ?? MessagingMetrics.Default;
+
     private readonly TimeSpan _defaultTimeout = messagingOptions.Value.RequestReply.DefaultTimeout;
 
     public async Task<TResponse> RequestAsync<TRequest, TResponse>(
@@ -83,7 +86,7 @@ internal sealed class RequestClient(
         }
         finally
         {
-            MessagingMetrics.RecordRequest(outcome, timeProvider.GetElapsedTime(startedAt));
+            _metrics.RecordRequest(outcome, timeProvider.GetElapsedTime(startedAt));
         }
     }
 

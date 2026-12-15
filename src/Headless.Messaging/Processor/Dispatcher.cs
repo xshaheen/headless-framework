@@ -22,6 +22,7 @@ internal sealed class Dispatcher
         IProcessingServerShutdown
 {
     private readonly ISubscribeExecutor _executor;
+    private readonly MessagingMetrics _metrics;
     private readonly ILogger<Dispatcher> _logger;
     private readonly MessagingOptions _options;
     private readonly IMessageSender _sender;
@@ -146,6 +147,7 @@ internal sealed class Dispatcher
         IServiceProvider? serviceProvider = null
     )
     {
+        _metrics = serviceProvider?.GetService<MessagingMetrics>() ?? MessagingMetrics.Default;
         _logger = logger;
         _sender = sender;
         _options = options.Value;
@@ -194,7 +196,8 @@ internal sealed class Dispatcher
                 _options.RetryPolicy,
                 _timeProvider,
                 _backoffClock,
-                _logger
+                _logger,
+                _metrics
             );
 
             _retryQueues = new ConsumerRetryQueues(

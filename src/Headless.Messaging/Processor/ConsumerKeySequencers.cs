@@ -43,6 +43,7 @@ internal sealed class ConsumerKeySequencers
     private readonly ConcurrentDictionary<string, Sequencer> _sequencers = new(StringComparer.Ordinal);
     private readonly Func<SequencedWork, Task> _run;
     private readonly WaitingRows _waiting;
+    private readonly MessagingMetrics _metrics;
     private readonly ILogger _logger;
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Lock _sync = new();
@@ -62,6 +63,7 @@ internal sealed class ConsumerKeySequencers
     /// <param name="clock">The app clock the keeper's cadence runs on.</param>
     /// <param name="backoffClock">The clock that bounds each store call.</param>
     /// <param name="logger">The logger.</param>
+    /// <param name="metrics">The meter that observes this dispatcher's waiting rows.</param>
 #pragma warning disable IDE0290 // Fix makes the code worse: a primary constructor would hold six parameters the class only passes on to its keeper.
     public ConsumerKeySequencers(
         Func<SequencedWork, Task> run,
@@ -70,13 +72,15 @@ internal sealed class ConsumerKeySequencers
         RetryPolicyOptions policy,
         TimeProvider clock,
         TimeProvider backoffClock,
-        ILogger logger
+        ILogger logger,
+        MessagingMetrics? metrics = null
     )
     {
         _run = run;
         _logger = logger;
         _waiting = new WaitingRows(defer, renew, policy, clock, backoffClock, logger);
-        MessagingMetrics.RegisterSequencers(this);
+        _metrics = metrics ?? MessagingMetrics.Default;
+        _metrics.RegisterSequencers(this);
     }
 #pragma warning restore IDE0290
 
@@ -192,7 +196,7 @@ internal sealed class ConsumerKeySequencers
     public async Task<IReadOnlyList<SequencedWork>> StopAsync()
     {
         _stopped = true;
-        MessagingMetrics.UnregisterSequencers(this);
+        _metrics.UnregisterSequencers(this);
 
         var unstarted = new List<SequencedWork>();
         foreach (var sequencer in _sequencers.Values)

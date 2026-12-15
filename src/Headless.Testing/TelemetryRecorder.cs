@@ -109,6 +109,23 @@ public sealed class TelemetryRecorder : IDisposable
     /// <summary>The measurements this recorder has captured, oldest first. Safe to read while other threads record.</summary>
     public IReadOnlyList<Measurement> Measurements => [.. _measurements];
 
+    /// <summary>
+    /// Appends one reading of each subscribed observable instrument, including gauges.
+    /// Does nothing when metrics are disabled.
+    /// </summary>
+    /// <exception cref="AggregateException">One or more observation callbacks failed.</exception>
+    public void Observe() => _meterListener?.RecordObservableInstruments();
+
+    /// <summary>
+    /// Discards captured activities and measurements without unsubscribing or resetting the instruments.
+    /// Finish the previous phase's work first because concurrent callbacks can still append samples.
+    /// </summary>
+    public void Clear()
+    {
+        _activities.Clear();
+        _measurements.Clear();
+    }
+
     /// <summary>The captured measurements of <paramref name="instrument" /> only, oldest first.</summary>
     /// <param name="instrument">The instrument name to filter by.</param>
     /// <exception cref="ArgumentNullException"><paramref name="instrument" /> is null.</exception>

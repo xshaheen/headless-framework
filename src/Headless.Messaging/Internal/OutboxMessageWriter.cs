@@ -365,7 +365,7 @@ internal sealed class OutboxMessageWriter(
 
     private MessagingTraceHandle _TracingBefore(Message message, MessageLane lane)
     {
-        if (!MessagingDiagnostics.IsEnabled)
+        if (!_telemetry.IsEnabled)
         {
             return default;
         }
@@ -384,7 +384,7 @@ internal sealed class OutboxMessageWriter(
         }
 
         var now = _NowUnixTimeMilliseconds();
-        MessagingTelemetry.PersistStop(
+        _telemetry.PersistStop(
             traceHandle.Activity,
             message.Name,
             traceHandle.StartTimestampMs!.Value,
