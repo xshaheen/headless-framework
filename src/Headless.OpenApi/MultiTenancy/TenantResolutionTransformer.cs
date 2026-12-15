@@ -74,7 +74,7 @@ internal sealed class TenantResolutionTransformer : IOpenApiOperationTransformer
             operation,
             new HttpContractMetadata
             {
-                RequestHeaders = _GetRequestHeaders(resolution, description, context.ApplicationServices),
+                RequestHeaders = _GetRequestHeaders(resolution, description, operation),
                 ResponseHeaders =
                 [
                     .. rejections.Select(rejection => new HttpResponseHeaderDescription(
@@ -90,7 +90,7 @@ internal sealed class TenantResolutionTransformer : IOpenApiOperationTransformer
     private static List<HttpRequestHeaderDescription> _GetRequestHeaders(
         TenantCatalogResolutionDescription resolution,
         ApiDescription description,
-        IServiceProvider services
+        OpenApiOperation operation
     )
     {
         var names = resolution.HeaderNames;
@@ -104,7 +104,7 @@ internal sealed class TenantResolutionTransformer : IOpenApiOperationTransformer
         var required =
             names.Count == 1
             && !resolution.HasNonHeaderSource
-            && EndpointAuthorization.RequiresTenant(description, services);
+            && EndpointAuthorization.RequiresTenant(description, operation);
 
         var text =
             names.Count == 1

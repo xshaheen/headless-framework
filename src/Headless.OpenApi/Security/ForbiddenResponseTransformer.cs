@@ -17,7 +17,7 @@ internal sealed class ForbiddenResponseTransformer : IOpenApiOperationTransforme
         CancellationToken cancellationToken
     )
     {
-        if (EndpointAuthorization.CanForbid(context.Description, context.ApplicationServices))
+        if (EndpointAuthorization.CanForbid(context.Description, operation))
         {
             (operation.Responses ??= []).TryAdd(
                 OpenApiStatusCodes.Forbidden,
