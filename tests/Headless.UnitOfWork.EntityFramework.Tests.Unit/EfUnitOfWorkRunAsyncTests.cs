@@ -22,6 +22,50 @@ namespace Tests;
 public sealed class EfUnitOfWorkRunAsyncTests : TestBase
 {
     [Fact]
+    public async Task should_return_a_validation_result_after_rolling_back_saved_changes_and_release_the_context()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var session = host.CreateSession();
+        var rejected = new { Accepted = false, Reason = "Out of stock" };
+
+        var result = await session.Factory.RunAsync(
+            session.Db,
+            async (unit, ct) =>
+            {
+                await session.Db.Probes.AddAsync(new ProbeRow { Name = "tentative" }, ct);
+                await session.Db.SaveChangesAsync(ct);
+                await unit.RollbackAsync();
+
+                return rejected;
+            },
+            UnitOfWorkScopeOption.RejectAmbient,
+            System.Data.IsolationLevel.Serializable,
+            EntityFrameworkConflictRetry.Create(),
+            AbortToken
+        );
+
+        result.Should().BeSameAs(rejected);
+        session.Db.Database.CurrentTransaction.Should().BeNull();
+        session.Db.UnitOfWork().Should().BeNull();
+        (await host.CountProbeRowsAsync()).Should().Be(0);
+
+        // The database can reuse the rolled-back key. Discard this attempt's tracked copy before reusing the context.
+        session.Db.ChangeTracker.Clear();
+        await session.Factory.RunAsync(
+            session.Db,
+            async (_, ct) =>
+            {
+                await session.Db.Probes.AddAsync(new ProbeRow { Name = "accepted" }, ct);
+                await session.Db.SaveChangesAsync(ct);
+            },
+            UnitOfWorkScopeOption.RejectAmbient,
+            AbortToken
+        );
+
+        (await host.CountProbeRowsAsync()).Should().Be(1);
+    }
+
+    [Fact]
     public async Task should_replay_the_block_when_a_transient_failure_occurs_before_commit()
     {
         await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: options =>

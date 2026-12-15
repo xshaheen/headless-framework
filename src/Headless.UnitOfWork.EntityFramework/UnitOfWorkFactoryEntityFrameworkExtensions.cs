@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
@@ -22,7 +23,7 @@ namespace Headless.UnitOfWork;
 /// unit that owns its transaction (<see cref="HeadlessDbContextUnitOfWorkExtensions.UnitOfWork" />). The binding
 /// hides terminal units automatically, and evicts an owned unit whose transaction ended without going through the
 /// unit (a pooled context reset, a transaction disposed by hand). <c>RunAsync(db, …)</c> on a context that already
-/// carries a live unit joins it: the block runs inside the owner's unit, outside any execution strategy of its own,
+/// carries a live unit joins it by default: the block runs inside the owner's unit, outside any execution strategy of its own,
 /// and neither commits nor rolls back, so a service that wraps its own work in <c>RunAsync</c> composes under a
 /// caller that already opened the transaction; a joined block that completes or rolls the unit back itself is
 /// refused once it returns. A second context built over the same connection joins the same way: it adopts the
@@ -31,6 +32,11 @@ namespace Headless.UnitOfWork;
 /// connection carries a live unit, is refused instead, because an owning handle over someone else's transaction
 /// has no honest semantics, and so is any EF entry point on a context whose connection a raw-ADO unit owns, which
 /// an EF block cannot join.
+/// <para>
+/// Pass <see cref="UnitOfWorkScopeOption.RejectAmbient" /> to require ownership. In an owned block,
+/// await <see cref="IUnitOfWork.RollbackAsync" /> and return immediately to discard the writes and return
+/// a result without committing or replaying. A joined block must leave the owner's unit active.
+/// </para>
 /// </remarks>
 [PublicAPI]
 public static class UnitOfWorkFactoryEntityFrameworkExtensions
@@ -234,6 +240,66 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
             CancellationToken cancellationToken = default
         )
         {
+            return factory.RunAsync(
+                db,
+                operation,
+                UnitOfWorkScopeOption.JoinIfActive,
+                isolation,
+                retry,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at <see cref="IsolationLevel.ReadCommitted" />.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
+        public Task RunAsync(
+            DbContext db,
+            Func<IUnitOfWork, CancellationToken, Task> operation,
+            UnitOfWorkScopeOption scopeOption,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return factory.RunAsync(db, operation, scopeOption, IsolationLevel.ReadCommitted, cancellationToken);
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at the requested isolation level.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
+        public Task RunAsync(
+            DbContext db,
+            Func<IUnitOfWork, CancellationToken, Task> operation,
+            UnitOfWorkScopeOption scopeOption,
+            IsolationLevel isolation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return factory.RunAsync(db, operation, scopeOption, isolation, retry: null, cancellationToken);
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at the requested isolation level with the supplied replay policy.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        public Task RunAsync(
+            DbContext db,
+            Func<IUnitOfWork, CancellationToken, Task> operation,
+            UnitOfWorkScopeOption scopeOption,
+            IsolationLevel isolation,
+            RetryStrategyOptions? retry,
+            CancellationToken cancellationToken = default
+        )
+        {
             Argument.IsNotNull(operation);
 
             return _RunCoreAsync(
@@ -245,6 +311,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
 
                     return true;
                 },
+                scopeOption,
                 isolation,
                 retry,
                 cancellationToken
@@ -324,7 +391,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// unit cannot replay on its own, so it throws before the block runs when this is not <see langword="null" />.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, the operation, and replay delays.</param>
-        /// <returns>The result produced by the attempt that committed.</returns>
+        /// <returns>The final block's result, including after an explicit rollback.</returns>
         /// <exception cref="InvalidOperationException">
         /// The context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
         /// side), the context uses a transaction other than the unit's on that connection, a joined block
@@ -339,9 +406,69 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
             CancellationToken cancellationToken = default
         )
         {
+            return factory.RunAsync(
+                db,
+                operation,
+                UnitOfWorkScopeOption.JoinIfActive,
+                isolation,
+                retry,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at <see cref="IsolationLevel.ReadCommitted" />.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
+        public Task<TResult> RunAsync<TResult>(
+            DbContext db,
+            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+            UnitOfWorkScopeOption scopeOption,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return factory.RunAsync(db, operation, scopeOption, IsolationLevel.ReadCommitted, cancellationToken);
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at the requested isolation level.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
+        public Task<TResult> RunAsync<TResult>(
+            DbContext db,
+            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+            UnitOfWorkScopeOption scopeOption,
+            IsolationLevel isolation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return factory.RunAsync(db, operation, scopeOption, isolation, retry: null, cancellationToken);
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at the requested isolation level with the supplied replay policy.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        public Task<TResult> RunAsync<TResult>(
+            DbContext db,
+            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+            UnitOfWorkScopeOption scopeOption,
+            IsolationLevel isolation,
+            RetryStrategyOptions? retry,
+            CancellationToken cancellationToken = default
+        )
+        {
             Argument.IsNotNull(operation);
 
-            return _RunCoreAsync(factory, db, operation, isolation, retry, cancellationToken);
+            return _RunCoreAsync(factory, db, operation, scopeOption, isolation, retry, cancellationToken);
         }
     }
 
@@ -400,6 +527,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         IUnitOfWorkFactory factory,
         DbContext db,
         Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        UnitOfWorkScopeOption scopeOption,
         IsolationLevel isolation,
         RetryStrategyOptions? retry,
         CancellationToken cancellationToken
@@ -417,7 +545,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
             : new EfConflictReplayExecutionStrategy(strategy, retry);
 
         return UnitOfWorkRunner.RunAsync(
-            () => DbContextUnitOfWorkBinding.TryGetForRunAsync(db),
+            scope => DbContextUnitOfWorkBinding.TryGetForRunAsync(db, scope),
             // Retries are legal here: this begin runs inside the strategy, so the retrying check is suppressed and
             // a transient failure replays with a fresh unit and transaction.
             ct =>
@@ -427,6 +555,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
                 return _BeginAsync(factory, db, isolation, rejectRetryingStrategy: false, ct);
             },
             (unitOfWork, ct) => replayGuard.RunAsync(unitOfWork, operation, ct),
+            scopeOption,
             isolation,
             hasReplayPolicy: retry is not null,
             replayLoop,

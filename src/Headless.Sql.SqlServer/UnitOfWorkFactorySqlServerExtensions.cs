@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.UnitOfWork.Internal;
 using Microsoft.Data.SqlClient;
@@ -30,10 +31,15 @@ namespace Headless.UnitOfWork;
 /// </para>
 /// <para>
 /// Begin and enlist bind the unit to the connection (<see cref="HeadlessDbConnectionUnitOfWorkExtensions.UnitOfWork" />), and
-/// <c>RunAsync(connection, …)</c> on a connection that already carries a live unit joins it: the block runs
+/// <c>RunAsync(connection, …)</c> on a connection that already carries a live unit joins it by default: the block runs
 /// inside the owner's unit and neither commits nor rolls back, so a service that wraps its own work in
 /// <c>RunAsync</c> composes under a caller that already opened the transaction. A second <c>BeginAsync</c> or
 /// <c>Enlist</c> on a bound connection is refused instead, because two units cannot own one transaction.
+/// </para>
+/// <para>
+/// Pass <see cref="UnitOfWorkScopeOption.RejectAmbient" /> to require ownership. In an owned block,
+/// await <see cref="IUnitOfWork.RollbackAsync" /> and return immediately to discard the writes and return
+/// a result without committing or replaying. A joined block must leave the owner's unit active.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -153,11 +159,57 @@ public static class UnitOfWorkFactorySqlServerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            return factory.RunAsync(
+                connection,
+                operation,
+                UnitOfWorkScopeOption.JoinIfActive,
+                isolation,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at <see cref="IsolationLevel.ReadCommitted" />.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
+        public Task RunAsync(
+            SqlConnection connection,
+            Func<IUnitOfWork, CancellationToken, Task> operation,
+            UnitOfWorkScopeOption scopeOption,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return factory.RunAsync(
+                connection,
+                operation,
+                scopeOption,
+                IsolationLevel.ReadCommitted,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at the requested isolation level.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        public Task RunAsync(
+            SqlConnection connection,
+            Func<IUnitOfWork, CancellationToken, Task> operation,
+            UnitOfWorkScopeOption scopeOption,
+            IsolationLevel isolation,
+            CancellationToken cancellationToken = default
+        )
+        {
             Argument.IsNotNull(factory);
             Argument.IsNotNull(connection);
             Argument.IsNotNull(operation);
 
-            return _Driver.RunAsync(factory, connection, operation, isolation, cancellationToken);
+            return _Driver.RunAsync(factory, connection, operation, scopeOption, isolation, cancellationToken);
         }
 
         /// <summary>
@@ -205,11 +257,57 @@ public static class UnitOfWorkFactorySqlServerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            return factory.RunAsync(
+                connection,
+                operation,
+                UnitOfWorkScopeOption.JoinIfActive,
+                isolation,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at <see cref="IsolationLevel.ReadCommitted" />.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
+        public Task<TResult> RunAsync<TResult>(
+            SqlConnection connection,
+            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+            UnitOfWorkScopeOption scopeOption,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return factory.RunAsync(
+                connection,
+                operation,
+                scopeOption,
+                IsolationLevel.ReadCommitted,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> at the requested isolation level.
+        /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
+        public Task<TResult> RunAsync<TResult>(
+            SqlConnection connection,
+            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+            UnitOfWorkScopeOption scopeOption,
+            IsolationLevel isolation,
+            CancellationToken cancellationToken = default
+        )
+        {
             Argument.IsNotNull(factory);
             Argument.IsNotNull(connection);
             Argument.IsNotNull(operation);
 
-            return _Driver.RunAsync(factory, connection, operation, isolation, cancellationToken);
+            return _Driver.RunAsync(factory, connection, operation, scopeOption, isolation, cancellationToken);
         }
 
         /// <summary>
@@ -342,7 +440,7 @@ public static class UnitOfWorkFactorySqlServerExtensions
         /// token, returning a result. Do not keep the connection beyond the block.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to connect, begin, the operation, commit, and replay delays.</param>
-        /// <returns>The result produced by the attempt that committed.</returns>
+        /// <returns>The final block's result, including after an explicit rollback.</returns>
         /// <exception cref="InvalidOperationException"><paramref name="connectionFactory" /> returned <see langword="null" />.</exception>
         /// <remarks>
         /// Begins every unit at <see cref="IsolationLevel.ReadCommitted" /> and replays under the host's
@@ -376,7 +474,7 @@ public static class UnitOfWorkFactorySqlServerExtensions
         /// </param>
         /// <param name="isolation">Transaction isolation level for every attempt.</param>
         /// <param name="cancellationToken">Cancellation token forwarded to connect, begin, the operation, commit, and replay delays.</param>
-        /// <returns>The result produced by the attempt that committed.</returns>
+        /// <returns>The final block's result, including after an explicit rollback.</returns>
         /// <exception cref="InvalidOperationException"><paramref name="connectionFactory" /> returned <see langword="null" />.</exception>
         /// <remarks>
         /// Replays under the host's <see cref="UnitOfWorkRetryOptions.RetryStrategy" />; replay is off when it is
@@ -409,7 +507,7 @@ public static class UnitOfWorkFactorySqlServerExtensions
         /// <see cref="UnitOfWorkRetryOptions.RetryStrategy" />, and replay is off when both are <see langword="null" />.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to connect, begin, the operation, commit, and replay delays.</param>
-        /// <returns>The result produced by the attempt that committed.</returns>
+        /// <returns>The final block's result, including after an explicit rollback.</returns>
         /// <exception cref="InvalidOperationException"><paramref name="connectionFactory" /> returned <see langword="null" />.</exception>
         public Task<TResult> RunAsync<TResult>(
             Func<CancellationToken, ValueTask<SqlConnection>> connectionFactory,

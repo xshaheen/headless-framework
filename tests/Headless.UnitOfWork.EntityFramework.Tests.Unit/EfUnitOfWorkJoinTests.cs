@@ -19,6 +19,71 @@ public sealed class EfUnitOfWorkJoinTests : TestBase
     private const string _JoinedBlockEndedUnitPattern =
         "*joined a unit of work through RunAsync completed, rolled back, or disposed it*owner of the unit decides its outcome*";
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_reject_an_active_unit_before_running_or_adopting_its_transaction(bool useSibling)
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var session = host.CreateSession();
+        await using var sibling = host.CreateSession();
+        await using var owner = await session.Factory.BeginAsync(session.Db, AbortToken);
+        var db = useSibling ? sibling.Db : session.Db;
+        var runs = 0;
+
+        var act = async () =>
+            await session.Factory.RunAsync(
+                db,
+                (_, _) => Task.FromResult(++runs),
+                UnitOfWorkScopeOption.RejectAmbient,
+                AbortToken
+            );
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*RejectAmbient*active unit*");
+        runs.Should().Be(0);
+        sibling.Db.Database.CurrentTransaction.Should().BeNull();
+        session.Db.UnitOfWork().Should().BeSameAs(owner);
+        owner.IsRetryPrevented.Should().BeTrue("replaying the owner would encounter the same refusal");
+        await owner.CompleteAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_keep_a_positional_default_bound_to_the_isolation_overload()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var session = host.CreateSession();
+
+        // SQLite rejects isolation level zero. The default scope would start a transaction instead.
+        var act = () => session.Factory.RunAsync(session.Db, (_, _) => Task.FromResult(1), default, AbortToken);
+
+        await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task should_reject_an_undefined_scope_option_before_running_the_block()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var session = host.CreateSession();
+        var ran = false;
+
+        var act = () =>
+            session.Factory.RunAsync(
+                session.Db,
+                (_, _) =>
+                {
+                    ran = true;
+
+                    return Task.CompletedTask;
+                },
+                (UnitOfWorkScopeOption)42,
+                AbortToken
+            );
+
+        await act.Should().ThrowAsync<System.ComponentModel.InvalidEnumArgumentException>();
+        ran.Should().BeFalse();
+        session.Db.Database.CurrentTransaction.Should().BeNull();
+    }
+
     [Fact]
     public async Task should_join_the_owners_unit_when_run_async_runs_on_a_bound_context()
     {

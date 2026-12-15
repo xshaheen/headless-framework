@@ -109,7 +109,7 @@ internal static class DbContextUnitOfWorkBinding
     /// <exception cref="InvalidOperationException">
     /// The connection carries a raw-ADO unit or an EF unit on a different transaction than this context.
     /// </exception>
-    public static async ValueTask<IUnitOfWork?> TryGetForRunAsync(DbContext db)
+    public static async ValueTask<IUnitOfWork?> TryGetForRunAsync(DbContext db, UnitOfWorkScopeOption scopeOption)
     {
         if (await _Binding.TryGetAsync(db).ConfigureAwait(false) is { } own)
         {
@@ -130,7 +130,8 @@ internal static class DbContextUnitOfWorkBinding
             throw new InvalidOperationException(ConnectionBoundMessage);
         }
 
-        if (!resource.IsTransactionCompleted)
+        // A refused call must leave a sibling context free of the owner's transaction.
+        if (scopeOption == UnitOfWorkScopeOption.JoinIfActive && !resource.IsTransactionCompleted)
         {
             _JoinConnectionUnit(db, connectionUnit, resource.Transaction);
         }

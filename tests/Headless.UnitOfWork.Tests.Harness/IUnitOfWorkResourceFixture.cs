@@ -53,6 +53,14 @@ public interface IUnitOfWorkResourceFixture
         CancellationToken cancellationToken
     );
 
+    Task<TResult> RunOnAsync<TResult>(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        UnitOfWorkScopeOption scopeOption,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Inserts one probe row inside <paramref name="unitOfWork" />'s live transaction.</summary>
     Task InsertProbeRowAsync(IUnitOfWork unitOfWork, string name, CancellationToken cancellationToken);
 

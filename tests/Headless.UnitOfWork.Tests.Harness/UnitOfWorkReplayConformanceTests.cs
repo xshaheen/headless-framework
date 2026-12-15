@@ -15,6 +15,45 @@ namespace Tests;
 public abstract class UnitOfWorkReplayConformanceTests(IUnitOfWorkReplayFixture fixture) : TestBase
 {
     [Fact]
+    public virtual async Task should_return_the_result_after_explicit_rollback_without_replay_or_completion_work()
+    {
+        await fixture.ResetAsync(AbortToken);
+        var attempts = 0;
+        var completions = 0;
+        var failures = new List<UnitOfWorkFailureReason>();
+
+        var result = await fixture.RunAsync(
+            async (context, ct) =>
+            {
+                attempts++;
+                context.UnitOfWork.OnCompleted(() =>
+                {
+                    completions++;
+
+                    return ValueTask.CompletedTask;
+                });
+                context.UnitOfWork.OnFailed(failure =>
+                {
+                    failures.Add(failure.Reason);
+
+                    return ValueTask.CompletedTask;
+                });
+                await context.InsertProbeRowAsync("tentative", ct);
+                await context.UnitOfWork.RollbackAsync();
+
+                return "rejected";
+            },
+            AbortToken
+        );
+
+        result.Should().Be("rejected");
+        attempts.Should().Be(1);
+        completions.Should().Be(0);
+        failures.Should().Equal(UnitOfWorkFailureReason.RolledBack);
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
+    }
+
+    [Fact]
     public virtual async Task should_replay_a_fault_before_the_commit_only_when_the_spelling_replays()
     {
         await fixture.ResetAsync(AbortToken);

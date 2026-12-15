@@ -82,6 +82,7 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
         IUnitOfWorkFactory factory,
         TConnection connection,
         Func<IUnitOfWork, CancellationToken, Task> operation,
+        UnitOfWorkScopeOption scopeOption,
         IsolationLevel isolation,
         CancellationToken cancellationToken
     )
@@ -95,24 +96,27 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
 
                 return true;
             },
+            scopeOption,
             isolation,
             cancellationToken
         );
     }
 
-    /// <inheritdoc cref="RunAsync(IUnitOfWorkFactory, TConnection, Func{IUnitOfWork, CancellationToken, Task}, IsolationLevel, CancellationToken)" />
+    /// <inheritdoc cref="RunAsync(IUnitOfWorkFactory, TConnection, Func{IUnitOfWork, CancellationToken, Task}, UnitOfWorkScopeOption, IsolationLevel, CancellationToken)" />
     public Task<TResult> RunAsync<TResult>(
         IUnitOfWorkFactory factory,
         TConnection connection,
         Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        UnitOfWorkScopeOption scopeOption,
         IsolationLevel isolation,
         CancellationToken cancellationToken
     )
     {
         return UnitOfWorkRunner.RunAsync(
-            () => DbConnectionUnitOfWorkBinding.TryGetAsync(connection),
+            _ => DbConnectionUnitOfWorkBinding.TryGetAsync(connection),
             ct => BeginAsync(factory, connection, isolation, ct),
             operation,
+            scopeOption,
             isolation,
             hasReplayPolicy: false,
             NoReplayUnitOfWorkExecutionStrategy.Instance,

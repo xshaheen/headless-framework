@@ -165,6 +165,42 @@ public abstract class UnitOfWorkResourceConformanceTests<TFixture>(TFixture fixt
     }
 
     [Fact]
+    public virtual async Task should_require_ownership_and_allow_rollback_with_a_result_after_the_owner_finishes()
+    {
+        await fixture.ResetAsync(AbortToken);
+        await using var session = fixture.CreateSession();
+        await using var owner = await fixture.BeginOwnedAsync(session.Factory, AbortToken);
+        var runs = 0;
+
+        var run = async () =>
+            await fixture.RunOnAsync(
+                session.Factory,
+                owner.Connection,
+                async (unit, ct) =>
+                {
+                    runs++;
+                    await fixture.InsertProbeRowAsync(unit, "tentative", ct);
+                    await unit.RollbackAsync();
+
+                    return 42;
+                },
+                UnitOfWorkScopeOption.RejectAmbient,
+                AbortToken
+            );
+
+        await run.Should().ThrowAsync<InvalidOperationException>().WithMessage("*RejectAmbient*");
+        runs.Should().Be(0);
+        owner.Connection.UnitOfWork().Should().BeSameAs(owner.UnitOfWork);
+        await fixture.InsertProbeRowAsync(owner.UnitOfWork, "durable", AbortToken);
+        await owner.UnitOfWork.CompleteAsync(AbortToken);
+
+        (await run()).Should().Be(42);
+        runs.Should().Be(1);
+        owner.Connection.UnitOfWork().Should().BeNull();
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1, "only the owner's row should remain");
+    }
+
+    [Fact]
     public virtual async Task should_join_the_owners_unit_when_run_async_runs_on_a_bound_connection()
     {
         // A callee that wraps its own work in RunAsync(connection, …) under a caller that already began on that
