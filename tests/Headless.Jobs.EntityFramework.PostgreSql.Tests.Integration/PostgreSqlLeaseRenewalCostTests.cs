@@ -28,8 +28,7 @@ public sealed class PostgreSqlLeaseRenewalCostTests(PostgreSqlJobsCoordinationFi
             _listener = new ActivityListener
             {
                 ShouldListenTo = static source => string.Equals(source.Name, "Npgsql", StringComparison.Ordinal),
-                Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
-                    ActivitySamplingResult.AllDataAndRecorded,
+                Sample = static (ref _) => ActivitySamplingResult.AllDataAndRecorded,
                 ActivityStopped = static activity =>
                 {
                     if (_Measuring.Value is { } meter)
