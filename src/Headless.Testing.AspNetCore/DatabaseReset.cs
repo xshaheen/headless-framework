@@ -42,8 +42,8 @@ public sealed class DatabaseReset
     /// </summary>
     /// <remarks>
     /// Use this overload whenever the database belongs to a running host, including a host started by a hand-written
-    /// <c>WebApplicationFactory</c>: feature, permission, and setting definitions and cluster membership rows are
-    /// written once at startup or kept live by the host, so a reset that wipes them breaks every later test.
+    /// <c>WebApplicationFactory</c>. The host relies on definitions, membership rows, encryption keys and scope
+    /// markers across tests.
     /// </remarks>
     /// <param name="connection">An <b>open</b> <see cref="DbConnection"/>.</param>
     /// <param name="services">

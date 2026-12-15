@@ -26,6 +26,37 @@ internal sealed class BlindIndexer(DataKeyRing ring, ICurrentTenant currentTenan
 
     private static ReadOnlySpan<byte> SubkeyInfoPrefix => "headless/blind-index/v1\0"u8;
 
+    public ValueTask<int?> GetActiveKeyVersionAsync(BlindIndexContext context, CancellationToken cancellationToken)
+    {
+        Argument.IsNotNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return ring.GetActiveVersionAsync(_ResolveScope(context), DataKeyKind.Lookup, cancellationToken);
+    }
+
+    public async ValueTask<BlindIndex?> ComputeForVersionAsync(
+        BlindIndexContext context,
+        string value,
+        int version,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(context);
+        Argument.IsNotNull(value);
+        Argument.IsPositive(version);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        using var key = await ring.TryGetVersionAsync(
+                _ResolveScope(context),
+                DataKeyKind.Lookup,
+                version,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return key is null ? null : new BlindIndex(key.Version, _Hash(key.Key, context, value));
+    }
+
     public async ValueTask<BlindIndex> ComputeAsync(
         BlindIndexContext context,
         string value,

@@ -30,6 +30,24 @@ public interface IDataKeyStore
     /// <returns>The key, or <see langword="null" /> when the scope has no key of that kind.</returns>
     Task<StoredDataKey?> GetActiveAsync(string scope, DataKeyKind kind, CancellationToken cancellationToken);
 
+    /// <summary>Reads one stored version. Override to seek directly by scope, kind and version.</summary>
+    /// <param name="scope">The scope, compared ordinally.</param>
+    /// <param name="kind">The kind.</param>
+    /// <param name="version">The key version.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The key, or <see langword="null" /> when the version is absent.</returns>
+    async Task<StoredDataKey?> GetVersionAsync(
+        string scope,
+        DataKeyKind kind,
+        int version,
+        CancellationToken cancellationToken
+    )
+    {
+        var keys = await ListScopeAsync(scope, cancellationToken).ConfigureAwait(false);
+
+        return keys.FirstOrDefault(key => key.Kind == kind && key.Version == version);
+    }
+
     /// <summary>Reads every key of a scope, every kind and version, in no particular order.</summary>
     /// <param name="scope">The scope, compared ordinally.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
