@@ -526,6 +526,8 @@ builder.Services.AddHeadlessSettings(setup =>
 
 Then add an EF Core migration for the settings tables and apply it as you apply every migration. This provider writes no DDL.
 
+If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.AddHeadlessDbContextServices().AddDomainEvents();` so the save pipeline can dispatch lifecycle events for setting definitions and values. A plain EF `DbContext` needs no dispatcher.
+
 **Verify:** `dotnet app.dll check` passes. Without `ConfigureHeadlessSettings(this)`, it fails with `InvalidOperationException`: "the registered DbContext … does not contain …. Call `modelBuilder.ConfigureHeadlessSettings(this)` in your `OnModelCreating`." A scoped or transient context factory fails with `InvalidServiceLifetimeException`.
 
 ### Configuration
