@@ -590,6 +590,8 @@ builder.Services.AddHeadlessFeatures(setup =>
 
 Then add an EF migration for the feature tables. The EF provider writes no DDL.
 
+If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.AddHeadlessDbContextServices().AddDomainEvents();` so the save pipeline can dispatch lifecycle events for feature definitions and values. A plain EF `DbContext` needs no dispatcher.
+
 **Verify:** the host starts. A context that does not map the feature entities fails the start with `InvalidOperationException`: "the registered DbContext ... does not contain ... Call `modelBuilder.ConfigureHeadlessFeatures(this)`".
 
 ### Configuration

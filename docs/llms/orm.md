@@ -186,6 +186,7 @@ Within a pipeline-owned transaction, a save runs in this order:
 - Handlers of domain events can change more entities in the same `SaveChanges`, because dispatch runs before the business save. Each drain pass picks up newly emitted events and newly tracked emitters. Each tracked entity gets lifecycle events once per save.
 - A save rejects more than 1,024 domain events, lifecycle events included, before any business row is written, which stops recursive emission. Final audit capture includes handler changes and newly tracked entities.
 - A successful save clears only the batch it captured. Events emitted after the drain stay pending.
+- If a save collects a domain event without an `IDomainEventDispatcher`, it throws `InvalidOperationException` before writing the business rows. The message identifies the event type, including the entity type for a lifecycle event. Register the built-in dispatcher with `services.AddHeadlessDbContextServices().AddDomainEvents();` or supply your own.
 - With the built-in dispatcher, a domain event that no registered handler observes is not dispatched and does not open a transaction. An aggregate save with no handlers, no integration events, and no audit rows runs as one plain EF Core save, and its pending domain events are still cleared. A handler registered as an open generic counts. A container that cannot answer `IServiceProviderIsService` is treated as having handlers.
 
 ### Outbox-within-save-transaction bridge

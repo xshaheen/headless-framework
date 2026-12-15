@@ -67,10 +67,6 @@ internal sealed class HeadlessSaveChangesPipeline(
     private const string _SiblingWriteReason =
         "A second DbContext saved into a unit of work another context's SaveChanges enlisted, most likely from a domain-event handler, and that save replays without re-running the handler. Save the second context inside a RunAsync block that owns the unit.";
 
-    private const string _MissingDomainEventDispatcherMessage =
-        "Headless EF collected domain events to publish, but no IDomainEventDispatcher is registered. "
-        + "Call AddHeadlessDbContextServices(...).AddDomainEvents() (or services.AddHeadlessDomainEventDispatcher()).";
-
     private const string _MissingOutboxDispatcherMessage =
         "Headless EF collected integration events to enqueue, but no IHeadlessOutboxDispatcher is registered. "
         + "Reference the Headless.EntityFramework.Messaging package and call "
@@ -418,9 +414,7 @@ internal sealed class HeadlessSaveChangesPipeline(
                 while (_TryTakeDomainOccurrence(state.Context, state.SaveContext) is { } occurrence)
                 {
                     state.CancellationToken.ThrowIfCancellationRequested();
-                    var dispatcher =
-                        domainEventDispatcher
-                        ?? throw new InvalidOperationException(_MissingDomainEventDispatcherMessage);
+                    var dispatcher = _RequireDispatcher(occurrence);
                     if (_MarkHandledOccurrence(state.SaveContext, occurrence))
                     {
                         await dispatcher.DispatchAsync(occurrence, state.CancellationToken).ConfigureAwait(false);
@@ -583,9 +577,7 @@ internal sealed class HeadlessSaveChangesPipeline(
             {
                 while (_TryTakeDomainOccurrence(state.Context, state.SaveContext) is { } occurrence)
                 {
-                    var dispatcher =
-                        domainEventDispatcher
-                        ?? throw new InvalidOperationException(_MissingDomainEventDispatcherMessage);
+                    var dispatcher = _RequireDispatcher(occurrence);
                     if (_MarkHandledOccurrence(state.SaveContext, occurrence))
                     {
                         _RunBlocking(() => dispatcher.DispatchAsync(occurrence));
@@ -713,6 +705,16 @@ internal sealed class HeadlessSaveChangesPipeline(
         {
             unitOfWork?.PreventRetry(_HandlerReturnedReason);
         }
+    }
+
+    private IDomainEventDispatcher _RequireDispatcher(EventContext<object> occurrence)
+    {
+        // Lifecycle events can come from framework records even when the application raises no events of its own.
+        return domainEventDispatcher
+            ?? throw new InvalidOperationException(
+                $"Headless EF collected '{occurrence.Payload.GetType().GetFriendlyTypeName()}', but no IDomainEventDispatcher is registered. "
+                    + "Call services.AddHeadlessDbContextServices().AddDomainEvents() or services.AddHeadlessDomainEventDispatcher()."
+            );
     }
 
     /// <summary>

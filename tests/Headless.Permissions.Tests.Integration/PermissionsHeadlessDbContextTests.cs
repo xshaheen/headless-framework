@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Domain;
 using Headless.EntityFramework;
 using Headless.Hosting;
 using Headless.MultiTenancy;
@@ -7,6 +8,7 @@ using Headless.Permissions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Tests.TestSetup;
@@ -45,6 +47,23 @@ public sealed class PermissionsHeadlessDbContextTests(PermissionsTestFixture fix
         host.Services.GetRequiredService<IDbContextFactory<HeadlessPermissionsDbContext>>()
             .Should()
             .Match(factory => (factory is PooledDbContextFactory<HeadlessPermissionsDbContext>) == pooled);
+    }
+
+    [Fact]
+    public async Task should_identify_the_grant_event_and_registration_when_the_dispatcher_is_missing()
+    {
+        await Fixture.ResetAsync();
+        using var host = CreateHost(builder => builder.Services.RemoveAll<IDomainEventDispatcher>());
+        host.Services.GetRequiredService<ICurrentTenant>().Id.Returns("t1");
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        var grant = new PermissionGrantRecord(Guid.NewGuid(), "Orders.Read", "User", "u1", isGranted: true, "t1");
+
+        var insert = async () => await repository.InsertAsync(grant, AbortToken);
+
+        (await insert.Should().ThrowAsync<InvalidOperationException>()).WithMessage(
+            "*EntityCreatedEventData<PermissionGrantRecord>*IDomainEventDispatcher*AddDomainEvents()*"
+        );
+        (await repository.GetListAsync("User", "u1", AbortToken)).Should().BeEmpty();
     }
 
     [Fact]

@@ -611,7 +611,9 @@ builder.Services.AddHeadlessPermissions(setup =>
 
 Create the tables with an EF migration. The provider writes no DDL.
 
-**Verify:** `dotnet app.dll check` exits 0. A model without the entities exits 1 with `InvalidOperationException` text naming the missing entity and `modelBuilder.ConfigureHeadlessPermissions(this)`. A scoped or transient factory exits 1 with `InvalidServiceLifetimeException`.
+If your context derives from `HeadlessDbContext`, call `builder.Services.AddHeadlessDbContextServices().AddDomainEvents();` unless you already registered a dispatcher. Grants and definitions are aggregate roots. The default save pipeline needs a dispatcher to check for lifecycle handlers. A plain EF `DbContext` needs no dispatcher.
+
+**Verify:** run `dotnet app.dll check`, then grant a permission and read it back. A model without the entities fails the check with `InvalidOperationException` naming the missing entity and `modelBuilder.ConfigureHeadlessPermissions(this)`. A scoped or transient factory fails with `InvalidServiceLifetimeException`. A missing dispatcher fails the save before the write and names the event, for example `EntityCreatedEventData<PermissionGrantRecord>`.
 
 ### API and behavior
 
