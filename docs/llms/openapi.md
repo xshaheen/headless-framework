@@ -75,6 +75,7 @@ app.MapScalarOpenApi();
 | Operation | 401 when the endpoint requires authentication, including through the fallback policy. 403 when its named policy, roles, required tenant, or applied policy requirements can refuse an authenticated user |
 | Operation | `If-Match` header plus 400, 412, and 428 on `[RequireIfMatch]` endpoints, the 412 for a stale tag. A header the endpoint binds itself is marked required instead of repeated. With `AllowCreateOnly`, `If-Match` is optional, an optional `If-None-Match` header documents `*`, and the 412 also covers a create-only write whose resource already exists |
 | Operation | The rate limiter's rejection status (429 under `UseHeadlessProblemDetails()`, else 503) on endpoints a limiter applies to |
+| Operation | [File downloads](#file-downloads) use a string schema for each declared media type, with `format: binary` outside `text/*` |
 | Operation | `ETag` header on 2xx responses whose body type implements `IHasEntityTag`, or is a `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` whose `T` implements it |
 | Operation | `x-headless-idempotency` and `x-headless-problem-codes` from the `If-Match` requirement, the idempotency contract, and `ProducesErrorCode` declarations, plus the problem response of a declared status the operation does not list yet (see [Client semantics extensions](#client-semantics-extensions)) |
 | Operation | 400 on operations that bind a body or a route, query, header, or form value. 413 on operations with a request body. The antiforgery token header and its 400 on endpoints that validate one |
@@ -232,6 +233,30 @@ builder.Services.ConfigureHeadlessOpenApi(options =>
 | `ErrorCodeAssemblies` | empty | Additional assemblies whose generated resource catalogs and public `*ErrorCodes` classes join the root `x-headless-error-codes` and `x-headless-message-codes` tables, for an external package or unloaded assembly outside the application's dependency graph |
 
 Startup validation fails the host on an empty `ApiKeyHeaderName` while the API-key scheme is on, on an empty or `null` scheme entry, on a `null` `ErrorCodeAssemblies` entry, and on a custom scheme named `Bearer` or `ApiKey` while the matching built-in scheme is on.
+
+#### File downloads
+
+For a handler returning `Results<FileContentHttpResult, ProblemHttpResult>`, declare all formats for 200 in one call. Repeating `Produces` for the same status can drop earlier formats. The return type alone leaves the 200 without content because the handler chooses the media type at runtime.
+
+```csharp
+var route = app.MapGet("/reports/{format}", Download)
+    .Produces<FileContentHttpResult>(200, "application/pdf", "text/markdown")
+    .ProducesProblem(400);
+```
+
+For MVC, put `[ProducesResponseType<FileContentResult>(200, "application/pdf", "text/markdown")]` on the action. For a stream, use `FileStreamHttpResult` or MVC's `FileStreamResult`. These declarations describe the response. The handler still supplies the bytes and content type.
+
+If `TypedResults.File` or `ControllerBase.File` supplies a download name, document the header with `HttpContractMetadata` from `Headless.Api`. Chain the following metadata on the Minimal API route. In MVC, add the same metadata to the matching action in a `MapControllers().Add(...)` convention. Set `Required` only if every 200 sends the header.
+
+```csharp
+var attachment = new HttpContractMetadata
+{
+    ResponseHeaders = [new("Content-Disposition", 200, "Attachment filename.") { Required = true }],
+};
+route.WithMetadata(attachment);
+```
+
+**Verify:** In `/openapi/v1.json`, check that the 200 lists both media types. PDF has `type: string` and `format: binary`. Markdown has `type: string`. Check the header against an actual download before regenerating the client.
 
 ### Design constraints
 

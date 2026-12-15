@@ -230,6 +230,8 @@ public static class SetupHeadlessOpenApi
         options.AddSchemaTransformer(new NumberSchemaTransformer());
         options.AddSchemaTransformer(fluentValidation);
         options.AddSchemaTransformer(new RequiredSchemaTransformer());
+        var fileResponse = new FileResponseTransformer();
+        options.AddSchemaTransformer(fileResponse);
 
         var genericNullability = new GenericNullabilityTransformer();
         // First, so every later operation transformer sees the components each use resolves to.
@@ -244,6 +246,7 @@ public static class SetupHeadlessOpenApi
         options.AddOperationTransformer(new ForbiddenResponseTransformer());
         options.AddOperationTransformer(new IfMatchTransformer());
         options.AddOperationTransformer(new RateLimitingResponseTransformer());
+        options.AddOperationTransformer(fileResponse);
         options.AddOperationTransformer(new EntityTagResponseTransformer());
         var entityTagSource = new EntityTagSourceTransformer();
         options.AddOperationTransformer(entityTagSource);
