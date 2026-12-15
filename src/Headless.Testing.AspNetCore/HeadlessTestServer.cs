@@ -10,6 +10,7 @@ using Headless.Context;
 using Headless.Hosting;
 using Headless.MultiTenancy;
 using Headless.Testing.DependencyInjection;
+using Headless.Threading;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Mvc.Testing.Handlers;
@@ -84,6 +85,8 @@ public sealed class HeadlessTestServer<TProgram>(
     private DbConnection? _resetConnection;
     private Func<IServiceProvider, DbConnection>? _resetConnectionProvider;
     private Func<Exception, bool>? _additionalTransientExceptionFilter;
+    private int _resetMaxAttempts;
+    private Func<int, TimeSpan>? _resetRetryDelay;
     private volatile bool _disposed;
     private HostIdentityOptions? _hostIdentity;
     private HeadlessTestServer<TProgram>? _owner;
@@ -427,8 +430,11 @@ public sealed class HeadlessTestServer<TProgram>(
     /// have completed during host startup). Thread-safe for concurrent test execution.
     /// </summary>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when <see cref="ConfigureDatabaseReset"/> was not called or
-    /// <see cref="DatabaseResetOptions.ConnectionProvider"/> is <see langword="null"/>.
+    /// Reset is not configured, the connection provider is missing, or all reset attempts failed transiently.
+    /// On exhaustion, the inner exception is the last failure.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <see cref="DatabaseResetOptions.RetryDelay"/> returned a negative delay or one too long for <see cref="Task.Delay(TimeSpan)"/>.
     /// </exception>
     /// <param name="cancellationToken">
     /// Token used to cancel connection opening, retry delays, and waiting for Respawn. When omitted,
@@ -464,6 +470,8 @@ public sealed class HeadlessTestServer<TProgram>(
                         $"{nameof(DatabaseResetOptions)}.{nameof(DatabaseResetOptions.ConnectionProvider)} must be set."
                     );
                 _additionalTransientExceptionFilter = options.AdditionalTransientExceptionFilter;
+                _resetMaxAttempts = options.MaxAttempts;
+                _resetRetryDelay = options.RetryDelay;
                 _resetConnection = _resetConnectionProvider(Services);
 
                 try
@@ -493,34 +501,43 @@ public sealed class HeadlessTestServer<TProgram>(
                 }
             }
 
-            // Retry transient database and transport failures under high test load.
-            var retries = 3;
-            var replaceConnection = _resetConnection!.State != System.Data.ConnectionState.Open;
-
-            while (retries > 0)
+            var attempt = 0;
+            try
             {
-                try
-                {
-                    if (replaceConnection)
-                    {
-                        await _ReplaceResetConnectionAsync(cancellationToken).ConfigureAwait(false);
-                    }
+                await TransientRetry
+                    .RunAsync(
+                        async token =>
+                        {
+                            // A failed reset can leave a connection unusable even when it still reports Open.
+                            if (++attempt > 1 || _resetConnection!.State != System.Data.ConnectionState.Open)
+                            {
+                                await _ReplaceResetConnectionAsync(token).ConfigureAwait(false);
+                            }
 
-                    await ResetAction(_databaseReset, _resetConnection!, cancellationToken).ConfigureAwait(false);
-                    break;
-                }
-                catch (Exception ex) when (_IsTransientResetException(ex) && retries > 1)
-                {
-                    retries--;
-                    replaceConnection = true;
-                    await Task.Delay(TimeSpan.FromMilliseconds(100), System.TimeProvider.System, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception ex) when (_IsTransientResetException(ex))
-                {
-                    // Surface retry-exhaustion context instead of a provider-specific transport exception.
-                    throw new InvalidOperationException("Database reset failed after 3 attempts.", ex);
-                }
+                            await ResetAction(_databaseReset, _resetConnection!, token).ConfigureAwait(false);
+                        },
+                        _IsTransientResetException,
+                        _resetMaxAttempts,
+                        failedAttempt =>
+                            Argument.IsPositiveOrZero(
+                                _resetRetryDelay!(failedAttempt),
+                                paramName: nameof(DatabaseResetOptions.RetryDelay)
+                            ),
+                        System.TimeProvider.System,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (attempt == _resetMaxAttempts && _IsTransientResetException(ex))
+            {
+                var message =
+                    attempt == 1
+                        ? "Database reset failed after 1 attempt."
+                        : string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Database reset failed after {attempt} attempts."
+                        );
+                throw new InvalidOperationException(message, ex);
             }
         }
         finally
@@ -531,6 +548,11 @@ public sealed class HeadlessTestServer<TProgram>(
 
     private bool _IsTransientResetException(Exception exception)
     {
+        if (exception is OperationCanceledException)
+        {
+            return false;
+        }
+
         return exception is DbException or IOException or SocketException
             || (exception.InnerException is not null && _IsTransientResetException(exception.InnerException))
             || _additionalTransientExceptionFilter?.Invoke(exception) == true;

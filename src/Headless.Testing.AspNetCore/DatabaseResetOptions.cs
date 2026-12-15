@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using Headless.Checks;
+using Headless.Threading;
 using Respawn;
 using Respawn.Graph;
 
@@ -41,6 +43,28 @@ public sealed class DatabaseResetOptions
     /// not needed for standalone <see cref="DatabaseReset"/> usage.
     /// </summary>
     public Func<IServiceProvider, DbConnection>? ConnectionProvider { get; set; }
+
+    /// <summary>
+    /// Maximum attempts per <see cref="HeadlessTestServer{TProgram}.ResetDatabaseAsync"/> call, including the
+    /// first attempt. Defaults to three. Set to one to disable retries.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is less than one.</exception>
+    public int MaxAttempts
+    {
+        get;
+        set => field = Argument.IsPositive(value);
+    } = TransientRetry.MaxAttempts;
+
+    /// <summary>
+    /// Real-time delay before the test server retries a reset. Receives the failed attempt number, starting at one.
+    /// Return a nonnegative delay. Defaults to 100 milliseconds after each failure.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">The delegate is <see langword="null"/>.</exception>
+    public Func<int, TimeSpan> RetryDelay
+    {
+        get;
+        set => field = Argument.IsNotNull(value);
+    } = static _ => TimeSpan.FromMilliseconds(100);
 
     /// <summary>
     /// Optional predicate for provider-specific transient exceptions that are not a
