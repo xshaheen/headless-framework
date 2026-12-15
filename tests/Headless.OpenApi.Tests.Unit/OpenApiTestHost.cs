@@ -39,10 +39,11 @@ internal static class OpenApiTestHost
         Action<WebApplication> mapEndpoints,
         IEnumerable<string> documentNames,
         CancellationToken cancellationToken,
-        Action<WebApplication>? configurePipeline = null
+        Action<WebApplication>? configurePipeline = null,
+        string? applicationName = null
     )
     {
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ApplicationName = applicationName });
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         // The Headless web JSON options read numbers from strings, which is what makes the native generator

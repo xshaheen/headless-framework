@@ -38,7 +38,7 @@ app.MapOpenApi("/openapi/{documentName}.json");
 app.MapScalarOpenApi();
 ```
 
-**Verify:** `GET /openapi/v1.json` (or `/openapi/{surface document name}.json`) answers 200 with an `openapi` field that starts with `3.1` and an `info.title` of `{Entry assembly product} API`. `GET /scalar` answers 200 with the UI. In a test, request the document through `WebApplicationFactory` and assert both.
+**Verify:** `GET /openapi/v1.json` answers 200 with an `openapi` field that starts with `3.1`. Check that `info.title` matches the application product title even through `WebApplicationFactory`. For a surface document, request `/openapi/{surface document name}.json` and check its configured title. `GET /scalar` answers 200 with the UI.
 
 ## Agent Rules
 
@@ -89,7 +89,7 @@ app.MapScalarOpenApi();
 | Operation | Under tenant catalog resolution: the tenant header, and the 400, 404, and (with detailed errors) 403 rejections with their examples and `Cache-Control` header |
 | Operation | `4XX` and `5XX` range responses typed with `HeadlessProblemDetails` on every operation, last, so they cover only the statuses the operation does not list |
 | Operation | Every header parameter's schema typed `{ "type": "string" }`, after every transformer that declares a header |
-| Document | Title `{Entry assembly product} API` and the framework response-conventions description |
+| Document | Title `{Application assembly product} API` and the framework response-conventions description |
 | Document | Every configured security scheme, and one per credential of each authentication scheme that describes its credentials, under `components.securitySchemes` |
 | Document | A `servers` entry with a `tenant` variable per tenant host template |
 | Document | Duplicate operation ids numbered (`Orders_Find`, `Orders_Find2`) |
@@ -114,6 +114,7 @@ Headless document, operation, and schema transformers for the native ASP.NET Cor
 ### API and behavior
 
 - `AddHeadlessOpenApi(string documentName = "v1", Action<OpenApiOptions>? configure = null)` registers one native document with the Headless transformers, then runs `configure`.
+- The default title reads the product of the assembly named by `IHostEnvironment.ApplicationName`. For example, `Orders.Service` becomes `Orders Service API`. A test host can serve the same title without rewriting snapshots. If the host name is missing or the assembly cannot load, Headless uses the process entry assembly. Without a product, the existing title stays in place.
 - `AddHeadlessApiSurfaceDocuments(IEnumerable<string>? documentNames = null, Action<OpenApiOptions, ApiSurfaceDescriptor>? configure = null)` registers one document per API surface, filtered to that surface's endpoints and titled from `surface.OpenApi.Title`.
 - `ConfigureHeadlessOpenApi(Action<HeadlessOpenApiOptions>)` and `ConfigureHeadlessOpenApi(Action<HeadlessOpenApiOptions, IServiceProvider>)` configure the shared enrichment.
 - `OpenApiOptions.AddHeadlessTransformers()` adds the transformers to a natively registered document.

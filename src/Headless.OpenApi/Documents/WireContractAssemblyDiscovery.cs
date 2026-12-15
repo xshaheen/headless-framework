@@ -33,7 +33,7 @@ internal static class WireContractAssemblyDiscovery
         var catalogAssemblies = new HashSet<Assembly>();
         var errorCodeClassAssemblies = new HashSet<Assembly>();
 
-        var rootAssembly = _ResolveRootAssembly(applicationServices);
+        var rootAssembly = ResolveRootAssembly(applicationServices);
 
         if (rootAssembly is { IsDynamic: false })
         {
@@ -323,7 +323,7 @@ internal static class WireContractAssemblyDiscovery
         return result;
     }
 
-    private static Assembly? _ResolveRootAssembly(IServiceProvider applicationServices)
+    internal static Assembly? ResolveRootAssembly(IServiceProvider applicationServices)
     {
         var applicationName = applicationServices.GetService<IHostEnvironment>()?.ApplicationName;
 
