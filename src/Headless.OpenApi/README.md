@@ -8,6 +8,8 @@ The native `Microsoft.AspNetCore.OpenApi` generator leaves gaps that matter to g
 
 For `If-Match` writes, `WithEntityTagSource(...)` on Minimal APIs and `[EntityTagSource(...)]` / `[EntityTagSource<TController>(...)]` on MVC actions or controllers can name the GET that supplies the tag. See [Declare an entity tag source](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/openapi.md#declare-an-entity-tag-source).
 
+For [file downloads](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/openapi.md#file-downloads), declare the media types together with `Produces<FileContentHttpResult>` or MVC's `[ProducesResponseType<FileContentResult>]`. The document describes the bytes or text each format carries.
+
 ## Publish your application's error and message codes
 
 Declare error and message codes with `Headless.Generator.Resources` (zero-reflection assembly registration) or in a public static `*ErrorCodes` class as `public const string` fields. The document's root `x-headless-error-codes` and `x-headless-message-codes` tables discover your application's project assemblies and referenced Headless packages deterministically alongside `ProducesErrorCode` declarations, excluding unrelated third-party packages. For an external package or unloaded assembly outside that graph, add it with `ConfigureHeadlessOpenApi(options => options.ErrorCodeAssemblies.Add(typeof(OrderErrors).Assembly))`.
