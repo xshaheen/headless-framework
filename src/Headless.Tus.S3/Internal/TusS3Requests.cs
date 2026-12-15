@@ -36,7 +36,7 @@ internal static class TusS3Requests
             InputStream = body,
         };
 
-        TusS3RequestPresets.Apply(request, options.Provider);
+        TusS3RequestPresets.Apply(request, options.Provider, s3.Config?.ServiceURL);
 
         var response = await s3.UploadPartAsync(request, cancellationToken).ConfigureAwait(false);
 

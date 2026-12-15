@@ -412,7 +412,7 @@ public sealed partial class TusS3Store
         };
 
         _ApplyHeaders(await _GetObjectHeadersAsync(metadata).ConfigureAwait(false), request.Headers);
-        TusS3RequestPresets.Apply(request, _options.Provider);
+        TusS3RequestPresets.Apply(request, _options.Provider, _s3.Config?.ServiceURL);
 
         await _s3.PutObjectAsync(request, cancellationToken).ConfigureAwait(false);
     }

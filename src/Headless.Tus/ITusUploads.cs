@@ -10,22 +10,57 @@ namespace Headless.Tus;
 /// </summary>
 /// <remarks>
 /// <para>
-/// An upload is finished once every byte of its declared length is stored. Neither method returns an upload that
+/// An upload is finished once every byte of its declared length is stored. No lookup returns an upload that
 /// still lacks bytes, one whose length was never declared, or one another request holds at that moment: a write,
 /// a status request, or another lookup of the same upload. So the result may be <see langword="null"/> for an
 /// upload that is found a moment later.
 /// </para>
 /// <para>
-/// Finding an upload reserves nothing: every call that names a finished upload gets it, so an application that
+/// Finding an upload reserves nothing. Use <c>TryConsumeAsync</c> for exclusive processing. An application that
 /// records or copies an upload makes that step safe to repeat. The application decides what happens to the
 /// upload afterwards. It stays in the store until the application deletes it, unless its endpoint sets
 /// <see cref="TusUploadEndpointOptions.FinishedUploadRetention"/>: then the expired-uploads cleanup removes it once
 /// <see cref="TusUpload.ExpiresAt"/> passes, and <see cref="TusUpload.KeepAsync"/> keeps it.
 /// </para>
+/// Custom implementations can implement additional capabilities as needed. New members have defaults.
 /// </remarks>
 [PublicAPI]
 public interface ITusUploads
 {
+    /// <summary>Consumes the caller's finished upload on the default endpoint without buffering it.</summary>
+    /// <inheritdoc cref="TryConsumeAsync(string, Func{TusUpload, Stream, CancellationToken, Task}, TusConsumeOptions, CancellationToken)"/>
+    Task<bool> TryConsumeAsync(
+        string fileId,
+        Func<TusUpload, Stream, CancellationToken, Task> consume,
+        CancellationToken cancellationToken
+    ) => TryConsumeAsync(fileId, consume, new TusConsumeOptions(), cancellationToken);
+
+    /// <summary>
+    /// Checks ownership as <c>FindAsync</c> does and holds the upload lock through processing and deletion.
+    /// </summary>
+    /// <param name="fileId">The file id from the upload URL.</param>
+    /// <param name="consume">
+    /// Receives the upload, a stream owned by this call, and the caller's cancellation token. Return normally to
+    /// remove the staged content, including after a final validation refusal. Throw to leave it for retry.
+    /// Do not keep or delete the upload in the callback.
+    /// </param>
+    /// <param name="options">The endpoint and stream requirements.</param>
+    /// <param name="cancellationToken">Cancels opening and processing. Deletion after a normal return is independent.</param>
+    /// <returns>True after removal. False when missing, unfinished, busy, claimed by cleanup, or not the caller's.</returns>
+    /// <remarks>
+    /// The lock covers one process unless a shared provider is registered. Make external effects idempotent by
+    /// file id. A lease loss, crash or failed delete can leave processed content available again.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">A required argument or the endpoint name is null.</exception>
+    /// <exception cref="InvalidOperationException">No current HTTP request exists or the endpoint is undeclared.</exception>
+    /// <exception cref="NotSupportedException">The implementation cannot consume, read or delete uploads.</exception>
+    Task<bool> TryConsumeAsync(
+        string fileId,
+        Func<TusUpload, Stream, CancellationToken, Task> consume,
+        TusConsumeOptions options,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("This implementation does not support exclusive upload consumption.");
+
     /// <summary>
     /// Finds a finished upload of the default upload endpoint that belongs to the caller of the current HTTP
     /// request.

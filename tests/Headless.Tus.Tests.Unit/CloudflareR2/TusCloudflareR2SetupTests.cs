@@ -139,7 +139,9 @@ public sealed class TusCloudflareR2SetupTests : TestBase
     [Theory]
     [InlineData("not-a-url")]
     [InlineData("ftp://acc123.r2.cloudflarestorage.com")]
-    [InlineData("http://127.0.0.1:9000")]
+    [InlineData("http://localhost.example.com:9000")]
+    [InlineData("http://192.0.2.10")]
+    [InlineData("http://user@localhost")]
     [InlineData("https://user:pass@acc123.r2.cloudflarestorage.com")]
     [InlineData("https://acc123.r2.cloudflarestorage.com?x=1")]
     [InlineData("https://acc123.r2.cloudflarestorage.com#frag")]
@@ -154,6 +156,9 @@ public sealed class TusCloudflareR2SetupTests : TestBase
 
     [Theory]
     [InlineData("https://{0}.custom.example.com")]
+    [InlineData("http://127.0.0.1:9000")]
+    [InlineData("http://localhost:9000")]
+    [InlineData("http://[::1]:9000")]
     [InlineData("")]
     [InlineData("   ")]
     public void should_accept_valid_or_blank_endpoint_url(string endpointUrl)

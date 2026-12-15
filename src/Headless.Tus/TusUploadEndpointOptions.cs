@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Microsoft.AspNetCore.Http;
 
 namespace Headless.Tus;
 
@@ -20,6 +21,14 @@ public sealed class TusUploadEndpointOptions
     /// uploads already in progress.
     /// </remarks>
     public long MaxSize { get; set; }
+
+    /// <summary>
+    /// The fixed path prefix a reverse proxy strips, for example <c>/api</c>. Creation prepends it to the
+    /// upload's Location unless the request path base already starts with it. Leave unset for forwarded prefixes.
+    /// </summary>
+    public string? PublicPathPrefix { get; set; }
+
+    internal PathString Prefix => new(PublicPathPrefix?.TrimEnd('/'));
 
     /// <summary>How long an incomplete upload stays resumable after its last write.</summary>
     /// <remarks>
@@ -157,10 +166,31 @@ internal sealed class TusUploadEndpointOptionsValidator : AbstractValidator<TusU
     public TusUploadEndpointOptionsValidator()
     {
         RuleFor(x => x.MaxSize).GreaterThan(0);
+        RuleFor(x => x.PublicPathPrefix)
+            .Must(_IsPathPrefix)
+            .WithMessage("PublicPathPrefix must be a rooted path of unescaped URL segments.");
         RuleFor(x => x.Expiration).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.FinishedUploadRetention).GreaterThan(TimeSpan.Zero);
         RuleForEach(x => x.AllowedContentTypes).NotEmpty();
         RuleForEach(x => x.AllowedFileExtensions).NotEmpty();
         RuleForEach(x => x.RequiredMetadata).NotEmpty();
+    }
+
+    private static bool _IsPathPrefix(string? prefix)
+    {
+        if (string.IsNullOrEmpty(prefix) || prefix is "/")
+        {
+            return true;
+        }
+
+        return prefix[0] == '/'
+            && !prefix.Contains("//", StringComparison.Ordinal)
+            && prefix[1..]
+                .TrimEnd('/')
+                .Split('/')
+                .All(static segment =>
+                    segment is not ("." or "..")
+                    && segment.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '~')
+                );
     }
 }

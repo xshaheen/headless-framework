@@ -119,12 +119,17 @@ internal sealed class TusUploadBinding(ITusStore store, IOptions<TusTenantScopin
     /// stored: one that carries a checksum stores them first and verifies them afterwards, and a store takes them
     /// back when they do not match, so an upload read without the lock can look finished for a moment.
     /// </remarks>
-    public async Task<long?> ReadFinishedLengthAsync(string fileId, CancellationToken cancellationToken)
+    public Task<long?> ReadFinishedLengthAsync(string fileId, CancellationToken cancellationToken)
     {
-        // The caller holds the lock now, and whatever this request read about the upload before that may be older
-        // than what the lock's last holder wrote.
+        // Whatever this request read before taking the lock may be older than what its last holder wrote.
         (store as ITusRequestSnapshotStore)?.ForgetRequestSnapshot(fileId);
 
+        return ReadCurrentFinishedLengthAsync(fileId, cancellationToken);
+    }
+
+    /// <summary>For a caller that already refreshed the upload under its file lock.</summary>
+    public async Task<long?> ReadCurrentFinishedLengthAsync(string fileId, CancellationToken cancellationToken)
+    {
         var length = await store.GetUploadLengthAsync(fileId, cancellationToken).ConfigureAwait(false);
 
         return

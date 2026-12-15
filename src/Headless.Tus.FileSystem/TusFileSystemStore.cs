@@ -175,9 +175,19 @@ public sealed partial class TusFileSystemStore
     }
 
     /// <inheritdoc />
-    public Task<string> GetUploadMetadataAsync(string fileId, CancellationToken cancellationToken)
+    public async Task<string?> GetUploadMetadataAsync(string fileId, CancellationToken cancellationToken)
     {
-        return _Current().GetUploadMetadataAsync(fileId, cancellationToken);
+        var folder = _CurrentFolder(create: false);
+        try
+        {
+            return await _StoreFor(folder).GetUploadMetadataAsync(fileId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DirectoryNotFoundException)
+            when (!string.Equals(folder, _root, StringComparison.Ordinal) && Directory.Exists(_root))
+        {
+            // Tenant folders appear on the first write. A lookup before then has no metadata to return.
+            return null;
+        }
     }
 
     /// <inheritdoc />
