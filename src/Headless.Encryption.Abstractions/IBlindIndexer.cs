@@ -19,7 +19,6 @@ namespace Headless.Encryption;
 /// A context with no scope uses the current tenant; with no current tenant index operations throw
 /// <c>MissingTenantContextException</c> (<c>Headless.MultiTenancy</c>) and never fall back to the host key.
 /// </para>
-/// <para>Custom indexers receive new members with defaults. Override the version reads to support them.</para>
 /// </remarks>
 [PublicAPI]
 public interface IBlindIndexer
@@ -29,9 +28,7 @@ public interface IBlindIndexer
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns>The highest lookup version, or <see langword="null" /> if none exists.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="context" /> is <see langword="null" />.</exception>
-    /// <exception cref="NotSupportedException">The indexer does not support active version reads.</exception>
-    ValueTask<int?> GetActiveKeyVersionAsync(BlindIndexContext context, CancellationToken cancellationToken) =>
-        throw new NotSupportedException("This blind indexer does not support active lookup version reads.");
+    ValueTask<int?> GetActiveKeyVersionAsync(BlindIndexContext context, CancellationToken cancellationToken);
 
     /// <summary>Hashes a value under just the requested lookup version, without creating a key.</summary>
     /// <param name="context">The purpose, scope and hash length of the stored index.</param>
@@ -44,13 +41,12 @@ public interface IBlindIndexer
     /// <exception cref="ArgumentException"><paramref name="value" /> contains a lone surrogate.</exception>
     /// <exception cref="System.Security.Cryptography.CryptographicException">The key fails authentication or has a different identity.</exception>
     /// <exception cref="InvalidOperationException">The key cannot be acquired after repeated eviction.</exception>
-    /// <exception cref="NotSupportedException">The indexer does not support hashing by version.</exception>
     ValueTask<BlindIndex?> ComputeForVersionAsync(
         BlindIndexContext context,
         string value,
         int version,
         CancellationToken cancellationToken
-    ) => throw new NotSupportedException("This blind indexer does not support hashing by lookup version.");
+    );
 
     /// <summary>
     /// Hashes <paramref name="value" /> under the scope's active lookup key, for writing. Creates the scope's lookup key
