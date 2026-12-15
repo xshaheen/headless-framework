@@ -109,6 +109,48 @@ await harness.WaitForInboxCommittedAsync<OrderPlaced>(
 
 Use the same `consumerIdentity` argument with `WaitForInboxStatusAsync<T>` to wait for another persisted status. Both overloads are also available on `MessageStateObserver` for tests that keep their broker.
 
+### Seed and inspect storage
+
+Use `harness.Storage` with the in-memory, PostgreSQL or SQL Server store, including the EF Core registrations. To keep a real broker, call `services.AddMessagingStorageInspector()` and resolve `MessagingStorageInspector` without the harness. The inspector reads the primary store. Use an isolated test database because the raw envelopes may contain sensitive data.
+
+```csharp
+using AwesomeAssertions;
+
+var inspector = provider.GetRequiredService<MessagingStorageInspector>();
+var seed = await inspector.SeedOutboxAsync(
+    new OrderPlaced(Guid.NewGuid()),
+    new OutboxSeedOptions { AddedAt = DateTimeOffset.UnixEpoch, Hold = true },
+    cancellationToken
+);
+var row = (await inspector.GetPublishedAsync(seed.MessageId, cancellationToken)).Single();
+row.Status.Should().Be(StatusName.Scheduled);
+row.NextRetryAt.Should().BeNull();
+```
+
+**Verify:** the held row counts towards backlog age and retry pickup leaves it alone. To test recovery, omit `Hold`. Pickup can claim the row at `NextRetryAt`, which defaults to `AddedAt` or the store's insertion time. Explicit times are truncated to UTC microseconds. Seeding uses the message mapping and storage serializer and skips publish middleware and immediate dispatch.
+
+Both reads match the exact message id across retained versions. Use `GetReceivedAsync(messageId, cancellationToken)` after an inbox commit to inspect `Content` by `ConsumerIdentity`. After a replay, the current generation's `ReplayParentIncarnationId` matches its parent's `IncarnationId`. Rows without an inbox generation have null lineage fields.
+
+A held seed stays scheduled indefinitely. Delete it with `IDataStorage.DeletePublishedMessageAsync(seed.StorageId, cancellationToken)` before an all-storage reset, or use `StorageWaitScope.ThisHost` to ignore seeds the host never picked up.
+
+### Fail an outbox write
+
+Register callbacks before building the test host. They run on the built-in stores with any transport, including additional relational outboxes. A direct send bypasses storage.
+
+```csharp
+services.AddMessagingStorageInterceptor(afterStore: write =>
+{
+    if (write.Transaction is not null && string.Equals(write.MessageName, "orders.placed", StringComparison.Ordinal))
+    {
+        throw new System.IO.IOException("Simulated outbox failure");
+    }
+});
+```
+
+**Verify:** publish through `unit.Outbox` in a matching database transaction. Let the exception abort the unit, then check that neither the business change nor the published row persisted.
+
+Use `beforeStore` to prevent insertion. Use `afterStore` to observe a successful insert before the caller commits. Throwing after a standalone write leaves the row stored. In-memory enlistment calls `afterStore` after buffering, before the unit completes. A batch calls every before callback before writing and the after callbacks only after the batch succeeds. Callbacks run synchronously, can overlap across calls and propagate exceptions. The last registration wins. Never dispose or complete the callback's transaction.
+
 ### Share a database across hosts
 
 A suite often runs several hosts against one relational database: a host variant one test builds and disposes, a host that provisions the schema and runs seeders, a tool host. Such a host can store a row and stop before its own dispatcher settles it. The shared host picks that row up only through its retry pickup, after the dispatch grace, which a frozen `FakeTimeProvider` never reaches. With the default scope, every later reset waits on that row and throws `TimeoutException` naming it, before the database reset that would delete it runs.

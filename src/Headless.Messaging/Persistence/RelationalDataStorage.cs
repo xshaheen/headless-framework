@@ -256,8 +256,16 @@ internal sealed partial class RelationalDataStorage
             services.GetRequiredService<INodeMembership>(),
             services.GetRequiredService<ILogger<RelationalDataStorage>>(),
             holdsReceived
-        );
+        )
+        {
+            StoreInterceptor = services.GetService<IOutboxStoreInterceptor>(),
+        };
     }
+
+    private IOutboxStoreInterceptor? StoreInterceptor { get; init; }
+
+    internal (RelationalMessagingStorage Database, MessagingTables Tables, int Timeout) GetRelationalContext() =>
+        (_storage, _t, CommandTimeoutSeconds);
 
     private MessagingOptions Options => _messagingOptions.Value;
 

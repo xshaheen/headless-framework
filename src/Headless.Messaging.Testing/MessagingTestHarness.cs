@@ -137,6 +137,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         _EnsureInMemoryInfrastructure(services);
 
         services.AddSingleton<TestHarnessMarkerService>();
+        services.AddMessagingStorageInspector();
 
         // Disable parallelism for deterministic single-threaded test execution
         services.Configure<MessagingOptions>(opt =>
@@ -1029,6 +1030,9 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// </summary>
     /// <remarks>To enlist a publish instead, publish through the <c>Outbox</c> of the <see cref="IUnitOfWork"/> handed to <see cref="RunInUnitOfWorkAsync(Func{IServiceProvider, IUnitOfWork, Task})"/>.</remarks>
     public IQueue Queue => _harnessScope.ServiceProvider.GetRequiredService<IQueue>();
+
+    /// <summary>Inspects persisted rows and seeds the primary outbox without sending to the transport.</summary>
+    public MessagingStorageInspector Storage => GetRequiredService<MessagingStorageInspector>();
 
     /// <summary>
     /// Resolves an arbitrary service from the harness-owned scope (see <see cref="Publisher"/>), so a scoped
