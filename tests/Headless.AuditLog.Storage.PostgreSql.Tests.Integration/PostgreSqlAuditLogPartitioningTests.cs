@@ -120,6 +120,8 @@ public sealed class PostgreSqlAuditLogPartitioningTests(PostgreSqlAuditLogFixtur
         );
         await host.Services.ProvisionResourcesAsync(AbortToken);
         await host.StartAsync(AbortToken);
+        // The aggregate health report includes the background resource readiness check.
+        await host.Services.WaitForWarmupAsync(AbortToken);
 
         var healthChecks = host.Services.GetRequiredService<HealthCheckService>();
 
