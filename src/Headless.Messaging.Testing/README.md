@@ -4,7 +4,7 @@ In-process test harness for asserting on published, consumed, faulted, and exhau
 
 ## Why use this package
 
-Integration-testing a messaging pipeline typically requires a running broker and timing-sensitive polling. This package eliminates both: it wires the full pipeline in memory and exposes awaitable assertions that block until the expected message arrives (or the timeout elapses).
+Run the messaging pipeline in memory and await a publish, consumption, or storage transition. With the built-in stores, you can also seed an outbox backlog, inspect serialized rows and replay lineage, or inject a failure during an enlisted write.
 
 ## Install
 

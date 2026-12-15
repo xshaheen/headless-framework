@@ -54,7 +54,7 @@ public sealed class GatedModule : IMessagingModule
 /// does on in-memory storage, so a shared host on the application's database resets without clearing observations
 /// under a consumer that is still running. Each engine runs the same tests through its own derived class.
 /// </summary>
-public abstract class RelationalResetTestsBase : TestBase
+public abstract partial class RelationalResetTestsBase : TestBase
 {
     private const string _MessageName = "tests.messaging-testing.gated-event";
     private const string _AbandonedName = "orders.placed";
@@ -385,7 +385,7 @@ public abstract class RelationalResetTestsBase : TestBase
         return await _StartHostOnAsync(await CreateDatabaseAsync(databaseSuffix));
     }
 
-    private async Task<HarnessHost> _StartHostOnAsync(string connectionString)
+    private ServiceCollection _CreateServices(string connectionString)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -400,8 +400,13 @@ public abstract class RelationalResetTestsBase : TestBase
             messaging.Message<GatedEvent>(_MessageName);
             messaging.AddModule<GatedModule>();
         });
-        services.AddMessagingTestHarness();
+        return services;
+    }
 
+    private async Task<HarnessHost> _StartHostOnAsync(string connectionString)
+    {
+        var services = _CreateServices(connectionString);
+        services.AddMessagingTestHarness();
         var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
 
         // A bare provider runs no deploy step, so the storage tables are created here before messaging verifies them.
