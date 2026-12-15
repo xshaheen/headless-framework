@@ -310,24 +310,48 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
         }
     }
 
-    [Fact]
-    public async Task should_commit_writer_entry_immediately()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_commit_an_explicit_event_with_its_timestamp_and_redacted_data(bool standalone)
     {
         // given
-        using var host = await _StartHostAsync();
+        using var host = await PostgreSqlTestDatabase.StartHostAsync(
+            fixture.ConnectionString,
+            _Schema,
+            configureOptions: options => options.SensitiveDataKeys.Add("email"),
+            cancellationToken: AbortToken
+        );
         await using var scope = host.Services.CreateAsyncScope();
-        var writer = scope.ServiceProvider.GetRequiredService<IAuditLogWriter<object>>();
         var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<object>>();
+        var request = new AuditLogWriteRequest
+        {
+            Action = "authorization.forbidden",
+            Success = false,
+            CreatedAt = _Timestamp.ToOffset(TimeSpan.FromHours(3)),
+            Data = new(StringComparer.Ordinal) { ["Email"] = "original" },
+            Properties = new Dictionary<string, object?>(StringComparer.Ordinal) { ["reason"] = "internal" },
+        };
 
         // when
-        await writer.WriteAsync(
-            new AuditLogWriteRequest { Action = "authorization.forbidden", Success = false },
-            AbortToken
-        );
+        if (standalone)
+        {
+            await scope.ServiceProvider.GetRequiredService<IAuditLogWriter<object>>().WriteAsync(request, AbortToken);
+        }
+        else
+        {
+            await scope.ServiceProvider.GetRequiredService<IAuditLog<object>>().LogAsync(request, AbortToken);
+        }
+
         var page = await reader.QueryAsync(new() { Action = "authorization.forbidden" }, cancellationToken: AbortToken);
 
         // then
-        page.Items.Should().ContainSingle().Which.Success.Should().BeFalse();
+        var entry = page.Items.Should().ContainSingle().Which;
+        entry.Success.Should().BeFalse();
+        entry.CreatedAt.Should().Be(_Timestamp);
+        entry.CreatedAt.Offset.Should().Be(TimeSpan.Zero);
+        entry.NewValues!.Should().ContainSingle();
+        entry.NewValues["Email"].Should().BeOfType<JsonElement>().Which.GetString().Should().Be("***");
     }
 
     private Task<IHost> _StartHostAsync()

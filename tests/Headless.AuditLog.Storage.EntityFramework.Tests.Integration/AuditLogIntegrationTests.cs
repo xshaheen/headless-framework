@@ -4,6 +4,7 @@ using Headless.EntityFramework;
 using Headless.EntityFramework.Testing;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Fixture;
 
@@ -430,6 +431,88 @@ public sealed class AuditLogIntegrationTests : TestBase
         entry.OldValues.Should().NotBeNull();
         entry.NewValues.Should().BeNull();
         entry.OldValues.Should().ContainKey("CustomerName");
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task should_store_the_event_instant_and_apply_explicit_data_policy_before_enrichment(
+        bool standalone,
+        bool redact
+    )
+    {
+        var enricher = new EventEnricher();
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
+            configure: options =>
+            {
+                if (redact)
+                {
+                    options.SensitiveDataKeys.Add("email");
+                }
+            },
+            configureServices: services => services.AddSingleton<IAuditLogEntryEnricher>(enricher)
+        );
+        await using var connection = conn;
+        await using var provider = sp;
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AuditTestDbContext>();
+        var request = new AuditLogWriteRequest
+        {
+            Action = "order.imported",
+            CreatedAt = new DateTimeOffset(2005, 3, 1, 1, 0, 0, TimeSpan.FromHours(3)),
+            Properties = new Dictionary<string, object?>(StringComparer.Ordinal) { ["reason"] = "import" },
+            Data = new(StringComparer.Ordinal)
+            {
+                ["recipients"] = new[] { new { Email = "original", Rank = 2 } },
+                ["contact"] = JsonElement.Parse("""{"EMAIL":"original"}"""),
+            },
+        };
+
+        if (standalone)
+        {
+            await scope
+                .ServiceProvider.GetRequiredService<IAuditLogWriter<AuditTestDbContext>>()
+                .WriteAsync(request, AbortToken);
+        }
+        else
+        {
+            await scope
+                .ServiceProvider.GetRequiredService<IAuditLog<AuditTestDbContext>>()
+                .LogAsync(request, AbortToken);
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        var expected = redact ? "***" : "original";
+        enricher.Reason.Should().Be("import");
+        enricher.Email.Should().Be(expected);
+        var row = await db.Set<AuditLogEntry>().AsNoTracking().SingleAsync(AbortToken);
+        row.CreatedAt.Should().Be(request.CreatedAt.Value.UtcDateTime);
+        row.CreatedAt.Kind.Should().Be(DateTimeKind.Utc);
+        row.NewValues!.Keys.Should().BeEquivalentTo("recipients", "contact");
+        var recipient = row.NewValues["recipients"].Should().BeOfType<JsonElement>().Which[0];
+        recipient.GetProperty("Email").GetString().Should().Be(expected);
+        recipient.GetProperty("Rank").GetInt32().Should().Be(2);
+        row.NewValues["contact"]
+            .Should()
+            .BeOfType<JsonElement>()
+            .Which.GetProperty("EMAIL")
+            .GetString()
+            .Should()
+            .Be(expected);
+    }
+
+    private sealed class EventEnricher : IAuditLogEntryEnricher
+    {
+        public string? Reason { get; private set; }
+        public string? Email { get; private set; }
+
+        public void Enrich(EntityEntry<AuditLogEntry> entry)
+        {
+            Reason = entry.Entity.Properties?.GetValueOrDefault("reason") as string;
+            var payload = JsonSerializer.SerializeToElement(entry.Entity.NewValues, AuditLogJson.SerializerOptions);
+            Email = payload.GetProperty("recipients")[0].GetProperty(nameof(Email)).GetString();
+        }
     }
 
     [Fact]

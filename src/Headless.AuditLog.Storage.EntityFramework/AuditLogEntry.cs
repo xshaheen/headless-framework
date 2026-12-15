@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel.DataAnnotations.Schema;
+
 namespace Headless.AuditLog;
 
 /// <summary>
@@ -17,8 +19,15 @@ public sealed class AuditLogEntry
     /// <summary>Auto-generated sequential ID.</summary>
     public long Id { get; init; }
 
-    /// <summary>UTC timestamp when the entry was captured.</summary>
+    /// <summary>UTC event timestamp.</summary>
     public DateTime CreatedAt { get; init; }
+
+    /// <summary>
+    /// The explicit request's <see cref="AuditLogWriteRequest.Properties"/> during enrichment only.
+    /// Always <see langword="null"/> for automatic changes and rows read from storage.
+    /// </summary>
+    [NotMapped, JsonIgnore]
+    public IReadOnlyDictionary<string, object?>? Properties { get; internal set; }
 
     // Actor
     /// <summary>ID of the user who triggered the change.</summary>
