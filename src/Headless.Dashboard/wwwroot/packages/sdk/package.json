@@ -25,14 +25,14 @@
   },
   "dependencies": {
     "@internationalized/date": "3.12.4",
-    "@tanstack/react-query": "5.108.6",
+    "@tanstack/react-query": "5.108.7",
     "clsx": "2.1.1",
     "lucide-react": "1.89.0",
     "react-aria": "3.54.0",
     "react-aria-components": "1.23.0",
     "react-router": "8.5.3",
     "recharts": "3.11.3",
-    "sugar-high": "2.7.0",
+    "sugar-high": "2.7.1",
     "zustand": "5.1.0"
   },
   "devDependencies": {
