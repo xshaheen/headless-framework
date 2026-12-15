@@ -6,6 +6,9 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Sql;
+using Headless.Sql.PostgreSql;
+using Headless.Sql.SqlServer;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -64,6 +67,8 @@ public sealed class StoreChaosPostgreSqlFixture : HeadlessPostgreSqlFixture, ISt
     public void ConfigureCoordination(HeadlessCoordinationSetupBuilder setup) => setup.UsePostgreSql(ConnectionString);
 
     public void ConfigureStore(DbContextOptionsBuilder db) => db.UseNpgsql(ConnectionString);
+
+    public ISqlDialect Dialect => PostgreSqlDialect.Instance;
 
     public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder) =>
         builder.UsePostgreSqlClaims();
@@ -129,6 +134,8 @@ public sealed class StoreChaosSqlServerFixture : HeadlessSqlServerFixture, IStor
     public void ConfigureCoordination(HeadlessCoordinationSetupBuilder setup) => setup.UseSqlServer(ConnectionString);
 
     public void ConfigureStore(DbContextOptionsBuilder db) => db.UseSqlServer(ConnectionString);
+
+    public ISqlDialect Dialect => SqlServerDialect.Instance;
 
     public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder) =>
         builder.UseSqlServerClaims();

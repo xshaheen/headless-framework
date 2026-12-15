@@ -2,6 +2,8 @@
 
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Sql.Sqlite;
+using Headless.Sql.SqlServer;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -21,7 +23,10 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
     [Fact]
     public void sql_server_model_uses_the_database_lease_clock_without_native_claim_registration()
     {
-        using var provider = new ServiceCollection().AddSingleton(new JobsStorageOptions()).BuildServiceProvider();
+        using var provider = new ServiceCollection()
+            .AddSingleton(new JobsStorageOptions())
+            .AddSingleton(new JobsSqlDialect(SqlServerDialect.Instance))
+            .BuildServiceProvider();
         var options = new DbContextOptionsBuilder<JobsDbContext>()
             .UseSqlServer("Server=localhost;Database=model_only")
             .UseApplicationServiceProvider(provider)
@@ -32,6 +37,43 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
 
         sql.Should().Contain("TODATETIMEOFFSET(SYSUTCDATETIME(), 0)");
     }
+
+    [Fact]
+    public void standalone_model_requires_a_jobs_dialect_even_when_another_store_has_one()
+    {
+        using var services = new ServiceCollection()
+            .AddSingleton(new JobsStorageOptions())
+            .AddSingleton<Headless.Sql.ISqlDialect>(SqliteDialect.Instance)
+            .BuildServiceProvider();
+        using var context = _StandaloneContext(services);
+
+        var build = () => context.Model;
+
+        build.Should().Throw<InvalidOperationException>().WithMessage("*JobsSqlDialect*");
+    }
+
+    [Fact]
+    public void standalone_model_rejects_a_dialect_for_a_different_database()
+    {
+        using var services = new ServiceCollection()
+            .AddSingleton(new JobsStorageOptions())
+            .AddSingleton(new JobsSqlDialect(SqlServerDialect.Instance))
+            .BuildServiceProvider();
+        using var context = _StandaloneContext(services);
+
+        var build = () => context.Model;
+
+        build.Should().Throw<InvalidOperationException>().WithMessage("*SQL Server*Sqlite*");
+    }
+
+    private static JobsDbContext _StandaloneContext(IServiceProvider services) =>
+        new(
+            new DbContextOptionsBuilder<JobsDbContext>()
+                .UseSqlite("Data Source=:memory:")
+                .UseApplicationServiceProvider(services)
+                .EnableServiceProviderCaching(false)
+                .Options
+        );
 
     [Fact]
     public void customizer_maps_the_reservation_table_into_the_configured_schema()
@@ -125,6 +167,7 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddSingleton(new JobsStorageOptions { Schema = schema });
+        services.AddSingleton(new JobsSqlDialect(SqliteDialect.Instance));
         var provider = services.BuildServiceProvider();
 
         var options = new DbContextOptionsBuilder<ConsumerDbContext>()

@@ -57,15 +57,16 @@ public abstract class JobsStorageHealthCheckConformanceTests<TFixture>(TFixture 
         builder.Services.AddHeadlessJobs(jobs =>
             jobs.DisableBackgroundServices()
                 .UseEntityFramework(ef =>
-                    ef.UseJobsDbContext<JobsDbContext>(db =>
-                    {
-                        fixture.ConfigureStore(db);
-                        // Keeps the fixture's provider and settings, and swaps only where the store connects.
-                        var relational = db.Options.Extensions.OfType<RelationalOptionsExtension>().Single();
-                        ((IDbContextOptionsBuilderInfrastructure)db).AddOrUpdateExtension(
-                            relational.WithConnectionString(storeConnectionString)
-                        );
-                    })
+                    ef.UsePortableClaims(fixture.Dialect)
+                        .UseJobsDbContext<JobsDbContext>(db =>
+                        {
+                            fixture.ConfigureStore(db);
+                            // Keeps the fixture's provider and settings, and swaps only where the store connects.
+                            var relational = db.Options.Extensions.OfType<RelationalOptionsExtension>().Single();
+                            ((IDbContextOptionsBuilderInfrastructure)db).AddOrUpdateExtension(
+                                relational.WithConnectionString(storeConnectionString)
+                            );
+                        })
                 )
         );
 

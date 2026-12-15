@@ -2,8 +2,6 @@
 
 using System.Data.Common;
 using System.Text;
-using Headless.Sql;
-using Headless.Sql.SqlServer;
 
 namespace Tests;
 
@@ -12,8 +10,6 @@ namespace Tests;
 public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fixture)
     : JobsClaimIndexConformanceTests<SqlServerJobsCoordinationFixture>(fixture)
 {
-    protected override ISqlDialect Dialect => SqlServerDialect.Instance;
-
     protected override bool Sorts(string plan) => plan.Contains("PhysicalOp=\"Sort\"", StringComparison.Ordinal);
 
     protected override bool ScansTable(string plan) =>

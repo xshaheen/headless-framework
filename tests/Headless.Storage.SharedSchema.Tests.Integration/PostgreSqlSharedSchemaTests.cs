@@ -11,6 +11,7 @@ using Headless.Permissions;
 using Headless.Sequences;
 using Headless.Settings;
 using Headless.Sql;
+using Headless.Sql.PostgreSql;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -125,6 +126,8 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
     {
         setup.UsePostgreSql();
     }
+
+    protected override ISqlDialect JobsDialect => PostgreSqlDialect.Instance;
 
     protected override void UseJobsStore(DbContextOptionsBuilder db, string connectionString)
     {

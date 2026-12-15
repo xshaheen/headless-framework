@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Coordination;
+using Headless.Sql.SqlServer;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -98,10 +99,15 @@ public static class SetupSqlServerJobsEntityFramework
         /// Uses SQL Server atomic, read-past claims for the Jobs Entity Framework persistence provider.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+        /// <exception cref="InvalidOperationException">A claim strategy has already been selected.</exception>
         public JobsEfCoreOptionBuilder<TTimeJob, TCronJob> UseSqlServerClaims()
         {
             Argument.IsNotNull(builder);
-            builder.UseClaimStrategy(typeof(SqlServerJobsClaimStrategy<,,>), GuidGeneratorKey);
+            builder.UseClaimStrategy(
+                typeof(SqlServerJobsClaimStrategy<,,>),
+                GuidGeneratorKey,
+                SqlServerDialect.Instance
+            );
             return builder;
         }
     }

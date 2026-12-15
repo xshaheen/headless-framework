@@ -3,7 +3,6 @@
 using System.Globalization;
 using Headless.Fencing;
 using Headless.Sql;
-using Headless.Sql.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -28,6 +27,7 @@ internal sealed class JobsRowSet
     private readonly StoreObjectIdentifier _store;
     private readonly ISqlGenerationHelper _sql;
     private readonly ISqlDialect _dialect;
+    private readonly string? _provider;
     private readonly List<string> _assignments = [];
     private readonly List<(RelationalTypeMapping Mapping, string Name, object? Value)> _parameters = [];
     private readonly List<(string Name, IReadOnlyCollection<Guid> Values)> _lists = [];
@@ -43,6 +43,7 @@ internal sealed class JobsRowSet
         _store = StoreObjectIdentifier.Table(tableName, _entity.GetSchema());
         _sql = context.GetService<ISqlGenerationHelper>();
         _dialect = JobsSqlDialects.Resolve(context);
+        _provider = context.Database.ProviderName;
     }
 
     /// <summary>Starts an empty set of assignments for rows of <typeparamref name="TEntity"/>.</summary>
@@ -123,7 +124,7 @@ internal sealed class JobsRowSet
         var milliseconds = (long)Math.Round(offset.TotalMilliseconds, MidpointRounding.ToEven);
         var ms = milliseconds.ToString(CultureInfo.InvariantCulture);
 
-        if (JobsSqlDialects.IsSqlite(_dialect))
+        if (_provider is JobsSqlDialects.Sqlite)
         {
             // EF Core's SQLite provider stores a DateTime as this trimmed text, so the stamp sorts and compares with
             // the values EF Core writes.
@@ -137,7 +138,7 @@ internal sealed class JobsRowSet
             return $"rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'{modifier}), '0'), '.')";
         }
 
-        if (_dialect is PostgreSqlDialect)
+        if (_provider is JobsSqlDialects.PostgreSql)
         {
             var now = columnType.StartsWith("timestamp without time zone", StringComparison.OrdinalIgnoreCase)
                 ? "(clock_timestamp() AT TIME ZONE 'UTC')"
@@ -219,13 +220,13 @@ internal sealed class JobsRowSet
 
         var now = DatabaseNowSql(nameof(BaseJobEntity.ChangedAt));
 
-        if (_dialect is PostgreSqlDialect)
+        if (_provider is JobsSqlDialects.PostgreSql)
         {
             // PostgreSQL timestamps count microseconds, its smallest step.
             return $"{column} = GREATEST({now}, {column} + INTERVAL '1 microsecond')";
         }
 
-        if (JobsSqlDialects.IsSqlite(_dialect))
+        if (_provider is JobsSqlDialects.Sqlite)
         {
             // SQLite stores the marker as text and has no tick arithmetic on it, so the clock alone stamps it, as the
             // EF Core translation does there.

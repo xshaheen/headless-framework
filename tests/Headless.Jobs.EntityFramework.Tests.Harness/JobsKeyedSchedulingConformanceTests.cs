@@ -376,7 +376,8 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
             options.DisableBackgroundServices();
             options.AddModule<CoordinatedJobsModule>();
             options.UseEntityFramework(ef =>
-                ef.UseApplicationDbContext<TContext>(ConfigurationType.IgnoreModelCustomizer)
+                ef.UsePortableClaims(fixture.Dialect)
+                    .UseApplicationDbContext<TContext>(ConfigurationType.IgnoreModelCustomizer)
             );
         });
         if (scheduleProbe is not null)

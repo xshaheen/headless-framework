@@ -3,6 +3,7 @@ using Headless.Dashboard;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Api.Demo;
+using Headless.Sql.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 
 // Run a local Postgres first:
@@ -23,9 +24,11 @@ builder.Services.AddHeadlessJobs(options =>
     options.AddModule<Headless.Jobs.Api.Demo.JobsModule>();
     options.UseEntityFramework(efOptions =>
     {
-        efOptions.UseJobsDbContext<JobsDbContext>(dbOptions =>
-            dbOptions.UseNpgsql(connectionString, npgsql => npgsql.MigrationsAssembly("Headless.Jobs.Api.Demo"))
-        );
+        efOptions
+            .UsePortableClaims(PostgreSqlDialect.Instance)
+            .UseJobsDbContext<JobsDbContext>(dbOptions =>
+                dbOptions.UseNpgsql(connectionString, npgsql => npgsql.MigrationsAssembly("Headless.Jobs.Api.Demo"))
+            );
     });
 });
 

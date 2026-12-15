@@ -3,7 +3,6 @@
 using System.Data;
 using Headless.Fencing;
 using Headless.Sql;
-using Headless.Sql.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -218,10 +217,9 @@ internal static class JobsSubtreeLeaseWalk
                     + $" AND {JobsLeaseGrant.HeldLive(columns, holderParameter)}"
                     + $" AND {JobsLeaseGrant.CurrentFence(columns, "jobs_node", nodeParameter, generationParameter)}";
                 var deadline = JobsLeaseGrant.StoredDeadline(columns, "jobs_deadline", nodeParameter);
-                var sql =
-                    dialect is PostgreSqlDialect || JobsSqlDialects.IsSqlite(dialect)
-                        ? $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {columns.Id};"
-                        : $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{columns.Id} WHERE {where};";
+                var sql = JobsSqlDialects.UsesReturning(context)
+                    ? $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {columns.Id};"
+                    : $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{columns.Id} WHERE {where};";
 
                 await using var command = connection.CreateCommand();
                 command.Transaction = JobsLeaseRows.Transaction(context);

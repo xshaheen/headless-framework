@@ -2,8 +2,6 @@
 
 using System.Data.Common;
 using System.Text;
-using Headless.Sql;
-using Headless.Sql.PostgreSql;
 
 namespace Tests;
 
@@ -12,8 +10,6 @@ namespace Tests;
 public sealed class PostgreSqlClaimIndexTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsClaimIndexConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture)
 {
-    protected override ISqlDialect Dialect => PostgreSqlDialect.Instance;
-
     protected override bool Sorts(string plan) => plan.Contains("Sort", StringComparison.Ordinal);
 
     protected override bool ScansTable(string plan) => plan.Contains("Seq Scan", StringComparison.Ordinal);

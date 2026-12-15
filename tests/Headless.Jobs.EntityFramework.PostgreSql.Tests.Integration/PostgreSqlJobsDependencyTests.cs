@@ -1,21 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text.Json;
-using Headless.Jobs.Infrastructure;
 using Headless.Testing.Tests;
 
 namespace Tests;
 
 public sealed class PostgreSqlJobsDependencyTests : TestBase
 {
-    [Fact]
-    public void selecting_sql_server_without_its_dialect_names_the_missing_package()
-    {
-        var resolve = () => JobsSqlDialects.Resolve("Microsoft.EntityFrameworkCore.SqlServer");
-
-        resolve.Should().Throw<InvalidOperationException>().WithMessage("*Headless.Sql.SqlServer*");
-    }
-
     [Fact]
     public async Task postgresql_only_host_does_not_pull_in_sql_server_dependencies()
     {
@@ -38,5 +29,7 @@ public sealed class PostgreSqlJobsDependencyTests : TestBase
         libraries.Should().NotContain("Headless.Sql.SqlServer");
         libraries.Should().NotContain("Microsoft.Data.SqlClient");
         libraries.Should().NotContain("System.Security.Cryptography.Pkcs");
+        libraries.Should().NotContain("Headless.Sql.Sqlite");
+        libraries.Should().NotContain("Microsoft.Data.Sqlite.Core");
     }
 }

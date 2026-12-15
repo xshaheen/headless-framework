@@ -5,6 +5,7 @@ using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Sql.PostgreSql;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -179,7 +180,8 @@ public sealed partial class OutboxBridgeIntegrationTests
             options.DisableBackgroundServices();
             options.AddModule<DeadlineModule>();
             options.UseEntityFramework(ef =>
-                ef.UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(fixture.ConnectionString))
+                ef.UsePortableClaims(PostgreSqlDialect.Instance)
+                    .UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(fixture.ConnectionString))
             );
         });
         services.AddSingleton<DeadlineEvidence>();

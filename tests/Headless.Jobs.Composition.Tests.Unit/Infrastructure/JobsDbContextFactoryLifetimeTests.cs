@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Sql.Sqlite;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -69,6 +70,7 @@ public sealed class JobsDbContextFactoryLifetimeTests : TestBase
     private static void _AddJobs(ServiceCollection services)
     {
         var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
+        builder.UsePortableClaims(SqliteDialect.Instance);
         ServiceBuilder.UseJobsDbContext<TestJobsDbContext, TimeJobEntity, CronJobEntity>(builder, _UseSqlite);
         builder.ConfigureServices(services);
     }
