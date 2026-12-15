@@ -49,6 +49,9 @@ jobs:
     name: "Select checks"
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       dotnet: ${{ steps.changes.outputs.dotnet }}
       dotnet-scope: ${{ steps.scope.outputs.scope }}
@@ -57,6 +60,7 @@ jobs:
       unit-shards: ${{ steps.scope.outputs.unit_shards }}
       analyzer-shards: ${{ steps.scope.outputs.analyzer_shards }}
       non-unit-compile: ${{ steps.scope.outputs.non_unit_compile }}
+      push-ci-passed: ${{ steps.push-ci.outputs.passed }}
     steps:
       - name: "Check out repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,6 +82,27 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: make ci-scope >> "$GITHUB_OUTPUT"
+
+      # On a release, skip jobs that already passed on main's push CI for this exact SHA.
+      # Any missing run or API error falls back to false so validation still runs in full.
+      - name: "Check whether push CI already passed for this release commit"
+        id: push-ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          passed=false
+          if [[ "$EVENT_NAME" == "release" ]]; then
+            if count=$(gh api \
+              "repos/${REPO}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${HEAD_SHA}&status=completed&per_page=10" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success")] | length' 2>/dev/null) && [[ "${count:-0}" -gt 0 ]]; then
+              passed=true
+            fi
+          fi
+          echo "passed=${passed}" >> "$GITHUB_OUTPUT"
 
   # Runs in parallel from t=0 alongside check selection so script tests and static Python checks
   # never sit on the critical path to .NET compilation. Docs-only PRs still get full invariant checks.
@@ -145,7 +170,7 @@ jobs:
   format:
     name: "Lint · C# formatting"
     needs: changes
-    if: needs.changes.outputs.dotnet == 'true'
+    if: needs.changes.outputs.dotnet == 'true' && needs.changes.outputs.push-ci-passed != 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
@@ -197,7 +222,7 @@ jobs:
   analyzers:
     name: "Lint · .NET analyzers (${{ matrix.shard }})"
     needs: changes
-    if: needs.changes.outputs.dotnet == 'true' && needs.changes.outputs.analyzer-shards != '[]'
+    if: needs.changes.outputs.dotnet == 'true' && needs.changes.outputs.analyzer-shards != '[]' && needs.changes.outputs.push-ci-passed != 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     permissions:
@@ -308,7 +333,7 @@ jobs:
   dashboards:
     name: "Frontend · ${{ matrix.name }} dashboard"
     needs: changes
-    if: needs.changes.outputs.dashboards == 'true'
+    if: needs.changes.outputs.dashboards == 'true' && needs.changes.outputs.push-ci-passed != 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     strategy:
@@ -366,7 +391,7 @@ jobs:
   tus-demo:
     name: "Frontend · Tus demo"
     needs: changes
-    if: needs.changes.outputs.tus == 'true'
+    if: needs.changes.outputs.tus == 'true' && needs.changes.outputs.push-ci-passed != 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     defaults:
@@ -408,7 +433,8 @@ jobs:
       fail-fast: false
       matrix:
         # Africa/Cairo is a release-only leg catching local-offset and DST bugs that UTC masks.
-        tz: ${{ fromJSON((github.event_name == 'release' || inputs.release_checks) && '["UTC", "Africa/Cairo"]' || '["UTC"]') }}
+        # When push CI already passed on main for this release commit, skip the duplicate UTC leg.
+        tz: ${{ fromJSON(github.event_name == 'release' && needs.changes.outputs.push-ci-passed == 'true' && '["Africa/Cairo"]' || (github.event_name == 'release' || inputs.release_checks) && '["UTC", "Africa/Cairo"]' || '["UTC"]') }}
         shard: ${{ fromJSON(needs.changes.outputs.unit-shards) }}
     env:
       PRIMARY: ${{ matrix.tz == 'UTC' }}
