@@ -2,6 +2,7 @@
 
 using Headless.Fencing;
 using Headless.Jobs;
+using Headless.Sql.PostgreSql;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -15,8 +16,9 @@ namespace Tests;
 public sealed class PostgreSqlJobsModelNamingTests : TestBase
 {
     // Building the model never opens a connection, so no container is needed.
-    private static readonly IModel _Model = JobsModelNaming.BuildDesignTimeModel(db =>
-        db.UseNpgsql("Host=localhost;Database=model_only")
+    private static readonly IModel _Model = JobsModelNaming.BuildDesignTimeModel(
+        PostgreSqlDialect.Instance,
+        db => db.UseNpgsql("Host=localhost;Database=model_only")
     );
 
     [Fact]
@@ -113,6 +115,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
         // the final column or the index DDL fails, and on PostgreSQL the cron insert's ON CONFLICT predicate no longer
         // matches the unique index.
         var model = JobsModelNaming.BuildDesignTimeModel(
+            PostgreSqlDialect.Instance,
             db => db.UseNpgsql("Host=localhost;Database=model_only"),
             modelBuilder =>
                 modelBuilder

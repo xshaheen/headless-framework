@@ -12,6 +12,7 @@ using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.MultiTenancy;
+using Headless.Sql;
 using Headless.Testing;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -57,6 +58,9 @@ public interface IJobsCoordinationFixture
 
     /// <summary>Wires the EF Core provider for the Jobs store (e.g. <c>db.UseNpgsql(ConnectionString)</c>).</summary>
     void ConfigureStore(DbContextOptionsBuilder db);
+
+    /// <summary>Renders the lease SQL when the fixture selects portable claims.</summary>
+    ISqlDialect Dialect { get; }
 
     /// <summary>Enables this backend's native claim strategy through the public Jobs EF builder.</summary>
     void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder);
@@ -352,6 +356,10 @@ public static partial class JobsCoordinationFixtureExtensions
                 if (useNativeClaims)
                 {
                     fixture.ConfigureClaims(ef);
+                }
+                else
+                {
+                    ef.UsePortableClaims(fixture.Dialect);
                 }
             });
         });

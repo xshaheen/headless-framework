@@ -24,9 +24,6 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
     private const int _FinishedRows = 5000;
     private const int _DueRows = 5;
 
-    /// <summary>The dialect the provider's native claims render with.</summary>
-    protected abstract ISqlDialect Dialect { get; }
-
     /// <summary>Refreshes the planner's statistics for <paramref name="qualifiedTable"/>.</summary>
     protected abstract Task AnalyzeAsync(DbConnection connection, string qualifiedTable, CancellationToken ct);
 
@@ -177,7 +174,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
     {
         var mapping = TimeJobRelationalMapping.Create<JobsDbContext, TimeJobEntity>(db);
         var gate = includeTimedChildGate ? $"\n  {TimedChildGateSql.Build(mapping)}" : string.Empty;
-        var sql = Dialect.Render(
+        var sql = fixture.Dialect.Render(
             new SqlClaimNext(
                 mapping.Table,
                 [mapping.Id],

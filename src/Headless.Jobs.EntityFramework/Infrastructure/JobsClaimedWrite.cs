@@ -6,7 +6,6 @@ using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
 using Headless.Sql;
-using Headless.Sql.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -198,10 +197,9 @@ internal static class JobsClaimedWrite
             $"{columns.Id} = {id} AND {columns.Generation} = {generation}"
             + $" AND {columns.State} = {_ActiveLiteral} AND {columns.ExpiresAt} > {SqlDialectTokens.Now}"
             + $" AND {set.Column(nameof(TimeJobEntity.Status))} = {running}";
-        var sql =
-            dialect is PostgreSqlDialect || JobsSqlDialects.IsSqlite(dialect)
-                ? $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {projected};"
-                : $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{projected} WHERE {where};";
+        var sql = JobsSqlDialects.UsesReturning(context)
+            ? $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {projected};"
+            : $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{projected} WHERE {where};";
 
         var connection = JobsLeaseRows.Connection(context);
         var openedHere = connection.State != ConnectionState.Open;

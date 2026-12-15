@@ -17,6 +17,7 @@ using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
 using Headless.RateLimiting;
 using Headless.Sequences;
+using Headless.Sql.PostgreSql;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 
@@ -162,7 +163,10 @@ builder.Services.AddHeadlessJobs(options =>
 
     if (postgres is not null)
     {
-        options.UseEntityFramework(ef => ef.UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(postgres)));
+        options.UseEntityFramework(ef =>
+            ef.UsePortableClaims(PostgreSqlDialect.Instance)
+                .UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(postgres))
+        );
     }
 });
 

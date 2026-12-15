@@ -3,6 +3,7 @@
 using Headless;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
+using Headless.Sql.Sqlite;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,9 +14,14 @@ namespace Tests.Infrastructure;
 public sealed class JobsClaimStrategyWiringTests : TestBase
 {
     [Fact]
-    public void default_configuration_resolves_the_ef_cas_strategy()
+    public void portable_claims_resolve_the_ef_cas_strategy()
     {
-        using var provider = _BuildProvider(new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>());
+        var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
+        builder.UsePortableClaims(SqliteDialect.Instance);
+
+        using var provider = _BuildProvider(builder);
+
+        provider.GetRequiredService<JobsSqlDialect>().Dialect.Should().BeSameAs(SqliteDialect.Instance);
 
         provider
             .GetRequiredService<IJobsClaimStrategy<TimeJobEntity, CronJobEntity>>()
@@ -24,11 +30,41 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
     }
 
     [Fact]
+    public void a_context_requires_an_explicit_claim_strategy()
+    {
+        var build = () => _BuildProvider(new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>());
+
+        build
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*UsePortableClaims*UsePostgreSqlClaims*UseSqlServerClaims*");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void portable_and_native_claims_cannot_override_each_other(bool nativeFirst)
+    {
+        var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
+
+        var configure = () =>
+            nativeFirst
+                ? builder.UseSqlServerClaims().UsePortableClaims(SqliteDialect.Instance)
+                : builder.UsePortableClaims(SqliteDialect.Instance).UsePostgreSqlClaims();
+
+        configure.Should().Throw<InvalidOperationException>().WithMessage("*already configured*");
+    }
+
+    [Fact]
     public void configured_native_strategy_replaces_the_default()
     {
         var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
         // SqlServer: resolving the pair must also resolve the backend-keyed GUID generator the provider declared.
-        builder.UseClaimStrategy(typeof(FakeJobsClaimStrategy<,,>), SequentialGuidType.SqlServer);
+        builder.UseClaimStrategy(
+            typeof(FakeJobsClaimStrategy<,,>),
+            SequentialGuidType.SqlServer,
+            SqliteDialect.Instance
+        );
 
         using var provider = _BuildProvider(builder);
 
@@ -42,9 +78,18 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
     public void configuring_two_native_strategies_fails_deterministically()
     {
         var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
-        builder.UseClaimStrategy(typeof(FakeJobsClaimStrategy<,,>), SequentialGuidType.SqlServer);
+        builder.UseClaimStrategy(
+            typeof(FakeJobsClaimStrategy<,,>),
+            SequentialGuidType.SqlServer,
+            SqliteDialect.Instance
+        );
 
-        var act = () => builder.UseClaimStrategy(typeof(SecondFakeJobsClaimStrategy<,,>), SequentialGuidType.Version7);
+        var act = () =>
+            builder.UseClaimStrategy(
+                typeof(SecondFakeJobsClaimStrategy<,,>),
+                SequentialGuidType.Version7,
+                SqliteDialect.Instance
+            );
 
         act.Should()
             .Throw<InvalidOperationException>()

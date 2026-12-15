@@ -188,12 +188,13 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             options.DisableBackgroundServices();
             options.AddModule<CoordinatedJobsModule>();
             options.UseEntityFramework(ef =>
-                ef.UseJobsDbContext<RetryJobsDbContext>(db =>
-                {
-                    Fixture.ConfigureStore(db);
-                    db.ReplaceService<IExecutionStrategyFactory, KeyedRetryStrategyFactory>()
-                        .AddInterceptors(interceptor);
-                })
+                ef.UsePortableClaims(Fixture.Dialect)
+                    .UseJobsDbContext<RetryJobsDbContext>(db =>
+                    {
+                        Fixture.ConfigureStore(db);
+                        db.ReplaceService<IExecutionStrategyFactory, KeyedRetryStrategyFactory>()
+                            .AddInterceptors(interceptor);
+                    })
             );
         });
         builder.Services.AddDeployStepsOnStartup();

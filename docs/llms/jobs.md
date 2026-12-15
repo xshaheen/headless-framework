@@ -43,6 +43,7 @@ The default path:
 - **Treat `(Function, ContractVersion, Request bytes)` as a durable contract.** Bump `[Job(ContractVersion = ...)]` when the argument schema changes. Nothing infers it from CLR names.
 - **Use a durable store for real work.** Without `Headless.Jobs.EntityFramework` jobs live in memory and are lost on restart.
 - **Register coordination on the advanced EF path.** `UsePostgreSql<TContext>` and `UseSqlServer<TContext>` register coordination for you: do not also call `AddHeadlessCoordination`. With `UseEntityFramework(...)`, call `AddHeadlessCoordination(c => c.Use…(conn))` first. Without it, startup throws `InvalidOperationException` naming `AddHeadlessCoordination`.
+- **Select one claim strategy for the Jobs context.** On the advanced EF path call `UsePostgreSqlClaims()`, `UseSqlServerClaims()`, or `UsePortableClaims(dialect)`. See [storage.md](jobs/storage.md#headlessjobsentityframework) for the matching dialect and design-time setup.
 - **Do not install a Jobs cache package.** Cron-expression caching reuses the host's `ICache` when one is registered.
 - **Use `ClusterMaxConcurrency` for a cluster-wide limit.** `MaxConcurrency` limits one node, so N nodes run N times the limit. A cluster limit needs a native claim package. See [execution.md](jobs/execution.md#cluster-wide-concurrency).
 - **Prevent overlapping cron runs with `OnOverlap = CronOverlapPolicy.Skip`.** A check inside the job sees only its own node.

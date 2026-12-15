@@ -203,7 +203,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Audit log | `AddHeadlessAuditLog` | `UsePostgreSqlEntityFramework<TContext>`، `UseSqlServerEntityFramework<TContext>`، `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
 | CAPTCHA | `AddHeadlessCaptcha` | `UseReCaptchaV2`، `UseReCaptchaV3`، `UseTurnstile` |
 | Messaging | `AddHeadlessMessaging` | Transport: `UseRabbitMq`، `UseKafka`، `UseAws`، `UseAzureServiceBus`، `UseNats`، `UseRedis`، `UseInMemory`. Named transport: `AddTransport(name)` مع `UseRabbitMq` أو `UseInMemory`. Storage: `UsePostgreSql`، `UseSqlServer`، `UseInMemoryStorage`. Claim check: `UseClaimCheck` |
-| Background jobs | `AddHeadlessJobs` | Storage على EF Core مع atomic claims في PostgreSQL أو SQL Server |
+| Background jobs | `AddHeadlessJobs` | `UsePostgreSql<TContext>` أو `UseSqlServer<TContext>` أو `UseEntityFramework` مع `UsePortableClaims(dialect)` |
 
 وقاعدتين بتيجوا مع الشكل دا:
 
