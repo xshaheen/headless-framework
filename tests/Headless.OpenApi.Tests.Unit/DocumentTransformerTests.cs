@@ -21,12 +21,13 @@ public sealed class DocumentTransformerTests : TestBase
     }
 
     [Fact]
-    public async Task should_describe_the_response_conventions_when_no_description_is_set()
+    public async Task should_use_the_entry_product_and_response_conventions_without_a_host_environment()
     {
         var document = new OpenApiDocument { Info = null! };
 
         await new DocumentInfoTransformer().TransformAsync(document, TransformerContexts.Document(), AbortToken);
 
+        document.Info.Title.Should().Be("Headless OpenApi Tests Unit API");
         document.Info.Description.Should().Contain("## Success Response");
     }
 

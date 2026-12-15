@@ -38,6 +38,20 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
     }
 
     [Fact]
+    public async Task should_title_the_document_after_the_hosted_product_under_a_test_runner()
+    {
+        var documents = await OpenApiTestHost.GetDocumentsAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app => app.MapGet("/", () => "ok"),
+            ["v1"],
+            AbortToken,
+            applicationName: typeof(SetupHeadlessOpenApi).Assembly.GetName().Name
+        );
+
+        ((string?)documents["v1"]["info"]?["title"]).Should().Be("Headless Framework API");
+    }
+
+    [Fact]
     public async Task should_describe_numbers_as_plain_json_numbers()
     {
         var document = await _GetDocumentAsync();
