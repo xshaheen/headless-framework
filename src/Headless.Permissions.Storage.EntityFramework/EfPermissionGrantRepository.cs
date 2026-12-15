@@ -124,6 +124,61 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             .ConfigureAwait(false);
     }
 
+    /// <summary>Returns all grant records for the given provider keys in the current tenant, untracked.</summary>
+    public async Task<List<PermissionGrantRecord>> GetListAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKeys);
+
+        foreach (var providerKey in providerKeys)
+        {
+            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
+            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
+        }
+
+        if (providerKeys.Count == 0)
+        {
+            return [];
+        }
+
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+
+        return await _Grants(db)
+            .Where(s => s.ProviderName == providerName && providerKeys.Contains(s.ProviderKey))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Returns all grant records whose provider key starts with <paramref name="providerKeyPrefix"/> in the current
+    /// tenant, untracked.
+    /// </summary>
+    public async Task<List<PermissionGrantRecord>> GetListByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        Argument.IsPortableKey(providerKeyPrefix);
+
+        var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+
+        return await _Grants(db)
+            .Where(s =>
+                s.ProviderName == providerName
+                && EF.Functions.Like(s.ProviderKey, pattern, SqlLikePattern.EscapeCharacter)
+            )
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Returns grant records whose permission name is in <paramref name="names"/> for the given provider
     /// target, untracked. Filters in-database with a <c>Contains</c> predicate.
@@ -369,6 +424,66 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             _Operation,
             (db, ct) =>
                 _Grants(db).Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey).ToListAsync(ct),
+            cancellationToken
+        );
+    }
+
+    public Task<List<PermissionGrantRecord>> GetListEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKeys);
+
+        foreach (var providerKey in providerKeys)
+        {
+            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
+            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
+        }
+
+        return EntityFrameworkEnlistment.RunAsync(
+            dbFactory,
+            unitOfWork,
+            _Owner,
+            _Operation,
+            (db, ct) =>
+                providerKeys.Count == 0
+                    ? Task.FromResult(new List<PermissionGrantRecord>())
+                    : _Grants(db)
+                        .Where(s => s.ProviderName == providerName && providerKeys.Contains(s.ProviderKey))
+                        .ToListAsync(ct),
+            cancellationToken
+        );
+    }
+
+    public Task<List<PermissionGrantRecord>> GetListByProviderKeyPrefixEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
+        Argument.IsPortableKey(providerKeyPrefix);
+
+        var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
+
+        return EntityFrameworkEnlistment.RunAsync(
+            dbFactory,
+            unitOfWork,
+            _Owner,
+            _Operation,
+            (db, ct) =>
+                _Grants(db)
+                    .Where(s =>
+                        s.ProviderName == providerName
+                        && EF.Functions.Like(s.ProviderKey, pattern, SqlLikePattern.EscapeCharacter)
+                    )
+                    .ToListAsync(ct),
             cancellationToken
         );
     }

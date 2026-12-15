@@ -119,6 +119,82 @@ public sealed class EfPermissionGrantRepositoryTenantTests : TestBase
     }
 
     [Fact]
+    public async Task should_scope_multi_key_and_prefix_reads_to_current_tenant_autonomously_and_inside_a_unit()
+    {
+        // given — matching composite keys in two tenants plus a sibling lookalike key
+        await _CreateSchemaAsync();
+        await Repository.InsertManyAsync(
+            [
+                new PermissionGrantRecord(
+                    Guid.NewGuid(),
+                    _Permission,
+                    _ProviderName,
+                    "ws_a:u1",
+                    isGranted: true,
+                    "tenant-a"
+                ),
+                new PermissionGrantRecord(
+                    Guid.NewGuid(),
+                    _Permission,
+                    _ProviderName,
+                    "ws_a:u2",
+                    isGranted: true,
+                    "tenant-a"
+                ),
+                new PermissionGrantRecord(
+                    Guid.NewGuid(),
+                    _Permission,
+                    _ProviderName,
+                    "ws_ab:u1",
+                    isGranted: true,
+                    "tenant-a"
+                ),
+                new PermissionGrantRecord(
+                    Guid.NewGuid(),
+                    _Permission,
+                    _ProviderName,
+                    "ws_a:u1",
+                    isGranted: true,
+                    "tenant-b"
+                ),
+            ],
+            AbortToken
+        );
+
+        // when & then — autonomous reads see only tenant-a
+        using (CurrentTenant.Change("tenant-a"))
+        {
+            var empty = await Repository.GetListAsync(_ProviderName, Array.Empty<string>(), AbortToken);
+            var byKeys = await Repository.GetListAsync(_ProviderName, ["ws_a:u1", "ws_a:u2"], AbortToken);
+            var byPrefix = await Repository.GetListByProviderKeyPrefixAsync(_ProviderName, "ws_a:", AbortToken);
+
+            empty.Should().BeEmpty();
+            byKeys.Should().HaveCount(2).And.OnlyContain(x => x.TenantId == "tenant-a");
+            byPrefix.Should().HaveCount(2).And.OnlyContain(x => x.TenantId == "tenant-a");
+        }
+
+        // when & then — enlisted reads see only tenant-b
+        await using var owner = await _CreateOwnerAsync();
+        var factory = _services.GetRequiredService<IUnitOfWorkFactory>();
+        await using var unit = await factory.BeginAsync(owner, AbortToken);
+        using (CurrentTenant.Change("tenant-b"))
+        {
+            var empty = await Repository.GetListEnlistedAsync(unit, _ProviderName, Array.Empty<string>(), AbortToken);
+            var byKeys = await Repository.GetListEnlistedAsync(unit, _ProviderName, ["ws_a:u1", "ws_a:u2"], AbortToken);
+            var byPrefix = await Repository.GetListByProviderKeyPrefixEnlistedAsync(
+                unit,
+                _ProviderName,
+                "ws_a:",
+                AbortToken
+            );
+
+            empty.Should().BeEmpty();
+            byKeys.Should().ContainSingle().Which.TenantId.Should().Be("tenant-b");
+            byPrefix.Should().ContainSingle().Which.TenantId.Should().Be("tenant-b");
+        }
+    }
+
+    [Fact]
     public async Task should_not_report_another_tenants_grant_to_a_permission_check()
     {
         // given only tenant B grants the permission to its admin role

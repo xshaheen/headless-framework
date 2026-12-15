@@ -126,7 +126,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         await _sut.DeleteAsync(_unit, _ProviderName, _ProviderKey, AbortToken);
 
         // then
-        await _grantStore.DidNotReceiveWithAnyArgs().DeleteAsync(default!, default!, AbortToken);
+        await _grantStore.DidNotReceiveWithAnyArgs().DeleteAsync(default!, default(string)!, AbortToken);
         await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(PermissionGrantChangedMessage), null, AbortToken);
         await _CommitAsync();
         await _bus.Received(1)

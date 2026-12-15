@@ -87,6 +87,24 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
         return Task.CompletedTask;
     }
 
+    public Task DeleteAsync(
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return Task.CompletedTask;
+    }
+
+    public Task DeleteByProviderKeyPrefixAsync(
+        string providerName,
+        string providerKeyPrefix,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return Task.CompletedTask;
+    }
+
     /// <summary>Reports every requested permission granted, under one version that never changes.</summary>
     public Task<VersionedPermissionGrants> GetVersionedAsync(
         IReadOnlyCollection<string> permissionNames,
