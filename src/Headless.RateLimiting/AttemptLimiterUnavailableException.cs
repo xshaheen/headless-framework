@@ -3,7 +3,7 @@
 namespace Headless.RateLimiting;
 
 /// <summary>
-/// Thrown when the attempt limiter's counter store fails, so the attempt can be neither counted nor refused. Maps to
+/// Thrown when the attempt limiter cannot confirm the outcome of a counter-store call. Maps to
 /// HTTP 503 with <c>Cache-Control: no-store</c>, like every <see cref="ServiceUnavailableException"/>.
 /// </summary>
 /// <remarks>

@@ -35,6 +35,19 @@ public sealed class AttemptLimiterCacheSelectionTests : TestBase
         var fallback = provider.GetRequiredService<ICache>();
         (await named.ExistsAsync(result.ResetToken!, AbortToken)).Should().BeTrue();
         (await fallback.ExistsAsync(result.ResetToken!, AbortToken)).Should().BeFalse();
+
+        var store = provider.GetRequiredService<IAttemptLimiterStore>();
+        store.Cache.Should().BeSameAs(named);
+        store.KeyPrefix.Should().Be("custom-limits");
+        store.Fingerprinter.Should().BeSameAs(provider.GetRequiredService<AttemptSubjectFingerprinter>());
+        var key = store.GetKey("otp-delivery", "+201000000000");
+        key.Should()
+            .StartWith(store.KeyPrefix + ":")
+            .And.EndWith(store.Fingerprinter.Compute("otp-delivery", "+201000000000"));
+        key.Should().NotContain("+201000000000");
+        (await store.Cache.TryInsertAsync(key, "seen", _Quota.Window, AbortToken)).Should().BeTrue();
+        (await store.Cache.TryInsertAsync(key, "duplicate", _Quota.Window, AbortToken)).Should().BeFalse();
+        (await limiter.PeekAsync("otp-delivery", "+201000000000", _Quota, AbortToken)).Count.Should().Be(2);
     }
 
     [Fact]
@@ -287,6 +300,7 @@ public sealed class AttemptLimiterCacheSelectionTests : TestBase
         {
             options.SubjectKey = _SubjectKey;
             options.CacheName = cacheName;
+            options.KeyPrefix = "custom-limits";
         });
 
         return services.BuildServiceProvider();

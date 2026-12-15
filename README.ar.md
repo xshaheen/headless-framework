@@ -623,7 +623,7 @@ Firebase Cloud Messaging خلف abstraction واضحة، ومعاه dev provider
 
 | Package | الوصف |
 |---------|-------|
-| [Headless.RateLimiting](src/Headless.RateLimiting/README.md) | Attempt limiter بـ fixed window فوق `ICache`، ومفاتيح الـ subject متخزّنة pseudonymised |
+| [Headless.RateLimiting](src/Headless.RateLimiting/README.md) | بيدعم fixed windows وrolling lockouts باستخدام `ICache` وبيخفي هوية الـ subject في المفاتيح |
 | [Headless.RateLimiting.Dashboard](src/Headless.RateLimiting.Dashboard/README.md) | الـ Rate limits module بتاع الـ Headless dashboard: تشوف محاولات subject واحد وتعمل reset للـ lockout |
 
 ### Coordination

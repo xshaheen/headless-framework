@@ -3,7 +3,7 @@
 namespace Headless.RateLimiting;
 
 /// <summary>
-/// Decides how <see cref="PartitionedAttemptRateLimiter{TResource}" /> handles a counter-store outage or timeout.
+/// Decides how direct and partitioned acquisitions handle a counter-store outage or timeout.
 /// </summary>
 [PublicAPI]
 public enum AttemptStoreFailureBehavior
@@ -22,11 +22,11 @@ public enum AttemptStoreFailureBehavior
 }
 
 /// <summary>
-/// Describes a counter-store failure or timeout observed by <see cref="PartitionedAttemptRateLimiter{TResource}" />.
+/// Describes a counter-store failure or timeout during an acquisition.
 /// Carries only the non-PII <see cref="Purpose" />, never the caller's subject.
 /// </summary>
 /// <param name="Purpose">The attempt purpose that failed to acquire.</param>
-/// <param name="IsTimeout"><see langword="true" /> when <see cref="PartitionedAttemptRateLimiterOptions.StoreTimeout" /> elapsed.</param>
+/// <param name="IsTimeout"><see langword="true" /> on a deadline or store timeout.</param>
 /// <param name="Exception">The timeout or counter-store exception.</param>
 [PublicAPI]
 public sealed record AttemptStoreFailureContext(string Purpose, bool IsTimeout, Exception Exception);
