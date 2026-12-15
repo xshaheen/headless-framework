@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
+using System.IO.Pipelines;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -12,6 +14,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using tusdotnet.FileLocks;
 using tusdotnet.Interfaces;
+using tusdotnet.Stores;
 
 namespace Tests.Endpoint;
 
@@ -60,6 +63,128 @@ public sealed class TusUploadsTests : TestBase
                 endpoints.MapDelete(_Claims + "/{fileId}", _FindAndDeleteAsync);
             },
         };
+    }
+
+    [Fact]
+    public async Task should_buffer_forward_only_content_and_remove_it_after_a_terminal_refusal_even_on_disconnect()
+    {
+        var bytes = Faker.Random.Bytes(80 * 1024);
+        var file = Substitute.For<ITusFile>();
+        file.GetContentAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => PipeReader.Create(new ReadOnlySequence<byte>(bytes)).AsStream());
+        var setup = _Setup(
+            configureTus: (tus, store) =>
+                tus.UseStore(new StreamingStore(store, file)).AddUploadEndpoint(o => o.MaxSize = bytes.Length),
+            mapUploads: endpoints =>
+            {
+                endpoints.MapHeadlessTus(_Route);
+                endpoints.MapPost(
+                    _Claims + "/{fileId}",
+                    async context =>
+                    {
+                        var uploads = context.RequestServices.GetRequiredService<ITusUploads>();
+                        using var disconnected = CancellationTokenSource.CreateLinkedTokenSource(
+                            context.RequestAborted
+                        );
+                        var consumed = await uploads.TryConsumeAsync(
+                            (string)context.Request.RouteValues["fileId"]!,
+                            async (_, content, token) =>
+                            {
+                                content.Position.Should().Be(0);
+                                content.Seek(-1, SeekOrigin.End);
+                                var last = new byte[1];
+                                await content.ReadExactlyAsync(last, token);
+                                last[0].Should().Be(bytes[^1]);
+                                await disconnected.CancelAsync();
+                            },
+                            new TusConsumeOptions { RequireSeekable = true },
+                            disconnected.Token
+                        );
+                        context.Response.StatusCode = consumed ? 422 : 404;
+                    }
+                );
+            }
+        );
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        var location = await _UploadAsync(host, bytes);
+        var uri = _ClaimUri(location, null);
+
+        host.User = null;
+        using var anonymous = await host.SendAsync(HttpMethod.Post, uri);
+        anonymous.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        host.User = "alice";
+        using var rejected = await host.SendAsync(HttpMethod.Post, uri);
+        rejected.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+        (await host.Store.FileExistAsync(TusEndpointTestHost.FileIdOf(location), AbortToken)).Should().BeFalse();
+    }
+
+    private sealed class StreamingStore(TusDiskStore inner, ITusFile file)
+        : CreationOnlyTusStore(inner),
+            ITusReadableStore,
+            ITusTerminationStore
+    {
+        private readonly TusDiskStore _inner = inner;
+
+        public Task<ITusFile> GetFileAsync(string fileId, CancellationToken cancellationToken) => Task.FromResult(file);
+
+        public Task DeleteFileAsync(string fileId, CancellationToken cancellationToken) =>
+            _inner.DeleteFileAsync(fileId, cancellationToken);
+    }
+
+    [Fact]
+    public async Task should_exclude_competing_consumers_until_removal_and_leave_other_files_available()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var setup = _Setup(mapUploads: endpoints =>
+        {
+            endpoints.MapHeadlessTus(_Route);
+            endpoints.MapPost(
+                _Claims + "/{fileId}",
+                async context =>
+                {
+                    var uploads = context.RequestServices.GetRequiredService<ITusUploads>();
+                    var consumed = await uploads.TryConsumeAsync(
+                        (string)context.Request.RouteValues["fileId"]!,
+                        async (_, _, token) =>
+                        {
+                            if (Interlocked.Increment(ref calls) == 1)
+                            {
+                                entered.SetResult();
+                                await resume.Task.WaitAsync(token);
+                            }
+                        },
+                        context.RequestAborted
+                    );
+                    context.Response.StatusCode = consumed ? 204 : 404;
+                }
+            );
+        });
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        var first = await _UploadAsync(host, [1]);
+        var other = await _UploadAsync(host, [2]);
+        var uri = _ClaimUri(first, null);
+        var pending = host.SendAsync(HttpMethod.Post, uri);
+        try
+        {
+            (await Task.WhenAny(entered.Task, pending).WaitAsync(AbortToken)).Should().BeSameAs(entered.Task);
+            using var concurrent = await host.SendAsync(HttpMethod.Post, uri);
+            concurrent.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            (await _ClaimAsync(host, first)).Status.Should().Be(HttpStatusCode.NotFound);
+            using var independent = await host.SendAsync(HttpMethod.Post, _ClaimUri(other, null));
+            independent.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        }
+        finally
+        {
+            resume.TrySetResult();
+            using var completed = await pending;
+            completed.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        }
+
+        using var replay = await host.SendAsync(HttpMethod.Post, uri);
+        replay.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        calls.Should().Be(2);
     }
 
     [Fact]

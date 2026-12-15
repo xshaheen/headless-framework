@@ -274,21 +274,28 @@ public sealed class TusS3StoreOptionsTests : TestBase
 
     #region Request presets
 
-    [Fact]
-    public void should_send_unsigned_payloads_without_chunk_encoding_for_r2()
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("https://account.r2.cloudflarestorage.com", true)]
+    [InlineData("https://localhost:9000", true)]
+    [InlineData("http://localhost.example.com", true)]
+    [InlineData("http://localhost:9000", false)]
+    [InlineData("http://127.0.0.1:9000", false)]
+    [InlineData("http://[::1]:9000", false)]
+    public void should_sign_r2_payloads_only_for_loopback_http(string? serviceUrl, bool unsigned)
     {
         // given
         var put = new PutObjectRequest();
         var part = new UploadPartRequest();
 
         // when
-        TusS3RequestPresets.Apply(put, TusS3Provider.R2);
-        TusS3RequestPresets.Apply(part, TusS3Provider.R2);
+        TusS3RequestPresets.Apply(put, TusS3Provider.R2, serviceUrl);
+        TusS3RequestPresets.Apply(part, TusS3Provider.R2, serviceUrl);
 
         // then
-        put.DisablePayloadSigning.Should().BeTrue();
+        put.DisablePayloadSigning.Should().Be(unsigned);
         put.UseChunkEncoding.Should().BeFalse();
-        part.DisablePayloadSigning.Should().BeTrue();
+        part.DisablePayloadSigning.Should().Be(unsigned);
         part.UseChunkEncoding.Should().BeFalse();
     }
 

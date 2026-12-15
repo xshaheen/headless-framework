@@ -7,6 +7,7 @@ using Headless.Context;
 using Headless.Tus.Internal;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HttpLogging;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -147,7 +148,11 @@ public static class TusEndpointRouteBuilderExtensions
         var tenantScope = endpoints.ServiceProvider.GetRequiredService<TusTenantScope>();
         var metrics = endpoints.ServiceProvider.GetRequiredService<TusMetrics>();
 
-        var conventionBuilder = endpoints.MapTus(pattern, context => factory.CreateAsync(context, endpoint));
+        // One tusdotnet route handles PATCH, creation with upload, and the Location header carrying the id.
+        var conventionBuilder = endpoints
+            .MapTus(pattern, context => factory.CreateAsync(context, endpoint))
+            .WithMetadata(endpoint)
+            .WithHttpLogging(HttpLoggingFields.None);
 
         conventionBuilder.Add(builder =>
         {

@@ -34,7 +34,7 @@ public sealed class TusCloudflareR2StoreOptions
 
     /// <summary>
     /// Optional explicit endpoint override. When set, it takes precedence over <see cref="Jurisdiction"/>.
-    /// A <c>{0}</c> placeholder is replaced with <see cref="AccountId"/>.
+    /// A <c>{0}</c> placeholder is replaced with <see cref="AccountId"/>. Requires HTTPS except on loopback.
     /// </summary>
     public string? EndpointUrl { get; set; }
 
@@ -133,7 +133,7 @@ internal sealed class TusCloudflareR2StoreOptionsValidator : AbstractValidator<T
         RuleFor(x => x.Jurisdiction).IsInEnum();
         RuleFor(x => x.EndpointUrl)
             .Must(static (options, _) => _IsValidEndpointUrl(options.GetEffectiveEndpointUrl()))
-            .WithMessage("EndpointUrl must resolve to an absolute https URL.")
+            .WithMessage("EndpointUrl must resolve to an absolute HTTPS or loopback HTTP URL.")
             .When(static x =>
                 !string.IsNullOrWhiteSpace(x.EndpointUrl)
                 && (
@@ -196,7 +196,10 @@ internal sealed class TusCloudflareR2StoreOptionsValidator : AbstractValidator<T
     private static bool _IsValidEndpointUrl(string url)
     {
         return Uri.TryCreate(url, UriKind.Absolute, out var uri)
-            && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            && (
+                string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
+                || TusS3RequestPresets.IsLoopbackHttp(uri)
+            )
             && string.IsNullOrEmpty(uri.UserInfo)
             && string.IsNullOrEmpty(uri.Query)
             && string.IsNullOrEmpty(uri.Fragment);

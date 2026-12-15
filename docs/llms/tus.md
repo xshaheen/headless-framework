@@ -92,13 +92,13 @@ Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/H
 - Recheck access to the record an upload belongs to with `AuthorizeWith<TAuthorizer>()`, not with a wrapper around the mapped endpoint's request delegate. A wrapper's refusal has no `Tus-Resumable` header, and `ValidateWith<TValidator>()` runs only when the upload is created ([Authorization](#authorization)).
 - Delete a finished upload with `TusUpload.DeleteAsync` when you are done with it. Its client cannot delete it (`403`), and by default it never expires. To have the cleanup remove the finished uploads no request ever takes, set `FinishedUploadRetention` on the endpoint and call `TusUpload.KeepAsync` on each upload you keep in the store ([Finished-upload retention](#finished-upload-retention)).
 - Drop what the application recorded about an upload it did not delete itself, such as a pending row or a reserved quota, in an `ITusUploadObserver` named with `ObserveWith<TObserver>()`, not in a wrapper around the endpoint. Make it idempotent: it is called at least once per removal, before the delete ([Removal observers](#removal-observers)).
-- Do not treat a file id as a secret and do not add a log redactor for it by default. It grants nothing without its owner's sign-in. Mask it only when your logging policy treats every opaque identifier as private ([File ids in logs](#file-ids-in-logs)).
-- Make the step that records or copies a finished upload safe to repeat, for example keyed on `FileId`. `FindAsync` reserves nothing.
+- Keep proxy logs and any custom request logging free of upload ids. `MapHeadlessTus` masks ids in hosting request paths and server traces ([File ids in logs](#file-ids-in-logs)).
+- Use `ITusUploads.TryConsumeAsync` to process a finished upload under its file lock and remove it on return. Make external writes idempotent by `FileId` in case a delete fails. `FindAsync` reserves nothing.
 - To link a finished upload to its record in the request that finished it, or to hand the client a header such as the new record's id, use an `ITusUploadFinishHandler` named with `OnFinishWith<THandler>()`, not a wrapper around the endpoint. Keep the client's call to your own API with `ITusUploads.FindAsync` as the fallback: a handler that throws answers `500` and is not called again ([Finish handlers](#finish-handlers)).
 - Do not rely on the first-bytes check for Office files: an allowed docx, xlsx, or pptx accepts any ZIP archive, and an allowed doc, xls, or ppt accepts any compound file ([Validation](#validation)).
 - In a tenant-aware host, add `tenancy.Tus(t => t.ScopeByTenant())`. It makes a tenant mandatory and keeps each tenant's uploads under `.tenants/{tenant}/` in the `UseCloudflareR2`, `UseS3`, `UseAzure`, and `UseFileSystem` stores ([Tenant scoping](#tenant-scoping)). When the same host also serves uploads that belong to no tenant, such as an admin console's, call `AllowTenantless()` on those endpoints instead of leaving scoping off.
-- Behind a reverse proxy that strips a path prefix before forwarding, have the proxy send `X-Forwarded-Prefix` and enable `ForwardedHeaders.XForwardedPrefix`. Do not rewrite `Location` in middleware of your own. Without the prefix the creation `Location` lacks it, and the client's first `PATCH` goes to a URL the proxy does not route ([Behind a reverse proxy](#behind-a-reverse-proxy)).
-- Call `policy.WithTusHeaders()` on the CORS policy for a browser client on another origin. Without the exposed headers, `tus-js-client` and Uppy cannot read `Location` or `Upload-Offset`, and every upload fails on the first request. Add `.AllowCredentials()` when the client signs in with a cookie.
+- Set `PublicPathPrefix` for a fixed prefix stripped by a reverse proxy. Use trusted `X-Forwarded-Prefix` for variable prefixes ([Behind a reverse proxy](#behind-a-reverse-proxy)).
+- `AddHeadlessCors` exposes tus response headers by default when you register `AddHeadlessTus`. For a policy written with `AddCors`, call `policy.WithTusHeaders()`. Add `.AllowCredentials()` when the client signs in with a cookie.
 - In a multi-node deployment, add `Headless.Tus.DistributedLocks`, call `tus.UseDistributedLocks()`, and register an `IDistributedLock` backend, for example `services.AddHeadlessDistributedLocks(setup => setup.UseRedis())`. Without it, two nodes can write one upload at once: on Azure that can corrupt the block list, and on S3 all but one write fail with a `5xx` the client must retry.
 - Do not map a store's stale-write exception to `400` or another non-retryable 4xx. `Azure.RequestFailedException` with status `412` (Azure) and `AmazonS3Exception` with `412`, `409`, or `404` (S3) answer `500`, which tus clients retry from HEAD. They treat `400` as fatal. Map to `409` if you map at all.
 - Create the container, bucket, or folder as a deploy step: `dotnet MyApp.dll resources provision` (or `deploy`). No store creates it, and no store's constructor makes a network call or touches the disk. A development or test host can call `services.AddDeployStepsOnStartup()` instead. A store you construct yourself has no provisioner.
@@ -320,7 +320,8 @@ public sealed class VideoProcessor(ITusUploads uploads, ICurrentTenant currentTe
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `MaxSize` | none (required) | The largest upload, in bytes. Must be positive. Also the request body limit of the endpoint. Read on every request: after you lower it, a write to an upload whose length is above the new limit gets `413`. |
+| `MaxSize` | none (required) | The largest upload, in bytes. Must be positive. Also the request body limit of the endpoint. Lowering it below the length of an existing upload makes a write return `413`. |
+| `PublicPathPrefix` | `null` | A fixed prefix such as `/api` to prepend to the creation `Location`. Use unescaped URL segments without `.` or `..` segments. An empty string or `/` adds nothing. |
 | `Expiration` | 24 hours | How long an incomplete upload stays resumable after its last write (sliding). Past it the upload answers `404` and the cleanup removes it. Must be positive. A store without expiration support ignores it. |
 | `FinishedUploadRetention` | `null` (never removed) | How long a finished upload stays before the cleanup removes it, unless the application called `TusUpload.KeepAsync` or deleted it. Must be positive when set. Needs a store that implements `ITusUploadLifecycleStore` ([Finished-upload retention](#finished-upload-retention)). |
 | `AllowedContentTypes` | empty (every type) | Content types an upload may declare, such as `image/png`. An entry turns on the type rule and the first-bytes check. |
@@ -340,7 +341,7 @@ No list may hold a blank entry. The options are read on every request and are no
 | `Enabled` | `true` | Turn it off on hosts that should not sweep, for example when a dedicated worker sweeps for the deployment. |
 | `Interval` | 5 minutes | Time between passes. Each pass scans the store, so choose a longer interval for a large container or bucket. Must be positive. |
 
-`TusCorsDefaults` holds the tus CORS surface as lists: `ExposedHeaders`, `AllowedHeaders` (with `Authorization`), and `AllowedMethods` (with the `PATCH` and `DELETE` that default CORS policies miss). `WithTusHeaders()` applies all three. Origins and credentials stay your choice.
+`AddHeadlessTus` contributes `TusCorsDefaults.ExposedHeaders` to every `AddHeadlessCors` policy with `ExposeFrameworkHeaders` enabled, in either registration order. This leaves the policy's origins, credentials, allowed request headers and methods unchanged. If you restrict the latter two, include `TusCorsDefaults.AllowedHeaders` and `TusCorsDefaults.AllowedMethods`. For plain `AddCors`, `WithTusHeaders()` applies all three lists.
 
 ### Design and runtime behavior
 
@@ -355,53 +356,17 @@ No list may hold a blank entry. The options are read on every request and are no
 - **Map.** `app.MapHeadlessTus("/files")` maps the default endpoint, `app.MapHeadlessTus("/videos", "videos")` a named one. An upload's URL is the pattern plus its file id. The pattern may hold other route parameters, such as `{workspaceId}`, but not one named `TusFileId`. The call returns `IEndpointConventionBuilder` for `RequireAuthorization(...)` and `RequireCors(...)`. A declared endpoint serves nothing until it is mapped.
 - **Mapping fails fast.** `MapHeadlessTus` throws `InvalidOperationException` when `AddHeadlessTus` was not called, the endpoint was not declared, the endpoint has no `OwnedBy` and no `ICurrentUser` is registered, or the endpoint sets `FinishedUploadRetention` on a store that does not implement `ITusUploadLifecycleStore`.
 - **Requests.** Each request runs with the endpoint's `MaxSize`, a sliding `Expiration`, the registered `ITusFileLockProvider` (tusdotnet's in-process lock when none), and the store's extensions except Concatenation and any the endpoint's options turn off. A request with `Upload-Concat` gets `404`.
-- **HTTP logging.** `UseHttpLogging()` treats an upload endpoint like any other. With its defaults it logs no upload body and writes `Upload-Metadata` by name with a redacted value. Do not add `Upload-Metadata` to `HttpLoggingOptions.RequestHeaders`: its values are client input such as file names. To log nothing for the endpoint, add `.WithHttpLogging(HttpLoggingFields.None)` to the builder `MapHeadlessTus` returns.
+- **HTTP logging.** `MapHeadlessTus` sets `HttpLoggingFields.None` on the shared protocol route. Run `UseHttpLogging()` after routing so it sees the setting. This excludes binary PATCH bodies, inline uploads, client metadata and the creation response's `Location` header.
 
 #### File ids in logs
 
-An upload's URL ends in its file id, so request logs, traces, and proxy logs carry it. The layer does not mask it, because the id is not a credential:
+When you declare an upload endpoint, `AddHeadlessTus` registers an `ILogPathRedactor` and enables [request log redaction](logging.md#headlessloggingredactionaspnetcore). It replaces the last segment of mapped file paths with `***` in hosting request logs and server span path tags. Route groups and parameters before the id are preserved.
 
-- **It grants nothing alone.** Every request that names a file id is served only to the endpoint, owner, and tenant that created the upload ([Isolation](#isolation)), and `ITusUploads.FindAsync` applies the same check. Someone who reads an id in a log gets `404` without that owner's sign-in.
-- **Two cases make it sensitive.** A raw `MapTus` endpoint over the same store serves an upload to anyone who holds its id ([Raw MapTus](#raw-maptus)). An endpoint whose `OwnedBy` reads client input, with no policy behind it, lets anyone who reaches the route present the key. Fix those with a policy, not with log masking.
-- **Mask it when policy says so.** If your logging policy treats every opaque identifier as private, register an `ILogPathRedactor` (`Headless.Logging.Redaction`) for your upload routes. `AddHeadless()` applies every registered redactor to the request scope and request lines, the HTTP logging record's path, and the request span's path tags ([Logging](logging.md#headlessloggingredactionaspnetcore)). A host without it calls `AddHeadlessRequestLogRedaction()`. `Headless.Tus` registers none.
+Hosting logs a request before `UsePathBase` runs. For routes with a literal segment immediately before the id, the redactor matches the end of the path. Mapping `/files` therefore masks both `/files/abc` and `/app/files/abc`, even if another endpoint serves the second path. Use a literal final segment when a proxy forwards the prefix.
 
-```csharp
-using System.Diagnostics.CodeAnalysis;
-using Headless.Logging;
-using Microsoft.Extensions.DependencyInjection.Extensions;
+This covers request paths. Explicit file ids in application or store messages, raw `MapTus` routes and upstream proxy logs need their own policy. Keep the endpoint's ownership and authorization checks in place.
 
-// Replaces the file id below a mapped upload route: /avatars/{fileId} is logged as /avatars/***.
-public sealed class UploadPathRedactor : ILogPathRedactor
-{
-    // The literal prefix of each MapHeadlessTus pattern. A pattern with a route parameter before the
-    // file id, such as /workspaces/{workspaceId}/videos, needs a match of its own.
-    private static readonly string[] _Prefixes = ["/avatars/"];
-
-    public bool TryRedact(string path, [NotNullWhen(true)] out string? redacted)
-    {
-        foreach (var prefix in _Prefixes)
-        {
-            // Routing matches paths without regard to case.
-            if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && path.Length > prefix.Length)
-            {
-                redacted = string.Concat(path.AsSpan(0, prefix.Length), "***");
-
-                return true;
-            }
-        }
-
-        redacted = null;
-
-        return false;
-    }
-}
-
-builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ILogPathRedactor, UploadPathRedactor>());
-```
-
-**Verify:** with `UseHttpLogging()` on, a `HEAD /avatars/{id}` is logged with the path `/avatars/***`, and the creating `POST /avatars` keeps its path. In a test, call `ILogPathRedactor.RedactAny(redactors, "/avatars/abc")` with the registered redactors and assert `/avatars/***`.
-
-The creation response's `Location` header carries the id too, and ASP.NET Core's HTTP logging writes that header's value by default. Remove it with `options.ResponseHeaders.Remove(HeaderNames.Location)` in `AddHttpLogging`, or call `AddHeadlessHttpLoggingRedaction()`, which logs no header you do not list. A proxy or CDN in front of the host logs the path itself and needs its own rule.
+**Verify:** request `HEAD /avatars/abc` on a mapped endpoint. The hosting request path reads `/avatars/***` and a creating `POST /avatars` keeps its path.
 
 #### Isolation
 
@@ -488,6 +453,7 @@ An upload is finished once every byte of its declared length is stored. The clie
 
 | Member | Returns |
 | --- | --- |
+| `TryConsumeAsync(fileId, consume, [options,] ct)` | `true` after the callback and removal. `false` for an unavailable upload, including one held by a competing request. |
 | `FindAsync(fileId)` | The default endpoint's finished upload that belongs to the current request's caller, or `null`. |
 | `FindAsync(fileId, endpointName)` | The same for a named endpoint. `""` names the default endpoint, as `TusUpload.EndpointName` reports it. |
 | `FindUncheckedAsync(fileId)` | The finished upload with that id, whoever owns it, or `null`. For trusted code outside a request. |
@@ -538,37 +504,24 @@ await upload.KeepAsync(cancellationToken);
 - **`KeepAsync` clears the deadline.** Nothing removes the upload afterwards until the application deletes it. Calling it on an upload with no deadline, or on a store that cannot hold one, changes nothing. It throws `InvalidOperationException` when the upload is gone or the cleanup is already removing it. `ExpiresAt` on the instance keeps the value the upload was found with.
 - **Record first, then keep.** A request that fails between the two leaves an upload that expires, and the retry repeats both steps. The other order can leave a kept upload no record names.
 
-**Taking an upload out.** An application that copies a finished upload into its own storage, and then deletes it from the upload store, keeps it first, so a cleanup pass cannot remove it during the copy:
+**Taking an upload out.** Use `TryConsumeAsync` in the request that names the upload. It checks ownership like `FindAsync` and holds the same file lock as the protocol until deletion finishes. It requires a readable store with termination support. A custom `ITusUploads` implementation that lacks this capability throws `NotSupportedException`.
 
 ```csharp
-var upload = await uploads.FindAsync(fileId, "avatars", cancellationToken);
+var consumed = await uploads.TryConsumeAsync(
+    fileId,
+    async (upload, content, ct) => await avatars.ImportOnceAsync(upload.FileId, content, ct),
+    new TusConsumeOptions { EndpointName = "avatars", RequireSeekable = true },
+    cancellationToken);
 
-if (upload is null)
-{
-    return Results.NotFound();
-}
-
-try
-{
-    // A pass that already claimed the upload makes this throw; from here on no pass takes it.
-    await upload.KeepAsync(cancellationToken);
-}
-catch (InvalidOperationException)
-{
-    return Results.NotFound();
-}
-
-await using (var content = await upload.OpenContentAsync(cancellationToken))
-{
-    // Keyed on FileId, so a retried request does not copy twice.
-    await avatars.ImportOnceAsync(upload.FileId, content, cancellationToken);
-}
-
-await upload.DeleteAsync(cancellationToken);
+return consumed ? Results.NoContent() : Results.NotFound();
 ```
 
-Do not copy first and keep after: a pass that claims the upload during the copy deletes it under the read, and its observer reports the removal of an upload the application took. A request that fails after `KeepAsync` leaves a kept upload, and the retry finds it again.
-- **`DeleteAsync` needs no `KeepAsync`.** An application that copies the content out deletes the upload and never keeps it.
+Omit the options for the default endpoint and direct streaming. `RequireSeekable` buffers only forward-only streams, up to the declared length, spilling to a temporary file above 64 KiB. The callback borrows the stream until it returns.
+
+Return normally after acceptance or final validation refusal. The helper closes the stream and deletes the upload even if the client disconnected. Throw for a retryable failure. The helper clears any retention deadline before processing so cleanup cannot claim the upload, then restores the deadline on failure. A crash can interrupt cleanup. Keep external effects idempotent and use `UseDistributedLocks` across hosts.
+
+**Verify:** hold the callback open and submit the same id again. The second call returns `false`. After the first call returns `true`, a lookup returns `null`.
+
 - **The client sees no deadline.** `Upload-Expires` and a status request stay as for any finished upload until the cleanup removes it. Then every request gets `404`.
 - **Removal is the cleanup's.** The upload goes on the first pass after its deadline, so it can stay up to one `Interval` longer. On a deployment with the cleanup turned off on every host, nothing removes it. An [observer](#removal-observers) is told first, with `RetentionExpired`.
 - **A deadline that cannot be recorded keeps the upload.** The client still gets its success response, the layer logs `Could not record the retention deadline of finished upload {FileId}; nothing removes it` at `Error`, and that upload is never removed.
@@ -679,7 +632,9 @@ Limits in front of the application cannot be lifted from code: a reverse proxy (
 
 #### Behind a reverse proxy
 
-A creating request answers `201` with the upload's URL in `Location`, built from the request's path base and path. A proxy that strips a prefix before forwarding (Caddy `handle_path /api/*`, nginx `location /api/ { proxy_pass http://app/; }`) makes that URL wrong for the client: the host sees `/files`, and the client must call `/api/files/{id}`. Give the host the prefix back as its path base.
+For a proxy that strips `/api`, set `options.PublicPathPrefix = "/api"` in `AddUploadEndpoint`. A `POST /files` at the host then returns `/api/files/{id}`. The prefix goes before any existing path base. If the base already starts with `/api`, the endpoint leaves it alone. This setting changes only the creation `Location`.
+
+For a prefix that varies per request, leave `PublicPathPrefix` unset and use forwarding.
 
 1. Make the proxy send the stripped prefix: `header_up X-Forwarded-Prefix /api` in Caddy, `proxy_set_header X-Forwarded-Prefix /api;` in nginx.
 2. Add the header to the ones the host honors, and name the proxy. A forwarded header from an address outside `KnownProxies` and `KnownIPNetworks` is ignored.
@@ -988,7 +943,7 @@ app.Run();
 | `AccessKeyId` | `""` | Required. R2 S3 API access key id. |
 | `SecretAccessKey` | `""` | Required. R2 S3 API secret access key. |
 | `Jurisdiction` | `TusCloudflareR2Jurisdiction.Default` | `Default` (global), `EuropeanUnion` (`.eu`), or `FedRamp` (`.fedramp`). Ignored when `EndpointUrl` is set. |
-| `EndpointUrl` | `null` | Optional explicit endpoint override (must resolve to an absolute `https` URL without userinfo, query, or fragment). `{0}` is replaced with `AccountId`. Plain `http` endpoints are rejected because `TusS3Provider.R2` sends unsigned payloads; use `Headless.Tus.S3` (`UseS3` with `Provider = TusS3Provider.S3Compatible`) for local plain-HTTP emulators. |
+| `EndpointUrl` | `null` | An absolute HTTPS URL without userinfo, query or fragment. `{0}` expands to `AccountId`. For a local emulator you may use HTTP on loopback, for example `http://127.0.0.1:9000`. |
 
 Runtime behavior (object layout, length limits, write fencing, 7-day R2 multipart upload lifetime, retention, and storage request counts) is shared with `TusS3Store` — see [Headless.Tus.S3](#headlesstuss3).
 
@@ -1092,7 +1047,7 @@ The app registers `IAmazonS3`, and registration does not check its settings:
 | Amazon S3 | SDK default | SDK default | SDK default | SDK default | `Aws` |
 | MinIO or another S3-compatible server | The server URL; `http` allowed | `true` | The server's region, often `us-east-1` | `WHEN_REQUIRED` (most servers reject the SDK's default CRC checksums) | `S3Compatible` |
 
-`Provider` changes only per-request settings. Every write sends a plain `Content-Length` body. `R2` sends unsigned payloads, skipping a hash pass over every part. `S3Compatible` keeps payloads signed, because the SDK refuses unsigned payloads over plain `http`. `Aws` keeps the SDK default.
+Every write sends a plain `Content-Length` body. `R2` skips the payload hash over HTTPS. For an HTTP loopback `ServiceURL` it signs both objects and parts so the AWS SDK accepts local writes. The seven-day R2 lifetime and verification-only provisioning still apply. `S3Compatible` keeps payloads signed. `Aws` keeps the SDK default.
 
 Set the client's `Timeout` and `MaxErrorRetry` deliberately. Completion, the expiry refresh, and the cleanup removals ignore cancellation, so the client's timeout and retry count are the only bound on a call to a slow or unreachable server.
 

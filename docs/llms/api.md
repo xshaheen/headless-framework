@@ -517,7 +517,7 @@ Write a policy in code with ASP.NET Core's `AddCors`. Headless adds a policy bou
 | `AllowedHeaders` | `[]` = any | A `*` entry also means any. |
 | `AllowedMethods` | `[]` = any | A `*` entry also means any. |
 | `ExposedHeaders` | `[]` | Response headers scripts may read, beyond the framework's own. |
-| `ExposeFrameworkHeaders` | `true` | Also exposes `HeadlessCorsOptions.FrameworkExposedHeaders`: `ETag`, `Location`, `Retry-After`, `Content-Disposition`, `Idempotent-Replayed`. Pass that list to `WithExposedHeaders` in an `AddCors` policy. |
+| `ExposeFrameworkHeaders` | `true` | Exposes `HeadlessCorsOptions.FrameworkExposedHeaders` (`ETag`, `Location`, `Retry-After`, `Content-Disposition`, `Idempotent-Replayed`) plus `TusCorsDefaults.ExposedHeaders` when `AddHeadlessTus` is registered. With plain `AddCors`, specify the lists yourself. |
 | `MaxAge` | 10 minutes | Preflight cache lifetime. Without the header Chromium caches a preflight for five seconds. `00:00:00` sends `0` and turns caching off. Browsers cap it (Chromium at two hours). |
 
 ```csharp

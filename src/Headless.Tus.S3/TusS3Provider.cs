@@ -15,7 +15,7 @@ public enum TusS3Provider
     S3Compatible = 1,
 
     /// <summary>
-    /// Cloudflare R2. Payloads are sent unsigned, and an unset <see cref="TusS3StoreOptions.MultipartUploadLifetime"/>
+    /// Cloudflare R2. Payloads are sent unsigned except on loopback HTTP, and an unset <see cref="TusS3StoreOptions.MultipartUploadLifetime"/>
     /// resolves to R2's seven-day abort window.
     /// </summary>
     R2 = 2,

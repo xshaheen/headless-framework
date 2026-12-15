@@ -94,6 +94,51 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
     }
 
     [Fact]
+    public virtual async Task should_recheck_a_finished_upload_when_another_consumer_won_before_lock_acquisition()
+    {
+        await _StartHostAsync(scopeByTenant: true, finishedUploadRetention: TimeSpan.FromDays(1));
+        var location = await _CreateUploadAsync(_AliceAtAcme, 3);
+        await _WriteAsync(_AliceAtAcme, location, [1, 2, 3], offset: 0);
+        var uri = _ClaimUri(location);
+        _locks.BeforeNextLock = async () =>
+        {
+            using var winner = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri);
+            winner.StatusCode.Should().Be(HttpStatusCode.OK);
+        };
+
+        using var late = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri);
+
+        late.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await _backend.ListStoredNamesAsync(AbortToken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public virtual async Task should_consume_only_the_callers_finished_upload_and_restore_retention_on_failure()
+    {
+        await _StartHostAsync(scopeByTenant: true, finishedUploadRetention: TimeSpan.FromDays(1));
+        var content = Faker.Random.Bytes(80 * 1024);
+        var location = await _CreateUploadAsync(_AliceAtAcme, content.Length);
+        var uri = _ClaimUri(location);
+        using var unfinished = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri);
+        unfinished.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        await _WriteAsync(_AliceAtAcme, location, content, offset: 0);
+
+        using var foreign = await _SendAsync(new Caller("bob", "acme"), HttpMethod.Post, uri);
+        using var otherTenant = await _SendAsync(_AliceAtGlobex, HttpMethod.Post, uri);
+        foreign.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        otherTenant.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        using var failed = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri + "?fail");
+        failed.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        using var own = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri);
+        own.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await own.Content.ReadAsByteArrayAsync(AbortToken)).Should().Equal(content);
+        (await _backend.ListStoredNamesAsync(AbortToken)).Should().BeEmpty();
+        using var replay = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri);
+        replay.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
     public virtual async Task should_give_the_application_the_creators_finished_upload_and_nothing_to_another_owner()
     {
         // given - alice's finished upload
@@ -506,6 +551,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         app.MapHeadlessTus(_Route, _EndpointName);
         app.MapHeadlessTus(_ImagesRoute, _ImagesEndpointName);
         app.MapGet(_Claims + "/{fileId}", _FindAsync);
+        app.MapPost(_Claims + "/{fileId}", _ConsumeAsync);
         app.MapDelete(_Claims + "/{fileId}", _FindAndDeleteAsync);
         app.MapGet(_ClaimsTwice + "/{fileId}", _FindTwiceAsync);
 
@@ -548,6 +594,50 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
 
         await using var content = await upload.OpenContentAsync(context.RequestAborted);
         await content.CopyToAsync(context.Response.Body, context.RequestAborted);
+    }
+
+    private static async Task _ConsumeAsync(HttpContext context)
+    {
+        var uploads = context.RequestServices.GetRequiredService<ITusUploads>();
+        var fileId = (string)context.Request.RouteValues["fileId"]!;
+        await using var output = new MemoryStream();
+        try
+        {
+            var consumed = await uploads.TryConsumeAsync(
+                fileId,
+                async (upload, content, token) =>
+                {
+                    upload.ExpiresAt.Should().NotBeNull();
+                    var store = context.RequestServices.GetRequiredService<ITusStore>();
+                    (await ((ITusUploadLifecycleStore)store).GetRetentionDeadlineAsync(fileId, token))
+                        .Should()
+                        .BeNull();
+                    if (context.Request.Query.ContainsKey("fail"))
+                    {
+                        throw new InvalidDataException("Transient processing failure");
+                    }
+
+                    content.Position.Should().Be(0);
+                    content.Seek(-1, SeekOrigin.End).Should().Be(upload.Length - 1);
+                    content.Position = 0;
+                    await content.CopyToAsync(output, token);
+                },
+                new TusConsumeOptions { EndpointName = _EndpointName, RequireSeekable = true },
+                context.RequestAborted
+            );
+
+            if (!consumed)
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            await context.Response.Body.WriteAsync(output.ToArray(), context.RequestAborted);
+        }
+        catch (InvalidDataException)
+        {
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+        }
     }
 
     /// <summary>The application's endpoint that deletes the upload the request names.</summary>
