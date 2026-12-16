@@ -194,7 +194,7 @@ export EnableTestDumps ?= true
 # ~55 CPU-seconds across the ~140-module unit suite) because unit tests already run under --timeout and job
 # timeouts. Integration and chaos targets inherit EnableTestDumps=true above. Override with UNIT_TEST_DUMPS=true.
 UNIT_TEST_DUMPS ?= false
-# Inner-loop build flags. Analyzers are over half of the compiler's CPU on this solution (9 analyzer
+# Inner-loop build flags. Analyzers are over half of the compiler's CPU on this solution (6 analyzer
 # packs, AnalysisMode=All, AnalysisLevel=latest-all, EnforceCodeStyleInBuild), and MinVer shells out
 # to git once per src project. Neither changes the emitted IL, so a compile-only loop can skip both.
 # Headless.NET.Sdk 0.11.0+ leaves ReportAnalyzer opt-in everywhere, and RunAnalyzers=false makes it moot.
