@@ -59,7 +59,7 @@ public static class TransportKeySequencingConformance
         services.AddSingleton(probe);
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<KeySequencedOrder>(destination);
+            messaging.Message<KeySequencedOrder>(destination, MessageLanes.Queue);
             messaging.AddModule<KeySequencingConformanceModule>();
         });
         services.AddHeadlessMessaging(setup =>

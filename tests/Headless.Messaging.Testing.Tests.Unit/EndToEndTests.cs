@@ -114,7 +114,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
@@ -152,7 +152,7 @@ public sealed class EndToEndTests : TestBase
                 setup.DefaultFailurePolicy(static _ => { });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
             }
@@ -187,7 +187,7 @@ public sealed class EndToEndTests : TestBase
                     options.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                     services.ConfigureMessaging(messaging =>
                     {
-                        messaging.Message<OrderCreatedEvent>("order-created");
+                        messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                         messaging.AddModule<TestConsumerModule>();
                     });
                 });
@@ -244,7 +244,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
@@ -255,7 +255,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
@@ -290,7 +290,7 @@ public sealed class EndToEndTests : TestBase
                     options.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                     services.ConfigureMessaging(messaging =>
                     {
-                        messaging.Message<OrderCreatedEvent>("order-created");
+                        messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                         messaging.AddModule<NotifyingModule>();
                     });
                 });
@@ -322,7 +322,7 @@ public sealed class EndToEndTests : TestBase
                 });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Both);
                     messaging.AddModule<LaneModule>();
                 });
             },
@@ -399,7 +399,7 @@ public sealed class EndToEndTests : TestBase
                 });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("durable-order-created");
+                    messaging.Message<OrderCreatedEvent>("durable-order-created", MessageLanes.Both);
                     messaging.AddModule<DurableLaneModule>();
                 });
             },
@@ -479,7 +479,7 @@ public sealed class EndToEndTests : TestBase
             options.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<OrderCreatedEvent>("order-created");
+                messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                 messaging.AddModule<OrderCreatedModule>();
             });
         });
@@ -520,7 +520,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
                 // A policy with no retries: the first failure is terminal.
@@ -564,7 +564,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
                 options.DefaultFailurePolicy(static policy =>
@@ -600,7 +600,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
                 // A policy with no retries: the first failure is terminal.

@@ -117,7 +117,7 @@ The grant store caches each grant status in the registered `ICache`, keyed by th
 
 `IPermissionManager` publishes `PermissionGrantChangedMessage` over `IBus` after each successful `SetAsync` or `DeleteAsync`. Consume it to refresh a grant decision you copied into state of your own, instead of polling. The grant cache does not need it: store writes already update the cache.
 
-Consume it with an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery), so every process receives every announcement. Delivery is at most once, so also reload when the subscription is established. `AddHeadlessPermissions` declares the message as `headless.permissions.grant-changed`, contract version `1` (`PermissionGrantChangedMessage.MessageName`), so you declare no `Message<T>` for it. Naming conventions (`UseConventions`) do not rename it. Only `MessagingOptions.MessageNamePrefix` applies.
+Consume it with an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery), so every process receives every announcement. Delivery is at most once, so also reload when the subscription is established. `AddHeadlessPermissions` declares the message as `headless.permissions.grant-changed` on `MessageLanes.Bus`, contract version `1` (`PermissionGrantChangedMessage.MessageName`), so you declare no `Message<T>` for it. Naming conventions (`UseConventions`) do not rename it. Only `MessagingOptions.MessageNamePrefix` applies.
 
 ```csharp
 [BusConsumer("app.reload-role-permissions", EveryInstance = true)]
@@ -154,7 +154,7 @@ public sealed class ReloadRolePermissions(MyPolicyCache cache) : IConsume<Permis
 - **Names, not values.** The message carries `PermissionNames`, `ProviderName`, and `ProviderKey`, never grant values. Re-read the grant on receipt. A re-read is idempotent and does not depend on delivery order.
 - **Do not filter on `OriginHostName`.** It names the writing host for logs. The writing process holds copies too, so it re-reads like every other instance.
 - **After the commit.** An `IPermissionManager` write commits before the message goes out, even inside your own `RunAsync(db, …)`, so a re-read loads the new grant. A `unit.Permissions` write publishes after its unit commits. A rolled-back unit publishes nothing. A crash between the commit and the publish loses the announcement.
-- **Messaging is optional.** A host without `AddHeadlessMessaging` publishes nothing. A failed publish is logged and never fails the write. A consumer that must converge without a bus still needs a periodic refresh.
+- **Messaging is optional.** Without a Bus, writes still work. With a Queue-only default such as Kafka, the host skips `PermissionGrantChangedMessage` and `DynamicPermissionDefinitionsChanged`. It publishes nothing for these changes and creates no queue, even with a named Bus. Explicit Bus-only declarations and Bus consumers on the default transport still require Bus support. The grant manager logs a failed publish and leaves the grant committed. Refresh periodically to recover from missed changes.
 - **No ordering with cache invalidation.** With a hybrid cache, a peer can receive `PermissionGrantChangedMessage` before its own `CacheInvalidationMessage` and re-read the old grant from its local tier. When the first re-read shows no change, re-read again a few seconds later, and keep the periodic refresh short. A copied grant decision is only as current as its last re-read.
 
 **Verify:** in a test, grant a permission through `IPermissionManager` and assert that the consumer reloaded.
@@ -233,7 +233,7 @@ The static store builds the catalog once, on first use, from every registered `I
 The dynamic store reads definitions from the database. It is off by default (`IsDynamicPermissionStoreEnabled = false`). Turn it on only when definitions must change at runtime without a redeploy. It caches definitions in process for `DynamicDefinitionsMemoryCacheExpiration` (default 30 seconds), then checks a distributed stamp that other instances bump.
 
 - With the dynamic store on, the `PermissionDefinitions` [warm-up](utilities.md#warm-up) loads it after the host starts. The `warmup` readiness check reports `Unhealthy` until that load succeeds, and a failed load retries in the background. With it off, the warm-up does nothing.
-- A save that adds or updates definitions publishes `DynamicPermissionDefinitionsChanged` over `IBus`, listing the names. Its wire name is `headless.permissions.definitions-changed`, contract version `1` (`DynamicPermissionDefinitionsChanged.MessageName`). Without messaging, other instances still refresh through the stamp on their next read.
+- A save that adds or updates definitions publishes `DynamicPermissionDefinitionsChanged` over `IBus`, listing the names. Its wire name is `headless.permissions.definitions-changed`, contract version `1` (`DynamicPermissionDefinitionsChanged.MessageName`). Without messaging or when the default transport has no Bus, the announcement is skipped and other instances still refresh through the stamp on their next read.
 - `IPermissionDefinitionManager` merges both stores. A static definition wins over a dynamic one with the same name.
 
 ### Definition Seeding

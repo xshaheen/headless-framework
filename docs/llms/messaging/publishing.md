@@ -99,11 +99,11 @@ When every publish of a message type needs a deadline, declare it once on the co
 
 ```csharp
 services.ConfigureMessaging(messaging =>
-    messaging.Message<PriceChanged>("prices.changed").DeliverWithin(TimeSpan.FromMinutes(2))
+    messaging.Message<PriceChanged>("prices.changed", MessageLanes.Bus).DeliverWithin(TimeSpan.FromMinutes(2))
 );
 ```
 
-- **A per-call value wins over the contract default,** shorter or longer. A publish that sets no `DeliverWithin` uses the default on both lanes, outbox writes included. There is no per-call way to remove the default: pass a longer `DeliverWithin` instead.
+- **A per-call value wins over the contract default,** shorter or longer. A publish that sets no `DeliverWithin` uses the default on every active lane, outbox writes included. There is no per-call way to remove the default: pass a longer `DeliverWithin` instead.
 - **The contract default obeys the same publish-time rules.** A non-positive default throws `ArgumentOutOfRangeException` when the contract is declared. A `Delay` or `ScheduledAt` due at or after the default deadline throws `ArgumentException` naming the contract's `DeliverWithin`, so a scheduled publish of such a message passes a longer per-call value.
 - **Two declarations of one contract must agree on it.** Declarations that differ only in `DeliverWithin` fail as conflicting, like any other contract setting.
 
@@ -208,7 +208,7 @@ Every message carries framework headers: message id, message name, contract vers
 - **A header name** must be 1 to 255 printable ASCII characters (`!` through `~`) other than `:`, which every transport can carry. Any other name throws `InvalidOperationException` at the publish call, so an outbox row never fails on every retry later.
 - **Header values** reject control characters before publish, including explicit `MessageId`, `CorrelationId`, `CallbackName`, and `TenantId`.
 - **`PublishOptions.MessageName`** follows the same validator as registered message names.
-- **Contract version.** `Message<T>(name, version)` sets it (default `"1"`). `PublishOptions.ContractVersion` overrides it for one send. Consumers check it before deserialization and expose it as `ConsumeContext.ContractVersion`; a missing header reads as `"1"`, except on a `RawPayload()` lane, which fills in the contract's own version.
+- **Contract version.** `Message<T>(name, lanes, version)` sets it (default `"1"`). `PublishOptions.ContractVersion` overrides it for one send. Consumers check it before deserialization and expose it as `ConsumeContext.ContractVersion`. A missing header reads as `"1"`, except on a `RawPayload()` lane, which fills in the contract's own version.
 
 ### Polymorphic payloads
 

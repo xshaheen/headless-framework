@@ -189,7 +189,7 @@ public sealed class NatsExternalSubjectTests : TestBase
     public void should_reject_a_negative_tenant_token_index()
     {
         // given
-        var builder = new MessageContractBuilder<RunResult>(_Name, "1");
+        var builder = new MessageContractBuilder<RunResult>(_Name, MessageLanes.Queue, "1");
 
         // when
         var act = () =>
@@ -668,7 +668,7 @@ public sealed class NatsExternalSubjectTests : TestBase
 
     private static object _Config(Action<NatsMessageConfigBuilder<RunResult>> configure)
     {
-        var builder = new MessageContractBuilder<RunResult>(_Name, "1");
+        var builder = new MessageContractBuilder<RunResult>(_Name, MessageLanes.Queue, "1");
         builder.OnQueue(q => q.UseNats(configure));
         return builder.Build().Queue.ProviderConfigs.Values.Single();
     }
@@ -680,7 +680,11 @@ public sealed class NatsExternalSubjectTests : TestBase
         bool raw = false
     )
     {
-        var builder = new MessageContractBuilder<RunResult>(name, "1");
+        var builder = new MessageContractBuilder<RunResult>(
+            name,
+            lane == MessageLane.Bus ? MessageLanes.Bus : MessageLanes.Queue,
+            "1"
+        );
         if (lane == MessageLane.Bus)
         {
             builder.OnBus(b => b.UseNats(configure));

@@ -33,7 +33,10 @@ public static class TransportStartupRejectionConformance
     ) =>
         _AssertRejectedAsync(
             configureTransport,
-            messaging => messaging.Message<StartupProbe>(messageName).OnQueue(queue => queue.RequireRoutingAffinity()),
+            messaging =>
+                messaging
+                    .Message<StartupProbe>(messageName, MessageLanes.Queue)
+                    .OnQueue(queue => queue.RequireRoutingAffinity()),
             _ => $"*Routing affinity is required but unsupported for '{messageName}'*",
             cancellationToken
         );
@@ -52,7 +55,7 @@ public static class TransportStartupRejectionConformance
             configureTransport,
             messaging =>
             {
-                messaging.Message<StartupProbe>(EveryInstanceProbeModule.MessageName);
+                messaging.Message<StartupProbe>(EveryInstanceProbeModule.MessageName, MessageLanes.Bus);
                 messaging.AddModule<EveryInstanceProbeModule>();
             },
             transport =>

@@ -75,7 +75,7 @@ public sealed class SharedConsumeScopeIntegrationTests : TestBase
 
         services.AddSingleton<ScopedExecutionRecorder>();
         services.AddScoped<ScopedExecutionDependency>();
-        services.ConfigureMessaging(messaging => messaging.Message<ScopedMessage>("scope.class"));
+        services.ConfigureMessaging(messaging => messaging.Message<ScopedMessage>("scope.class", MessageLanes.Bus));
         services
             .AddHeadlessMessaging(options =>
             {

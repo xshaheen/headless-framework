@@ -131,7 +131,7 @@ public abstract class AzureServiceBusRawPayloadTestsBase : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RawRun>(queueName).OnQueue(queue => queue.RawPayload());
+            messaging.Message<RawRun>(queueName, MessageLanes.Queue).OnQueue(queue => queue.RawPayload());
             messaging.AddModule<RawRunModule>();
         });
 

@@ -50,7 +50,7 @@ public sealed class MessagingCapabilityModelTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<SharedContract>("orders").OnBus(route => route.RequireRoutingAffinity())
+            messaging.Message<SharedContract>("orders", MessageLanes.Bus).OnBus(route => route.RequireRoutingAffinity())
         );
         services.AddHeadlessMessaging(_ => { });
         services.AddMessagingProviderCapabilities(_Transport("Unsupported", [MessageLane.Bus], true));
@@ -86,7 +86,7 @@ public sealed class MessagingCapabilityModelTests : TestBase
         var sideEffects = 0;
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SharedContract>("orders"));
+        services.ConfigureMessaging(messaging => messaging.Message<SharedContract>("orders", MessageLanes.Bus));
         services.AddHeadlessMessaging(_ => { });
         services.AddMessagingProviderCapabilities(
             MessagingProviderCapabilities.Transport(
@@ -390,7 +390,9 @@ public sealed class MessagingCapabilityModelTests : TestBase
         var storageFactoryCalls = 0;
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SharedContract>("orders.changed"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<SharedContract>("orders.changed", MessageLanes.Both)
+        );
         services.AddHeadlessMessaging(_ => { });
         services.AddMessagingProviderCapabilities(
             _Transport("SharedTopology", [MessageLane.Bus, MessageLane.Queue], independentLaneTopology: false)

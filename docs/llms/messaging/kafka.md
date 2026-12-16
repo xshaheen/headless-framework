@@ -9,7 +9,15 @@ packages: Messaging.Kafka
 
 ## Headless.Messaging.Kafka
 
-Use this transport for ordered partitions and high-throughput streams. It carries only the Queue lane: a `[BusConsumer]` fails startup before any provider or storage side effect, and an `IBus` publish fails when attempted. Startup validates contract routes only on the Queue lane, so any contract is accepted. Its topics are a [provisioned resource](../utilities.md#resource-provisioning): the deployment creates them, and the running host only checks them.
+Use Kafka for ordered partitions and high-throughput streams. Kafka carries only the Queue lane. The deployment creates its topics with [resources provision](../utilities.md#resource-provisioning). The running host checks them.
+
+With Kafka as the default transport, declare `MessageLanes.Queue` for work items. Shared `MessageLanes.Both` contracts can use Queue. An explicit Bus-only declaration or a host restriction to Bus fails startup even without a consumer. Adding a named Bus transport does not satisfy the default transport check.
+
+With Kafka as the default, Settings, Features and Permissions skip their four optional Bus announcements (`SettingChangedMessage`, `FeatureChangedMessage`, `PermissionGrantChangedMessage` and `DynamicPermissionDefinitionsChanged`). They create no topics, appear nowhere in `describe` and send nothing, even with a named Bus transport. Consumers bound to that named transport can receive messages from other publishers.
+
+A Bus consumer on the default transport, including `AddSettingsSnapshot<T>`, still fails startup. The same applies to explicit Bus-only declarations of those announcements, hybrid-cache invalidation and distributed-lock release signals.
+
+A Bus consumer bound to Kafka fails startup. A publish through a Kafka-backed `IBus` fails when attempted.
 
 ### Setup
 
@@ -31,7 +39,7 @@ services.ConfigureMessaging(messaging =>
 {
     messaging.AddModule<Orders.MessagingModule>();
     messaging
-        .Message<PlaceOrder>("orders.place")
+        .Message<PlaceOrder>("orders.place", MessageLanes.Queue)
         .OnQueue(queue => queue.UseKafka(kafka => kafka.PartitionBy(order => order.CustomerId.ToString())));
 });
 

@@ -109,7 +109,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
         {
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<Fixture.InvoiceIssued>("fixture.invoice-issued", "2");
+                messaging.Message<Fixture.InvoiceIssued>("fixture.invoice-issued", MessageLanes.Bus, "2");
                 messaging.AddModule<Fixture.MessagingModule>();
             });
             services.AddHeadlessMessaging(_ => { });

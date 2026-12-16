@@ -112,7 +112,7 @@ public sealed class ProviderConformanceEvidenceTests(KafkaFixture fixture) : Tes
         services.AddHeadlessMessaging(options => options.UseKafka("localhost:9092"));
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<KafkaBusContract>("orders.changed");
+            messaging.Message<KafkaBusContract>("orders.changed", MessageLanes.Both);
             messaging.AddModule<KafkaBusConsumerModule>();
         });
         services.AddMessagingProviderCapabilities(

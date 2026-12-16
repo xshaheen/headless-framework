@@ -25,7 +25,7 @@ setup.UseAws(options =>
 
 services.ConfigureMessaging(messaging =>
     messaging
-        .Message<PlaceOrder>("orders-place.fifo")
+        .Message<PlaceOrder>("orders-place.fifo", MessageLanes.Queue)
         .OnQueue(queue => queue.UseAws(aws => aws.MessageGroupId(order => order.CustomerId.ToString())))
 );
 

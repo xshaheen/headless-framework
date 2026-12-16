@@ -162,7 +162,9 @@ public sealed class BatchConsumerPipelineTests : TestBase
             services =>
             {
                 services.AddSingleton<IConsumeBatchExecutor>(_executor);
-                services.ConfigureMessaging(messaging => messaging.Message<BatchOrderPlaced>(_MessageName));
+                services.ConfigureMessaging(messaging =>
+                    messaging.Message<BatchOrderPlaced>(_MessageName, MessageLanes.Queue)
+                );
             },
             broker,
             AbortToken

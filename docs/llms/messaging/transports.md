@@ -21,7 +21,7 @@ Each broker has its own topic file: [AWS](aws.md), [Azure Service Bus](azure-ser
 | RabbitMQ | Lane topic exchange, one queue per consumer identity | Lane direct exchange | Yes | None | `UseRabbitMq(r => r.PrefetchCount(...))` | Exclusive reply queue |
 | Redis | Lane Redis Stream + Redis consumer group named after the identity | Lane Redis Stream + Redis consumer group named after the message | Yes | None | None | Pub/sub channel |
 
-- **Lanes are validated at startup.** Every transport declares which lanes it carries, whether it supports delayed scheduling, every-instance consumers, request/reply, and independent lane topology. Bootstrap checks the registered consumers and contracts against those declarations before readiness and before any broker call. Startup validates contract routes only on lanes the transport carries, so Kafka (Queue-only) accepts every contract. A `[BusConsumer]` on Kafka fails startup, and an `IBus` publish on Kafka fails when attempted.
+- **Lanes are validated at startup.** The default transport must support each contract's single active lane, whether declared directly or selected with `RestrictTo<T>`. An unrestricted `MessageLanes.Both` contract allows either lane, so Kafka can carry it on Queue. Startup checks consumers against their bound transport. Keyed sends check the named transport when called. A Bus consumer bound to Kafka fails startup, and a Bus publish through Kafka fails when attempted.
 - **Hatches live in two places.** Message-side settings go on a contract's lane builder (`.OnBus(b => b.UseNats(...))`, `.OnQueue(q => q.UseKafka(...))`). Consumer-side settings go on `Tune(identity, c => c.UseRabbitMq(...))`. Kafka, RabbitMQ, and NATS have consumer hatches. AWS and Azure Service Bus have message hatches only.
 - **Never write framework metadata through a hatch.** Use the typed publish options for tenant, correlation, and routing affinity. A hatch is for physical broker routing and configuration.
 - **The dashboard shows the declared capabilities.** The Messaging dashboard's metadata endpoint lists each provider's lanes.
@@ -86,7 +86,9 @@ services.AddHeadlessMessaging(setup =>
 });
 
 services.ConfigureMessaging(messaging =>
-    messaging.Message<OrderChanged>("orders.changed").OnQueue(queue => queue.RequireRoutingAffinity())
+    messaging
+        .Message<OrderChanged>("orders.changed", MessageLanes.Queue)
+        .OnQueue(queue => queue.RequireRoutingAffinity())
 );
 
 await queue.EnqueueAsync(order, new QueueOptions

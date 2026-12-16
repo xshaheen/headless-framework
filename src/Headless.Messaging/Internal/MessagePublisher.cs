@@ -147,6 +147,10 @@ internal sealed class MessagePublisher(
         var transportResolver = target?.TransportResolver ?? defaultTransportResolver;
         var coordination = _ResolveCoordination(unitOfWork);
         var declaredMessageType = options?.MessageType?.Type ?? typeof(T);
+        // Guard the initial intent before delivery decision, batch flush, or publish middleware so a forbidden
+        // declared type or available destination name fails with no side effects. Final names rewritten during
+        // middleware are rechecked inside publishRequestFactory.Create before serialization, dispatch, or capture.
+        publishRequestFactory.EnsureLaneAllowed(declaredMessageType, lane, options);
         // An enlisted publish has no mode to resolve: durable capture is the mechanism it enlists through, so
         // the mode is Durable by construction and none of the three autonomous inputs may reach this path. A
         // type pinned Direct would otherwise turn every coordinated publish of that type into a refusal.

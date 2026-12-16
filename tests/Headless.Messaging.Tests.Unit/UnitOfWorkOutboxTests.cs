@@ -289,14 +289,16 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         services.AddSingleton<IDispatcher>(dispatcher);
         if (claimCheck is null)
         {
-            services.ConfigureMessaging(messaging => messaging.Message<Placed>("tests.unit-of-work-outbox.placed"));
+            services.ConfigureMessaging(messaging =>
+                messaging.Message<Placed>("tests.unit-of-work-outbox.placed", MessageLanes.Both)
+            );
         }
         else
         {
             services.AddSingleton<IMessageClaimCheck>(claimCheck);
             services.ConfigureMessaging(messaging =>
                 messaging
-                    .Message<Placed>("tests.unit-of-work-outbox.placed")
+                    .Message<Placed>("tests.unit-of-work-outbox.placed", MessageLanes.Both)
                     .OnBus(static bus =>
                         ((IMessageProviderConfigBuilder<Placed>)bus).SetMessageProviderConfig(new TestClaimCheckLane(1))
                     )

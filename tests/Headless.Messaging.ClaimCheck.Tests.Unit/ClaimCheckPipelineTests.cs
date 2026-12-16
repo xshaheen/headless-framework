@@ -196,7 +196,7 @@ public sealed class ClaimCheckPipelineTests : TestBase
         bool claimed = true
     )
     {
-        var contract = messaging.Message<Report>(Report.Name);
+        var contract = messaging.Message<Report>(Report.Name, MessageLanes.Queue);
         if (deliverWithin is { } deadline)
         {
             contract.DeliverWithin(deadline);

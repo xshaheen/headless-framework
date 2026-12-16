@@ -117,7 +117,7 @@ public abstract class EntityFrameworkOutboxRelayTestsBase : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RelayedOrderPlaced>("orders.placed");
+            messaging.Message<RelayedOrderPlaced>("orders.placed", MessageLanes.Bus);
             messaging.AddModule<EntityFrameworkOutboxRelayModule>();
         });
         services.AddSingleton<MessageCollector<RelayedOrderPlaced>>();

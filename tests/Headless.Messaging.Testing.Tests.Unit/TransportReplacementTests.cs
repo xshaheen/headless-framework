@@ -33,7 +33,7 @@ public sealed class TransportReplacementTests : TestBase
         });
         builder.Services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderCreatedEvent>("order-created");
+            messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
             messaging.AddModule<OrderCreatedModule>();
         });
         builder.Services.ReplaceMessagingTransportWithInMemory().AddMessagingTestHarness();
@@ -83,7 +83,7 @@ public sealed class TransportReplacementTests : TestBase
         });
         builder.Services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderCreatedEvent>("order-created");
+            messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
             messaging.AddModule<OrderCreatedModule>();
         });
         builder.Services.ReplaceMessagingTransportWithInMemory().AddMessagingTestHarness();
@@ -198,7 +198,7 @@ public sealed class TransportReplacementTests : TestBase
         });
         builder.Services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderCreatedEvent>("affinity-order")
+                .Message<OrderCreatedEvent>("affinity-order", MessageLanes.Queue)
                 .OnQueue(static queue => queue.RequireRoutingAffinity())
         );
         builder.Services.ReplaceMessagingTransportWithInMemory().AddMessagingTestHarness();
@@ -225,7 +225,7 @@ public sealed class TransportReplacementTests : TestBase
                 services.AddHeadlessMessaging(_UseInMemoryStorage);
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
                 services.ReplaceMessagingTransportWithInMemory();
@@ -248,7 +248,9 @@ public sealed class TransportReplacementTests : TestBase
         var builder = _CreateHostBuilder();
         builder.Services.AddHeadlessMessaging(_UseInMemoryStorage);
         builder.Services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderCreatedEvent>("affinity-order").OnBus(static bus => bus.RequireRoutingAffinity())
+            messaging
+                .Message<OrderCreatedEvent>("affinity-order", MessageLanes.Bus)
+                .OnBus(static bus => bus.RequireRoutingAffinity())
         );
         builder.Services.ReplaceMessagingTransportWithInMemory();
         using var host = builder.Build();

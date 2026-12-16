@@ -35,7 +35,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
                 services.ConfigureMessaging(m =>
                 {
                     m.AddModule<PriceCacheModule>();
-                    m.Message<StockChanged>("tests.stock-changed");
+                    m.Message<StockChanged>("tests.stock-changed", MessageLanes.Bus);
                 }),
             configureMessaging: setup =>
             {

@@ -12,7 +12,9 @@ packages:
 A producer that does not use Headless, such as a Python worker publishing JSON with its broker's client, sends none of the Headless envelope headers. By default every consumer client settles such a delivery as malformed before any middleware runs. Declare the contract's lane with `RawPayload()` to consume it through the normal pipeline, with retry policy, circuit breaker, poison storage, and inbox deduplication:
 
 ```csharp
-services.ConfigureMessaging(m => m.Message<OrderPlaced>("orders.placed", "2").OnQueue(q => q.RawPayload()));
+services.ConfigureMessaging(m =>
+    m.Message<OrderPlaced>("orders.placed", MessageLanes.Queue, "2").OnQueue(q => q.RawPayload())
+);
 ```
 
 - `RawPayload()` exists on both lane builders (`OnBus` and `OnQueue`). Consumers stay `[BusConsumer]` or `[QueueConsumer]` over `IConsume<T>`.
@@ -42,7 +44,7 @@ using System.Text.Json.Serialization;
 
 // A stream covering the filter is declared in NatsMessagingOptions.Streams, as in External subjects below.
 services.ConfigureMessaging(m =>
-    m.Message<RawJson>("runs.result")
+    m.Message<RawJson>("runs.result", MessageLanes.Queue)
         .OnQueue(queue => queue.RawPayload().UseNats(nats => nats.ExternalSubject("acme.*.runs.*.result")))
 );
 
@@ -68,6 +70,7 @@ public sealed class IngestRunResult : IConsume<RawJson>
 ```
 
 - **The body must be one JSON value.** A body that is not JSON, or a JSON `null`, takes the poison path without a retry.
+- **Queue-only raw workers.** Declare `Message<RawJson>("runs.result", MessageLanes.Queue)` when the host consumes foreign Queue traffic only and should not expose or provision a Bus route (or call `m.RestrictTo<RawJson>(MessageLane.Queue)` on a host narrowing a shared `MessageLanes.Both` contract). See [Restricting a contract to one lane](consumers.md#restricting-a-contract-to-one-lane).
 - **Publishing a `RawJson` sends its bytes unchanged.** `new RawJson(utf8Json)` copies the bytes and throws `ArgumentException` unless they hold exactly one complete JSON value.
 - **A replacement `IMessageSerializer`** built on `System.Text.Json` keeps this behavior through `RawJson`'s `[JsonConverter]`. One built on another library handles `RawJson` itself.
 

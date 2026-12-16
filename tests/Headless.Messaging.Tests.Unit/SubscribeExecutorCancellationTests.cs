@@ -100,7 +100,7 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<CancellationExecutorTestMessage>("test.messageName")
+            messaging.Message<CancellationExecutorTestMessage>("test.messageName", MessageLanes.Bus)
         );
         services.AddHeadlessMessaging(setup =>
         {

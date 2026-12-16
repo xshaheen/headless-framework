@@ -170,8 +170,8 @@ public sealed class ConsumerGroupStartupTests : TestBase
         services.AddKeyedSingleton<IConsumerClientFactory>("beta", betaFactory);
         services.ConfigureMessaging(static m =>
         {
-            m.Message<AlphaMessage>("tests.named.alpha");
-            m.Message<BetaMessage>("tests.named.beta");
+            m.Message<AlphaMessage>("tests.named.alpha", MessageLanes.Queue);
+            m.Message<BetaMessage>("tests.named.beta", MessageLanes.Queue);
         });
         services.AddSingleton<AlphaConsumer>();
         services.AddSingleton<BetaConsumer>();

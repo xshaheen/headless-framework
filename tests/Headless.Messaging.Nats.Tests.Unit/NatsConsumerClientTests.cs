@@ -924,7 +924,7 @@ public sealed class NatsConsumerClientTests : TestBase
     public async Task should_filter_on_the_shard_wildcard_when_the_host_contract_shards_the_subject()
     {
         // The host's own contract shards orders.created, and the consumer declares nothing about shards.
-        var contract = new MessageContractBuilder<ShardedOrder>("orders.created", "v1");
+        var contract = new MessageContractBuilder<ShardedOrder>("orders.created", MessageLanes.Bus, "v1");
         contract.OnBus(bus => bus.UseNats(nats => nats.SubjectShard(static order => order.TenantId)));
         var metadata = Substitute.For<IMessageMetadataRegistry>();
         metadata

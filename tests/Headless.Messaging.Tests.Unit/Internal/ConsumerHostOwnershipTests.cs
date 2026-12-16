@@ -111,9 +111,9 @@ public sealed class ConsumerHostOwnershipTests : TestBase
         services.ConfigureMessaging(messaging =>
         {
             messaging.AddModule<BillingModule>().AddModule<OrdersModule>().AddModule<BillingPriceCacheModule>();
-            messaging.Message<InvoiceIssued>("billing.invoice-issued");
-            messaging.Message<OrderShipped>("orders.order-shipped");
-            messaging.Message<PriceChanged>("billing.price-changed");
+            messaging.Message<InvoiceIssued>("billing.invoice-issued", MessageLanes.Bus);
+            messaging.Message<OrderShipped>("orders.order-shipped", MessageLanes.Bus);
+            messaging.Message<PriceChanged>("billing.price-changed", MessageLanes.Bus);
         });
         services.AddHeadlessMessaging(setup =>
         {

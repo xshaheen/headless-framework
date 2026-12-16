@@ -43,8 +43,8 @@ services.AddHeadlessMessaging(setup =>
 
 services.ConfigureMessaging(messaging =>
 {
-    messaging.Message<OrderPlaced>("orders.placed").CorrelateBy(order => order.OrderId.ToString());
-    messaging.Message<FulfilOrderCommand>("orders.fulfil");
+    messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Bus).CorrelateBy(order => order.OrderId.ToString());
+    messaging.Message<FulfilOrderCommand>("orders.fulfil", MessageLanes.Queue);
 });
 ```
 
@@ -54,15 +54,40 @@ services.ConfigureMessaging(messaging =>
 
 ## Message contracts
 
-`m.Message<T>(name, version = "1")` sets the logical name and schema version that publishing and consuming resolve `T` to, on both lanes. The message type needs no attribute and no Headless reference.
+`m.Message<T>(name, lanes, version = "1")` sets the logical name, allowed `MessageLanes` (`Bus`, `Queue`, or `Both`), and schema version that publishing and consuming resolve `T` to. The `lanes` argument is required. `default(MessageLanes)` (`0`) and undefined values throw `InvalidEnumArgumentException`. The message type needs no attribute and no Headless reference.
 
-- Chain `.CorrelateBy(selector)` for the root correlation id, `.RouteBy(selector)` to derive `Headers.RoutingAffinityKey` from the outgoing payload on both lanes whenever the publish call does not pass an explicit `RoutingAffinityKey` (returning `null` or whitespace omits the header), `.DeliverWithin(period)` for a default delivery deadline a publish without its own `DeliverWithin` uses ([Delivery deadline](publishing.md#delivery-deadline-deliverwithin)), and `.OnBus(b => ...)` and `.OnQueue(q => ...)` for lane settings: `RequireRoutingAffinity()`, `WithDeliveryMode(mode)`, `RawPayload()`, and provider message hatches. See [Delivery Modes](publishing.md#delivery-modes), [Routing affinity](transports.md#routing-affinity), and [Foreign producers](foreign-producers.md#foreign-producers-and-raw-payloads).
+- Chain `.CorrelateBy(selector)` for the root correlation id, `.RouteBy(selector)` to derive `Headers.RoutingAffinityKey` from the outgoing payload on every active lane whenever the publish call does not pass an explicit `RoutingAffinityKey` (returning `null` or whitespace omits the header), `.DeliverWithin(period)` for a default delivery deadline a publish without its own `DeliverWithin` uses ([Delivery deadline](publishing.md#delivery-deadline-deliverwithin)), and `.OnBus(b => ...)` and `.OnQueue(q => ...)` for lane settings: `RequireRoutingAffinity()`, `WithDeliveryMode(mode)`, `RawPayload()`, and provider message hatches. See [Delivery Modes](publishing.md#delivery-modes), [Routing affinity](transports.md#routing-affinity), and [Foreign producers](foreign-producers.md#foreign-producers-and-raw-payloads).
 - The name and version are stamped on every outgoing envelope and checked before durable dispatch. Consumers check the version header before deserialization and expose it as `ConsumeContext.ContractVersion`. A missing header reads as `"1"`, except on a `RawPayload()` lane, which fills in the contract's own version.
-- Identical declarations from several modules merge. A different name, version, correlation selector, routing affinity selector, `DeliverWithin`, or lane setting fails startup and names both sources. Selectors compare by delegate, so share one declaration method instead of writing the same lambda twice.
+- Identical declarations from several modules merge. A different name, allowed `MessageLanes`, version, correlation selector, routing affinity selector, `DeliverWithin`, or lane setting fails startup and names both sources. Selectors compare by delegate, so share one declaration method instead of writing the same lambda twice.
+- Declaring a single lane inline (`MessageLanes.Queue` or `MessageLanes.Bus`) enforces the same startup, transport-capability, topology, manifest, excluded-name, and runtime guards described below without a separate `RestrictTo<T>` call. Declare `MessageLanes.Both` when a contract intentionally travels on both lanes (a `MessageLanes.Both` contract without a host restriction stays accepted on Queue-only transports such as Kafka, which skip the unsupported Bus lane).
+- **Migrating from `Message<T>(name, version)`.** Pass the message's actual lane (`MessageLanes.Bus` for broadcast events, `MessageLanes.Queue` for commands, work items, and request/reply, or `MessageLanes.Both` for shared dual-lane contracts). Remove host `RestrictTo<T>` calls that only existed to exclude the unused lane of a single-lane contract. Keep `RestrictTo<T>` only when narrowing a shared `MessageLanes.Both` contract on a specific host.
 - The contract callback runs once, synchronously. A contract builder used after the callback returns throws.
 - `setup.WithMessageNameMapping<TMessage>("message.name")` maps a type to a name host-wide, without a version or lane settings. With neither mapping, the name comes from `UseConventions(...)`, the type name by default. Mapping one type to two names fails startup.
 - Explicit names (contract names and `PublishOptions.MessageName`) go through one validator. Invalid dot shapes and invalid characters are rejected before publish.
 - `MessagingOptions.MessageNamePrefix` prefixes every message name. Consumer identities are never prefixed.
+
+### Restricting a contract to one lane
+
+For a single-lane contract, declare `MessageLanes.Queue` or `MessageLanes.Bus` directly in `Message<T>(name, lanes, version)`. When a shared module declares a contract with `MessageLanes.Both`, a host can call `m.RestrictTo<T>(MessageLane.Queue)` or `m.RestrictTo<T>(MessageLane.Bus)` to narrow that contract to one lane locally without repeating its schema. `RestrictTo<T>` can run in any `ConfigureMessaging(...)` contribution, before or after `Message<T>`.
+
+```csharp
+// Shared module declares the contract once for every host.
+services.ConfigureMessaging(m =>
+    m.Message<OrderPlaced>("orders.placed", MessageLanes.Both)
+        .OnBus(bus => bus.WithDeliveryMode(DeliveryMode.Durable))
+);
+
+// A Queue-only host narrows the shared contract to Queue without repeating its schema.
+services.ConfigureMessaging(m => m.RestrictTo<OrderPlaced>(MessageLane.Queue));
+```
+
+- **Narrowing and inactive lane settings.** `RestrictTo<T>` narrows a `MessageLanes.Both` contract or repeats an identical single lane (`MessageLanes.Queue` with `MessageLane.Queue`, or `MessageLanes.Bus` with `MessageLane.Bus`). It can never widen a single-lane contract or switch it to the opposite lane. Identical restrictions from several contributions merge. Conflicting restrictions fail startup. Both `OnBus(...)` and `OnQueue(...)` settings remain on the contract for cross-module schema equality checks, while settings on an excluded lane stay inert for provider validation, claim check, and topology planning.
+- **Startup checks.** `RestrictTo<T>` requires an explicit `Message<T>` declaration. Conventions or `WithMessageNameMapping<T>` alone fail startup. For any single-lane contract (declared inline or narrowed by `RestrictTo<T>`), startup rejects any consumer or explicitly lane-targeted middleware (`AddPublishMiddlewareFor`, `AddConsumeMiddlewareFor`, `AddConsumeBatchMiddlewareFor`, `AddReceiveMiddlewareFor`) on the excluded lane, even when `ConsumeOnly` excludes the consumer. Host-wide and lane-wide middleware stay valid. Another type declaring, mapping, or consuming the contract's prefixed name on the excluded lane fails startup naming both types.
+- **Transport capabilities.** Startup fails if the default transport does not support a contract's single active lane, even with zero consumers and even when a dual-lane named transport is registered (for example, `MessageLanes.Bus` or `RestrictTo<T>(MessageLane.Bus)` on Kafka). An unrestricted `MessageLanes.Both` contract remains allowed on Queue-only Kafka. Named transports are checked only for bound consumers and actual keyed sends.
+- **Runtime enforcement.** An excluded type or destination name causes an `InvalidOperationException` before publish middleware, batch flush, or a request's reply-listener wait. This covers sends, outbox writes, and callback publishes. If middleware changes the destination, the framework checks the final name again before serialization, storage, or dispatch. Runtime Bus subscriptions check the type and resolved name before changing the registry or broker. Replies use the declared schema independently of lanes, so `IRequestClient` can receive a Bus-only response contract.
+- **Rollout and drain precondition.** Before removing a lane that previously carried traffic (whether by changing `MessageLanes.Both` to a single lane or adding `RestrictTo<T>`), stop new sends on that lane and drain scheduled, retry, and outbox rows that rely on its provider bindings or affinity settings. Historical outbox relays and retries bypass new-send checks and keep their persisted lane, logical name, transport, and wire identity while the original broker resources remain available, but excluding a lane does not preserve removed provider bindings (for example, a NATS `ExternalSubject` binding resolves from current route metadata). To re-enable a lane, restore the prior bindings and provision topology before re-enabling sends.
+
+**Verify:** run `describe`. The `messaging.messages` section lists only the active lane for each single-lane or host-restricted contract, and calling `NatsSubjectResolver.Subject<T>(excludedLane)` throws `InvalidOperationException`.
 
 ## Modules and registration
 

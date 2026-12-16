@@ -72,8 +72,8 @@ internal static class LedgerHosts
                 RegisterEventLog.AddTo(services);
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<PipelineOrder>(PipelineOrder.Name);
-                    messaging.Message<PipelineRefund>(PipelineRefund.Name);
+                    messaging.Message<PipelineOrder>(PipelineOrder.Name, MessageLanes.Queue);
+                    messaging.Message<PipelineRefund>(PipelineRefund.Name, MessageLanes.Both);
                 });
                 configureServices?.Invoke(services);
             },

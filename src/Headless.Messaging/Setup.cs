@@ -326,6 +326,9 @@ public static class SetupMessaging
         // active unit of work is the unit-of-work outbox's job, reached from the unit itself.
         services.TryAddSingleton<IBus>(sp => new Bus(sp.GetRequiredService<MessagePublisher>()));
         services.TryAddSingleton<IQueue>(sp => new Queue(sp.GetRequiredService<MessagePublisher>()));
+        // Optional framework announcements check this gate before resolving IBus so a Queue-only default transport
+        // skips sends without opening broker connections or pulling a named Bus transport into default announcements.
+        services.TryAddSingleton<IOptionalBusAnnouncementGate>(static sp => new OptionalBusAnnouncementGate(sp));
 
         // A named transport's IBus and IQueue are keyed by its name, so [FromKeyedServices("partner")] picks the broker;
         // the unkeyed ones above stay the default transport's.
@@ -405,6 +408,8 @@ public static class SetupMessaging
     {
         var options = provider.GetRequiredService<IOptions<MessagingOptions>>().Value;
         var declarations = MessageDeclarationFold.Create(provider.GetServices<MessageDeclaration>());
+        var lanePolicy = MessageLanePolicy.Create(declarations, options);
+        registry.SetLanePolicy(lanePolicy);
 
         foreach (var mapping in declarations.NameMappings)
         {
@@ -436,8 +441,26 @@ public static class SetupMessaging
             .ToArray();
         // Read from the descriptors recorded while configuring services, so the check needs no middleware instance.
         var middleware = provider.GetService<IMiddlewareDescriptorRegistry>()?.Descriptors ?? [];
-        var consumeFilter = _RegisterConsumers(registrations, options, registry, controls, transportNames, middleware);
-        registry.Complete(declarations, consumeFilter);
+        var consumeFilter = _RegisterConsumers(
+            registrations,
+            options,
+            registry,
+            controls,
+            transportNames,
+            middleware,
+            lanePolicy
+        );
+        // Keep the name, version and lane policy for consumers and keyed sends, but don't advertise a default
+        // announcement route to providers with no Bus. Their capability factories may themselves read this registry.
+        if (!_HasDefaultBusTransport(provider) && declarations.Routes.Any(static r => r.IsOptional))
+        {
+            declarations = declarations with
+            {
+                Routes = [.. declarations.Routes.Where(static r => !r.IsOptional || r.Lane != MessageLane.Bus)],
+            };
+        }
+
+        registry.Complete(declarations, consumeFilter, lanePolicy);
 
         return registry;
     }
@@ -448,8 +471,8 @@ public static class SetupMessaging
     /// </summary>
     /// <remarks>
     /// A generated consumer carries no message-level settings, so it takes its message's contract version from the
-    /// registration that declares the message on that lane, such as a <c>Message&lt;T&gt;(name, version)</c> contract,
-    /// and the initial version when nothing declares it.
+    /// registration that declares the message on that lane, such as a <c>Message&lt;T&gt;(name, lanes, version)</c>
+    /// contract, and the initial version when nothing declares it.
     /// </remarks>
     internal static IEnumerable<MessageRegistration> CreateModuleRegistrations(
         IEnumerable<MessagingModuleContribution> modules,
@@ -516,7 +539,8 @@ public static class SetupMessaging
         ConsumerRegistry registry,
         MessagingHostControls controls,
         IReadOnlyList<string> transportNames,
-        IReadOnlyList<MiddlewareDescriptor> middleware
+        IReadOnlyList<MiddlewareDescriptor> middleware,
+        MessageLanePolicy lanePolicy
     )
     {
         var registeredKeys =
@@ -528,6 +552,22 @@ public static class SetupMessaging
         {
             foreach (var consumer in registration.Consumers)
             {
+                if (
+                    lanePolicy.TryGetAllowedLane(registration.MessageType, out var allowedLane)
+                    && allowedLane != registration.Lane
+                )
+                {
+                    throw new InvalidOperationException(
+                        $"Consumer '{consumer.ConsumerIdentity}' "
+                            + $"({consumer.ConsumerType.FullName ?? consumer.ConsumerType.Name} in "
+                            + $"{_DescribeSource(consumer.DeclaringModule)}) consumes message type "
+                            + $"{registration.MessageType.FullName ?? registration.MessageType.Name} on lane "
+                            + $"{registration.Lane}, but this host allows it only on lane {allowedLane}. Remove the "
+                            + $"consumer, consume it on lane {allowedLane}, or update the message's declared lanes or "
+                            + "host restriction."
+                    );
+                }
+
                 var resolved = options.CreateConsumerMetadata(
                     consumer.ConsumerType,
                     registration.MessageType,
@@ -551,6 +591,20 @@ public static class SetupMessaging
                     DeclaringModule = consumer.DeclaringModule,
                     ResponseType = consumer.ResponseType,
                 };
+
+                if (lanePolicy.TryGetExcludedNameOwner(resolved.Lane, resolved.MessageName, out var restriction))
+                {
+                    throw new InvalidOperationException(
+                        $"Consumer '{resolved.ConsumerIdentity}' "
+                            + $"({resolved.ConsumerType.FullName ?? resolved.ConsumerType.Name} in "
+                            + $"{_DescribeSource(resolved.DeclaringModule)}) consumes message name "
+                            + $"'{resolved.MessageName}' (type {resolved.MessageType.FullName ?? resolved.MessageType.Name}) "
+                            + $"on lane {resolved.Lane}, which is reserved by "
+                            + $"{restriction.MessageType.FullName ?? restriction.MessageType.Name} (allowed only on "
+                            + $"lane {restriction.AllowedLane}). Use a different message name, remove the consumer, or "
+                            + "update the message's declared lanes or host restriction."
+                    );
+                }
 
                 var policy = _ResolveDeclaredFailurePolicy(consumer, resolved, declaredPolicies);
                 resolved = resolved with { FailurePolicy = policy?.Definition };
@@ -599,6 +653,10 @@ public static class SetupMessaging
             }
         }
 
+        // Validate explicitly lane-targeted middleware before ConsumeOnly filtering so excluded-lane registrations fail
+        // even when consumers are filtered out. Global and lane-wide middleware remains valid.
+        _RejectExcludedLaneMiddleware(middleware, lanePolicy);
+
         // Tuning never changes the identity, lane, or message a conflict check reads, so its errors are reported only
         // after registration: a conflicting declaration surfaces first.
         var errors = new List<string>();
@@ -631,6 +689,36 @@ public static class SetupMessaging
 
         // Resolved against every registered identity, so a filter never makes a message unpublishable.
         return MessagingConsumeFilter.Create(controls.ConsumeOnly, tuned);
+    }
+
+    private static void _RejectExcludedLaneMiddleware(
+        IReadOnlyList<MiddlewareDescriptor> middleware,
+        MessageLanePolicy lanePolicy
+    )
+    {
+        if (lanePolicy.IsEmpty)
+        {
+            return;
+        }
+
+        foreach (var descriptor in middleware)
+        {
+            if (descriptor.Scope != MiddlewareScope.Message || descriptor.MessageType is not { } messageType)
+            {
+                continue;
+            }
+
+            if (lanePolicy.TryGetAllowedLane(messageType, out var allowedLane) && descriptor.Lane != allowedLane)
+            {
+                throw new InvalidOperationException(
+                    $"Middleware {descriptor.MiddlewareType.FullName ?? descriptor.MiddlewareType.Name} "
+                        + $"({descriptor.Direction}) targets message type {messageType.FullName ?? messageType.Name} "
+                        + $"on lane {descriptor.Lane}, but this host allows it only on lane {allowedLane}. Register it "
+                        + $"for lane {allowedLane}, remove it, or update the message's declared lanes or host "
+                        + "restriction."
+                );
+            }
+        }
     }
 
     /// <summary>
@@ -926,4 +1014,22 @@ public static class SetupMessaging
         Type ConsumerType,
         string? Source
     );
+
+    // A named transport cannot supply the unkeyed Bus. Containers without service introspection defer to capabilities.
+    private static bool _HasDefaultBusTransport(IServiceProvider provider) =>
+        provider.GetService<IServiceProviderIsService>()?.IsService(typeof(IBusTransport)) ?? true;
+
+    private sealed class OptionalBusAnnouncementGate(IServiceProvider serviceProvider) : IOptionalBusAnnouncementGate
+    {
+        private readonly Lazy<bool> _isDefaultBusSupported = new(
+            () =>
+                _HasDefaultBusTransport(serviceProvider)
+                && serviceProvider
+                    .GetRequiredService<IMessagingCapabilityModel>()
+                    .Supports(MessageLane.Bus, MessagingProviderRole.Transport),
+            LazyThreadSafetyMode.ExecutionAndPublication
+        );
+
+        public bool IsDefaultBusSupported => _isDefaultBusSupported.Value;
+    }
 }

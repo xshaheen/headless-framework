@@ -228,12 +228,12 @@ builder.Services.AddHeadlessMessaging(setup =>
 // convention, so declaring it renames no stored row.
 builder.Services.ConfigureMessaging(messaging =>
 {
-    messaging.Message<SandboxOrderPlaced>(nameof(SandboxOrderPlaced));
-    messaging.Message<SandboxPaymentCaptured>(nameof(SandboxPaymentCaptured));
-    messaging.Message<SandboxShipmentRequested>(nameof(SandboxShipmentRequested));
-    messaging.Message<SandboxStockCounted>(nameof(SandboxStockCounted));
+    messaging.Message<SandboxOrderPlaced>(nameof(SandboxOrderPlaced), MessageLanes.Bus);
+    messaging.Message<SandboxPaymentCaptured>(nameof(SandboxPaymentCaptured), MessageLanes.Bus);
+    messaging.Message<SandboxShipmentRequested>(nameof(SandboxShipmentRequested), MessageLanes.Queue);
+    messaging.Message<SandboxStockCounted>(nameof(SandboxStockCounted), MessageLanes.Queue);
     messaging
-        .Message<SandboxDocumentAttached>(nameof(SandboxDocumentAttached))
+        .Message<SandboxDocumentAttached>(nameof(SandboxDocumentAttached), MessageLanes.Bus)
         .OnBus(bus => bus.ClaimCheck(SandboxDocumentAttached.ClaimCheckThresholdBytes));
 });
 

@@ -11,7 +11,7 @@ public sealed class AzureServiceBusMessageBuilderExtensionsTests
     [Fact]
     public void should_store_partition_key_header_contribution()
     {
-        var builder = new MessageContractBuilder<TestMessage>("tests.asb.message", "v1");
+        var builder = new MessageContractBuilder<TestMessage>("tests.asb.message", MessageLanes.Bus, "v1");
 
         builder.OnBus(bus => bus.UseAzureServiceBus(asb => asb.PartitionKey(static message => message.TenantId)));
         var contribution = (
@@ -25,7 +25,7 @@ public sealed class AzureServiceBusMessageBuilderExtensionsTests
     [Fact]
     public void should_reject_partition_key_longer_than_service_bus_limit()
     {
-        var builder = new MessageContractBuilder<TestMessage>("tests.asb.message", "v1");
+        var builder = new MessageContractBuilder<TestMessage>("tests.asb.message", MessageLanes.Bus, "v1");
 
         builder.OnBus(bus => bus.UseAzureServiceBus(asb => asb.PartitionKey(static _ => new string('x', 129))));
         var contribution = (

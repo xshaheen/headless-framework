@@ -109,6 +109,9 @@ internal sealed class TransportTopologyProvisionerSource(
         List<TopologyMessage> registered =
         [
             .. (messages?.GetAll() ?? [])
+                .Where(m =>
+                    !m.IsOptional || capabilities?.Supports(m.Route.Lane, MessagingProviderRole.Transport) == true
+                )
                 .Select(static m => new TopologyMessage(m.Route.MessageName, m.Route.Lane))
                 .Distinct()
                 .OrderBy(static m => m.MessageName, StringComparer.Ordinal)

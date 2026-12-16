@@ -111,7 +111,7 @@ public static class ReceiveMiddlewareOutcomeConformance
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ConformanceReceiveMessage>("conformance.receive.accept");
+            messaging.Message<ConformanceReceiveMessage>("conformance.receive.accept", MessageLanes.Bus);
             messaging.AddModule<ConformanceAcceptReceiveModule>();
         });
 
@@ -172,7 +172,7 @@ public static class ReceiveMiddlewareOutcomeConformance
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ConformanceReceiveMessage>("conformance.receive.skip");
+            messaging.Message<ConformanceReceiveMessage>("conformance.receive.skip", MessageLanes.Bus);
             messaging.AddModule<ConformanceSkipReceiveModule>();
         });
 
@@ -232,7 +232,7 @@ public static class ReceiveMiddlewareOutcomeConformance
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ConformanceReceiveMessage>("conformance.receive.reject");
+            messaging.Message<ConformanceReceiveMessage>("conformance.receive.reject", MessageLanes.Bus);
             messaging.AddModule<ConformanceRejectReceiveModule>();
         });
 
@@ -287,7 +287,7 @@ public static class ReceiveMiddlewareOutcomeConformance
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ConformanceReceiveMessage>("conformance.receive.cancel");
+            messaging.Message<ConformanceReceiveMessage>("conformance.receive.cancel", MessageLanes.Bus);
             messaging.AddModule<ConformanceCancelReceiveModule>();
         });
 

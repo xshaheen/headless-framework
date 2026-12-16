@@ -53,7 +53,9 @@ public sealed class ConsumeTelemetryPipelineTests : TestBase
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<PipelineTestMessage>("test.pipeline.messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<PipelineTestMessage>("test.pipeline.messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(setup =>
         {
             setup.AddConsumer<PipelineTestConsumer>();

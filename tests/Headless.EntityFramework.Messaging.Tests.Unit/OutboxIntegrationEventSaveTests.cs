@@ -103,7 +103,9 @@ public sealed class OutboxIntegrationEventSaveTests : TestBase
                 setup.UseInMemory();
                 setup.UseInMemoryStorage();
             });
-            services.ConfigureMessaging(messaging => messaging.Message<SavedOrderShipped>("saved-order-shipped"));
+            services.ConfigureMessaging(messaging =>
+                messaging.Message<SavedOrderShipped>("saved-order-shipped", MessageLanes.Bus)
+            );
             services
                 .AddHeadlessDbContext<OrdersDbContext>(options => options.UseSqlite(keeper.ConnectionString))
                 .AddDomainEvents()

@@ -53,7 +53,7 @@ public sealed class CoordinatedHarnessTests : TestBase
                 setup.UseInMemoryStorage();
             });
             services.ConfigureMessaging(messaging =>
-                messaging.Message<CoordinatedOrderPlaced>("coordinated-order-placed")
+                messaging.Message<CoordinatedOrderPlaced>("coordinated-order-placed", MessageLanes.Bus)
             );
         });
     }
@@ -69,7 +69,7 @@ public sealed class CoordinatedHarnessTests : TestBase
                 setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<StandaloneOrderPlaced>("standalone-order-placed");
+                    messaging.Message<StandaloneOrderPlaced>("standalone-order-placed", MessageLanes.Bus);
                     messaging.AddModule<StandaloneOrderPlacedModule>();
                 });
             });
@@ -195,7 +195,7 @@ public sealed class CoordinatedHarnessTests : TestBase
                     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                     services.ConfigureMessaging(messaging =>
                     {
-                        messaging.Message<CoordinatedOrderPlaced>("coordinated-order-placed");
+                        messaging.Message<CoordinatedOrderPlaced>("coordinated-order-placed", MessageLanes.Bus);
                         messaging.AddModule<CoordinatedOrderPlacedModule>();
                     });
                 });

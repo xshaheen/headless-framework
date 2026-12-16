@@ -133,7 +133,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
                 messaging.AddModule<TenantCaptureModule>();
             })
         );
@@ -167,7 +167,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
                 messaging.AddModule<TenantCaptureModule>();
             })
         );
@@ -192,7 +192,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
                 messaging.AddModule<TenantCaptureModule>();
             })
         );
@@ -228,7 +228,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
                 messaging.AddModule<FlakyTenantModule>();
             })
         );
@@ -280,7 +280,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         {
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
                 messaging.AddModule<TenantCaptureModule>();
             });
             // Allow parallel subscriber execution to actually exercise concurrent dispatch
@@ -344,12 +344,12 @@ public sealed class TenantPropagationE2ETests : TestBase
         {
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderUpstream>("upstream-orders");
+                messaging.Message<TenantOrderUpstream>("upstream-orders", MessageLanes.Bus);
                 messaging.AddModule<TenantRepublishModule>();
             });
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
                 messaging.AddModule<TenantCaptureModule>();
             });
         });
@@ -385,7 +385,7 @@ public sealed class TenantPropagationE2ETests : TestBase
         await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.Message<TenantOrderEvent>("tenant-orders", MessageLanes.Bus);
                 messaging.AddModule<TenantCaptureModule>();
             })
         );

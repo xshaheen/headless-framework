@@ -46,7 +46,7 @@ public sealed class StorageSettlementTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
@@ -89,7 +89,7 @@ public sealed class StorageSettlementTests : TestBase
                 services.AddSingleton<LaneRecorder>();
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Both);
                     messaging.AddModule<LaneModule>();
                 });
             }
@@ -127,7 +127,7 @@ public sealed class StorageSettlementTests : TestBase
                 services.AddSingleton<TimeProvider>(clock);
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
@@ -175,7 +175,7 @@ public sealed class StorageSettlementTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
@@ -212,7 +212,7 @@ public sealed class StorageSettlementTests : TestBase
                 services.AddSingleton<LaneRecorder>();
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Both);
                     messaging.AddModule<LaneModule>();
                 });
             }
@@ -247,7 +247,7 @@ public sealed class StorageSettlementTests : TestBase
                 services.AddSingleton<GatedOrderConsumer>();
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                     messaging.AddModule<GatedOrderModule>();
                 });
@@ -317,7 +317,7 @@ public sealed class StorageSettlementTests : TestBase
                 });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<AuditOrderModule>();
                     messaging.AddModule<BillingOrderModule>();
                 });
@@ -392,7 +392,7 @@ public sealed class StorageSettlementTests : TestBase
                 });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
                 services.AddMessagingTestHarness();
@@ -441,7 +441,7 @@ public sealed class StorageSettlementTests : TestBase
                 setup.DefaultFailurePolicy(static _ => { });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
             }
@@ -494,7 +494,7 @@ public sealed class StorageSettlementTests : TestBase
                     services.AddSingleton<IInboxTransactionRunner>(runner);
                     services.ConfigureMessaging(messaging =>
                     {
-                        messaging.Message<OrderCreatedEvent>("order-created");
+                        messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                         messaging.AddModule<OrderCreatedModule>();
                     });
                 });
@@ -560,7 +560,7 @@ public sealed class StorageSettlementTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
@@ -597,7 +597,7 @@ public sealed class StorageSettlementTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
@@ -630,7 +630,7 @@ public sealed class StorageSettlementTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created");
+                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }

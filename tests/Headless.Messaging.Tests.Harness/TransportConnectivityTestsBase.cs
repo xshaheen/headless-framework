@@ -66,7 +66,9 @@ public abstract class TransportConnectivityTestsBase : TestBase
                 builder.AddProvider(LoggerProvider);
                 builder.SetMinimumLevel(LogLevel.Information);
             });
-            services.ConfigureMessaging(messaging => messaging.Message<ConnectivityProbeMessage>(ProbeMessageName));
+            services.ConfigureMessaging(messaging =>
+                messaging.Message<ConnectivityProbeMessage>(ProbeMessageName, MessageLanes.Both)
+            );
             services.AddHeadlessMessaging(setup =>
             {
                 ConfigureTransport(setup);

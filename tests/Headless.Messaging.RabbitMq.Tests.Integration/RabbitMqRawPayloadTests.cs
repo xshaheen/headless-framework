@@ -101,7 +101,7 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RawRun>(name, "2").OnQueue(queue => queue.RawPayload());
+            messaging.Message<RawRun>(name, MessageLanes.Queue, "2").OnQueue(queue => queue.RawPayload());
             messaging.AddModule<RawRunModule>();
         });
 

@@ -101,7 +101,9 @@ public sealed class QueueTenantPropagationIntegrationTests : TestBase
         }
 
         builder.Services.AddSingleton<TenantProbeRecorder>();
-        builder.Services.ConfigureMessaging(messaging => messaging.Message<TenantProbeMessage>(_MessageName));
+        builder.Services.ConfigureMessaging(messaging =>
+            messaging.Message<TenantProbeMessage>(_MessageName, MessageLanes.Queue)
+        );
         builder
             .Services.AddHeadlessMessaging(setup =>
             {

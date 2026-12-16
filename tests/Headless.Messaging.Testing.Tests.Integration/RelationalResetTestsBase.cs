@@ -397,7 +397,7 @@ public abstract partial class RelationalResetTestsBase : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<GatedEvent>(_MessageName);
+            messaging.Message<GatedEvent>(_MessageName, MessageLanes.Bus);
             messaging.AddModule<GatedModule>();
         });
         return services;

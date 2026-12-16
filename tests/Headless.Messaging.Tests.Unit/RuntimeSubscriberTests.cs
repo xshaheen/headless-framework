@@ -2,6 +2,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -15,7 +16,9 @@ public sealed class RuntimeSubscriberTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<RuntimeMessage>("runtime.message"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<RuntimeMessage>("runtime.message", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();
@@ -209,6 +212,67 @@ public sealed class RuntimeSubscriberTests : TestBase
 
         cache.GetAllMessageNames().Should().BeEmpty();
     }
+
+    [Theory]
+    [InlineData(true, null, false)]
+    [InlineData(true, "unrelated.alias", false)]
+    [InlineData(false, "workers.run", false)]
+    [InlineData(false, "WORKERS.RUN", false)]
+    [InlineData(true, null, true)]
+    [InlineData(false, "workers.run", true)]
+    public async Task should_reject_runtime_subscription_on_excluded_bus_lane_before_registry_or_broker_mutation(
+        bool useRestrictedType,
+        string? explicitName,
+        bool useInlineSingleLane
+    )
+    {
+        // given — QueueOnlyRuntimeMessage is Queue-only under prefix "acme"
+        var consumerRegister = Substitute.For<IConsumerRegister>();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(messaging =>
+        {
+            if (useInlineSingleLane)
+            {
+                messaging.Message<QueueOnlyRuntimeMessage>("workers.run", MessageLanes.Queue);
+            }
+            else
+            {
+                messaging.Message<QueueOnlyRuntimeMessage>("workers.run", MessageLanes.Both);
+                messaging.RestrictTo<QueueOnlyRuntimeMessage>(MessageLane.Queue);
+            }
+        });
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.Options.MessageNamePrefix = "acme";
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+        services.Replace(ServiceDescriptor.Singleton(consumerRegister));
+
+        await using var provider = services.BuildServiceProvider();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+        var options = new RuntimeSubscriptionOptions { HandlerId = "runtime.guard", MessageName = explicitName };
+
+        // when
+        Func<Task<RuntimeSubscriptionHandle>> act = useRestrictedType
+            ? () =>
+                runtimeSubscriber
+                    .SubscribeAsync<QueueOnlyRuntimeMessage>((_, _, _) => ValueTask.CompletedTask, options, AbortToken)
+                    .AsTask()
+            : () =>
+                runtimeSubscriber
+                    .SubscribeAsync<RuntimeMessage>((_, _, _) => ValueTask.CompletedTask, options, AbortToken)
+                    .AsTask();
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Bus*Queue*");
+        runtimeRegistry.GetDescriptors().Should().BeEmpty("rejected subscriptions must not mutate the registry");
+        await consumerRegister.DidNotReceive().OnTopologyChangedAsync(Arg.Any<CancellationToken>());
+    }
+
+    private sealed record QueueOnlyRuntimeMessage(string Id);
 
     private ServiceProvider _CreateProvider()
     {

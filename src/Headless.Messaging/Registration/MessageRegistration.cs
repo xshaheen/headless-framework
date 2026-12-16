@@ -6,8 +6,8 @@ using Headless.Reliability;
 namespace Headless.Messaging;
 
 /// <summary>
-/// One message route the consumer registry folds when it is built: either the lane half of a
-/// <c>Message&lt;T&gt;(name, version)</c> contract, which declares the route's settings, or one generated consumer,
+/// One message route the consumer registry folds when it is built: either an active lane of a
+/// <c>Message&lt;T&gt;(name, lanes, version)</c> contract, which declares the route's settings, or one generated consumer,
 /// which joins the route of its message. Neither is registered in the container; the frozen registry holds the
 /// contract routes as <see cref="ConsumerRegistry.DeclaredRoutes"/>.
 /// </summary>
@@ -30,7 +30,9 @@ internal sealed record MessageRegistration(
     bool RawPayload = false,
     Func<object, string?>? RoutingAffinityKeySelector = null,
     // Only a contract sets a default delivery deadline; a consumer registration leaves it null.
-    TimeSpan? DeliverWithin = null
+    TimeSpan? DeliverWithin = null,
+    // Set only for optional framework announcements whose routes are skipped when the default transport lacks the lane.
+    bool IsOptional = false
 )
 {
     /// <summary>

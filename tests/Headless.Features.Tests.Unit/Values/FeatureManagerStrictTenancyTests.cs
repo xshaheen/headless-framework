@@ -26,7 +26,7 @@ public sealed class FeatureManagerStrictTenancyTests : TestBase
             services =>
             {
                 services.ConfigureMessaging(static messaging =>
-                    messaging.Message<FeatureChangedMessage>(FeatureChangedMessage.MessageName, "1")
+                    messaging.Message<FeatureChangedMessage>(FeatureChangedMessage.MessageName, MessageLanes.Bus, "1")
                 );
                 services.AddHeadlessMessaging(setup =>
                 {

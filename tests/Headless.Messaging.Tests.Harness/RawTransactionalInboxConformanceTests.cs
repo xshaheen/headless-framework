@@ -386,8 +386,8 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RawInboxMessage>(_MessageName);
-            messaging.Message<RawInboxOutput>(_OutputName);
+            messaging.Message<RawInboxMessage>(_MessageName, MessageLanes.Both);
+            messaging.Message<RawInboxOutput>(_OutputName, MessageLanes.Both);
             if (batch)
             {
                 messaging.AddModule<RawInboxBatchModule>();

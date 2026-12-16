@@ -63,7 +63,7 @@ public sealed class ResetTimeoutDrainTests : TestBase
             });
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<HeldEvent>("held-messageName");
+                messaging.Message<HeldEvent>("held-messageName", MessageLanes.Bus);
                 messaging.AddModule<FirstHeldModule>();
             });
         });

@@ -324,6 +324,83 @@ public sealed class NatsTopologyProvisionerTests : TestBase
         status[$"{busStream}/{_BusDurable("billing")}"].Should().Be("0 pending, 0 unacknowledged");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_omit_derived_bus_stream_for_queue_only_external_subject_and_keep_bus_only_publisher_stream(
+        bool useInlineSingleLanes
+    )
+    {
+        // given — a real host topology built from a Queue-only external raw contract, a Bus-only publisher, and a
+        // Both contract beside an owned external Bus dispatch stream
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseNats(nats =>
+            {
+                nats.Servers = "nats://localhost:4222";
+                nats.Streams.Own("EXTERNAL_WORK", s => s.Subjects("acme.*.runs.*.result"));
+                nats.Streams.Own("BUS_DISPATCH", s => s.Subjects("headless.bus.acme.*.runs.*.dispatch"));
+            });
+        });
+        services.ConfigureMessaging(messaging =>
+        {
+            if (useInlineSingleLanes)
+            {
+                messaging
+                    .Message<QueueOnlyWorker>("acme.worker", MessageLanes.Queue)
+                    .OnQueue(queue => queue.RawPayload().UseNats(nats => nats.ExternalSubject("acme.*.runs.*.result")));
+
+                messaging.Message<BusOnlyPublisherEvent>("events.announced", MessageLanes.Bus);
+            }
+            else
+            {
+                messaging
+                    .Message<QueueOnlyWorker>("acme.worker", MessageLanes.Both)
+                    .OnQueue(queue => queue.RawPayload().UseNats(nats => nats.ExternalSubject("acme.*.runs.*.result")));
+                messaging.RestrictTo<QueueOnlyWorker>(MessageLane.Queue);
+
+                messaging.Message<BusOnlyPublisherEvent>("events.announced", MessageLanes.Both);
+                messaging.RestrictTo<BusOnlyPublisherEvent>(MessageLane.Bus);
+            }
+
+            messaging.Message<UnrestrictedOrder>("orders.placed", MessageLanes.Both);
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var topology = Headless.Messaging.Internal.TransportTopologyProvisionerSource.BuildTopology(
+            provider.GetRequiredService<MethodMatcherCache>(),
+            provider.GetRequiredService<IMessageMetadataRegistry>(),
+            provider.GetRequiredService<IMessagingCapabilityModel>()
+        );
+        var provisioner = new NatsTopologyProvisioner(
+            () => _broker.Context,
+            provider.GetRequiredService<NatsStreamProvisioner>(),
+            provider.GetRequiredService<MsOptions.IOptions<NatsMessagingOptions>>().Value,
+            provider.GetRequiredService<NatsExternalSubjects>(),
+            provider
+        );
+
+        // when
+        var plan = provisioner.Plan(topology);
+
+        // then — NO derived Bus stream for "acme.worker"; Bus-only publisher owns only its Bus stream; unrestricted owns both
+        plan.Streams.SelectMany(s => s.Spec.Subjects)
+            .Should()
+            .NotContain(subject => subject.Contains("headless.bus.acme.>", StringComparison.Ordinal))
+            .And.Contain("headless.bus.events.>")
+            .And.NotContain(subject => subject.Contains("headless.queue.events.>", StringComparison.Ordinal))
+            .And.Contain("headless.bus.orders.>")
+            .And.Contain("headless.queue.orders.>");
+    }
+
+    private sealed record QueueOnlyWorker(string Id);
+
+    private sealed record BusOnlyPublisherEvent(string Id);
+
+    private sealed record UnrestrictedOrder(string Id);
+
     private List<string> _WriteCalls() =>
         [.. _broker.Context.ReceivedCalls().Select(c => c.GetMethodInfo().Name).Where(_Writes.Contains)];
 

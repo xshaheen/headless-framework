@@ -386,8 +386,8 @@ internal sealed class Bootstrapper(
             options.Value.MinimumInboxGuarantee
         );
 
-        // Each named transport is checked against its own provider, for its own consumers and for the declared messages
-        // a keyed IBus or IQueue can publish through it.
+        // Each named transport is checked against its own provider for its bound consumers only; actual keyed sends
+        // are checked at their transport's capability gate when called.
         var transports = serviceProvider.GetService<MessagingTransports>();
         foreach (var named in transports?.Named ?? [])
         {
@@ -432,14 +432,16 @@ internal sealed class Bootstrapper(
     }
 
     /// <summary>
-    /// The routes startup validates against the transport and storage: every consumer's route, and each declared
-    /// message name on the lanes the transport carries.
+    /// The routes startup validates against the transport and storage: every consumer's route bound to the transport,
+    /// plus, on the default transport, each declared message name (always required when limited to a single lane on
+    /// this host, and filtered to the lanes the transport carries when declared with <see cref="MessageLanes.Both"/>
+    /// and unrestricted).
     /// </summary>
     /// <remarks>
-    /// A message contract or name mapping names the message for both lanes, because it belongs to the message schema and
-    /// a shared contracts package cannot know the host's transport. A lane the transport does not carry is left out, so a
-    /// Queue-only transport accepts every contract; a consumer on that lane still fails here, and a publish on it fails
-    /// when it is attempted.
+    /// A <see cref="MessageLanes.Both"/> contract without a host restriction, a raw name mapping, or an optional
+    /// framework announcement filters to lanes the default transport carries, so a Queue-only transport accepts it. An
+    /// explicit contract limited to one lane (inline or through <c>RestrictTo&lt;T&gt;</c>) requires the default
+    /// transport to support that lane at startup, while a named transport is checked only for consumers bound to it.
     /// </remarks>
     private HashSet<MessageRouteKey> _GetRegisteredRoutes(MessagingCapabilityModel capabilities, string? transportName)
     {
@@ -447,12 +449,23 @@ internal sealed class Bootstrapper(
 
         foreach (var (route, needsTransportLane, consumerTransport) in _GetAllRoutes())
         {
-            // A consumer's route belongs to the transport it is bound to; every other route names a message any
-            // transport can publish.
-            if (
-                consumerTransport is { } bound
-                && !string.Equals(bound.Name, transportName, StringComparison.OrdinalIgnoreCase)
-            )
+            if (transportName is not null)
+            {
+                // A named transport validates only the consumers bound to it; declared publishing routes stay on the
+                // default transport, and keyed sends check the named transport's capabilities at call time.
+                if (
+                    consumerTransport is not { } namedBound
+                    || !string.Equals(namedBound.Name, transportName, StringComparison.OrdinalIgnoreCase)
+                )
+                {
+                    continue;
+                }
+
+                routes.Add(route);
+                continue;
+            }
+
+            if (consumerTransport is { Name: not null })
             {
                 continue;
             }
@@ -468,8 +481,8 @@ internal sealed class Bootstrapper(
 
     /// <summary>
     /// Every route the host names, in order: consumer routes, declared routes, then effective message-name routes.
-    /// <c>NeedsTransportLane</c> marks a route that names a message for both lanes, and so counts only on a lane the
-    /// transport carries.
+    /// <c>NeedsTransportLane</c> marks an unrestricted route that names a message for both lanes, and so counts only
+    /// on a lane the transport carries.
     /// </summary>
     private IEnumerable<(
         MessageRouteKey Route,
@@ -478,6 +491,7 @@ internal sealed class Bootstrapper(
     )> _GetAllRoutes()
     {
         var registry = serviceProvider.GetRequiredService<ConsumerRegistry>();
+        var lanePolicy = registry.LanePolicy;
 
         foreach (var consumer in registry.GetAll())
         {
@@ -490,7 +504,12 @@ internal sealed class Bootstrapper(
 
         foreach (var (registration, route) in _GetDeclaredRoutes(registry))
         {
-            yield return (route, registration.DeclaresMessage, null);
+            var isExplicitlyRestricted = lanePolicy.TryGetAllowedLane(registration.MessageType, out _);
+            yield return (
+                route,
+                registration.DeclaresMessage && (registration.IsOptional || !isExplicitlyRestricted),
+                null
+            );
         }
 
         foreach (var route in _GetEffectiveMessageNameRoutes(registry))
@@ -585,17 +604,24 @@ internal sealed class Bootstrapper(
     private IEnumerable<MessageRouteKey> _GetEffectiveMessageNameRoutes(ConsumerRegistry registry)
     {
         var laneMappings = registry.GetLaneMessageNameMappings();
+        var lanePolicy = registry.LanePolicy;
 
         foreach (var mapping in registry.GetMessageNameMappings())
         {
             var name = options.Value.ApplyMessageNamePrefix(mapping.Value);
 
-            if (!laneMappings.ContainsKey((mapping.Key, MessageLane.Bus)))
+            if (
+                lanePolicy.IsLaneAllowed(mapping.Key, MessageLane.Bus)
+                && !laneMappings.ContainsKey((mapping.Key, MessageLane.Bus))
+            )
             {
                 yield return new MessageRouteKey(mapping.Key, name, MessageLane.Bus);
             }
 
-            if (!laneMappings.ContainsKey((mapping.Key, MessageLane.Queue)))
+            if (
+                lanePolicy.IsLaneAllowed(mapping.Key, MessageLane.Queue)
+                && !laneMappings.ContainsKey((mapping.Key, MessageLane.Queue))
+            )
             {
                 yield return new MessageRouteKey(mapping.Key, name, MessageLane.Queue);
             }
@@ -603,6 +629,11 @@ internal sealed class Bootstrapper(
 
         foreach (var mapping in laneMappings)
         {
+            if (!lanePolicy.IsLaneAllowed(mapping.Key.MessageType, mapping.Key.Lane))
+            {
+                continue;
+            }
+
             yield return new MessageRouteKey(
                 mapping.Key.MessageType,
                 options.Value.ApplyMessageNamePrefix(mapping.Value),
@@ -615,6 +646,7 @@ internal sealed class Bootstrapper(
     {
         var registry = serviceProvider.GetRequiredService<ConsumerRegistry>();
         var consumers = registry.GetAll();
+        var lanePolicy = registry.LanePolicy;
         var namesByLane = new Dictionary<MessageLane, Dictionary<string, HashSet<Type>>>
         {
             [MessageLane.Bus] = new(StringComparer.OrdinalIgnoreCase),
@@ -631,6 +663,13 @@ internal sealed class Bootstrapper(
             _TrackMessageName(namesByLane, route.Lane, route.MessageName, route.ContractType);
         }
 
+        // Keep each restricted contract's prefixed name reserved on its excluded lane so no second type can claim that
+        // route via a declaration, generic mapping, or consumer. Reservations never enter capabilities or topology.
+        foreach (var excluded in lanePolicy.ExcludedRoutes)
+        {
+            _TrackMessageName(namesByLane, excluded.ExcludedLane, excluded.EffectiveMessageName, excluded.MessageType);
+        }
+
         var (collisionLane, collisionName, types) = namesByLane
             .SelectMany(static lane => lane.Value.Select(name => (Lane: lane.Key, Name: name.Key, Types: name.Value)))
             .FirstOrDefault(static pair => pair.Types.Count > 1);
@@ -641,6 +680,17 @@ internal sealed class Bootstrapper(
         }
 
         var typeNames = types.Select(static type => type.FullName ?? type.Name).Order(StringComparer.Ordinal).ToArray();
+
+        if (lanePolicy.TryGetExcludedNameOwner(collisionLane, collisionName, out var restriction))
+        {
+            throw new InvalidOperationException(
+                $"Message name '{collisionName}' on lane {collisionLane} conflicts across message types: "
+                    + $"{string.Join(", ", typeNames)}. {restriction.MessageType.FullName ?? restriction.MessageType.Name} "
+                    + $"reserves '{restriction.EffectiveMessageName}' on excluded lane {collisionLane} because this host "
+                    + $"allows it only on lane {restriction.AllowedLane}. Choose a different message name or update the "
+                    + "message's declared lanes or host restriction."
+            );
+        }
 
         throw new InvalidOperationException(
             $"Message name '{collisionName}' on lane {collisionLane} is mapped to multiple message types: {string.Join(", ", typeNames)}."

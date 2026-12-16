@@ -392,7 +392,9 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             configureAdditional?.Invoke(setup);
             setup.AddModule<AdditionalOutboxTestsModule>();
         });
-        services.ConfigureMessaging(messaging => messaging.Message<OutboxProbe>("tests.additional-outbox.probe"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OutboxProbe>("tests.additional-outbox.probe", MessageLanes.Bus)
+        );
 
         return builder.Build();
     }

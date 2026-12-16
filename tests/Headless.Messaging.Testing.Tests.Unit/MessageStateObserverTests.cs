@@ -26,7 +26,7 @@ public sealed class MessageStateObserverTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderCreatedEvent>("order-created");
+            messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
             messaging.AddModule<OrderCreatedModule>();
         });
         services.AddMessagingStateObserver();
@@ -113,7 +113,7 @@ public sealed class MessageStateObserverTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderCreatedEvent>("order-created");
+            messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
         });
         services.AddMessagingStateObserver();
 
@@ -171,7 +171,7 @@ public sealed class MessageStateObserverTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderCreatedEvent>("order-created");
+            messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
         });
         services.AddMessagingStateObserver();
 

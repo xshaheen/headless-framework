@@ -55,7 +55,9 @@ public sealed class OutboxIntegrationEventDispatcherAtomicityTests : TestBase
                 setup.UseInMemory();
                 setup.UseInMemoryStorage();
             });
-            services.ConfigureMessaging(messaging => messaging.Message<OutboxOrderPlaced>("order-placed"));
+            services.ConfigureMessaging(messaging =>
+                messaging.Message<OutboxOrderPlaced>("order-placed", MessageLanes.Bus)
+            );
 
             services.AddHeadlessDbContextServices().AddIntegrationEventOutbox();
         });

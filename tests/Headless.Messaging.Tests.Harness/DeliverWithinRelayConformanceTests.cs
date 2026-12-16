@@ -95,7 +95,7 @@ public abstract class DeliverWithinRelayConformanceTests : TestBase
             setup.UseInMemory();
             UseStorage(setup);
         });
-        services.ConfigureMessaging(messaging => messaging.Message<DeliverWithinProbe>(messageName));
+        services.ConfigureMessaging(messaging => messaging.Message<DeliverWithinProbe>(messageName, MessageLanes.Bus));
 
         // Registered last so the relay resolves it instead of the in-memory transport: the test observes every send.
         services.AddSingleton<IBusTransport>(transport);

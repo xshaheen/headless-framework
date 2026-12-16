@@ -45,7 +45,9 @@ builder.Services.AddHeadlessMessaging(setup =>
 // The Messaging module of the Headless dashboard, at /headless/messaging. No auth: a local demo only.
 builder.Services.AddHeadlessDashboard(dashboard => dashboard.WithNoAuth().AddMessaging());
 
-builder.Services.ConfigureMessaging(messaging => messaging.Message<KafkaMessage>("sample.kafka.postgrsql"));
+builder.Services.ConfigureMessaging(messaging =>
+    messaging.Message<KafkaMessage>("sample.kafka.postgrsql", MessageLanes.Queue)
+);
 
 // Declares the two unit-of-work providers this demo enlists through: the Npgsql helpers
 // (BeginAsync(connection), Enlist(connection, transaction), RunAsync(connection, …)) for the raw-ADO capability,

@@ -10,7 +10,9 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddLogging(l => l.AddConsole());
 
-builder.Services.ConfigureMessaging(messaging => messaging.Message<SampleMessage>("messaging.sample.tests"));
+builder.Services.ConfigureMessaging(messaging =>
+    messaging.Message<SampleMessage>("messaging.sample.tests", MessageLanes.Bus)
+);
 
 builder.Services.AddHeadlessMessaging(setup =>
 {

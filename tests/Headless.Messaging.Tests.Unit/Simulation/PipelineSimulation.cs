@@ -353,7 +353,7 @@ internal static class PipelineHosts
         // declaring the message a second time.
         services.ConfigureMessaging(messaging =>
         {
-            var builder = messaging.Message<PipelineOrder>(PipelineOrder.Name);
+            var builder = messaging.Message<PipelineOrder>(PipelineOrder.Name, MessageLanes.Both);
             contract?.Invoke(builder);
         });
         configureServices?.Invoke(services);

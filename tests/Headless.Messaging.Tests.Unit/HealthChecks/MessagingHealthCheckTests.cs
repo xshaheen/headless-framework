@@ -182,7 +182,9 @@ public sealed class MessagingHealthCheckTests : TestBase
             services =>
             {
                 services.AddSingleton<TimeProvider>(time);
-                services.ConfigureMessaging(messaging => messaging.Message<PaymentReceived>("tests.payment-received"));
+                services.ConfigureMessaging(messaging =>
+                    messaging.Message<PaymentReceived>("tests.payment-received", MessageLanes.Bus)
+                );
                 services.AddSingleton<PaymentsConsumer>();
             }
         );

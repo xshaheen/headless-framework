@@ -630,11 +630,11 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderShipped>("orders.shipped", "2");
-            messaging.Message<OrderInvoiced>("orders.invoiced", "3");
-            messaging.Message<ShipOrder>("orders.ship", "2");
+            messaging.Message<OrderShipped>("orders.shipped", MessageLanes.Bus, "2");
+            messaging.Message<OrderInvoiced>("orders.invoiced", MessageLanes.Bus, "3");
+            messaging.Message<ShipOrder>("orders.ship", MessageLanes.Bus, "2");
             // Longer than the published table's name column, so its row fails at the insert.
-            messaging.Message<OverlongNamedEvent>(new string('n', 250), "1");
+            messaging.Message<OverlongNamedEvent>(new string('n', 250), MessageLanes.Bus, "1");
             messaging.AddModule<global::Headless.EntityFramework.Messaging.Tests.Integration.MessagingModule>();
         });
 

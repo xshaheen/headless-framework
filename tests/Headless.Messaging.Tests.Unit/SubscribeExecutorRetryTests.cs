@@ -1386,7 +1386,7 @@ public sealed class SubscribeExecutorRetryTests : TestBase
             var services = new ServiceCollection();
             services.AddLogging();
             services.ConfigureMessaging(messaging =>
-                messaging.Message<CancellationExecutorTestMessage>("test.messageName")
+                messaging.Message<CancellationExecutorTestMessage>("test.messageName", MessageLanes.Both)
             );
             services.AddHeadlessMessaging(setup =>
             {

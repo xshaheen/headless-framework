@@ -3,6 +3,7 @@
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
@@ -28,7 +29,7 @@ public static class StartBeforeProvisioningScenario
     /// <summary>The event the consumer register logs when a subscription's broker objects are missing.</summary>
     public const int ConsumerTopologyMissingEventId = 4147;
 
-    /// <summary>How long a published message may take to reach the rebuilt consumer.</summary>
+    /// <summary>How long the rebuilt consumer may take to receive a message and report healthy.</summary>
     public static readonly TimeSpan RecoveryWindow = TimeSpan.FromSeconds(120);
 
     private static readonly TimeSpan _TransportCheckInterval = TimeSpan.FromSeconds(1);
@@ -116,19 +117,30 @@ public static class StartBeforeProvisioningScenario
         await warmup.WarmUpAsync(cancellationToken).ConfigureAwait(false);
         await publishAsync(cancellationToken).ConfigureAwait(false);
 
-        // then — the host that started before provisioning consumes it, and its subscriptions are healthy again
+        // A replacement listener can deliver before the register finishes its restart and clears the unhealthy flag.
+        // Require both signals within the same recovery window, even when delivery wins that race.
+        var delivery = received();
         var timeout = await Record
-            .ExceptionAsync(() => received().WaitAsync(RecoveryWindow, cancellationToken))
+            .ExceptionAsync(() =>
+                Eventually.UntilAsync(
+                    async token =>
+                    {
+                        await delivery.WaitAsync(token).ConfigureAwait(false);
+                        return register.IsHealthy();
+                    },
+                    timeout: RecoveryWindow,
+                    cancellationToken: cancellationToken
+                )
+            )
             .ConfigureAwait(false);
         timeout
             .Should()
             .BeNull(
-                "the transport check rebuilds the subscription once its topology exists{0}{1}",
+                "the rebuilt subscription receives the message and reports healthy once its topology exists{0}{1}",
                 Environment.NewLine,
                 describe?.Invoke() ?? string.Empty
             );
         bootstrapper.IsStarted.Should().BeTrue();
-        register.IsHealthy().Should().BeTrue("the rebuilt subscription consumes");
         (await _BrokerStatusAsync(provider, cancellationToken).ConfigureAwait(false)).Should().Be(HealthStatus.Healthy);
     }
 

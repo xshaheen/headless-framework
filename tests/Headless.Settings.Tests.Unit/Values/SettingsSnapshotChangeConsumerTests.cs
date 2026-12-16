@@ -184,7 +184,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
                 services.AddSingleton(settingManager);
                 services.AddSingleton(definitionManager);
                 services.ConfigureMessaging(static messaging =>
-                    messaging.Message<SettingChangedMessage>(SettingChangedMessage.MessageName, "1")
+                    messaging.Message<SettingChangedMessage>(SettingChangedMessage.MessageName, MessageLanes.Bus, "1")
                 );
 
                 if (registerSnapshot)

@@ -52,7 +52,7 @@ public sealed class MethodMatcherCacheInboxTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>("orders"));
+        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>("orders", MessageLanes.Bus));
         services.AddHeadlessMessaging(setup => setup.AddConsumer<BusInboxConsumer>());
 
         // A wildcard subscription has no message contract, so it is seeded into the registry before the host's
@@ -117,7 +117,7 @@ public sealed class MethodMatcherCacheInboxTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>(contract));
+        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>(contract, MessageLanes.Both));
         services.AddHeadlessMessaging(setup =>
         {
             if (lane is MessageLane.Bus)

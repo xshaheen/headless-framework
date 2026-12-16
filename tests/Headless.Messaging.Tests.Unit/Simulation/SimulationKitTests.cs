@@ -513,8 +513,8 @@ public sealed class SimulationKitTests : TestBase
     {
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<SimulationOrder>(SimulationOrder.Name);
-            messaging.Message<SimulationInvoice>(SimulationInvoice.Name);
+            messaging.Message<SimulationOrder>(SimulationOrder.Name, MessageLanes.Both);
+            messaging.Message<SimulationInvoice>(SimulationInvoice.Name, MessageLanes.Both);
         });
     }
 

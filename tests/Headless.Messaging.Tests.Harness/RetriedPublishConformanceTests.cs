@@ -131,7 +131,7 @@ public abstract class RetriedPublishConformanceTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RetriedPublishMessage>(_MessageName);
+            messaging.Message<RetriedPublishMessage>(_MessageName, MessageLanes.Queue);
             messaging.AddModule<RetriedPublishModule>();
         });
 

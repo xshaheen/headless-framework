@@ -22,13 +22,13 @@ public sealed class ContributionOrderTests : TestBase
         // when
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ContributedBusMessage>("tests.contributions.bus");
+            messaging.Message<ContributedBusMessage>("tests.contributions.bus", MessageLanes.Bus);
             messaging.AddConsumer<ContributedBusHandler>();
         });
         _AddMessagingHost(services);
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ContributedQueueMessage>("tests.contributions.queue");
+            messaging.Message<ContributedQueueMessage>("tests.contributions.queue", MessageLanes.Queue);
             messaging.AddConsumer<ContributedQueueHandler>();
         });
         using var provider = services.BuildServiceProvider();
@@ -51,13 +51,13 @@ public sealed class ContributionOrderTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ContributedQueueMessage>("tests.contributions.queue");
+            messaging.Message<ContributedQueueMessage>("tests.contributions.queue", MessageLanes.Queue);
             messaging.AddConsumer<ContributedQueueHandler>();
         });
         _AddMessagingHost(services);
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ContributedBusMessage>("tests.contributions.bus");
+            messaging.Message<ContributedBusMessage>("tests.contributions.bus", MessageLanes.Bus);
             messaging.AddConsumer<ContributedBusHandler>();
         });
         using var provider = services.BuildServiceProvider();
@@ -115,7 +115,7 @@ public sealed class ContributionOrderTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ContributedBusMessage>("tests.contributions.bus");
+            messaging.Message<ContributedBusMessage>("tests.contributions.bus", MessageLanes.Bus);
             messaging.AddConsumer<ContributedBusHandler>();
         });
         _AddMessagingHost(services);
@@ -175,7 +175,7 @@ public sealed class ContributionOrderTests : TestBase
 
     private static void _ContributeBusHandler(MessagingContributionBuilder messaging, byte concurrency)
     {
-        messaging.Message<ContributedBusMessage>("tests.contributions.bus");
+        messaging.Message<ContributedBusMessage>("tests.contributions.bus", MessageLanes.Bus);
         messaging.AddConsumer<ContributedBusHandler>();
         messaging.Tune(_BeforeIdentity, consumer => consumer.Concurrency(concurrency));
     }

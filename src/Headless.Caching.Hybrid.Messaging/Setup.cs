@@ -39,7 +39,11 @@ public static class SetupHybridCacheMessaging
                 // agrees on the topic whatever naming conventions it configures for its own messages.
                 services.ConfigureMessaging(static messaging =>
                 {
-                    messaging.Message<CacheInvalidationMessage>(CacheInvalidationMessage.MessageName, "1");
+                    messaging.Message<CacheInvalidationMessage>(
+                        CacheInvalidationMessage.MessageName,
+                        MessageLanes.Bus,
+                        "1"
+                    );
                     messaging.AddModule<Hybrid.Messaging.MessagingModule>();
                 });
             });

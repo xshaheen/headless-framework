@@ -6,6 +6,11 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Messaging" />
+    <InternalsVisibleTo Include="Headless.Features" />
+    <InternalsVisibleTo Include="Headless.Permissions" />
+    <InternalsVisibleTo Include="Headless.Settings" />
+    <InternalsVisibleTo Include="Headless.Messaging.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Messaging.Kafka.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Messaging.Abstractions\Headless.Messaging.Abstractions.csproj" />
