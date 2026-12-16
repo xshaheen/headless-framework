@@ -80,7 +80,7 @@ internal sealed class ResponderReplies(
         try
         {
             var headers = _CreateHeaders(request, ReplyProtocol.StatusOk, responderSpan, responseHeaders);
-            var (name, version) = contracts.ResolveContract(responseType, MessageLane.Queue);
+            var (name, version) = contracts.ResolveReplyContract(responseType);
             headers[Headers.MessageName] = name;
             headers[Headers.ContractVersion] = version;
 

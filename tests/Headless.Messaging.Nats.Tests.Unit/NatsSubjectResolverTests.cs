@@ -109,6 +109,25 @@ public sealed class NatsSubjectResolverTests : TestBase
     }
 
     [Fact]
+    public async Task should_reject_the_excluded_lane_for_a_restricted_contract()
+    {
+        // given
+        await using var provider = _Provider(
+            "",
+            configureMessaging: messaging => messaging.RestrictTo<OrderPlaced>(MessageLane.Queue)
+        );
+        var resolver = provider.GetRequiredService<NatsSubjectResolver>();
+
+        // when
+        var queueSubject = resolver.Subject<OrderPlaced>(MessageLane.Queue);
+        var busAct = () => resolver.Subject<OrderPlaced>(MessageLane.Bus);
+
+        // then
+        queueSubject.Should().Be("headless.queue.orders.placed");
+        busAct.Should().Throw<InvalidOperationException>().WithMessage("*not declared on the Bus lane*");
+    }
+
+    [Fact]
     public async Task should_throw_for_a_message_bound_to_an_external_subject()
     {
         // given
@@ -149,7 +168,8 @@ public sealed class NatsSubjectResolverTests : TestBase
         string prefix,
         string? messageNamePrefix = null,
         Action<NatsMessagingOptions>? configureNats = null,
-        Action<IMessageContractBuilder<OrderPlaced>>? configureContract = null
+        Action<IMessageContractBuilder<OrderPlaced>>? configureContract = null,
+        Action<MessagingContributionBuilder>? configureMessaging = null
     )
     {
         var services = new ServiceCollection();
@@ -164,6 +184,7 @@ public sealed class NatsSubjectResolverTests : TestBase
         {
             var contract = messaging.Message<OrderPlaced>(_Name);
             configureContract?.Invoke(contract);
+            configureMessaging?.Invoke(messaging);
         });
         services.AddHeadlessMessaging(setup =>
         {

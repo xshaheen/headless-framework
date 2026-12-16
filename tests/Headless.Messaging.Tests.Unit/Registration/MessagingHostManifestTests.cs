@@ -361,6 +361,45 @@ public sealed class MessagingHostManifestTests : TestBase
         section.GetProperty("outboxes").GetArrayLength().Should().Be(0, "a host without storage has no outbox");
     }
 
+    [Fact]
+    public async Task should_describe_exact_active_lanes_for_queue_only_bus_only_and_unrestricted_contracts()
+    {
+        // given — Queue-only, Bus-only publisher (zero consumers), and unrestricted contracts
+        await using var provider = _BuildProvider(
+            setup => setup.UseInMemory(),
+            configureServices: services =>
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<DescribedShipOrder>("workers.ship", "1");
+                    messaging.RestrictTo<DescribedShipOrder>(MessageLane.Queue);
+
+                    messaging.Message<DescribedOrderCancelled>("events.cancelled", "2");
+                    messaging.RestrictTo<DescribedOrderCancelled>(MessageLane.Bus);
+
+                    messaging.Message<DescribedOrderPlaced>(_OrderPlaced, "3");
+                })
+        );
+
+        // when
+        var messages = _Describe(provider)
+            .GetProperty("messages")
+            .EnumerateArray()
+            .ToDictionary(
+                static x => x.GetProperty("name").GetString()!,
+                static x =>
+                    x.GetProperty("lanes")
+                        .EnumerateArray()
+                        .Select(static l => l.GetProperty("lane").GetString()!)
+                        .ToArray(),
+                StringComparer.Ordinal
+            );
+
+        // then
+        messages["workers.ship"].Should().Equal("queue");
+        messages["events.cancelled"].Should().Equal("bus");
+        messages[_OrderPlaced].Should().Equal("bus", "queue");
+    }
+
     private static JsonElement _Describe(IServiceProvider provider)
     {
         var section = provider

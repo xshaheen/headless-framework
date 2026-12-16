@@ -421,3 +421,19 @@ internal sealed record MessageContract(
             + $"Bus: {Bus.Describe()}; Queue: {Queue.Describe()}]";
     }
 }
+
+/// <summary>
+/// Restricts one declared message type to a single <see cref="MessageLane"/> on the current host, recorded in the
+/// service collection alongside <see cref="MessageContract"/> declarations and folded when the host's consumer
+/// registry freezes.
+/// </summary>
+internal sealed record MessageLaneRestrictionDeclaration : MessageDeclaration
+{
+    public MessageLaneRestrictionDeclaration(Type messageType, MessageLane allowedLane)
+        : base(Argument.IsNotNull(messageType))
+    {
+        AllowedLane = Argument.IsInEnum(allowedLane);
+    }
+
+    public MessageLane AllowedLane { get; }
+}

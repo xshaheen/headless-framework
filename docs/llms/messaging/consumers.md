@@ -64,6 +64,29 @@ services.ConfigureMessaging(messaging =>
 - Explicit names (contract names and `PublishOptions.MessageName`) go through one validator. Invalid dot shapes and invalid characters are rejected before publish.
 - `MessagingOptions.MessageNamePrefix` prefixes every message name. Consumer identities are never prefixed.
 
+### Restricting a contract to one lane
+
+By default, `Message<T>` declares routes on both lanes. Call `m.RestrictTo<T>(MessageLane.Queue)` or `m.RestrictTo<T>(MessageLane.Bus)` to limit a declared contract to one lane on this host. `RestrictTo<T>` can run in any `ConfigureMessaging(...)` contribution, before or after `Message<T>`, so a host can narrow a shared module's contract without repeating its schema:
+
+```csharp
+// Shared module declares the contract once for every host.
+services.ConfigureMessaging(m =>
+    m.Message<OrderPlaced>("orders.placed")
+        .OnBus(bus => bus.WithDeliveryMode(DeliveryMode.Durable))
+);
+
+// A Queue-only host narrows the contract to Queue without repeating the schema.
+services.ConfigureMessaging(m => m.RestrictTo<OrderPlaced>(MessageLane.Queue));
+```
+
+- **Merging and inactive lane settings.** Identical restrictions from several contributions merge; conflicting lanes fail startup. Both `OnBus(...)` and `OnQueue(...)` settings remain on the contract for cross-module schema equality checks, while settings on the excluded lane stay inert for provider validation, claim check, and topology planning.
+- **Startup checks.** `RestrictTo<T>` requires an explicit `Message<T>` declaration; conventions or `WithMessageNameMapping<T>` alone fail startup. Startup also rejects any consumer or explicitly lane-targeted middleware (`AddPublishMiddlewareFor`, `AddConsumeMiddlewareFor`, `AddConsumeBatchMiddlewareFor`, `AddReceiveMiddlewareFor`) on the excluded lane, even when `ConsumeOnly` excludes the consumer. Host-wide and lane-wide middleware stay valid. Another type declaring, mapping, or consuming the restricted contract's prefixed name on the excluded lane fails startup naming both types.
+- **Transport capabilities.** Startup fails if the default transport does not support an explicitly selected lane, even with zero consumers and even when a dual-lane named transport is registered (for example, `RestrictTo<T>(MessageLane.Bus)` on Kafka). Named transports are checked only for bound consumers and actual keyed sends.
+- **Runtime enforcement.** A new publish, enqueue, outbox write, callback publish, runtime Bus subscription, or Queue request targeting the excluded lane — whether by declared type, explicit `MessageName`, or middleware-rewritten name — throws `InvalidOperationException` before serialization, storage, batch flush, listener wait, or broker mutation. Request/reply response lookup reads the contract schema independently of lanes, so a Bus-only response contract still works with `IRequestClient`.
+- **Rollout and drain precondition.** Before restricting a lane that previously carried traffic, stop new sends on that lane and drain scheduled, retry, and outbox rows that rely on its provider bindings or affinity settings. Historical outbox relays and retries bypass new-send checks and keep their persisted lane, logical name, transport, and wire identity while the original broker resources remain available, but a restriction does not preserve removed provider bindings (for example, a NATS `ExternalSubject` binding resolves from current route metadata). To reverse a restriction, restore the prior bindings and provision topology before re-enabling sends.
+
+**Verify:** run `describe`; `messaging.messages` lists only the selected lane for the restricted contract, and calling `NatsSubjectResolver.Subject<T>(excludedLane)` throws `InvalidOperationException`.
+
 ## Modules and registration
 
 The Messaging source generator emits one `<AssemblyName>.MessagingModule` per assembly that declares consumers (see [Headless.Messaging.SourceGenerator](../messaging.md#headlessmessagingsourcegenerator)). Nothing registers until a call adds the module.

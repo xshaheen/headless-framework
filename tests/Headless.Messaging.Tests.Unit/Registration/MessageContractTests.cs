@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
@@ -416,6 +417,460 @@ public sealed class MessageContractTests : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*OrderPlaced*OtherOrderPlaced*");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void should_isolate_lane_restrictions_per_service_provider_without_affecting_unrestricted_hosts(
+        bool buildRestrictedFirst
+    )
+    {
+        // given — two hosts in the same process share one contract declaration method, with zero consumers
+        static ServiceProvider BuildHost(bool restrictToQueue)
+        {
+            var services = new ServiceCollection();
+            services.ConfigureMessaging(_DeclareOrderContracts);
+            if (restrictToQueue)
+            {
+                _Restrict<OrderPlaced>(services, MessageLane.Queue);
+            }
+
+            _AddMessagingHost(services);
+            return services.BuildServiceProvider();
+        }
+
+        using var first = BuildHost(buildRestrictedFirst);
+        using var second = BuildHost(!buildRestrictedFirst);
+        var restricted = buildRestrictedFirst ? first : second;
+        var unrestricted = buildRestrictedFirst ? second : first;
+
+        // when
+        var restrictedRoutes = restricted.GetRequiredService<IMessageMetadataRegistry>().GetAll();
+        var unrestrictedRoutes = unrestricted.GetRequiredService<IMessageMetadataRegistry>().GetAll();
+
+        // then
+        restrictedRoutes
+            .Select(route => (route.Route.Lane, route.Route.MessageName, route.ContractVersion))
+            .Should()
+            .BeEquivalentTo([(MessageLane.Queue, _OrderPlacedName, "2")]);
+        unrestrictedRoutes
+            .Select(route => (route.Route.Lane, route.Route.MessageName, route.ContractVersion))
+            .Should()
+            .BeEquivalentTo([(MessageLane.Bus, _OrderPlacedName, "2"), (MessageLane.Queue, _OrderPlacedName, "2")]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void should_merge_duplicate_identical_restrictions_and_declarations_in_either_order(bool restrictionFirst)
+    {
+        // given
+        var services = new ServiceCollection();
+        if (restrictionFirst)
+        {
+            _Restrict<OrderPlaced>(services, MessageLane.Queue);
+            services.ConfigureMessaging(_DeclareOrderContracts);
+            _Restrict<OrderPlaced>(services, MessageLane.Queue);
+            services.ConfigureMessaging(_DeclareOrderContracts);
+        }
+        else
+        {
+            services.ConfigureMessaging(_DeclareOrderContracts);
+            _Restrict<OrderPlaced>(services, MessageLane.Queue);
+            services.ConfigureMessaging(_DeclareOrderContracts);
+            _Restrict<OrderPlaced>(services, MessageLane.Queue);
+        }
+
+        _AddMessagingHost(services);
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var registry = provider.GetRequiredService<ConsumerRegistry>();
+        var routes = provider.GetRequiredService<IMessageMetadataRegistry>().GetAll();
+
+        // then
+        registry.Contracts.Should().ContainSingle();
+        registry.DeclaredRoutes.Should().ContainSingle().Which.Lane.Should().Be(MessageLane.Queue);
+        routes.Should().ContainSingle().Which.Route.Lane.Should().Be(MessageLane.Queue);
+    }
+
+    [Fact]
+    public void should_reject_conflicting_lane_restrictions_naming_type_lanes_and_remedy()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.ConfigureMessaging(_DeclareOrderContracts);
+        _Restrict<OrderPlaced>(services, MessageLane.Queue);
+        _Restrict<OrderPlaced>(services, MessageLane.Bus);
+        _AddMessagingHost(services);
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var build = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        build.Should().Throw<InvalidOperationException>().WithMessage($"*{nameof(OrderPlaced)}*Queue*Bus*");
+    }
+
+    [Fact]
+    public void should_reject_an_undefined_message_lane_restriction_enum()
+    {
+        // given
+        var services = new ServiceCollection();
+
+        // when
+        var act = () => services.ConfigureMessaging(m => m.RestrictTo<OrderPlaced>((MessageLane)99));
+
+        // then
+        act.Should().Throw<InvalidEnumArgumentException>();
+    }
+
+    [Theory]
+    [InlineData(MessageLane.Queue, true)]
+    [InlineData(MessageLane.Queue, false)]
+    [InlineData(MessageLane.Bus, true)]
+    [InlineData(MessageLane.Bus, false)]
+    public void should_accept_restrict_to_alongside_explicit_message_declaration_in_either_order(
+        MessageLane lane,
+        bool restrictFirst
+    )
+    {
+        // given
+        var services = new ServiceCollection();
+        services.ConfigureMessaging(messaging =>
+        {
+            if (restrictFirst)
+            {
+                messaging.RestrictTo<OrderPlaced>(lane);
+                messaging.Message<OrderPlaced>(_OrderPlacedName, "2");
+            }
+            else
+            {
+                messaging.Message<OrderPlaced>(_OrderPlacedName, "2");
+                messaging.RestrictTo<OrderPlaced>(lane);
+            }
+        });
+        _AddMessagingHost(services);
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var routes = provider.GetRequiredService<IMessageMetadataRegistry>().GetAll();
+
+        // then
+        routes
+            .Select(route => (route.Route.Lane, route.Route.MessageName, route.ContractVersion))
+            .Should()
+            .BeEquivalentTo([(lane, _OrderPlacedName, "2")]);
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("mapping-only")]
+    [InlineData("convention-only")]
+    public void should_reject_restrict_to_without_an_explicit_message_contract_declaration(string backing)
+    {
+        // given
+        var services = new ServiceCollection();
+        services.ConfigureMessaging(messaging => messaging.RestrictTo<OrderPlaced>(MessageLane.Queue));
+        _AddMessagingHost(
+            services,
+            setup =>
+            {
+                if (string.Equals(backing, "mapping-only", StringComparison.Ordinal))
+                {
+                    setup.WithMessageNameMapping<OrderPlaced>(_OrderPlacedName);
+                }
+                else if (string.Equals(backing, "convention-only", StringComparison.Ordinal))
+                {
+                    setup.UseConventions(c => c.UseKebabCaseMessageNames());
+                }
+            }
+        );
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var build = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        build
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage($"*{nameof(OrderPlaced)}*Queue*Message<{nameof(OrderPlaced)}>*");
+    }
+
+    [Fact]
+    public async Task should_keep_excluded_lane_settings_inert_while_preserving_shared_schema_equality()
+    {
+        // given — a shared contract with real Bus settings (claim check, routing affinity, raw payload, delivery mode,
+        // provider config) reused on a Queue-only host without claim-check or Bus routing-affinity providers registered
+        static void DeclareShared(MessagingContributionBuilder messaging) =>
+            messaging
+                .Message<OrderPlaced>(_OrderPlacedName, "2")
+                .OnBus(bus =>
+                {
+                    bus.RequireRoutingAffinity().WithDeliveryMode(DeliveryMode.Direct).RawPayload();
+                    _SetProviderConfig(bus, new PartitionSetting("customer"));
+                    _SetProviderConfig(bus, new FakeClaimCheckContract(1024));
+                })
+                .OnQueue(queue => queue.WithDeliveryMode(DeliveryMode.Durable));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(DeclareShared);
+        services.ConfigureMessaging(DeclareShared);
+        _Restrict<OrderPlaced>(services, MessageLane.Queue);
+        _AddMessagingHost(services);
+        await using var provider = services.BuildServiceProvider();
+
+        // when — startup validates active routes only; excluded Bus claim-check and routing-affinity never trigger
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        // then
+        var registry = provider.GetRequiredService<ConsumerRegistry>();
+        var routes = provider.GetRequiredService<IMessageMetadataRegistry>().GetAll();
+        var gate = provider.GetRequiredService<TransportEnvelopeGate>();
+
+        registry.Contracts.Should().ContainSingle().Which.Bus.RequiresRoutingAffinity.Should().BeTrue();
+        registry.Contracts.Single().Bus.ProviderConfigs.Should().HaveCount(2);
+        routes.Should().ContainSingle().Which.Route.Lane.Should().Be(MessageLane.Queue);
+        gate.IsRaw(MessageLane.Bus, _OrderPlacedName).Should().BeFalse();
+        _DeliveryModes(provider).Should().BeEquivalentTo([(MessageLane.Queue, DeliveryMode.Durable)]);
+    }
+
+    [Fact]
+    public void should_still_reject_mismatched_excluded_lane_settings_between_duplicate_declarations()
+    {
+        // given — two modules declare OrderPlaced on a Queue-only host, differing only in excluded Bus settings
+        var services = new ServiceCollection();
+        services.ConfigureMessaging(messaging =>
+            messaging
+                .Message<OrderPlaced>(_OrderPlacedName, "1")
+                .OnBus(bus => _SetProviderConfig(bus, new PartitionSetting("customer")))
+        );
+        services.ConfigureMessaging(messaging =>
+            messaging
+                .Message<OrderPlaced>(_OrderPlacedName, "1")
+                .OnBus(bus => _SetProviderConfig(bus, new PartitionSetting("region")))
+        );
+        _Restrict<OrderPlaced>(services, MessageLane.Queue);
+        _AddMessagingHost(services);
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var build = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        build
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage($"*{nameof(OrderPlaced)}*conflicting*Bus: provider settings {nameof(PartitionSetting)}*");
+    }
+
+    [Fact]
+    public void should_accept_empty_lane_callbacks_and_keep_null_callback_validation()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>(_OrderPlacedName, "1").OnBus(_ => { }).OnQueue(_ => { })
+        );
+        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, "1"));
+        _Restrict<OrderPlaced>(services, MessageLane.Queue);
+        _AddMessagingHost(services);
+        using var provider = services.BuildServiceProvider();
+
+        // when / then
+        provider.GetRequiredService<ConsumerRegistry>().DeclaredRoutes.Should().ContainSingle();
+
+        var nullBus = () =>
+            new ServiceCollection().ConfigureMessaging(m => m.Message<OrderPlaced>(_OrderPlacedName).OnBus(null!));
+        var nullQueue = () =>
+            new ServiceCollection().ConfigureMessaging(m => m.Message<OrderPlaced>(_OrderPlacedName).OnQueue(null!));
+
+        nullBus.Should().Throw<ArgumentNullException>();
+        nullQueue.Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public void should_reject_excluded_consumer_even_when_filtered_out_by_consume_only()
+    {
+        // given — OrderPlaced is Queue-only, yet a Bus consumer is registered and excluded by ConsumeOnly
+        var services = new ServiceCollection();
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message<OrderPlaced>(_OrderPlacedName);
+            messaging.AddConsumer<OrderPlacedBusHandler>();
+            messaging.AddConsumer<OrderPlacedQueueHandler>();
+        });
+        _Restrict<OrderPlaced>(services, MessageLane.Queue);
+        _AddMessagingHost(services, setup => setup.ConsumeOnly("shipping.order-placed"));
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var build = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        build
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage($"*billing.order-placed*{nameof(OrderPlaced)}*Bus*Queue*");
+    }
+
+    [Theory]
+    [InlineData("publish")]
+    [InlineData("consume")]
+    [InlineData("consume-batch")]
+    [InlineData("receive")]
+    public void should_reject_explicitly_lane_targeted_middleware_on_excluded_lane_even_under_consume_only(
+        string direction
+    )
+    {
+        // given
+        var services = new ServiceCollection();
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message<OrderPlaced>(_OrderPlacedName);
+            messaging.AddConsumer<OrderPlacedQueueHandler>();
+        });
+        _Restrict<OrderPlaced>(services, MessageLane.Queue);
+        var builder = services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+            setup.ConsumeOnly("shipping.order-placed");
+        });
+
+        switch (direction)
+        {
+            case "publish":
+                builder.AddPublishMiddlewareFor<OrderPlacedPublishMiddleware, OrderPlaced>(MessageLane.Bus);
+                break;
+            case "consume":
+                builder.AddConsumeMiddlewareFor<OrderPlacedConsumeMiddleware, OrderPlaced>(MessageLane.Bus);
+                break;
+            case "consume-batch":
+                builder.AddConsumeBatchMiddlewareFor<OrderPlacedBatchMiddleware, OrderPlaced>(MessageLane.Bus);
+                break;
+            case "receive":
+                builder.AddReceiveMiddlewareFor<OrderPlacedReceiveMiddleware, OrderPlaced>(MessageLane.Bus);
+                break;
+        }
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var build = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        build.Should().Throw<InvalidOperationException>().WithMessage($"*{nameof(OrderPlaced)}*Bus*Queue*");
+    }
+
+    [Fact]
+    public void should_keep_global_and_allowed_lane_middleware_valid_when_contract_is_restricted()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message<OrderPlaced>(_OrderPlacedName);
+            messaging.AddConsumer<OrderPlacedQueueHandler>();
+        });
+        _Restrict<OrderPlaced>(services, MessageLane.Queue);
+        var builder = services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+        builder.AddBusPublishMiddleware<GlobalPublishMiddleware>();
+        builder.AddBusConsumeMiddleware<GlobalConsumeMiddleware>();
+        builder.AddBusConsumeBatchMiddleware<GlobalBatchMiddleware>();
+        builder.AddReceiveMiddleware<OrderPlacedReceiveMiddleware>();
+        builder.AddPublishMiddlewareFor<OrderPlacedPublishMiddleware, OrderPlaced>(MessageLane.Queue);
+        builder.AddConsumeMiddlewareFor<OrderPlacedConsumeMiddleware, OrderPlaced>(MessageLane.Queue);
+        builder.AddReceiveMiddlewareFor<OrderPlacedReceiveMiddleware, OrderPlaced>(MessageLane.Queue);
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var build = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        build.Should().NotThrow();
+    }
+
+    [Fact]
+    public async Task should_prevent_generic_name_mapping_from_restoring_an_excluded_lane()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName));
+        _Restrict<OrderPlaced>(services, MessageLane.Queue);
+        _AddMessagingHost(services, setup => setup.WithMessageNameMapping<OrderPlaced>(_OrderPlacedName));
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+        var registry = provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        registry.TryGetRawMessageName(typeof(OrderPlaced), MessageLane.Queue, out var queueName).Should().BeTrue();
+        queueName.Should().Be(_OrderPlacedName);
+        registry.TryGetRawMessageName(typeof(OrderPlaced), MessageLane.Bus, out _).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("declaration", "orders.placed")]
+    [InlineData("declaration", "ORDERS.PLACED")]
+    [InlineData("mapping", "orders.placed")]
+    [InlineData("mapping", "ORDERS.PLACED")]
+    [InlineData("consumer", "orders.placed")]
+    [InlineData("consumer", "ORDERS.PLACED")]
+    public async Task should_reject_another_type_claiming_the_excluded_lanes_prefixed_name(
+        string mechanism,
+        string conflictingName
+    )
+    {
+        // given — OrderPlaced is Queue-only under prefix "acme"; OtherOrderPlaced tries to claim the excluded Bus name
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message<OrderPlaced>(_OrderPlacedName);
+            if (string.Equals(mechanism, "declaration", StringComparison.Ordinal))
+            {
+                messaging.Message<OtherOrderPlaced>(conflictingName);
+            }
+            else if (string.Equals(mechanism, "consumer", StringComparison.Ordinal))
+            {
+                messaging.AddConsumer<OtherOrderPlacedBusHandler>();
+            }
+        });
+        _Restrict<OrderPlaced>(services, MessageLane.Queue);
+        _AddMessagingHost(
+            services,
+            setup =>
+            {
+                setup.Options.MessageNamePrefix = "acme";
+                if (mechanism is "mapping" or "consumer")
+                {
+                    setup.WithMessageNameMapping<OtherOrderPlaced>(conflictingName);
+                }
+            }
+        );
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage($"*{nameof(OrderPlaced)}*{nameof(OtherOrderPlaced)}*Bus*");
+    }
+
+    private static void _Restrict<TMessage>(IServiceCollection services, MessageLane allowedLane)
+        where TMessage : class => services.ConfigureMessaging(m => m.RestrictTo<TMessage>(allowedLane));
+
     // A contracts package exposes one declaration method that every module calls, so each call passes the same cached
     // selector delegate and the declarations are identical.
     private static void _DeclareOrderContracts(MessagingContributionBuilder messaging)
@@ -457,6 +912,8 @@ public sealed class MessageContractTests : TestBase
 
     private sealed record PartitionSetting(string Key);
 
+    private sealed record FakeClaimCheckContract(int ThresholdBytes) : IMessageClaimCheckContract;
+
     [BusConsumer("billing.order-placed")]
     public sealed class OrderPlacedBusHandler : IConsume<OrderPlaced>
     {
@@ -469,5 +926,47 @@ public sealed class MessageContractTests : TestBase
     {
         public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
+    }
+
+    [BusConsumer("audit.other-order-placed")]
+    public sealed class OtherOrderPlacedBusHandler : IConsume<OtherOrderPlaced>
+    {
+        public ValueTask ConsumeAsync(ConsumeContext<OtherOrderPlaced> context, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+    }
+
+    private sealed class OrderPlacedPublishMiddleware : IPublishMiddleware<PublishContext<OrderPlaced>>
+    {
+        public ValueTask InvokeAsync(PublishContext<OrderPlaced> context, Func<ValueTask> next) => next();
+    }
+
+    private sealed class OrderPlacedConsumeMiddleware : IConsumeMiddleware<ConsumeContext<OrderPlaced>>
+    {
+        public ValueTask InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask> next) => next();
+    }
+
+    private sealed class OrderPlacedBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext<OrderPlaced>>
+    {
+        public ValueTask InvokeAsync(ConsumeBatchContext<OrderPlaced> context, Func<ValueTask> next) => next();
+    }
+
+    private sealed class OrderPlacedReceiveMiddleware : IReceiveMiddleware
+    {
+        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next) => next();
+    }
+
+    private sealed class GlobalPublishMiddleware : IPublishMiddleware<PublishContext>
+    {
+        public ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next) => next();
+    }
+
+    private sealed class GlobalConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
+    {
+        public ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next) => next();
+    }
+
+    private sealed class GlobalBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext>
+    {
+        public ValueTask InvokeAsync(ConsumeBatchContext context, Func<ValueTask> next) => next();
     }
 }

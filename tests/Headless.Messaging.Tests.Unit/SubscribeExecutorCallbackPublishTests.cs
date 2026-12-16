@@ -334,6 +334,45 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
         rows[0].IsEnlisted.Should().BeFalse();
         countingProvider.ScopesCreated.Should().Be(0);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task callback_response_should_fail_without_writing_a_row_when_type_or_name_is_restricted_to_queue(
+        bool restrictByType
+    )
+    {
+        // given — callbacks publish on Bus; restrict either the callback result type or a contract owning _CallbackName
+        await using var host = _BuildMessagingHost(services =>
+            services.ConfigureMessaging(messaging =>
+            {
+                if (restrictByType)
+                {
+                    messaging.Message<CallbackOrderShipped>("callbacks.other");
+                    messaging.RestrictTo<CallbackOrderShipped>(MessageLane.Queue);
+                }
+                else
+                {
+                    messaging.Message<QueueOnlyCallbackTarget>(_CallbackName);
+                    messaging.RestrictTo<QueueOnlyCallbackTarget>(MessageLane.Queue);
+                }
+            })
+        );
+        var executor = _CreateExecutor(
+            host,
+            _InvokerReturningCallback(inScope: false),
+            new MessagingOptions { MinimumInboxGuarantee = InboxGuarantee.ProcessLocal }
+        );
+
+        // when
+        var result = await executor.ExecuteAsync(_CreateMediumMessage(), host, _CreateDescriptor(), AbortToken);
+
+        // then
+        result.Succeeded.Should().BeFalse();
+        (await _PublishedRowsAsync(host)).Should().BeEmpty();
+    }
+
+    private sealed record QueueOnlyCallbackTarget(string Id);
 }
 
 public sealed class CallbackOrderShippedConsumer : IConsume<CallbackOrderShipped>

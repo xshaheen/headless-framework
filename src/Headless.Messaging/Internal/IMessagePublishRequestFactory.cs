@@ -57,12 +57,31 @@ internal interface IMessagePublishRequestFactory
     );
 
     /// <summary>
+    /// Checks whether this host's lane restriction policy allows sending <paramref name="declaredMessageType"/> (and any
+    /// destination name already available from explicit options, mappings, or conventions) on <paramref name="lane"/>.
+    /// Does not throw when an unrestricted call has no initial destination name yet, allowing publish middleware to
+    /// supply one.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The declared type or available destination name is excluded on <paramref name="lane"/>.
+    /// </exception>
+    void EnsureLaneAllowed(Type declaredMessageType, MessageLane lane, MessageOptions? options);
+
+    /// <summary>
     /// Resolves the contract name and version a message of <paramref name="messageType"/> carries on
     /// <paramref name="lane"/>, by the same rules a publish uses: the registered name mapping or the naming convention,
     /// with the host's message-name prefix, and the declared contract version or the initial one.
     /// </summary>
     /// <exception cref="InvalidOperationException">No name mapping or convention names the type.</exception>
     (string MessageName, string ContractVersion) ResolveContract(Type messageType, MessageLane lane);
+
+    /// <summary>
+    /// Resolves the reply schema name and contract version for <paramref name="responseType"/> independently of
+    /// messaging lanes, applying the host's message-name prefix once and preserving fallback lookup for undeclared
+    /// schemas.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No contract, name mapping, or convention names the type.</exception>
+    (string MessageName, string ContractVersion) ResolveReplyContract(Type responseType);
 }
 
 internal sealed class MessagePublishRequestFactory(
@@ -137,6 +156,38 @@ internal sealed class MessagePublishRequestFactory(
     private readonly ConditionalWeakTable<Type, ConcurrentDictionary<MessageLane, string>> _messageNameCache = [];
     private readonly MessagingOptions _options = optionsAccessor.Value;
 
+    private MessageLanePolicy _GetLanePolicy() =>
+        consumerRegistry is ConsumerRegistry concrete ? concrete.LanePolicy : MessageLanePolicy.Empty;
+
+    public void EnsureLaneAllowed(Type declaredMessageType, MessageLane lane, MessageOptions? options)
+    {
+        Argument.IsNotNull(declaredMessageType);
+
+        if (!Enum.IsDefined(lane))
+        {
+            return;
+        }
+
+        var lanePolicy = _GetLanePolicy();
+        if (lanePolicy.IsEmpty)
+        {
+            return;
+        }
+
+        var verb = _VerbFor(lane);
+        lanePolicy.EnsureTypeAllowed(declaredMessageType, lane, verb);
+
+        if (options?.MessageType?.Type is { } optionMessageType && optionMessageType != declaredMessageType)
+        {
+            lanePolicy.EnsureTypeAllowed(optionMessageType, lane, verb);
+        }
+
+        if (_TryResolveAvailableMessageName(declaredMessageType, lane, options?.MessageName, out var effectiveName))
+        {
+            lanePolicy.EnsureMessageNameAllowed(effectiveName, lane, verb);
+        }
+    }
+
     public PreparedPublishMessage Create<T>(
         T? contentObj,
         MessageOptions? options = null,
@@ -202,6 +253,54 @@ internal sealed class MessagePublishRequestFactory(
         return (messageName, metadata?.ContractVersion ?? MessageOptions.InitialContractVersion);
     }
 
+    public (string MessageName, string ContractVersion) ResolveReplyContract(Type responseType)
+    {
+        Argument.IsNotNull(responseType);
+
+        // Replies are schema lookups independent of messaging lanes: use the declared contract schema directly so a
+        // Bus-only or Queue-only response contract keeps its declared name, version, and single prefix on both sides.
+        if (consumerRegistry is ConsumerRegistry concrete)
+        {
+            foreach (var contract in concrete.Contracts)
+            {
+                if (contract.MessageType == responseType)
+                {
+                    return (_options.ApplyMessageNamePrefix(contract.Name), contract.Version);
+                }
+            }
+        }
+
+        if (
+            !consumerRegistry.TryGetRawMessageName(responseType, out var rawName)
+            && !consumerRegistry.TryGetRawMessageName(responseType, MessageLane.Queue, out rawName)
+            && !consumerRegistry.TryGetRawMessageName(responseType, MessageLane.Bus, out rawName)
+        )
+        {
+            rawName = _options.Conventions?.GetMessageName(responseType);
+        }
+
+        if (string.IsNullOrWhiteSpace(rawName))
+        {
+            throw new InvalidOperationException(
+                $"No message name mapping found for message type '{responseType.Name}'. "
+                    + $"Register a message name mapping using WithMessageNameMapping<{responseType.Name}>(\"message-name\") "
+                    + "or set the MessageName property on your publish options explicitly."
+            );
+        }
+
+        var messageName = _options.ApplyMessageNamePrefix(rawName);
+        MessageMetadata? metadata = null;
+        if (
+            metadataRegistry?.TryGet(new MessageRouteKey(responseType, messageName, MessageLane.Queue), out metadata)
+            != true
+        )
+        {
+            metadataRegistry?.TryGet(new MessageRouteKey(responseType, messageName, MessageLane.Bus), out metadata);
+        }
+
+        return (messageName, metadata?.ContractVersion ?? MessageOptions.InitialContractVersion);
+    }
+
     private PreparedPublishMessage _Create(
         object? contentObj,
         Type declaredMessageType,
@@ -220,7 +319,24 @@ internal sealed class MessagePublishRequestFactory(
             Argument.IsPositive(requestedDelay);
         }
 
+        var lanePolicy = _GetLanePolicy();
+        if (!lanePolicy.IsEmpty)
+        {
+            var verb = _VerbFor(lane);
+            lanePolicy.EnsureTypeAllowed(declaredMessageType, lane, verb);
+
+            if (options?.MessageType?.Type is { } optionMessageType && optionMessageType != declaredMessageType)
+            {
+                lanePolicy.EnsureTypeAllowed(optionMessageType, lane, verb);
+            }
+        }
+
         var messageName = _ResolveMessageName(declaredMessageType, lane, options?.MessageName);
+        if (!lanePolicy.IsEmpty)
+        {
+            lanePolicy.EnsureMessageNameAllowed(messageName, lane, _VerbFor(lane));
+        }
+
         MessageMetadata? metadata = null;
         metadataRegistry?.TryGet(new MessageRouteKey(declaredMessageType, messageName, lane), out metadata);
 
@@ -836,32 +952,56 @@ internal sealed class MessagePublishRequestFactory(
         return deliverBy;
     }
 
-    private string _ResolveMessageName(Type messageType, MessageLane lane, string? explicitMessageName)
+    private bool _TryResolveAvailableMessageName(
+        Type messageType,
+        MessageLane lane,
+        string? explicitMessageName,
+        [NotNullWhen(true)] out string? messageName
+    )
     {
         if (!string.IsNullOrWhiteSpace(explicitMessageName))
         {
-            MessagingOptions.ValidateMessageName(explicitMessageName);
-            return _options.ApplyMessageNamePrefix(explicitMessageName);
+            messageName = _options.ApplyMessageNamePrefix(explicitMessageName);
+            return true;
         }
 
         var namesByLane = _messageNameCache.GetValue(messageType, static _ => []);
         if (namesByLane.TryGetValue(lane, out var cachedName))
         {
-            return cachedName;
+            messageName = cachedName;
+            return true;
         }
 
-        if (consumerRegistry.TryGetRawMessageName(messageType, lane, out var messageName))
+        if (consumerRegistry.TryGetRawMessageName(messageType, lane, out var mappedName))
         {
-            messageName = _options.ApplyMessageNamePrefix(messageName);
+            messageName = _options.ApplyMessageNamePrefix(mappedName);
             namesByLane[lane] = messageName;
-            return messageName;
+            return true;
         }
 
-        if (_options.Conventions?.GetMessageName(messageType) is { } conventionMessageName)
+        if (_options.Conventions?.GetMessageName(messageType) is { } conventionName)
         {
-            conventionMessageName = _options.ApplyMessageNamePrefix(conventionMessageName);
-            namesByLane[lane] = conventionMessageName;
-            return conventionMessageName;
+            messageName = _options.ApplyMessageNamePrefix(conventionName);
+            namesByLane[lane] = messageName;
+            return true;
+        }
+
+        messageName = null;
+        return false;
+    }
+
+    private static string _VerbFor(MessageLane lane) => lane == MessageLane.Queue ? "enqueue" : "publish";
+
+    private string _ResolveMessageName(Type messageType, MessageLane lane, string? explicitMessageName)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitMessageName))
+        {
+            MessagingOptions.ValidateMessageName(explicitMessageName);
+        }
+
+        if (_TryResolveAvailableMessageName(messageType, lane, explicitMessageName, out var messageName))
+        {
+            return messageName;
         }
 
         throw new InvalidOperationException(

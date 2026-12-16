@@ -265,12 +265,24 @@ internal sealed class ConsumerRegistry : IConsumerRegistry
 
         if (_frozen != null)
         {
+            if (!LanePolicy.IsLaneAllowed(messageType, lane))
+            {
+                messageName = null;
+                return false;
+            }
+
             return _laneMessageNameMappings.TryGetValue((messageType, lane), out messageName)
                 || _messageNameMappings.TryGetValue(messageType, out messageName);
         }
 
         lock (_lock)
         {
+            if (!LanePolicy.IsLaneAllowed(messageType, lane))
+            {
+                messageName = null;
+                return false;
+            }
+
             return _laneMessageNameMappings.TryGetValue((messageType, lane), out messageName)
                 || _messageNameMappings.TryGetValue(messageType, out messageName);
         }
@@ -345,14 +357,39 @@ internal sealed class ConsumerRegistry : IConsumerRegistry
     /// <summary>One contract per declared message type, folded from every declaration of the host.</summary>
     internal IReadOnlyList<MessageContract> Contracts { get; private set; } = [];
 
-    /// <summary>The route each declared contract contributes to each lane.</summary>
+    /// <summary>The route each declared contract contributes to each allowed lane.</summary>
     internal IReadOnlyList<MessageRegistration> DeclaredRoutes { get; private set; } = [];
+
+    /// <summary>The folded per-host lane restriction policy for declared contracts.</summary>
+    internal MessageLanePolicy LanePolicy { get; private set; } = MessageLanePolicy.Empty;
 
     /// <summary>The circuit-breaker overrides that tuning set on this host's consumers.</summary>
     internal ConsumerCircuitBreakerRegistry CircuitBreakers { get; } = new();
 
+    /// <summary>Applies the folded lane policy before consumers register so name lookups exclude forbidden lanes.</summary>
+    internal void SetLanePolicy(MessageLanePolicy lanePolicy)
+    {
+        Argument.IsNotNull(lanePolicy);
+
+        lock (_lock)
+        {
+            if (_frozen != null)
+            {
+                throw new InvalidOperationException(
+                    "Cannot change the lane policy after the consumer registry has been frozen."
+                );
+            }
+
+            LanePolicy = lanePolicy;
+        }
+    }
+
     /// <summary>Records what the host's declarations folded into, then freezes the registry.</summary>
-    internal void Complete(MessageDeclarationFold declarations, MessagingConsumeFilter consumeFilter)
+    internal void Complete(
+        MessageDeclarationFold declarations,
+        MessagingConsumeFilter consumeFilter,
+        MessageLanePolicy? lanePolicy = null
+    )
     {
         Argument.IsNotNull(declarations);
         Argument.IsNotNull(consumeFilter);
@@ -364,8 +401,47 @@ internal sealed class ConsumerRegistry : IConsumerRegistry
                 throw new InvalidOperationException("Cannot complete the consumer registry after it has been frozen.");
             }
 
+            var effectivePolicy = lanePolicy ?? LanePolicy;
+            if (!effectivePolicy.IsEmpty)
+            {
+                foreach (var consumer in _consumers!)
+                {
+                    if (
+                        effectivePolicy.TryGetAllowedLane(consumer.MessageType, out var allowedLane)
+                        && allowedLane != consumer.Lane
+                    )
+                    {
+                        throw new InvalidOperationException(
+                            $"Consumer {_Describe(consumer)} consumes message type "
+                                + $"{consumer.MessageType.FullName ?? consumer.MessageType.Name} on lane {consumer.Lane}, "
+                                + $"but this host restricts it to lane {allowedLane}. Remove the consumer, consume it on "
+                                + $"lane {allowedLane}, or remove the lane restriction."
+                        );
+                    }
+
+                    if (
+                        effectivePolicy.TryGetExcludedNameOwner(
+                            consumer.Lane,
+                            consumer.MessageName,
+                            out var restriction
+                        )
+                    )
+                    {
+                        throw new InvalidOperationException(
+                            $"Consumer {_Describe(consumer)} consumes message name '{consumer.MessageName}' "
+                                + $"(type {consumer.MessageType.FullName ?? consumer.MessageType.Name}) on lane "
+                                + $"{consumer.Lane}, which is reserved by "
+                                + $"{restriction.MessageType.FullName ?? restriction.MessageType.Name} (restricted to "
+                                + $"lane {restriction.AllowedLane}). Use a different message name, remove the consumer, "
+                                + "or remove the lane restriction."
+                        );
+                    }
+                }
+            }
+
             Contracts = declarations.Contracts;
             DeclaredRoutes = declarations.Routes;
+            LanePolicy = effectivePolicy;
             ConsumeFilter = consumeFilter;
         }
 

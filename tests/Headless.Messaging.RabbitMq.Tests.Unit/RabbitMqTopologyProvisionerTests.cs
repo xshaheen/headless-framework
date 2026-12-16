@@ -1,9 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Messaging.Internal;
 using Headless.Messaging.RabbitMq;
 using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 
@@ -165,4 +167,50 @@ public sealed class RabbitMqTopologyProvisionerTests : TestBase
                 AbortToken
             );
     }
+
+    [Fact]
+    public void should_plan_only_allowed_queue_routes_from_restricted_host_declarations()
+    {
+        // given — Queue-only worker, Bus-only publisher, and unrestricted order declared on a RabbitMQ host
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseRabbitMq(rabbit =>
+            {
+                rabbit.HostName = "localhost";
+                rabbit.UserName = "test_user";
+                rabbit.Password = "test_pass";
+            });
+        });
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message<QueueOnlyTask>("workers.run");
+            messaging.RestrictTo<QueueOnlyTask>(MessageLane.Queue);
+
+            messaging.Message<BusOnlyNotice>("events.announced");
+            messaging.RestrictTo<BusOnlyNotice>(MessageLane.Bus);
+
+            messaging.Message<UnrestrictedOrder>("orders.placed");
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var topology = TransportTopologyProvisionerSource.BuildTopology(
+            provider.GetRequiredService<MethodMatcherCache>(),
+            provider.GetRequiredService<IMessageMetadataRegistry>(),
+            provider.GetRequiredService<IMessagingCapabilityModel>()
+        );
+
+        // when
+        var queues = RabbitMqTopologyProvisioner.Queues(topology);
+
+        // then — Bus-only publisher plans no queue; Queue-only and unrestricted plan their Queue-lane queues
+        queues.Select(q => q.Name).Should().BeEquivalentTo(["queue.workers.run", "queue.orders.placed"]);
+    }
+
+    private sealed record QueueOnlyTask(string Id);
+
+    private sealed record BusOnlyNotice(string Id);
+
+    private sealed record UnrestrictedOrder(string Id);
 }

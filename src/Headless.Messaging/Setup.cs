@@ -409,6 +409,8 @@ public static class SetupMessaging
     {
         var options = provider.GetRequiredService<IOptions<MessagingOptions>>().Value;
         var declarations = MessageDeclarationFold.Create(provider.GetServices<MessageDeclaration>());
+        var lanePolicy = MessageLanePolicy.Create(declarations, options);
+        registry.SetLanePolicy(lanePolicy);
 
         foreach (var mapping in declarations.NameMappings)
         {
@@ -440,8 +442,16 @@ public static class SetupMessaging
             .ToArray();
         // Read from the descriptors recorded while configuring services, so the check needs no middleware instance.
         var middleware = provider.GetService<IMiddlewareDescriptorRegistry>()?.Descriptors ?? [];
-        var consumeFilter = _RegisterConsumers(registrations, options, registry, controls, transportNames, middleware);
-        registry.Complete(declarations, consumeFilter);
+        var consumeFilter = _RegisterConsumers(
+            registrations,
+            options,
+            registry,
+            controls,
+            transportNames,
+            middleware,
+            lanePolicy
+        );
+        registry.Complete(declarations, consumeFilter, lanePolicy);
 
         return registry;
     }
@@ -520,7 +530,8 @@ public static class SetupMessaging
         ConsumerRegistry registry,
         MessagingHostControls controls,
         IReadOnlyList<string> transportNames,
-        IReadOnlyList<MiddlewareDescriptor> middleware
+        IReadOnlyList<MiddlewareDescriptor> middleware,
+        MessageLanePolicy lanePolicy
     )
     {
         var registeredKeys =
@@ -532,6 +543,21 @@ public static class SetupMessaging
         {
             foreach (var consumer in registration.Consumers)
             {
+                if (
+                    lanePolicy.TryGetAllowedLane(registration.MessageType, out var allowedLane)
+                    && allowedLane != registration.Lane
+                )
+                {
+                    throw new InvalidOperationException(
+                        $"Consumer '{consumer.ConsumerIdentity}' "
+                            + $"({consumer.ConsumerType.FullName ?? consumer.ConsumerType.Name} in "
+                            + $"{_DescribeSource(consumer.DeclaringModule)}) consumes message type "
+                            + $"{registration.MessageType.FullName ?? registration.MessageType.Name} on lane "
+                            + $"{registration.Lane}, but this host restricts it to lane {allowedLane}. Remove the "
+                            + $"consumer, consume it on lane {allowedLane}, or remove the lane restriction."
+                    );
+                }
+
                 var resolved = options.CreateConsumerMetadata(
                     consumer.ConsumerType,
                     registration.MessageType,
@@ -555,6 +581,20 @@ public static class SetupMessaging
                     DeclaringModule = consumer.DeclaringModule,
                     ResponseType = consumer.ResponseType,
                 };
+
+                if (lanePolicy.TryGetExcludedNameOwner(resolved.Lane, resolved.MessageName, out var restriction))
+                {
+                    throw new InvalidOperationException(
+                        $"Consumer '{resolved.ConsumerIdentity}' "
+                            + $"({resolved.ConsumerType.FullName ?? resolved.ConsumerType.Name} in "
+                            + $"{_DescribeSource(resolved.DeclaringModule)}) consumes message name "
+                            + $"'{resolved.MessageName}' (type {resolved.MessageType.FullName ?? resolved.MessageType.Name}) "
+                            + $"on lane {resolved.Lane}, which is reserved by "
+                            + $"{restriction.MessageType.FullName ?? restriction.MessageType.Name} (restricted to lane "
+                            + $"{restriction.AllowedLane}). Use a different message name, remove the consumer, or remove "
+                            + "the lane restriction."
+                    );
+                }
 
                 var policy = _ResolveDeclaredFailurePolicy(consumer, resolved, declaredPolicies);
                 resolved = resolved with { FailurePolicy = policy?.Definition };
@@ -603,6 +643,10 @@ public static class SetupMessaging
             }
         }
 
+        // Validate explicitly lane-targeted middleware before ConsumeOnly filtering so excluded-lane registrations fail
+        // even when consumers are filtered out. Global and lane-wide middleware remains valid.
+        _RejectExcludedLaneMiddleware(middleware, lanePolicy);
+
         // Tuning never changes the identity, lane, or message a conflict check reads, so its errors are reported only
         // after registration: a conflicting declaration surfaces first.
         var errors = new List<string>();
@@ -635,6 +679,35 @@ public static class SetupMessaging
 
         // Resolved against every registered identity, so a filter never makes a message unpublishable.
         return MessagingConsumeFilter.Create(controls.ConsumeOnly, tuned);
+    }
+
+    private static void _RejectExcludedLaneMiddleware(
+        IReadOnlyList<MiddlewareDescriptor> middleware,
+        MessageLanePolicy lanePolicy
+    )
+    {
+        if (lanePolicy.IsEmpty)
+        {
+            return;
+        }
+
+        foreach (var descriptor in middleware)
+        {
+            if (descriptor.Scope != MiddlewareScope.Message || descriptor.MessageType is not { } messageType)
+            {
+                continue;
+            }
+
+            if (lanePolicy.TryGetAllowedLane(messageType, out var allowedLane) && descriptor.Lane != allowedLane)
+            {
+                throw new InvalidOperationException(
+                    $"Middleware {descriptor.MiddlewareType.FullName ?? descriptor.MiddlewareType.Name} "
+                        + $"({descriptor.Direction}) targets message type {messageType.FullName ?? messageType.Name} "
+                        + $"on lane {descriptor.Lane}, but this host restricts it to lane {allowedLane}. Register it "
+                        + $"for lane {allowedLane}, remove it, or remove the lane restriction."
+                );
+            }
+        }
     }
 
     /// <summary>

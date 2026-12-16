@@ -207,6 +207,94 @@ public sealed class RequestClientTests : TestBase
     }
 
     [Fact]
+    public async Task should_reject_an_excluded_queue_request_before_waiting_for_listener_or_registering_pending()
+    {
+        // given — PriceQuoteRequest is restricted to Bus (Queue excluded), PriceQuote is allowed, and the host is NOT
+        // started so the reply listener is never ready (a wait would time out or hang instead of failing immediately)
+        await using var provider = _BuildHost(configureServices: services =>
+            services.ConfigureMessaging(messaging =>
+            {
+                messaging.Message<PriceQuoteRequest>("pricing.quote-request", "1");
+                messaging.RestrictTo<PriceQuoteRequest>(MessageLane.Bus);
+            })
+        );
+
+        // when
+        var act = () =>
+            _Client(provider)
+                .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    new PriceQuoteRequest("sku-1"),
+                    new RequestOptions { Timeout = TimeSpan.FromMinutes(1) },
+                    AbortToken
+                );
+
+        // then
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage($"*{nameof(PriceQuoteRequest)}*Queue*Bus*");
+        _Pending(provider).PendingCount.Should().Be(0);
+        _Pending(provider).TrackedCount.Should().Be(0);
+        _responder.Sent.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_preserve_prefixed_versioned_schema_for_a_bus_only_reply_contract()
+    {
+        // given — request is Queue-only, reply is a versioned Bus-only contract ("tests.quote", "2") under prefix "acme"
+        await using var provider = await _StartHostAsync(
+            configureServices: services =>
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message<PriceQuoteRequest>("pricing.quote-request", "1");
+                    messaging.RestrictTo<PriceQuoteRequest>(MessageLane.Queue);
+                    messaging.RestrictTo<PriceQuote>(MessageLane.Bus);
+                }),
+            configureOptions: options => options.MessageNamePrefix = "acme"
+        );
+
+        // First prove the caller expects ("acme.tests.quote", "2") rather than falling back to version "1".
+        _responder.OnRequest = request => new ValueTask(
+            Replies.SendOkAsync(
+                provider,
+                request,
+                new PriceQuote(99m),
+                headers =>
+                {
+                    headers[Headers.MessageName] = "acme.tests.quote";
+                    headers[Headers.ContractVersion] = "1";
+                }
+            )
+        );
+
+        var mismatched = () =>
+            _Client(provider)
+                .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    new PriceQuoteRequest("sku-1"),
+                    cancellationToken: AbortToken
+                );
+        await mismatched.Should().ThrowAsync<ResponseContractMismatchException>();
+
+        // Then prove ResponderReplies stamps the exact same prefixed versioned schema so the full round trip succeeds.
+        _responder.OnRequest = request =>
+            provider
+                .GetRequiredService<ResponderReplies>()
+                .SendResponseAsync(
+                    new Message(request.Headers, value: null),
+                    new PriceQuote(99m),
+                    typeof(PriceQuote),
+                    responseHeaders: null,
+                    default
+                );
+
+        // when
+        var quote = await _Client(provider)
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-2"), cancellationToken: AbortToken);
+
+        // then
+        quote.Should().Be(new PriceQuote(99m));
+    }
+
+    [Fact]
     public async Task should_time_out_remove_the_pending_call_and_count_a_later_reply_as_late()
     {
         // given

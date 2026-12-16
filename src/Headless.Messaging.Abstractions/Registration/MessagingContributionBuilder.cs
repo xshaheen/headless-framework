@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Messaging;
@@ -53,6 +54,35 @@ public sealed class MessagingContributionBuilder
         var contract = new MessageContractBuilder<TMessage>(name, version);
         _contracts.Add(contract);
         return contract;
+    }
+
+    /// <summary>
+    /// Restricts a declared message contract to a single <see cref="MessageLane"/> on this host.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The message type must also be explicitly declared with <see cref="Message{TMessage}"/> in this host, in either
+    /// order and from any <c>ConfigureMessaging</c> call. A restriction with no matching
+    /// <see cref="Message{TMessage}"/> declaration — including a type named only by conventions or
+    /// <c>WithMessageNameMapping&lt;T&gt;</c> — fails when the host builds its consumer registry.
+    /// </para>
+    /// <para>
+    /// Duplicate identical restrictions merge; conflicting restrictions for the same message type fail. Only the
+    /// selected lane's route and settings become active on this host, while both lanes' settings still participate in
+    /// duplicate contract equality checks.
+    /// </para>
+    /// </remarks>
+    /// <typeparam name="TMessage">The declared message type to restrict.</typeparam>
+    /// <param name="lane">The single lane the message may use on this host.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="InvalidEnumArgumentException">
+    /// <paramref name="lane"/> is not a defined <see cref="MessageLane"/>.
+    /// </exception>
+    public MessagingContributionBuilder RestrictTo<TMessage>(MessageLane lane)
+        where TMessage : class
+    {
+        Services.AddSingleton<MessageDeclaration>(new MessageLaneRestrictionDeclaration(typeof(TMessage), lane));
+        return this;
     }
 
     /// <summary>

@@ -134,11 +134,15 @@ internal sealed class RuntimeConsumerRegistry(
         Argument.IsNotNull(handler);
 
         const MessageLane lane = MessageLane.Bus;
+        var lanePolicy = consumerRegistry is ConsumerRegistry concrete ? concrete.LanePolicy : MessageLanePolicy.Empty;
+        lanePolicy.EnsureTypeAllowed(typeof(TMessage), lane, "subscribe to");
+
         var everyInstance = options?.EveryInstance ?? false;
 
         var method = handler.Method;
         var handlerId = _ResolveHandlerId(method, typeof(TMessage), options?.HandlerId);
         var messageName = _ResolveMessageName(typeof(TMessage), lane, options?.MessageName);
+        lanePolicy.EnsureMessageNameAllowed(messageName, lane, "subscribe to");
         var identity = string.IsNullOrWhiteSpace(options?.Identity)
             ? MessagingConventions.NormalizeSegment(handlerId)
             : options.Identity;

@@ -133,10 +133,10 @@ internal sealed class RequestClient(
         where TRequest : class
         where TResponse : class
     {
-        var (expectedName, expectedVersion) = publishRequestFactory.ResolveContract(
-            typeof(TResponse),
-            MessageLane.Queue
-        );
+        // Reject an excluded Queue request immediately, before waiting for reply listener readiness or registering a
+        // pending call. Reply lookup reads the response contract schema independently of messaging lanes.
+        publishRequestFactory.EnsureLaneAllowed(typeof(TRequest), MessageLane.Queue, options: null);
+        var (expectedName, expectedVersion) = publishRequestFactory.ResolveReplyContract(typeof(TResponse));
         var replyTo = await _WaitForAddressAsync(timeout, cancellationToken).ConfigureAwait(false);
 
         // The readiness wait spends the same budget, so the reply wait gets only what is left of it.

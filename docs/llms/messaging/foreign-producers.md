@@ -68,6 +68,7 @@ public sealed class IngestRunResult : IConsume<RawJson>
 ```
 
 - **The body must be one JSON value.** A body that is not JSON, or a JSON `null`, takes the poison path without a retry.
+- **Queue-only raw workers.** Pair `Message<RawJson>(...)` with `m.RestrictTo<RawJson>(MessageLane.Queue)` when the host consumes foreign Queue traffic only and should not expose or provision a Bus route; see [Restricting a contract to one lane](consumers.md#restricting-a-contract-to-one-lane).
 - **Publishing a `RawJson` sends its bytes unchanged.** `new RawJson(utf8Json)` copies the bytes and throws `ArgumentException` unless they hold exactly one complete JSON value.
 - **A replacement `IMessageSerializer`** built on `System.Text.Json` keeps this behavior through `RawJson`'s `[JsonConverter]`. One built on another library handles `RawJson` itself.
 

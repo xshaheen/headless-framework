@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Messaging;
+using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -111,6 +112,236 @@ public sealed class TransportTopologyProvisionerTests : TestBase
             .Should()
             .Equal(expected);
     }
+
+    [Fact]
+    public async Task should_plan_only_allowed_default_routes_and_keep_named_transport_topology_subscription_only()
+    {
+        // given — Queue-only, Bus-only publisher (zero consumers), and unrestricted contracts, plus a named transport
+        // with one bound consumer and its own topology provisioner
+        var defaultProvisioner = new RecordingProvisioner();
+        var namedProvisioner = new RecordingProvisioner();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<HostControlProbe>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<ITransportTopologyProvisioner>(defaultProvisioner));
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message<QueueOnlyWork>("workers.run");
+            messaging.RestrictTo<QueueOnlyWork>(MessageLane.Queue);
+
+            messaging.Message<BusOnlyAnnouncement>("events.announced");
+            messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
+
+            messaging.Message<UnrestrictedEvent>("orders.placed");
+            messaging.AddModule<BillingModule>();
+        });
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+            setup.AddTransport("partner").UseInMemory();
+            setup.Tune(TestConsumers.InvoiceProjection, consumer => consumer.Transport("partner"));
+        });
+        services.AddKeyedSingleton<ITransportTopologyProvisioner>("partner", namedProvisioner);
+
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var resources = await _ResourcesAsync(provider);
+        foreach (var resource in resources)
+        {
+            await resource.ProvisionAsync(AbortToken);
+        }
+
+        // then — default transport gets only allowed routes (Bus-only has Bus, Queue-only has Queue, unrestricted has both)
+        var defaultTopology = defaultProvisioner.Calls.Should().ContainSingle().Which.Topology;
+        defaultTopology
+            .Messages.Should()
+            .BeEquivalentTo([
+                new TopologyMessage("events.announced", MessageLane.Bus),
+                new TopologyMessage("orders.placed", MessageLane.Bus),
+                new TopologyMessage("orders.placed", MessageLane.Queue),
+                new TopologyMessage("workers.run", MessageLane.Queue),
+            ]);
+        defaultTopology.Subscriptions.Should().BeEmpty("the only consumer is bound to the named transport");
+
+        // and the named transport gets ONLY its bound subscription, never manufacturing publishing resources
+        var namedTopology = namedProvisioner.Calls.Should().ContainSingle().Which.Topology;
+        namedTopology.Messages.Should().BeEmpty();
+        namedTopology
+            .Subscriptions.Should()
+            .ContainSingle()
+            .Which.SubscriptionName.Should()
+            .Be(TestConsumers.InvoiceProjection);
+    }
+
+    [Fact]
+    public async Task should_fail_startup_when_default_transport_lacks_explicitly_selected_lane_even_with_named_dual_lane_transport()
+    {
+        // given — Queue-only default transport (Kafka-shaped) beside a dual-lane named transport, with a Bus-only contract
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message<BusOnlyAnnouncement>("events.announced");
+            messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
+        });
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+            setup.AddTransport("rabbit").UseInMemory();
+        });
+        _ReplaceTransportCapabilities(services, "Kafka", [MessageLane.Queue]);
+
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<MessagingConfigurationException>().WithMessage("*Bus*Kafka*");
+    }
+
+    [Fact]
+    public async Task should_allow_unrestricted_contract_on_queue_only_default_and_not_fail_unrelated_queue_only_named_transport()
+    {
+        // given — dual-lane default transport + Queue-only named transport ("kafka"), with a Bus-only contract
+        // (zero consumers on "kafka") and an unrestricted contract
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message<BusOnlyAnnouncement>("events.announced");
+            messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
+            messaging.Message<UnrestrictedEvent>("orders.placed");
+        });
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+            setup.AddTransport("kafka").UseInMemory();
+        });
+        _ReplaceNamedTransportCapabilities(services, "kafka", "Kafka", [MessageLane.Queue]);
+
+        await using var provider = services.BuildServiceProvider();
+
+        // when — startup succeeds (no blanket failure on unrelated named transport)
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        // and an actual keyed Bus send through "kafka" still fails at "kafka"'s capability gate
+        var kafkaBus = provider.GetRequiredKeyedService<IBus>("kafka");
+        var sendOnKafka = () => kafkaBus.PublishAsync(new BusOnlyAnnouncement("a1"), AbortToken);
+        await sendOnKafka.Should().ThrowAsync<MessagingConfigurationException>().WithMessage("*Bus*Kafka*");
+
+        // while publishing on the default Bus and enqueueing the unrestricted contract still work
+        var defaultBus = provider.GetRequiredService<IBus>();
+        var defaultQueue = provider.GetRequiredService<IQueue>();
+        (await defaultBus.PublishAsync(new BusOnlyAnnouncement("a2"), AbortToken)).MessageId.Should().NotBeNull();
+        (await defaultQueue.EnqueueAsync(new UnrestrictedEvent("o1"), AbortToken)).MessageId.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_fail_startup_when_a_bound_consumer_requires_a_lane_its_named_transport_lacks()
+    {
+        // given — dual-lane default transport, Queue-only named transport "kafka", and a Bus consumer bound to "kafka"
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<HostControlProbe>();
+        services.ConfigureMessaging(messaging => messaging.AddModule<BillingModule>());
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+            setup.AddTransport("kafka").UseInMemory();
+            setup.Tune(TestConsumers.InvoiceProjection, consumer => consumer.Transport("kafka"));
+        });
+        _ReplaceNamedTransportCapabilities(services, "kafka", "Kafka", [MessageLane.Queue]);
+
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<MessagingConfigurationException>().WithMessage("*Bus*Kafka*");
+    }
+
+    [Fact]
+    public async Task should_allow_unrestricted_contracts_on_a_queue_only_default_transport()
+    {
+        // given — Queue-only default transport with an unrestricted contract (no RestrictTo)
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(messaging => messaging.Message<UnrestrictedEvent>("orders.placed"));
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+        _ReplaceTransportCapabilities(services, "Kafka", [MessageLane.Queue]);
+
+        await using var provider = services.BuildServiceProvider();
+
+        // when / then
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+    }
+
+    private static void _ReplaceTransportCapabilities(
+        IServiceCollection services,
+        string providerName,
+        MessageLane[] lanes
+    )
+    {
+        var declared = services
+            .Where(static d =>
+                !d.IsKeyedService
+                && d.ServiceType == typeof(MessagingProviderCapabilities)
+                && d.ImplementationInstance is MessagingProviderCapabilities { Role: MessagingProviderRole.Transport }
+            )
+            .ToList();
+        foreach (var descriptor in declared)
+        {
+            services.Remove(descriptor);
+        }
+
+        services.AddMessagingProviderCapabilities(
+            MessagingProviderCapabilities.Transport(providerName, lanes, supportsIndependentLaneTopology: true)
+        );
+    }
+
+    private static void _ReplaceNamedTransportCapabilities(
+        IServiceCollection services,
+        string transportName,
+        string providerName,
+        MessageLane[] lanes
+    )
+    {
+        var declared = services
+            .Where(d =>
+                d.IsKeyedService
+                && Equals(d.ServiceKey, transportName)
+                && d.ServiceType == typeof(MessagingProviderCapabilities)
+                && d.KeyedImplementationInstance
+                    is MessagingProviderCapabilities { Role: MessagingProviderRole.Transport }
+            )
+            .ToList();
+        foreach (var descriptor in declared)
+        {
+            services.Remove(descriptor);
+        }
+
+        services.AddKeyedSingleton(
+            transportName,
+            MessagingProviderCapabilities.Transport(providerName, lanes, supportsIndependentLaneTopology: true)
+        );
+    }
+
+    private sealed record QueueOnlyWork(string Id);
+
+    private sealed record BusOnlyAnnouncement(string Id);
+
+    private sealed record UnrestrictedEvent(string Id);
 
     // Stands in for a transport that declares a single active consumer, which the in-memory transport does not.
     private static void _ReplaceTransportCapability(IServiceCollection services, bool supportsSingleActiveConsumer)
