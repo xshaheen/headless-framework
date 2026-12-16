@@ -87,10 +87,7 @@ public sealed class ConsumerMetadataTests : TestBase
         );
 
         // when
-        var updated = original with
-        {
-            MessageName = "new.messageName",
-        };
+        var updated = original with { MessageName = "new.messageName" };
 
         // then
         updated.MessageName.Should().Be("new.messageName");
@@ -115,10 +112,7 @@ public sealed class ConsumerMetadataTests : TestBase
         );
 
         // when
-        var updated = original with
-        {
-            Concurrency = 10,
-        };
+        var updated = original with { Concurrency = 10 };
 
         // then
         updated.Concurrency.Should().Be(10);

@@ -219,8 +219,8 @@ internal sealed partial class InMemoryDataStorage
                 }
             }
 
-            var finalOutcome =
-                outcome ?? MessagingOperationEvaluator.Evaluate(operationType, request.ExpectedDueAt, state);
+            var finalOutcome = outcome
+                ?? MessagingOperationEvaluator.Evaluate(operationType, request.ExpectedDueAt, state);
 
             var messageName = row?.Name;
             var messageId = row is null ? null : _ReadMessageId(row);

@@ -32,16 +32,14 @@ public sealed class CrossProviderPushNotificationsMixingTests
             setup.UseNoop();
             setup.AddNamed("audit", static instance => instance.UseNoop());
             setup.AddNamed("marketing", static instance => instance.UseFirebase(static o => o.Json = "{}"));
-            setup.AddNamed(
-                "ios",
-                instance =>
-                    instance.UseApns(o =>
-                    {
-                        o.KeyId = "ABC123DEFG";
-                        o.TeamId = "TEAM123456";
-                        o.PrivateKey = privateKey;
-                        o.BundleId = "com.example.app";
-                    })
+            setup.AddNamed("ios", instance =>
+                instance.UseApns(o =>
+                {
+                    o.KeyId = "ABC123DEFG";
+                    o.TeamId = "TEAM123456";
+                    o.PrivateKey = privateKey;
+                    o.BundleId = "com.example.app";
+                })
             );
         });
         using var provider = services.BuildServiceProvider();
@@ -84,16 +82,14 @@ public sealed class CrossProviderPushNotificationsMixingTests
         {
             setup.UseNoop();
             setup.AddNamed("marketing", static instance => instance.UseFirebase(static o => o.Json = "{}"));
-            setup.AddNamed(
-                "ios",
-                instance =>
-                    instance.UseApns(o =>
-                    {
-                        o.KeyId = "ABC123DEFG";
-                        o.TeamId = "TEAM123456";
-                        o.PrivateKey = privateKey;
-                        o.BundleId = "com.example.app";
-                    })
+            setup.AddNamed("ios", instance =>
+                instance.UseApns(o =>
+                {
+                    o.KeyId = "ABC123DEFG";
+                    o.TeamId = "TEAM123456";
+                    o.PrivateKey = privateKey;
+                    o.BundleId = "com.example.app";
+                })
             );
         });
 

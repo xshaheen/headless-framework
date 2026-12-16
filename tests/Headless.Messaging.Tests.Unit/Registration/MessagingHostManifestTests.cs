@@ -158,16 +158,14 @@ public sealed class MessagingHostManifestTests : TestBase
             setup =>
                 setup
                     .AddModule<DescribedOrdersModule>()
-                    .Tune(
-                        _Orders,
-                        consumer =>
-                            consumer
-                                .FailurePolicy(policy =>
-                                    policy.Immediate(2).Delayed(3, TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(1))
-                                )
-                                .InboxRetention(TimeSpan.FromDays(7))
-                                .CircuitBreaker(breaker => breaker.FailureThreshold = 4)
-                                .UseMiddleware<AuditMiddleware>()
+                    .Tune(_Orders, consumer =>
+                        consumer
+                            .FailurePolicy(policy =>
+                                policy.Immediate(2).Delayed(3, TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(1))
+                            )
+                            .InboxRetention(TimeSpan.FromDays(7))
+                            .CircuitBreaker(breaker => breaker.FailureThreshold = 4)
+                            .UseMiddleware<AuditMiddleware>()
                     ),
             ($"Headless:Messaging:Consumers:{_Orders}:FailurePolicy:ImmediateRetries", "5")
         );
@@ -243,9 +241,8 @@ public sealed class MessagingHostManifestTests : TestBase
         using var provider = _BuildProvider(setup =>
             setup
                 .AddModule<BillingModule>()
-                .Tune(
-                    TestConsumers.InvoiceProjection,
-                    consumer => consumer.RateLimit(ConsumerRateLimit.FixedWindow(100, TimeSpan.FromSeconds(10)))
+                .Tune(TestConsumers.InvoiceProjection, consumer =>
+                    consumer.RateLimit(ConsumerRateLimit.FixedWindow(100, TimeSpan.FromSeconds(10)))
                 )
         );
 
@@ -316,12 +313,10 @@ public sealed class MessagingHostManifestTests : TestBase
         using var provider = _BuildProvider(setup =>
             setup
                 .AddModule<BillingModule>()
-                .Tune(
-                    TestConsumers.InvoiceProjection,
-                    consumer =>
-                        ((IConsumerProviderConfigBuilder)consumer).SetConsumerProviderConfig(
-                            new SecretProviderConfig("amqp://user:hunter2@broker")
-                        )
+                .Tune(TestConsumers.InvoiceProjection, consumer =>
+                    ((IConsumerProviderConfigBuilder)consumer).SetConsumerProviderConfig(
+                        new SecretProviderConfig("amqp://user:hunter2@broker")
+                    )
                 )
         );
 

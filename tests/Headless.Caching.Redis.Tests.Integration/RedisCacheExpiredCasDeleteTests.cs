@@ -32,15 +32,9 @@ public sealed class RedisCacheExpiredCasDeleteTests(RedisCacheFixture fixture) :
 
         // A second writer lands once the expiring caller starts its delete: after it read the key, or right before
         // the command that compares and deletes. Either way it writes after the caller's snapshot.
-        var concurrent = original with
-        {
-            Value = "concurrent",
-            CreatedAt = now.AddSeconds(1),
-        };
-        var interleaving = InterleavingDatabase.Create(
-            Fixture.ConnectionMultiplexer.GetDatabase(),
-            key,
-            async () => _ = await store.SetEntryAsync(key, in concurrent, AbortToken)
+        var concurrent = original with { Value = "concurrent", CreatedAt = now.AddSeconds(1) };
+        var interleaving = InterleavingDatabase.Create(Fixture.ConnectionMultiplexer.GetDatabase(), key, async () =>
+            _ = await store.SetEntryAsync(key, in concurrent, AbortToken)
         );
         using var expiring = _CreateCache(interleaving);
         var expired = original with

@@ -413,16 +413,11 @@ internal sealed partial class RelationalDataStorage
     {
         var timeout = CommandTimeoutSeconds;
 
-        return new FencedRowWrite(
-            set,
-            condition,
-            returning,
-            command =>
-            {
-                command.CommandTimeout = timeout;
-                bind?.Invoke(command);
-            }
-        );
+        return new FencedRowWrite(set, condition, returning, command =>
+        {
+            command.CommandTimeout = timeout;
+            bind?.Invoke(command);
+        });
     }
 
     /// <summary>
@@ -489,8 +484,7 @@ internal sealed partial class RelationalDataStorage
                 .AsTask();
         }
 
-        var connection =
-            transaction.Connection
+        var connection = transaction.Connection
             ?? throw new InvalidOperationException(
                 "The supplied DbTransaction has no active Connection — it may have already been committed or rolled back."
             );

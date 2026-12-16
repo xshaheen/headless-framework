@@ -241,14 +241,12 @@ public sealed class PostgresAdvisoryLockFailedAcquireTests(PostgreSqlDistributed
         return "postgres-advisory-lock-failed-acquire-tests:" + Faker.Random.Guid();
     }
 
-#pragma warning disable CA2000 // The wrapper is externally owned, so DatabaseConnection never disposes it; the test disposes the inner connection.
     /// <summary>
     /// An externally-owned connection over a real <see cref="NpgsqlConnection"/> that raises a client-side failure
     /// after the server executed the acquire statement, and optionally after the first held-lock check that follows.
     /// </summary>
     private sealed class FaultInjectingDatabaseConnection(NpgsqlConnection inner)
         : DatabaseConnection(new FaultInjectingDbConnection(inner), isExternallyOwned: true, TimeProvider.System)
-#pragma warning restore CA2000
     {
         private FaultInjectingDbConnection Faults => (FaultInjectingDbConnection)InnerConnection;
 

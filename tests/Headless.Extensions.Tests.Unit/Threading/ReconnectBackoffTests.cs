@@ -31,9 +31,7 @@ public sealed class ReconnectBackoffTests : TestBase
             backoff.Delay.Should().BeGreaterThanOrEqualTo(_Floor).And.BeLessThanOrEqualTo(_Cap);
 
             // when
-            (await _WaitExactlyAsync(clock, backoff))
-                .Should()
-                .BeTrue();
+            (await _WaitExactlyAsync(clock, backoff)).Should().BeTrue();
         }
     }
 
@@ -112,9 +110,7 @@ public sealed class ReconnectBackoffTests : TestBase
         await closing.CancelAsync();
 
         // then
-        (await wait.WaitAsync(TimeSpan.FromSeconds(10), AbortToken))
-            .Should()
-            .BeFalse();
+        (await wait.WaitAsync(TimeSpan.FromSeconds(10), AbortToken)).Should().BeFalse();
         backoff.Delay.Should().Be(_Floor);
     }
 

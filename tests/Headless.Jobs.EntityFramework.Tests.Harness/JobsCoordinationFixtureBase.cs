@@ -161,9 +161,8 @@ public static partial class JobsCoordinationFixtureExtensions
     public static string Sql(this IJobsCoordinationFixture fixture, string sql) =>
         fixture.NamingStyle is StorageNamingStyle.PascalCase
             ? sql
-            : _QuotedPascalIdentifier.Replace(
-                sql,
-                match => "\"" + HeadlessStorageNaming.Apply(fixture.NamingStyle, match.Groups["name"].Value) + "\""
+            : _QuotedPascalIdentifier.Replace(sql, match =>
+                "\"" + HeadlessStorageNaming.Apply(fixture.NamingStyle, match.Groups["name"].Value) + "\""
             );
 
     /// <summary>The name of a Jobs table on this backend, from its PascalCase default (<c>TimeJobs</c>).</summary>
@@ -297,8 +296,8 @@ public static partial class JobsCoordinationFixtureExtensions
     )
         where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity>
     {
-        var (heartbeat, suspicion, dead, deadRetention) =
-            membershipTimings ?? (HeartbeatInterval, SuspicionThreshold, DeadThreshold, DeadRetentionWindow);
+        var (heartbeat, suspicion, dead, deadRetention) = membershipTimings
+            ?? (HeartbeatInterval, SuspicionThreshold, DeadThreshold, DeadRetentionWindow);
 
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
@@ -1400,13 +1399,12 @@ public static partial class JobsCoordinationFixtureExtensions
         CancellationToken cancellationToken
     )
     {
-        var result =
-            await _ExecuteScalarRawAsync(
-                fixture,
-                fixture.Sql($"SELECT \"RetryCount\" FROM {fixture.QualifiedTimeJobsTable} WHERE \"Id\" = @id;"),
-                cancellationToken,
-                ("@id", id)
-            ) ?? throw new InvalidOperationException($"TimeJob {id} not found.");
+        var result = await _ExecuteScalarRawAsync(
+            fixture,
+            fixture.Sql($"SELECT \"RetryCount\" FROM {fixture.QualifiedTimeJobsTable} WHERE \"Id\" = @id;"),
+            cancellationToken,
+            ("@id", id)
+        ) ?? throw new InvalidOperationException($"TimeJob {id} not found.");
         return Convert.ToInt32(result, CultureInfo.InvariantCulture);
     }
 

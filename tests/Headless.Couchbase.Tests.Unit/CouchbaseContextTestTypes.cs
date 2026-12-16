@@ -63,9 +63,9 @@ public sealed class TestDocument : Entity<string>
 
 internal static class CouchbaseTestFactory
 {
-    private static readonly Type _ClusterContextType =
-        typeof(ICluster).Assembly.GetType("Couchbase.Core.ClusterContext")
-        ?? throw new InvalidOperationException("Could not find ClusterContext type.");
+    private static readonly Type _ClusterContextType = typeof(ICluster).Assembly.GetType(
+        "Couchbase.Core.ClusterContext"
+    ) ?? throw new InvalidOperationException("Could not find ClusterContext type.");
 
     private static readonly MethodInfo _AddClusterService = typeof(ClusterOptionsExtensions)
         .GetMethods(BindingFlags.Public | BindingFlags.Static)
@@ -77,11 +77,10 @@ internal static class CouchbaseTestFactory
             && method.GetParameters()[1].ParameterType.IsGenericParameter
         );
 
-    private static readonly MethodInfo _BuildServiceProvider =
-        typeof(ClusterOptions).GetMethod(
-            "BuildServiceProvider",
-            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic
-        ) ?? throw new InvalidOperationException("Could not find ClusterOptions.BuildServiceProvider.");
+    private static readonly MethodInfo _BuildServiceProvider = typeof(ClusterOptions).GetMethod(
+        "BuildServiceProvider",
+        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic
+    ) ?? throw new InvalidOperationException("Could not find ClusterOptions.BuildServiceProvider.");
 
     public static ICluster CreateCluster()
     {

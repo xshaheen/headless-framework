@@ -25,15 +25,12 @@ public sealed class ApiSurfaceConventionTests : TestBase
     public void should_apply_prefix_policy_and_tenancy_without_replacing_version_group()
     {
         var surfaceOptions = new ApiSurfacesBuilder();
-        surfaceOptions.Add(
-            "Portal",
-            s =>
-            {
-                s.RoutePrefix = "api/portal";
-                s.DefaultAuthorizationPolicy = "PortalUser";
-                s.DefaultTenancyMode = ApiSurfaceTenancyMode.RequireTenant;
-            }
-        );
+        surfaceOptions.Add("Portal", s =>
+        {
+            s.RoutePrefix = "api/portal";
+            s.DefaultAuthorizationPolicy = "PortalUser";
+            s.DefaultTenancyMode = ApiSurfaceTenancyMode.RequireTenant;
+        });
 
         var convention = new ApiSurfaceConvention(
             new ApiSurfaceRegistry(surfaceOptions.Surfaces.Select(surface => surface.Build()))

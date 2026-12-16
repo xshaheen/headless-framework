@@ -127,12 +127,8 @@ public sealed class RedisHostPrefixIsolationTests(RedisMessagingFixture fixture)
                 .GetRequiredService<IConsumerClientFactory>()
                 .CreateAsync(new ConsumerClientRequest(group, 1, lane) { ProvisionsTopology = true }, AbortToken);
             await consumer.SubscribeAsync(await consumer.FetchMessageNamesAsync([name], AbortToken), AbortToken);
-            session = new TransportConsumerConformanceSession(
-                name,
-                producer,
-                consumer,
-                _Quiet,
-                async () => await provider.DisposeAsync()
+            session = new TransportConsumerConformanceSession(name, producer, consumer, _Quiet, async () =>
+                await provider.DisposeAsync()
             );
             await session.StartAsync(cancellationToken: AbortToken);
             return session;

@@ -72,9 +72,7 @@ public sealed class RedisAttemptLimiterTests(RedisAttemptLimiterFixture fixture)
         await second.AcquireAsync("verify", subject, quota, AbortToken);
 
         // Expire the fixture's key on the server without waiting for a wall-clock deadline.
-        (await database.KeyExpireAsync(key, TimeSpan.Zero))
-            .Should()
-            .BeTrue();
+        (await database.KeyExpireAsync(key, TimeSpan.Zero)).Should().BeTrue();
         (await first.AcquireAsync("verify", subject, quota, AbortToken)).Count.Should().Be(1);
         await second.ResetAsync(fresh, AbortToken);
         (await first.PeekAsync("verify", subject, quota, AbortToken)).Count.Should().Be(1);
@@ -158,9 +156,7 @@ public sealed class RedisAttemptLimiterTests(RedisAttemptLimiterFixture fixture)
         await limiter.ResetAsync(attempt, AbortToken);
 
         // then
-        (await _ScanKeysAsync())
-            .Should()
-            .BeEmpty();
+        (await _ScanKeysAsync()).Should().BeEmpty();
     }
 
     [Fact]
@@ -260,14 +256,12 @@ public sealed class RedisAttemptLimiterTests(RedisAttemptLimiterFixture fixture)
                 options.ConnectionMultiplexer = connection;
                 options.KeyPrefix = "app:";
             });
-            setup.AddNamed(
-                "limits",
-                instance =>
-                    instance.UseRedis(options =>
-                    {
-                        options.ConnectionMultiplexer = connection;
-                        options.KeyPrefix = "limits:";
-                    })
+            setup.AddNamed("limits", instance =>
+                instance.UseRedis(options =>
+                {
+                    options.ConnectionMultiplexer = connection;
+                    options.KeyPrefix = "limits:";
+                })
             );
         });
         builder.Services.AddAttemptLimiter(options =>

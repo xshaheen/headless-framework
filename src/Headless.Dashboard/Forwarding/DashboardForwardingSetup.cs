@@ -26,10 +26,8 @@ internal static class DashboardForwardingSetup
             );
         services
             .AddAuthorizationBuilder()
-            .AddPolicy(
-                ForwardingProtocol.Scheme,
-                static policy =>
-                    policy.AddAuthenticationSchemes(ForwardingProtocol.Scheme).RequireAssertion(_AdmitsPeerCall)
+            .AddPolicy(ForwardingProtocol.Scheme, static policy =>
+                policy.AddAuthenticationSchemes(ForwardingProtocol.Scheme).RequireAssertion(_AdmitsPeerCall)
             );
 
         services.TryAddTransient<SigningForwardingHandler>();

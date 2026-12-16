@@ -461,12 +461,10 @@ public sealed class FormLimitProblemDetailsTests : TestBase
             return new FormUrlEncodedContent([new("name", "a"), new("note", "b"), new("extra", "c")]);
         }
 
-#pragma warning disable CA2000 // False positive: the multipart content owns its part and disposes it with itself.
         return new MultipartFormDataContent
         {
             { new ByteArrayContent(new byte[_MultipartBodyLengthLimit * 4]), "file", "file.bin" },
         };
-#pragma warning restore CA2000
     }
 
     private async Task<WebApplication> _CreateAppAsync(
@@ -547,15 +545,12 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         minimal.MapPost("app-error", IResult () => throw new InvalidDataException("The archive is corrupt."));
         minimal.MapPost("rejects", ([FromForm] string? name) => Results.BadRequest());
         minimal.MapPost("app-io-error", IResult () => throw new IOException("Buffer limit exceeded."));
-        minimal.MapPost(
-            "response-buffer",
-            async Task<IResult> () =>
-            {
-                await using var buffer = new FileBufferingWriteStream(memoryThreshold: 4, bufferLimit: 8);
-                await buffer.WriteAsync(new byte[64], AbortToken);
-                return Results.Ok();
-            }
-        );
+        minimal.MapPost("response-buffer", async Task<IResult> () =>
+        {
+            await using var buffer = new FileBufferingWriteStream(memoryThreshold: 4, bufferLimit: 8);
+            await buffer.WriteAsync(new byte[64], AbortToken);
+            return Results.Ok();
+        });
         app.MapPost("/middleware/form-limits", () => Results.Ok()).DisableAntiforgery();
         app.Map(_ErrorPagePath, () => Results.Content(_ErrorPageBody, "text/html")).DisableAntiforgery();
 

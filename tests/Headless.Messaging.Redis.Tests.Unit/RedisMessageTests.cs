@@ -76,9 +76,7 @@ public sealed class RedisMessageTests : TestBase
         var bodyEntry = entries.First(e => e.Name == "body");
 
         // then
-        ((byte[])bodyEntry.Value!)
-            .Should()
-            .Equal(1, 2, 3, 4, 5);
+        ((byte[])bodyEntry.Value!).Should().Equal(1, 2, 3, 4, 5);
     }
 
     [Fact]
@@ -287,9 +285,7 @@ public sealed class RedisMessageTests : TestBase
         var headersEntry = message.AsStreamEntries().First(e => e.Name == "headers");
 
         // then
-        ((byte[])headersEntry.Value!)
-            .Should()
-            .Equal(expected);
+        ((byte[])headersEntry.Value!).Should().Equal(expected);
     }
 
     [Fact]

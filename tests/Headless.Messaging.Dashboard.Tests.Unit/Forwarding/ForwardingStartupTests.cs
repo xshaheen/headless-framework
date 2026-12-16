@@ -60,14 +60,8 @@ public sealed class ForwardingStartupTests : TestBase
     {
         // when
         var start = () =>
-            ForwardingHost.StartAsync(
-                "node-a",
-                _network,
-                _discovery,
-                _time,
-                _log,
-                AbortToken,
-                options => options.Key = _ShortKey
+            ForwardingHost.StartAsync("node-a", _network, _discovery, _time, _log, AbortToken, options =>
+                options.Key = _ShortKey
             );
 
         // then
@@ -89,41 +83,33 @@ public sealed class ForwardingStartupTests : TestBase
     {
         // when
         var start = () =>
-            ForwardingHost.StartAsync(
-                "node-a",
-                _network,
-                _discovery,
-                _time,
-                _log,
-                AbortToken,
-                forwarding =>
+            ForwardingHost.StartAsync("node-a", _network, _discovery, _time, _log, AbortToken, forwarding =>
+            {
+                switch (configuration)
                 {
-                    switch (configuration)
-                    {
-                        case "short-previous":
-                            forwarding.PreviousKey = _ShortKey;
-                            break;
-                        case "previous-equals-key":
-                            forwarding.PreviousKey = ForwardingHost.Key;
-                            break;
-                        case "previous-without-key":
-                            forwarding.Key = null;
-                            forwarding.PreviousKey = ForwardingHost.Key;
-                            break;
-                        case "previous-with-policy":
-                            forwarding.Key = null;
-                            forwarding.Policy = PeerIdentityHandler.PolicyName;
-                            forwarding.PreviousKey = ForwardingHost.Key;
-                            break;
-                        case "zero-skew":
-                            forwarding.MaxClockSkew = TimeSpan.Zero;
-                            break;
-                        case "long-skew":
-                            forwarding.MaxClockSkew = TimeSpan.FromMinutes(10) + TimeSpan.FromSeconds(1);
-                            break;
-                    }
+                    case "short-previous":
+                        forwarding.PreviousKey = _ShortKey;
+                        break;
+                    case "previous-equals-key":
+                        forwarding.PreviousKey = ForwardingHost.Key;
+                        break;
+                    case "previous-without-key":
+                        forwarding.Key = null;
+                        forwarding.PreviousKey = ForwardingHost.Key;
+                        break;
+                    case "previous-with-policy":
+                        forwarding.Key = null;
+                        forwarding.Policy = PeerIdentityHandler.PolicyName;
+                        forwarding.PreviousKey = ForwardingHost.Key;
+                        break;
+                    case "zero-skew":
+                        forwarding.MaxClockSkew = TimeSpan.Zero;
+                        break;
+                    case "long-skew":
+                        forwarding.MaxClockSkew = TimeSpan.FromMinutes(10) + TimeSpan.FromSeconds(1);
+                        break;
                 }
-            );
+            });
 
         // then
         var message = await _StartupFailureAsync(start);
@@ -139,25 +125,14 @@ public sealed class ForwardingStartupTests : TestBase
     )
     {
         // when
-        var start = () =>
-            ForwardingHost.StartAsync(
-                "node-a",
-                _network,
-                _discovery,
-                _time,
-                _log,
-                AbortToken,
-                options =>
-                {
-                    options.Key = null;
-                    options.Policy = policy;
-                }
-            );
+        var start = () => ForwardingHost.StartAsync("node-a", _network, _discovery, _time, _log, AbortToken, options =>
+            {
+                options.Key = null;
+                options.Policy = policy;
+            });
 
         // then
-        (await _StartupFailureAsync(start))
-            .Should()
-            .Contain(expected);
+        (await _StartupFailureAsync(start)).Should().Contain(expected);
     }
 
     [Fact]
@@ -183,9 +158,7 @@ public sealed class ForwardingStartupTests : TestBase
             );
 
         // then
-        (await _StartupFailureAsync(start))
-            .Should()
-            .Contain("is also a view, operate, or payload policy");
+        (await _StartupFailureAsync(start)).Should().Contain("is also a view, operate, or payload policy");
     }
 
     [Fact]
@@ -292,9 +265,7 @@ public sealed class ForwardingStartupTests : TestBase
             });
 
         // then
-        (await _StartupFailureAsync(start))
-            .Should()
-            .Contain("needs forwarding");
+        (await _StartupFailureAsync(start)).Should().Contain("needs forwarding");
     }
 
     private Task<WebApplication> _StartStandaloneAsync(Action<DashboardForwardingOptions>? configure = null) =>

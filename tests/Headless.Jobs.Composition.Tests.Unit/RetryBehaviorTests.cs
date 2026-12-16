@@ -373,16 +373,11 @@ public sealed class RetryBehaviorTests : TestBase
     {
         var exceptionHandler = Substitute.For<Headless.Jobs.IJobExceptionHandler>();
         var scopes = new List<RetryScopeMarker>();
-        var sut = _CreateFixture(
-            [0],
-            retries: 1,
-            retryOptions: new JobsRetryOptions(),
-            configureServices: services =>
-            {
-                services.AddScoped<RetryScopeMarker>();
-                services.AddSingleton(exceptionHandler);
-            }
-        );
+        var sut = _CreateFixture([0], retries: 1, retryOptions: new JobsRetryOptions(), configureServices: services =>
+        {
+            services.AddScoped<RetryScopeMarker>();
+            services.AddSingleton(exceptionHandler);
+        });
         sut.Context.CachedDelegate = (provider, jobContext, _) =>
         {
             sut.Attempts.Add(new Attempt(_BaseUtc, jobContext.RetryCount));
@@ -460,47 +455,37 @@ public sealed class RetryBehaviorTests : TestBase
         var attempts = new List<(int Attempt, RetryScopeMarker Scope, CancellationToken Token)>();
         var observedErrors = new List<string>();
         var terminalInvocations = 0;
-        catalog.AddExecuteMiddleware(
-            "Consumer:ConsumerMiddleware",
-            null,
-            10,
-            async (middlewareContext, next, token) =>
+        catalog.AddExecuteMiddleware("Consumer:ConsumerMiddleware", null, 10, async (middlewareContext, next, token) =>
+        {
+            try
             {
-                try
-                {
-                    attempts.Add(
-                        (
-                            middlewareContext.Attempt,
-                            middlewareContext.Services.GetRequiredService<RetryScopeMarker>(),
-                            token
-                        )
-                    );
-                    await next(token);
-                }
-                catch (TimeoutException)
-                {
-                    observedErrors.Add("consumer");
-                    throw;
-                }
+                attempts.Add(
+                    (
+                        middlewareContext.Attempt,
+                        middlewareContext.Services.GetRequiredService<RetryScopeMarker>(),
+                        token
+                    )
+                );
+                await next(token);
             }
-        );
-        catalog.AddExecuteMiddleware(
-            "Producer:ProducerMiddleware",
-            null,
-            -10,
-            async (_, next, token) =>
+            catch (TimeoutException)
             {
-                try
-                {
-                    await next(token);
-                }
-                catch (TimeoutException)
-                {
-                    observedErrors.Add("producer");
-                    throw;
-                }
+                observedErrors.Add("consumer");
+                throw;
             }
-        );
+        });
+        catalog.AddExecuteMiddleware("Producer:ProducerMiddleware", null, -10, async (_, next, token) =>
+        {
+            try
+            {
+                await next(token);
+            }
+            catch (TimeoutException)
+            {
+                observedErrors.Add("producer");
+                throw;
+            }
+        });
         var registry = catalog.Build([], [], configuration: null);
 
         var sut = _CreateFixture(
@@ -699,16 +684,11 @@ public sealed class RetryBehaviorTests : TestBase
     public async Task execute_task_async_observes_pre_registration_durable_cancellation_before_user_code()
     {
         var invoked = false;
-        var sut = _CreateFixture(
-            [0],
-            retries: 0,
-            type: JobType.TimeJob,
-            cachedDelegate: (_, _, _) =>
-            {
-                invoked = true;
-                return Task.CompletedTask;
-            }
-        );
+        var sut = _CreateFixture([0], retries: 0, type: JobType.TimeJob, cachedDelegate: (_, _, _) =>
+        {
+            invoked = true;
+            return Task.CompletedTask;
+        });
         sut.Manager.IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<bool?>(true));
 
@@ -873,16 +853,11 @@ public sealed class RetryBehaviorTests : TestBase
     public async Task execute_task_async_aborts_on_initial_observation_failure_and_allows_later_recovery_execution()
     {
         var invoked = false;
-        var sut = _CreateFixture(
-            [0],
-            retries: 0,
-            type: JobType.TimeJob,
-            cachedDelegate: (_, _, _) =>
-            {
-                invoked = true;
-                return Task.CompletedTask;
-            }
-        );
+        var sut = _CreateFixture([0], retries: 0, type: JobType.TimeJob, cachedDelegate: (_, _, _) =>
+        {
+            invoked = true;
+            return Task.CompletedTask;
+        });
         var observationCount = 0;
         sut.Manager.IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>())
             .Returns(_ =>
@@ -1476,8 +1451,7 @@ public sealed class RetryBehaviorTests : TestBase
             Retries = retries,
             RetryCount = 0,
             Status = status,
-            CachedDelegate =
-                cachedDelegate
+            CachedDelegate = cachedDelegate
                 ?? (
                     (_, tctx, _) =>
                     {

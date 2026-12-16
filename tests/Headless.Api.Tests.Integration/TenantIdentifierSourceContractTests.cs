@@ -160,10 +160,8 @@ public sealed class TenantIdentifierSourceContractTests : TestBase
         app.UseAuthentication();
         app.UseAuthorization();
 
-        app.MapGet(
-            "/tenant",
-            (ICurrentTenant currentTenant) =>
-                Results.Json(new TenantCatalogResponse(currentTenant.Id, currentTenant.IsAvailable, currentTenant.Name))
+        app.MapGet("/tenant", (ICurrentTenant currentTenant) =>
+            Results.Json(new TenantCatalogResponse(currentTenant.Id, currentTenant.IsAvailable, currentTenant.Name))
         );
 
         await app.StartAsync(AbortToken);

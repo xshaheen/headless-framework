@@ -47,8 +47,8 @@ internal sealed class RedisConsumerClient(
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly IServiceProvider _serviceProvider = serviceProvider ?? _NoServices;
 
-    private readonly TransportEnvelopeGate _envelopeGate =
-        serviceProvider?.GetService<TransportEnvelopeGate>() ?? TransportEnvelopeGate.Strict;
+    private readonly TransportEnvelopeGate _envelopeGate = serviceProvider?.GetService<TransportEnvelopeGate>()
+        ?? TransportEnvelopeGate.Strict;
 
     // Maps each subscribed stream key to the message name it was derived from, so an entry a foreign producer wrote
     // without headers is routed by the stream it arrived on. Keys are escaped names, so a name is never parsed back
@@ -64,8 +64,7 @@ internal sealed class RedisConsumerClient(
 
     // A client built outside the factory competes with nothing in the process, so it reads under the first slot
     // without a lease.
-    private readonly RedisConsumerNameLease _consumerName =
-        consumerName
+    private readonly RedisConsumerNameLease _consumerName = consumerName
         ?? RedisConsumerNameLease.Unleased(
             $"{RedisPhysicalAddress.ConsumerGroup(lane, subscriptionName)}:{Environment.MachineName}:0"
         );

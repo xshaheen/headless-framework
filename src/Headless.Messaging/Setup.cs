@@ -335,21 +335,17 @@ public static class SetupMessaging
         foreach (var transport in setup.TransportBuilders)
         {
             var name = transport.Name;
-            services.AddKeyedSingleton<IBus>(
-                name,
-                (sp, _) =>
-                    new Bus(
-                        sp.GetRequiredService<MessagePublisher>(),
-                        PublishTarget.For(sp.GetRequiredService<MessagingTransports>().Get(name))
-                    )
+            services.AddKeyedSingleton<IBus>(name, (sp, _) =>
+                new Bus(
+                    sp.GetRequiredService<MessagePublisher>(),
+                    PublishTarget.For(sp.GetRequiredService<MessagingTransports>().Get(name))
+                )
             );
-            services.AddKeyedSingleton<IQueue>(
-                name,
-                (sp, _) =>
-                    new Queue(
-                        sp.GetRequiredService<MessagePublisher>(),
-                        PublishTarget.For(sp.GetRequiredService<MessagingTransports>().Get(name))
-                    )
+            services.AddKeyedSingleton<IQueue>(name, (sp, _) =>
+                new Queue(
+                    sp.GetRequiredService<MessagePublisher>(),
+                    PublishTarget.For(sp.GetRequiredService<MessagingTransports>().Get(name))
+                )
             );
         }
 
@@ -897,9 +893,8 @@ public static class SetupMessaging
             )
         )
         {
-            var consumers = Array.FindAll(
-                tuned,
-                x => x.MessageType == descriptor.MessageType && x.Lane == descriptor.Lane
+            var consumers = Array.FindAll(tuned, x =>
+                x.MessageType == descriptor.MessageType && x.Lane == descriptor.Lane
             );
 
             // A message nobody consumes on the lane is left alone, as it is for a host without batch consumers.

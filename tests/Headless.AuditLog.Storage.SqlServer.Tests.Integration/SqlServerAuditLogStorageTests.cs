@@ -55,9 +55,7 @@ public sealed class SqlServerAuditLogStorageTests(SqlServerAuditLogFixture fixtu
         ).Items;
 
         // then
-        (await _TableExistsAsync("AuditLogEntries"))
-            .Should()
-            .BeTrue();
+        (await _TableExistsAsync("AuditLogEntries")).Should().BeTrue();
         (await _JsonColumnTypeAsync("NewValues")).Should().Be("nvarchar");
         var entry = entries.Should().ContainSingle().Subject;
         entry.EntityId.Should().Be("ORD-1");

@@ -86,17 +86,13 @@ public sealed class SequentialGuidTests
         var allGuids = new ConcurrentBag<Guid>();
 
         // when
-        Parallel.For(
-            0,
-            threadCount,
-            _ =>
+        Parallel.For(0, threadCount, _ =>
+        {
+            for (var i = 0; i < guidsPerThread; i++)
             {
-                for (var i = 0; i < guidsPerThread; i++)
-                {
-                    allGuids.Add(SequentialGuid.NextSequentialAtEnd());
-                }
+                allGuids.Add(SequentialGuid.NextSequentialAtEnd());
             }
-        );
+        });
 
         // then
         var uniqueGuids = new HashSet<Guid>(allGuids);

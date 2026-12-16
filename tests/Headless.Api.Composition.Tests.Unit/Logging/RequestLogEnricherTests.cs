@@ -95,9 +95,7 @@ public sealed class RequestLogEnricherTests : TestBase
         var tags = _Enrich(context, new HeadlessLoggingOptions { MaxHeaderLength = 64 });
 
         // then
-        ((string)tags["UserAgent"])
-            .Should()
-            .HaveLength(64);
+        ((string)tags["UserAgent"]).Should().HaveLength(64);
     }
 
     [Fact]
@@ -188,19 +186,17 @@ public sealed class RequestLogEnricherTests : TestBase
         using var sink = new CapturingProvider();
 
         // when
-        await _LogInsideAuthenticatedRequestAsync(
-            sink,
-            logger =>
-                logger.LogWarning(
-                    "Reset {UserId} {AccountId} {CorrelationId} {ClientIp} {UserAgent} {XClientVersion} {ApiVersion}",
-                    "u-template",
-                    "a-template",
-                    "corr-template",
-                    "ip-template",
-                    "agent-template",
-                    "client-template",
-                    "api-template"
-                )
+        await _LogInsideAuthenticatedRequestAsync(sink, logger =>
+            logger.LogWarning(
+                "Reset {UserId} {AccountId} {CorrelationId} {ClientIp} {UserAgent} {XClientVersion} {ApiVersion}",
+                "u-template",
+                "a-template",
+                "corr-template",
+                "ip-template",
+                "agent-template",
+                "client-template",
+                "api-template"
+            )
         );
 
         // then: a duplicate key is invalid OTLP and leaves a log query to pick either value
@@ -249,14 +245,11 @@ public sealed class RequestLogEnricherTests : TestBase
                 return next(context);
             }
         );
-        app.MapGet(
-            "/log",
-            (ILoggerFactory factory) =>
-            {
-                log(factory.CreateLogger("Tests.Endpoint"));
-                return "ok";
-            }
-        );
+        app.MapGet("/log", (ILoggerFactory factory) =>
+        {
+            log(factory.CreateLogger("Tests.Endpoint"));
+            return "ok";
+        });
         await app.StartAsync(AbortToken);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("probe/9.9");

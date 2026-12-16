@@ -118,9 +118,7 @@ public sealed class DeliveryMetadataTests
     private static DeliveryDecision _Decision(bool requireCoordination, bool coordinated)
     {
         var coordination = coordinated
-#pragma warning disable CA2000 // The returned coordination carries the unit of work.
             ? DeliveryCoordination.Compatible(FakeUnitOfWorks.CreateActive(), transaction: null)
-#pragma warning restore CA2000
             : DeliveryCoordination.None;
 
         return DeliveryDecisionResolver.Resolve(

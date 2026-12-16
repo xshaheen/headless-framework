@@ -25,11 +25,10 @@ internal sealed class MessageDelayedProcessor(
 
         var storage = context.Provider.GetRequiredService<IDataStorage>();
         // An outbox not initialized since startup is skipped until its initialization retry succeeds.
-        var secondaries =
-            context
-                .Provider.GetService<MessagingOutboxes>()
-                ?.Secondaries.Where(static outbox => outbox.IsInitialized)
-                .ToArray()
+        var secondaries = context
+            .Provider.GetService<MessagingOutboxes>()
+            ?.Secondaries.Where(static outbox => outbox.IsInitialized)
+            .ToArray()
             ?? [];
 
         if (secondaries.Length == 0)

@@ -56,9 +56,8 @@ public static class SetupMessagingKafka
         {
             Argument.IsNotNull(config);
 
-            return _RegisterKafka(
-                setup,
-                services => services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(config)
+            return _RegisterKafka(setup, services =>
+                services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(config)
             );
         }
 
@@ -72,9 +71,8 @@ public static class SetupMessagingKafka
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterKafka(
-                setup,
-                services => services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(configure)
+            return _RegisterKafka(setup, services =>
+                services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(configure)
             );
         }
 
@@ -92,9 +90,8 @@ public static class SetupMessagingKafka
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterKafka(
-                setup,
-                services => services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(configure)
+            return _RegisterKafka(setup, services =>
+                services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(configure)
             );
         }
     }

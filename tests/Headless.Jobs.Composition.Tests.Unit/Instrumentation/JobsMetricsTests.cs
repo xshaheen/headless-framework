@@ -104,16 +104,11 @@ public sealed class JobsMetricsTests : TestBase
         using var recorder = new MetricRecorder();
         var parent = _Job(parentFunction, static (_, _, _) => throw new InvalidOperationException("parent fails"));
         var childRan = false;
-        parent.TimeJobChildren.Add(
-            _Job(
-                childFunction,
-                (_, _, _) =>
-                {
-                    childRan = true;
-                    return Task.CompletedTask;
-                }
-            )
-        );
+        parent.TimeJobChildren.Add(_Job(childFunction, (_, _, _) =>
+            {
+                childRan = true;
+                return Task.CompletedTask;
+            }));
 
         // when
         await _ExecuteAsync(parent, registry: _Registry(parentFunction, childFunction));
@@ -427,14 +422,11 @@ public sealed class JobsMetricsTests : TestBase
             );
         var handler = _Handler(manager, _Registry(function), time);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var job = _Job(
-            function,
-            async (_, _, token) =>
-            {
-                started.TrySetResult();
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
-            }
-        );
+        var job = _Job(function, async (_, _, token) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+        });
 
         // when
         var run = handler.ExecuteTaskAsync(job, isDue: false, AbortToken);
@@ -831,7 +823,6 @@ public sealed class JobsMetricsTests : TestBase
         ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
 
         return new FallbackServiceHarness(
-#pragma warning disable CA2000 // FallbackServiceHarness takes ownership of the service and disposes it with the scheduler and provider.
             new JobsFallbackBackgroundService(
                 manager,
                 new SchedulerOptionsBuilder { FallbackIntervalChecker = TimeSpan.FromHours(1) },
@@ -845,7 +836,6 @@ public sealed class JobsMetricsTests : TestBase
                 logger,
                 membership
             ),
-#pragma warning restore CA2000
             taskScheduler,
             serviceProvider
         );

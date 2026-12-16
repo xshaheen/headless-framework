@@ -96,14 +96,11 @@ public sealed class HostManifestTests : TestBase
                     static (_, _) => Task.CompletedTask,
                     "search"
                 );
-                builder.Services.ConfigureHeadlessHealthCheck(
-                    "search-elastic",
-                    options =>
-                    {
-                        options.FailureStatus = HealthStatus.Degraded;
-                        options.Timeout = TimeSpan.FromSeconds(2);
-                    }
-                );
+                builder.Services.ConfigureHeadlessHealthCheck("search-elastic", options =>
+                {
+                    options.FailureStatus = HealthStatus.Degraded;
+                    options.Timeout = TimeSpan.FromSeconds(2);
+                });
             },
             AbortToken
         );
@@ -135,16 +132,11 @@ public sealed class HostManifestTests : TestBase
         var run = await HostConsoleRun.DescribeAsync(
             builder =>
             {
-                builder.Services.AddStubSection(
-                    new StubSection(
-                        "jobs",
-                        writer =>
-                        {
-                            writer.WriteStartObject();
-                            throw new InvalidOperationException("The job registry is not frozen.");
-                        }
-                    )
-                );
+                builder.Services.AddStubSection(new StubSection("jobs", writer =>
+                    {
+                        writer.WriteStartObject();
+                        throw new InvalidOperationException("The job registry is not frozen.");
+                    }));
                 builder.Services.AddStubSection(after);
             },
             AbortToken

@@ -174,17 +174,14 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         await fixture.DropSchemaAsync(_Schema, AbortToken);
         var resolver = Substitute.For<IUserTenantResolver>();
         resolver.GetTenantIdAsync("user-1", Arg.Any<CancellationToken>()).Returns("t1");
-        using var host = fixture.CreateHost(
-            _Schema,
-            configureServices: services =>
-            {
-                services.AddSettingDefinitionProvider<ThemeSettingDefinitionProvider>();
-                // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
-                services.AddSingleton(Substitute.For<IDistributedLock>());
-                services.AddSingleton(Substitute.For<ICurrentUser>());
-                services.AddSingleton(resolver);
-            }
-        );
+        using var host = fixture.CreateHost(_Schema, configureServices: services =>
+        {
+            services.AddSettingDefinitionProvider<ThemeSettingDefinitionProvider>();
+            // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
+            services.AddSingleton(Substitute.For<IDistributedLock>());
+            services.AddSingleton(Substitute.For<ICurrentUser>());
+            services.AddSingleton(resolver);
+        });
         await host.StartAsync(AbortToken);
         var manager = host.Services.GetRequiredService<ISettingManager>();
         await manager.SetGlobalAsync(_ThemeSetting, "dark", AbortToken);
@@ -273,9 +270,7 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         var act = async () => await repository.SaveAsync([added], [validUpdate, failingUpdate], [], AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<DbException>())
-            .Which.Should()
-            .BeAssignableTo(fixture.ProviderExceptionType);
+        (await act.Should().ThrowAsync<DbException>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
         var stored = await repository.GetListAsync("Tenant", "t1", AbortToken);
         stored.Select(x => (x.Name, x.Value)).Should().BeEquivalentTo([("Theme", "old"), ("Font", "old")]);
     }
@@ -449,21 +444,19 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
     {
         // given — a distinct length per option, so a column wired to the wrong option shows
         await fixture.DropSchemaAsync(_LengthsSchema, AbortToken);
-        using var host = fixture.CreateHost(
-            _LengthsSchema,
-            configureServices: services =>
-                services.Configure<SettingsStorageOptions>(options =>
-                {
-                    options.SettingValuesNameMaxLength = 201;
-                    options.SettingValuesValueMaxLength = 202;
-                    options.SettingValuesProviderNameMaxLength = 203;
-                    options.SettingValuesProviderKeyMaxLength = 204;
-                    options.SettingDefinitionsNameMaxLength = 205;
-                    options.SettingDefinitionsDisplayNameMaxLength = 206;
-                    options.SettingDefinitionsDescriptionMaxLength = 207;
-                    options.SettingDefinitionsDefaultValueMaxLength = 208;
-                    options.SettingDefinitionsProvidersMaxLength = 209;
-                })
+        using var host = fixture.CreateHost(_LengthsSchema, configureServices: services =>
+            services.Configure<SettingsStorageOptions>(options =>
+            {
+                options.SettingValuesNameMaxLength = 201;
+                options.SettingValuesValueMaxLength = 202;
+                options.SettingValuesProviderNameMaxLength = 203;
+                options.SettingValuesProviderKeyMaxLength = 204;
+                options.SettingDefinitionsNameMaxLength = 205;
+                options.SettingDefinitionsDisplayNameMaxLength = 206;
+                options.SettingDefinitionsDescriptionMaxLength = 207;
+                options.SettingDefinitionsDefaultValueMaxLength = 208;
+                options.SettingDefinitionsProvidersMaxLength = 209;
+            })
         );
 
         // when
@@ -494,10 +487,8 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
     {
         // given
         await fixture.DropSchemaAsync(_LengthsSchema, AbortToken);
-        using var host = fixture.CreateHost(
-            _LengthsSchema,
-            configureServices: services =>
-                services.Configure<SettingsStorageOptions>(options => options.SettingValuesProviderKeyMaxLength = 128)
+        using var host = fixture.CreateHost(_LengthsSchema, configureServices: services =>
+            services.Configure<SettingsStorageOptions>(options => options.SettingValuesProviderKeyMaxLength = 128)
         );
         await host.StartAsync(AbortToken);
         var repository = host.Services.GetRequiredService<ISettingValueRecordRepository>();
@@ -532,9 +523,7 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         var act = () => repository.InsertAsync(record, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<Exception>())
-            .Which.Should()
-            .BeAssignableTo(fixture.ProviderExceptionType);
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
     }
 
     [Fact]

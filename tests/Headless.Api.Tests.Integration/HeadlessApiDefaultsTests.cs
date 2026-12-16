@@ -143,14 +143,11 @@ public sealed class HeadlessApiDefaultsTests : TestBase
         // given
         await using var app = await _CreateAppAsync(application =>
         {
-            application.MapGet(
-                "/cached",
-                (HttpContext context) =>
-                {
-                    context.Response.Headers.CacheControl = "public,max-age=60";
-                    return Results.Ok(new { Value = "cached" });
-                }
-            );
+            application.MapGet("/cached", (HttpContext context) =>
+            {
+                context.Response.Headers.CacheControl = "public,max-age=60";
+                return Results.Ok(new { Value = "cached" });
+            });
         });
         using var client = _CreateClient(app);
 
@@ -220,15 +217,12 @@ public sealed class HeadlessApiDefaultsTests : TestBase
     {
         // given
         await using var app = await _CreateAppAsync(application =>
-            application.MapGet(
-                "/framed",
-                (HttpContext context) =>
-                {
-                    context.Response.Headers.XFrameOptions = "DENY";
-                    context.Response.Headers["Referrer-Policy"] = "no-referrer";
-                    return Results.Ok(new { Value = "framed" });
-                }
-            )
+            application.MapGet("/framed", (HttpContext context) =>
+            {
+                context.Response.Headers.XFrameOptions = "DENY";
+                context.Response.Headers["Referrer-Policy"] = "no-referrer";
+                return Results.Ok(new { Value = "framed" });
+            })
         );
         using var client = _CreateClient(app);
 
@@ -298,9 +292,8 @@ public sealed class HeadlessApiDefaultsTests : TestBase
         // given
         await using var app = await _CreateAppAsync(
             application =>
-                application.MapGet(
-                    "/client-ip",
-                    (HttpContext context) => context.Connection.RemoteIpAddress?.ToString()
+                application.MapGet("/client-ip", (HttpContext context) =>
+                    context.Connection.RemoteIpAddress?.ToString()
                 ),
             configureAppServices: services =>
                 services.Configure<ForwardedHeadersOptions>(options =>
@@ -579,9 +572,8 @@ public sealed class HeadlessApiDefaultsTests : TestBase
         await using var app = await _CreateAppAsync(application =>
         {
             _UseRegionalLocalization(application, mapArabic);
-            application.MapGet(
-                "/cultures",
-                () => $"{CultureInfo.CurrentCulture.Name}|{CultureInfo.CurrentUICulture.Name}"
+            application.MapGet("/cultures", () =>
+                $"{CultureInfo.CurrentCulture.Name}|{CultureInfo.CurrentUICulture.Name}"
             );
         });
         using var client = _CreateClient(app);
@@ -638,10 +630,8 @@ public sealed class HeadlessApiDefaultsTests : TestBase
         await using var app = await _CreateAppAsync(application =>
         {
             _UseEnglishAndArabicLocalization(application);
-            application.MapGet(
-                "/validation",
-                IResult () =>
-                    throw new FluentValidation.ValidationException([new ValidationFailure("Name", "Name is required.")])
+            application.MapGet("/validation", IResult () =>
+                throw new FluentValidation.ValidationException([new ValidationFailure("Name", "Name is required.")])
             );
             application.MapGet("/unknown-error", IResult () => throw new InvalidOperationException("app"));
             application.MapGet("/unauthorized", () => Results.Unauthorized());

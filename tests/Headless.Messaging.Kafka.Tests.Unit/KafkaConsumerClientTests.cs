@@ -437,15 +437,11 @@ public sealed class KafkaConsumerClientTests : TestBase
             }
         };
 
-        await using var scope = _StartListening(
-            client,
-            gate,
-            () =>
-            {
-                releaseOffset100.TrySetResult();
-                releaseOffset101.TrySetResult();
-            }
-        );
+        await using var scope = _StartListening(client, gate, () =>
+        {
+            releaseOffset100.TrySetResult();
+            releaseOffset101.TrySetResult();
+        });
 
         await highOffsetCommitted.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
         committedOffsets.Should().BeEmpty("offset 102 cannot commit while 100 and 101 are still in flight");
@@ -972,10 +968,9 @@ public sealed class KafkaConsumerClientTests : TestBase
         long offset
     )
     {
-        return stored.GetOrAdd(
-            offset,
-            static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        );
+        return stored.GetOrAdd(offset, static _ => new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        ));
     }
 
     private sealed class ListeningScope : IAsyncDisposable

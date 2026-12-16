@@ -186,9 +186,7 @@ public sealed class ForwardingResolveTests : TestBase
         var after = await _ResolveAsync(client, cookie, query);
 
         // then: within the 5 seconds the answer would be reused, node B is asked again and shows the new row
-        (_time.GetUtcNow() - lookedUpAt)
-            .Should()
-            .BeLessThan(MessagingForwarding.ResolveLifetime);
+        (_time.GetUtcNow() - lookedUpAt).Should().BeLessThan(MessagingForwarding.ResolveLifetime);
         before.Should().BeEmpty();
         after.Should().ContainSingle().Which.Should().StartWith("node-b~primary~");
         _ResolveCalls("node-b").Should().Be(2);

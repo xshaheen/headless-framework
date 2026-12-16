@@ -25,8 +25,7 @@ internal static class EndpointAuthorization
         }
 
         // An app can generate a document without registering authorization services.
-        var provider =
-            services.GetService<IAuthorizationPolicyProvider>()
+        var provider = services.GetService<IAuthorizationPolicyProvider>()
             ?? new DefaultAuthorizationPolicyProvider(services.GetRequiredService<IOptions<AuthorizationOptions>>());
         var policy = await AuthorizationPolicy
             .CombineAsync(provider, metadata.OfType<IAuthorizeData>(), metadata.OfType<AuthorizationPolicy>())

@@ -203,9 +203,7 @@ public sealed class CacheEventsHubTests : TestBase
         hub.DistributedHub!.OnMiss("k");
 
         // then
-        (await memory.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken))
-            .Tier.Should()
-            .Be(CacheTier.L1);
+        (await memory.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken)).Tier.Should().Be(CacheTier.L1);
         (await distributed.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken)).Tier.Should().Be(CacheTier.L2);
     }
 

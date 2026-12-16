@@ -304,9 +304,8 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
     public async Task should_publish_messages_queued_by_custom_entry_processors_when_save_changes()
     {
         // given
-        var (provider, connection) = await _CreateProviderAsync(
-            _AddRuntimeRecorder,
-            options => options.AddSaveEntryProcessor<RuntimeQueuedMessageSaveEntryProcessor>(ServiceLifetime.Singleton)
+        var (provider, connection) = await _CreateProviderAsync(_AddRuntimeRecorder, options =>
+            options.AddSaveEntryProcessor<RuntimeQueuedMessageSaveEntryProcessor>(ServiceLifetime.Singleton)
         );
         await using var _ = connection;
         await using var __ = provider;
@@ -509,9 +508,8 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
     {
         var entity = new RuntimeEntity { Name = "late-occurrence" };
         var interceptor = new LateOccurrenceInterceptor(entity);
-        var (provider, connection) = await _CreateProviderAsync(
-            _AddRuntimeRecorder,
-            configureDbContext: options => options.AddInterceptors(interceptor)
+        var (provider, connection) = await _CreateProviderAsync(_AddRuntimeRecorder, configureDbContext: options =>
+            options.AddInterceptors(interceptor)
         );
         await using var connectionLifetime = connection;
         await using var providerLifetime = provider;
@@ -564,9 +562,8 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
     [InlineData(true)]
     public async Task should_honor_removed_collector_inside_caller_transaction(bool synchronous)
     {
-        var (provider, connection) = await _CreateProviderAsync(
-            _AddRuntimeRecorder,
-            options => options.RemoveSaveEntryProcessor<HeadlessMessageCollectorSaveEntryProcessor>()
+        var (provider, connection) = await _CreateProviderAsync(_AddRuntimeRecorder, options =>
+            options.RemoveSaveEntryProcessor<HeadlessMessageCollectorSaveEntryProcessor>()
         );
         await using var connectionLifetime = connection;
         await using var providerLifetime = provider;
@@ -589,10 +586,8 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
         bool synchronous
     )
     {
-        var (provider, connection) = await _CreateProviderAsync(
-            _AddRuntimeRecorder,
-            configureDbContext: options =>
-                options.ReplaceService<IExecutionStrategyFactory, OneShotRetryExecutionStrategyFactory>()
+        var (provider, connection) = await _CreateProviderAsync(_AddRuntimeRecorder, configureDbContext: options =>
+            options.ReplaceService<IExecutionStrategyFactory, OneShotRetryExecutionStrategyFactory>()
         );
         await using var connectionLifetime = connection;
         await using var providerLifetime = provider;
@@ -630,12 +625,10 @@ public sealed class HeadlessDbContextRuntimeExtensibilityTests : TestBase
     public async Task should_surface_unknown_commit_outcome_without_retrying(bool synchronous)
     {
         var interceptor = new UnknownCommitInterceptor();
-        var (provider, connection) = await _CreateProviderAsync(
-            _AddRuntimeRecorder,
-            configureDbContext: options =>
-                options
-                    .ReplaceService<IExecutionStrategyFactory, OneShotRetryExecutionStrategyFactory>()
-                    .AddInterceptors(interceptor)
+        var (provider, connection) = await _CreateProviderAsync(_AddRuntimeRecorder, configureDbContext: options =>
+            options
+                .ReplaceService<IExecutionStrategyFactory, OneShotRetryExecutionStrategyFactory>()
+                .AddInterceptors(interceptor)
         );
         await using var connectionLifetime = connection;
         await using var providerLifetime = provider;

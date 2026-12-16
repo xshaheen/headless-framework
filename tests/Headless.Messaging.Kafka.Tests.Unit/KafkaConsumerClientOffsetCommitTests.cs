@@ -651,17 +651,11 @@ public sealed class KafkaConsumerClientOffsetCommitTests : TestBase
     {
         // given
         var builds = 0;
-        var client = new KafkaConsumerClient(
-            "test-group",
-            1,
-            _options,
-            _serviceProvider,
-            consumerFactory: _ =>
-            {
-                builds++;
-                return Substitute.For<IConsumer<string, byte[]>>();
-            }
-        );
+        var client = new KafkaConsumerClient("test-group", 1, _options, _serviceProvider, consumerFactory: _ =>
+        {
+            builds++;
+            return Substitute.For<IConsumer<string, byte[]>>();
+        });
         await client.DisposeAsync();
 
         // when

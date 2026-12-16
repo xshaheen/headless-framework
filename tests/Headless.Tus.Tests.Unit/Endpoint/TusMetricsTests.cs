@@ -56,9 +56,8 @@ public sealed class TusMetricsTests : TestBase
             {
                 ConfigureTus = static (tus, store) =>
                     tus.UseStore(store)
-                        .AddUploadEndpoint(
-                            "videos",
-                            static options => options.MaxSize = TusEndpointTestHost.DefaultMaxSize
+                        .AddUploadEndpoint("videos", static options =>
+                            options.MaxSize = TusEndpointTestHost.DefaultMaxSize
                         ),
                 Map = static endpoints => endpoints.MapHeadlessTus(_VideosRoute, "videos"),
             },

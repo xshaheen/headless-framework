@@ -94,15 +94,10 @@ public sealed class SetupS3BlobHealthCheckTests : TestBase
         var services = _CreateServices();
         services.AddKeyedSingleton("media", (_, _) => new S3BlobClient(s3, new S3BlobNamingNormalizer()));
         services.AddHeadlessBlobs(blobs =>
-            blobs.AddNamed(
-                "media",
-                instance =>
-                    instance.UseS3Compatible(
-                        _HttpsUrl,
-                        "access",
-                        "secret",
-                        options => options.HealthCheckContainerName = "My.Bucket"
-                    )
+            blobs.AddNamed("media", instance =>
+                instance.UseS3Compatible(_HttpsUrl, "access", "secret", options =>
+                    options.HealthCheckContainerName = "My.Bucket"
+                )
             )
         );
 
@@ -130,9 +125,8 @@ public sealed class SetupS3BlobHealthCheckTests : TestBase
         var services = _CreateServices();
         services.AddKeyedSingleton("archive", (_, _) => new S3BlobClient(s3, new S3BlobNamingNormalizer()));
         services.AddHeadlessBlobs(blobs =>
-            blobs.AddNamed(
-                "archive",
-                instance => instance.UseS3(options => options.HealthCheckContainerName = "archive-bucket")
+            blobs.AddNamed("archive", instance =>
+                instance.UseS3(options => options.HealthCheckContainerName = "archive-bucket")
             )
         );
 

@@ -438,9 +438,7 @@ public sealed class AzureServiceBusEveryInstanceTests : TestBase
         var subscribe = async () => await client.SubscribeAsync(["PriceChanged"], AbortToken);
 
         // then: only a missing topic names resources provision; anything else keeps its own error
-        (await subscribe.Should().ThrowAsync<ServiceBusException>())
-            .Which.Should()
-            .BeSameAs(busy);
+        (await subscribe.Should().ThrowAsync<ServiceBusException>()).Which.Should().BeSameAs(busy);
     }
 
     [Fact]

@@ -46,16 +46,11 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         var (service, _) = _CreateService(timeProvider);
         var observed = new TaskCompletionSource<DateTimeOffset>(TaskCreationOptions.RunContinuationsAsynchronously);
         service
-            .TrySignal(
-                new TestPostCommitSignal(
-                    "clock",
-                    (now, _) =>
-                    {
-                        observed.TrySetResult(now);
-                        return Task.CompletedTask;
-                    }
-                )
-            )
+            .TrySignal(new TestPostCommitSignal("clock", (now, _) =>
+                {
+                    observed.TrySetResult(now);
+                    return Task.CompletedTask;
+                }))
             .Should()
             .BeTrue();
 
@@ -73,16 +68,11 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         var boom = new InvalidOperationException("side effect boom");
         var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         service.TrySignal(new TestPostCommitSignal("first", (_, _) => Task.FromException(boom)));
-        service.TrySignal(
-            new TestPostCommitSignal(
-                "second",
-                (_, _) =>
-                {
-                    second.TrySetResult();
-                    return Task.CompletedTask;
-                }
-            )
-        );
+        service.TrySignal(new TestPostCommitSignal("second", (_, _) =>
+            {
+                second.TrySetResult();
+                return Task.CompletedTask;
+            }));
 
         await service.StartAsync(AbortToken);
 
@@ -99,26 +89,16 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var neverCompletes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        service.TrySignal(
-            new TestPostCommitSignal(
-                "hung",
-                (_, _) =>
-                {
-                    started.TrySetResult();
-                    return neverCompletes.Task;
-                }
-            )
-        );
-        service.TrySignal(
-            new TestPostCommitSignal(
-                "second",
-                (_, _) =>
-                {
-                    second.TrySetResult();
-                    return Task.CompletedTask;
-                }
-            )
-        );
+        service.TrySignal(new TestPostCommitSignal("hung", (_, _) =>
+            {
+                started.TrySetResult();
+                return neverCompletes.Task;
+            }));
+        service.TrySignal(new TestPostCommitSignal("second", (_, _) =>
+            {
+                second.TrySetResult();
+                return Task.CompletedTask;
+            }));
 
         await service.StartAsync(AbortToken);
         await started.Task.WaitAsync(_WaitTimeout, AbortToken);
@@ -137,16 +117,11 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         var (service, logger) = _CreateService(new FakeTimeProvider(), _ShortDeadline);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var lateFault = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        service.TrySignal(
-            new TestPostCommitSignal(
-                "late",
-                (_, _) =>
-                {
-                    started.TrySetResult();
-                    return lateFault.Task;
-                }
-            )
-        );
+        service.TrySignal(new TestPostCommitSignal("late", (_, _) =>
+            {
+                started.TrySetResult();
+                return lateFault.Task;
+            }));
 
         await service.StartAsync(AbortToken);
         await started.Task.WaitAsync(_WaitTimeout, AbortToken);
@@ -187,44 +162,29 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         var secondProcessed = false;
         var thirdProcessed = false;
         await service.StartAsync(AbortToken);
-        service.TrySignal(
-            new TestPostCommitSignal(
-                "first",
-                (_, _) =>
-                {
-                    firstStarted.TrySetResult();
-                    return releaseFirst.Task;
-                }
-            )
-        );
+        service.TrySignal(new TestPostCommitSignal("first", (_, _) =>
+            {
+                firstStarted.TrySetResult();
+                return releaseFirst.Task;
+            }));
         await firstStarted.Task.WaitAsync(_WaitTimeout, AbortToken);
         service
-            .TrySignal(
-                new TestPostCommitSignal(
-                    "second",
-                    (_, _) =>
-                    {
-                        secondProcessed = true;
-                        return Task.CompletedTask;
-                    }
-                )
-            )
+            .TrySignal(new TestPostCommitSignal("second", (_, _) =>
+                {
+                    secondProcessed = true;
+                    return Task.CompletedTask;
+                }))
             .Should()
             .BeTrue();
 
         var stop = service.StopAsync(AbortToken);
 
         service
-            .TrySignal(
-                new TestPostCommitSignal(
-                    "third",
-                    (_, _) =>
-                    {
-                        thirdProcessed = true;
-                        return Task.CompletedTask;
-                    }
-                )
-            )
+            .TrySignal(new TestPostCommitSignal("third", (_, _) =>
+                {
+                    thirdProcessed = true;
+                    return Task.CompletedTask;
+                }))
             .Should()
             .BeFalse();
         releaseFirst.SetResult();
@@ -250,16 +210,11 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         await service.StartAsync(AbortToken);
 
         service
-            .TrySignal(
-                new TestPostCommitSignal(
-                    "idle",
-                    (_, _) =>
-                    {
-                        processed.TrySetResult();
-                        return Task.CompletedTask;
-                    }
-                )
-            )
+            .TrySignal(new TestPostCommitSignal("idle", (_, _) =>
+                {
+                    processed.TrySetResult();
+                    return Task.CompletedTask;
+                }))
             .Should()
             .BeTrue();
         var stop = service.StopAsync(AbortToken);
@@ -287,16 +242,11 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         var processed = false;
         await service.StartAsync(AbortToken);
         service
-            .TrySignal(
-                new TestPostCommitSignal(
-                    "queued",
-                    (_, _) =>
-                    {
-                        processed = true;
-                        return Task.CompletedTask;
-                    }
-                )
-            )
+            .TrySignal(new TestPostCommitSignal("queued", (_, _) =>
+                {
+                    processed = true;
+                    return Task.CompletedTask;
+                }))
             .Should()
             .BeTrue();
 
@@ -317,35 +267,25 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         var firstCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondProcessed = false;
         await service.StartAsync(AbortToken);
-        service.TrySignal(
-            new TestPostCommitSignal(
-                "first",
-                async (_, cancellationToken) =>
+        service.TrySignal(new TestPostCommitSignal("first", async (_, cancellationToken) =>
+            {
+                firstStarted.TrySetResult();
+                try
                 {
-                    firstStarted.TrySetResult();
-                    try
-                    {
-                        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        firstCancelled.TrySetResult();
-                        throw;
-                    }
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 }
-            )
-        );
+                catch (OperationCanceledException)
+                {
+                    firstCancelled.TrySetResult();
+                    throw;
+                }
+            }));
         await firstStarted.Task.WaitAsync(_WaitTimeout, AbortToken);
-        service.TrySignal(
-            new TestPostCommitSignal(
-                "second",
-                (_, _) =>
-                {
-                    secondProcessed = true;
-                    return Task.CompletedTask;
-                }
-            )
-        );
+        service.TrySignal(new TestPostCommitSignal("second", (_, _) =>
+            {
+                secondProcessed = true;
+                return Task.CompletedTask;
+            }));
         using var shutdownBudget = new CancellationTokenSource();
 
         var stop = service.StopAsync(shutdownBudget.Token);
@@ -368,16 +308,11 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         var lateFault = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await service.StartAsync(AbortToken);
         // The side effect ignores the drain token; it faults only after the budget cancellation abandoned it.
-        service.TrySignal(
-            new TestPostCommitSignal(
-                "late",
-                (_, _) =>
-                {
-                    started.TrySetResult();
-                    return lateFault.Task;
-                }
-            )
-        );
+        service.TrySignal(new TestPostCommitSignal("late", (_, _) =>
+            {
+                started.TrySetResult();
+                return lateFault.Task;
+            }));
         await started.Task.WaitAsync(_WaitTimeout, AbortToken);
         using var shutdownBudget = new CancellationTokenSource();
 
@@ -409,16 +344,11 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         await service.StartAsync(AbortToken);
         await service.ExecuteTask!.WaitAsync(_WaitTimeout, AbortToken);
         service
-            .TrySignal(
-                new TestPostCommitSignal(
-                    "late",
-                    (_, _) =>
-                    {
-                        processed = true;
-                        return Task.CompletedTask;
-                    }
-                )
-            )
+            .TrySignal(new TestPostCommitSignal("late", (_, _) =>
+                {
+                    processed = true;
+                    return Task.CompletedTask;
+                }))
             .Should()
             .BeFalse();
 

@@ -47,10 +47,10 @@ public sealed class SqliteDialectConformanceTests : SqlDialectConformanceTests
         return
         [
             """
-                CREATE TEMP TABLE doom (k INTEGER PRIMARY KEY);
-                INSERT INTO doom VALUES (1);
-                INSERT OR ROLLBACK INTO doom VALUES (1);
-                """,
+            CREATE TEMP TABLE doom (k INTEGER PRIMARY KEY);
+            INSERT INTO doom VALUES (1);
+            INSERT OR ROLLBACK INTO doom VALUES (1);
+            """,
             insertAfter,
         ];
     }

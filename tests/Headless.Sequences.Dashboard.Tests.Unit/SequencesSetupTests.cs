@@ -75,9 +75,7 @@ public sealed class SequencesSetupTests : TestBase
         var start = () => SequencesHost.StartAsync(AbortToken, addSequences: false);
 
         // then
-        (await start.Should().ThrowAsync<Exception>())
-            .Which.Message.Should()
-            .Contain("AddHeadlessSequences");
+        (await start.Should().ThrowAsync<Exception>()).Which.Message.Should().Contain("AddHeadlessSequences");
     }
 
     [Theory]
@@ -87,20 +85,18 @@ public sealed class SequencesSetupTests : TestBase
     {
         // given
         var start = () =>
-            SequencesHost.StartAsync(
-                AbortToken,
-                addModule: dashboard =>
-                    dashboard.AddSequences(options =>
+            SequencesHost.StartAsync(AbortToken, addModule: dashboard =>
+                dashboard.AddSequences(options =>
+                {
+                    if (string.Equals(policy, "view", StringComparison.Ordinal))
                     {
-                        if (string.Equals(policy, "view", StringComparison.Ordinal))
-                        {
-                            options.ViewPolicy = "  ";
-                        }
-                        else
-                        {
-                            options.OperatePolicy = "  ";
-                        }
-                    })
+                        options.ViewPolicy = "  ";
+                    }
+                    else
+                    {
+                        options.OperatePolicy = "  ";
+                    }
+                })
             );
 
         // then

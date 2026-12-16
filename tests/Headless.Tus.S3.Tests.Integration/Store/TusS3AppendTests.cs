@@ -226,9 +226,7 @@ public abstract class TusS3AppendTestsBase(IS3TestBackend backend) : TestBase
         _client.Gate.Disarm();
 
         // then - the offset is the one before that PATCH; its segment exists but is recorded nowhere
-        (await store.GetUploadOffsetAsync(fileId, AbortToken))
-            .Should()
-            .Be(_MiB);
+        (await store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(_MiB);
         (await raw.ReadStateAsync(fileId, AbortToken))!.Segments.Should().ContainSingle();
         (await raw.ListSegmentKeysAsync(fileId, AbortToken)).Should().HaveCount(2);
 

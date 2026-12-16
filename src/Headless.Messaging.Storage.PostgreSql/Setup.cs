@@ -62,13 +62,11 @@ public static class SetupMessagingPostgreSql
         public MessagingSetupBuilder UsePostgreSql(IConfiguration configuration)
         {
             Argument.IsNotNull(configuration);
-            return _AddPostgreSqlStorageCore(
-                setup,
-                services =>
-                    services
-                        .AddOptions<PostgreSqlOptions, PostgreSqlOptionsValidator>()
-                        .Bind(configuration)
-                        .Configure(options => options.Version = setup.Options.Version)
+            return _AddPostgreSqlStorageCore(setup, services =>
+                services
+                    .AddOptions<PostgreSqlOptions, PostgreSqlOptionsValidator>()
+                    .Bind(configuration)
+                    .Configure(options => options.Version = setup.Options.Version)
             );
         }
 
@@ -80,9 +78,8 @@ public static class SetupMessagingPostgreSql
         {
             Argument.IsNotNull(configure);
             configure += options => options.Version = setup.Options.Version;
-            return _AddPostgreSqlStorageCore(
-                setup,
-                services => services.Configure<PostgreSqlOptions, PostgreSqlOptionsValidator>(configure)
+            return _AddPostgreSqlStorageCore(setup, services =>
+                services.Configure<PostgreSqlOptions, PostgreSqlOptionsValidator>(configure)
             );
         }
 
@@ -94,9 +91,8 @@ public static class SetupMessagingPostgreSql
         {
             Argument.IsNotNull(configure);
             configure += (options, _) => options.Version = setup.Options.Version;
-            return _AddPostgreSqlStorageCore(
-                setup,
-                services => services.Configure<PostgreSqlOptions, PostgreSqlOptionsValidator>(configure)
+            return _AddPostgreSqlStorageCore(setup, services =>
+                services.Configure<PostgreSqlOptions, PostgreSqlOptionsValidator>(configure)
             );
         }
     }

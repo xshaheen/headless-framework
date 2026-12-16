@@ -83,8 +83,7 @@ internal sealed class OutboxMessageWriter(
             // to the non-atomic immediate path.
             if (decision.Path is DeliveryPath.DurableEnlisted)
             {
-                var unitOfWork =
-                    decision.Coordination.UnitOfWork
+                var unitOfWork = decision.Coordination.UnitOfWork
                     ?? throw new InvalidOperationException("Coordinated delivery is missing its unit of work.");
 
                 // Obtained before the store on purpose: this is the first registration on the caller's handle, so
@@ -92,9 +91,8 @@ internal sealed class OutboxMessageWriter(
                 // here, before any storage effect. The buffer registers its drain only when the first row is
                 // added below, after the store, because a non-relational store enlists its own promotion callback
                 // inside StoreCoordinatedMessageAsync and callbacks drain in registration order.
-                var buffer = unitOfWork.GetOrAdd(
-                    dispatcher,
-                    static (_, committedDispatcher) => new MessageOutboxBuffer(committedDispatcher)
+                var buffer = unitOfWork.GetOrAdd(dispatcher, static (_, committedDispatcher) =>
+                    new MessageOutboxBuffer(committedDispatcher)
                 );
 
                 if (batch is not null)

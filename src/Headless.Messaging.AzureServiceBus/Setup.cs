@@ -61,12 +61,8 @@ public static class SetupMessagingAzureServiceBus
         {
             Argument.IsNotNull(config);
 
-            return _RegisterAzureServiceBus(
-                setup,
-                services =>
-                    services.Configure<AzureServiceBusMessagingOptions, AzureServiceBusMessagingOptionsValidator>(
-                        config
-                    )
+            return _RegisterAzureServiceBus(setup, services =>
+                services.Configure<AzureServiceBusMessagingOptions, AzureServiceBusMessagingOptionsValidator>(config)
             );
         }
 
@@ -80,12 +76,8 @@ public static class SetupMessagingAzureServiceBus
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterAzureServiceBus(
-                setup,
-                services =>
-                    services.Configure<AzureServiceBusMessagingOptions, AzureServiceBusMessagingOptionsValidator>(
-                        configure
-                    )
+            return _RegisterAzureServiceBus(setup, services =>
+                services.Configure<AzureServiceBusMessagingOptions, AzureServiceBusMessagingOptionsValidator>(configure)
             );
         }
 
@@ -105,12 +97,8 @@ public static class SetupMessagingAzureServiceBus
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterAzureServiceBus(
-                setup,
-                services =>
-                    services.Configure<AzureServiceBusMessagingOptions, AzureServiceBusMessagingOptionsValidator>(
-                        configure
-                    )
+            return _RegisterAzureServiceBus(setup, services =>
+                services.Configure<AzureServiceBusMessagingOptions, AzureServiceBusMessagingOptionsValidator>(configure)
             );
         }
     }

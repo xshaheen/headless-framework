@@ -99,25 +99,18 @@ public sealed class S3CompatiblePublicUrlConformanceTests : PublicUrlBlobStorage
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IMimeTypeProvider, MimeTypeProvider>();
-        services.AddHeadlessBlobs(blobs =>
-            blobs.UseS3Compatible(
-                "https://minio.example.com",
-                "ak",
-                "sk",
-                options =>
+        services.AddHeadlessBlobs(blobs => blobs.UseS3Compatible("https://minio.example.com", "ak", "sk", options =>
+            {
+                if (containerBaseUrls is null)
                 {
-                    if (containerBaseUrls is null)
-                    {
-                        return;
-                    }
-
-                    foreach (var (container, baseUrl) in containerBaseUrls)
-                    {
-                        options.PublicContainerBaseUrls[container] = baseUrl;
-                    }
+                    return;
                 }
-            )
-        );
+
+                foreach (var (container, baseUrl) in containerBaseUrls)
+                {
+                    options.PublicContainerBaseUrls[container] = baseUrl;
+                }
+            }));
 
         var provider = services.BuildServiceProvider();
         _providers.Add(provider);

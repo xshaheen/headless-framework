@@ -219,9 +219,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
         var finalFileId = await Store.CreateFinalFileAsync([partialId], metadata: null, AbortToken);
 
         // then
-        (await ReadContentAsync(finalFileId))
-            .Should()
-            .BeEquivalentTo(data);
+        (await ReadContentAsync(finalFileId)).Should().BeEquivalentTo(data);
     }
 
     [Fact]
@@ -241,9 +239,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
         var finalFileId = await Store.CreateFinalFileAsync([partialId, partialId], metadata: null, AbortToken);
 
         // then - its content appears twice, in order
-        (await ReadContentAsync(finalFileId))
-            .Should()
-            .BeEquivalentTo(data.Concat(data).ToArray());
+        (await ReadContentAsync(finalFileId)).Should().BeEquivalentTo(data.Concat(data).ToArray());
         (await Store.GetUploadLengthAsync(finalFileId, AbortToken)).Should().Be(data.Length * 2);
     }
 
@@ -263,9 +259,7 @@ public abstract class TusConcatenationConformanceTestsBase<TStore>(ITusConforman
         _ = await Store.CreateFinalFileAsync([partialId], metadata: null, AbortToken);
 
         // then - the spec allows reusing partials for multiple finals; the default keeps them
-        (await Store.FileExistAsync(partialId, AbortToken))
-            .Should()
-            .BeTrue();
+        (await Store.FileExistAsync(partialId, AbortToken)).Should().BeTrue();
     }
 
     [Fact]

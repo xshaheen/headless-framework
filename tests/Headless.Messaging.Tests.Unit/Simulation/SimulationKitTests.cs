@@ -247,9 +247,7 @@ public sealed class SimulationKitTests : TestBase
         await _SendAsync(broker, MessageLane.Queue, "ship-order", "command-1");
 
         // then
-        (await billing.NextAsync(AbortToken))
-            .Message.Id.Should()
-            .Be("event-1");
+        (await billing.NextAsync(AbortToken)).Message.Id.Should().Be("event-1");
         (await shipping.NextAsync(AbortToken)).Message.Id.Should().Be("event-1");
         await broker
             .WaitForEventAsync(

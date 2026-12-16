@@ -289,10 +289,8 @@ public sealed class TenantResolutionMiddlewareTests : TestBase
             app.UseAuthorization();
         }
 
-        app.MapGet(
-            "/tenant",
-            (ICurrentTenant currentTenant) =>
-                Results.Json(new TenantResponse(currentTenant.Id, currentTenant.IsAvailable))
+        app.MapGet("/tenant", (ICurrentTenant currentTenant) =>
+            Results.Json(new TenantResponse(currentTenant.Id, currentTenant.IsAvailable))
         );
 
         if (start)

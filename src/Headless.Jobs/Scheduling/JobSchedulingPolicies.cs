@@ -79,8 +79,7 @@ internal sealed class JobSchedulingPolicies
     /// </summary>
     internal JobOptions Resolve(JobFunctionDescriptor descriptor, JobOptions? call)
     {
-        var function =
-            _byFunction.GetValueOrDefault(descriptor.FunctionName)
+        var function = _byFunction.GetValueOrDefault(descriptor.FunctionName)
             ?? (descriptor.RequestType is { } requestType ? _byRequest.GetValueOrDefault(requestType) : null);
         int retries;
         int[]? retryIntervals;

@@ -72,9 +72,8 @@ public static class SetupMessagingRedis
         {
             Argument.IsNotNull(config);
 
-            return _RegisterRedis(
-                setup,
-                services => services.Configure<RedisMessagingOptions, RedisMessagingOptionsValidator>(config)
+            return _RegisterRedis(setup, services =>
+                services.Configure<RedisMessagingOptions, RedisMessagingOptionsValidator>(config)
             );
         }
 
@@ -88,9 +87,8 @@ public static class SetupMessagingRedis
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterRedis(
-                setup,
-                services => services.Configure<RedisMessagingOptions, RedisMessagingOptionsValidator>(configure)
+            return _RegisterRedis(setup, services =>
+                services.Configure<RedisMessagingOptions, RedisMessagingOptionsValidator>(configure)
             );
         }
 
@@ -108,9 +106,8 @@ public static class SetupMessagingRedis
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterRedis(
-                setup,
-                services => services.Configure<RedisMessagingOptions, RedisMessagingOptionsValidator>(configure)
+            return _RegisterRedis(setup, services =>
+                services.Configure<RedisMessagingOptions, RedisMessagingOptionsValidator>(configure)
             );
         }
     }

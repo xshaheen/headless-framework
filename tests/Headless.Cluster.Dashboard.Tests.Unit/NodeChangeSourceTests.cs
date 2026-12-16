@@ -159,9 +159,7 @@ public sealed class NodeChangeSourceTests : TestBase
         var other = await second.ReadChangesAsync(start, AbortToken);
 
         // then
-        (await second.GetStartCursorAsync(AbortToken))
-            .Should()
-            .Be(one.Cursor);
+        (await second.GetStartCursorAsync(AbortToken)).Should().Be(one.Cursor);
         other.Cursor.Should().Be(one.Cursor);
         other
             .Changes.Select(static change => change.Target.Id)

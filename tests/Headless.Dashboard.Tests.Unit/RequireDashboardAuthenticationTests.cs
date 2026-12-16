@@ -95,9 +95,7 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
         using var client = _HttpsClient(app);
 
         // The host's own credential does not open the endpoint; only the session exchanged for it does.
-        (await _SendAsync(client, _Path, "Token operator"))
-            .StatusCode.Should()
-            .Be(HttpStatusCode.Unauthorized);
+        (await _SendAsync(client, _Path, "Token operator")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         (await _ExchangeAsync(client, "Token viewer")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         var session = await _SessionAsync(client, "Token operator");
 
@@ -376,14 +374,11 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
                 services
                     .AddAuthorizationBuilder()
                     .AddPolicy(TokenHandler.Policy, builder => builder.RequireRole("operator"));
-                services.AddDashboardAuthentication(
-                    _Name,
-                    auth =>
-                    {
-                        auth.Mode = AuthMode.Host;
-                        auth.Host.ViewPolicy = policy;
-                    }
-                );
+                services.AddDashboardAuthentication(_Name, auth =>
+                {
+                    auth.Mode = AuthMode.Host;
+                    auth.Host.ViewPolicy = policy;
+                });
             },
             endpoints =>
             {

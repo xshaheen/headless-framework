@@ -67,9 +67,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
         page.Items.Single(x => x.Id == queued).ProgressPercent.Should().BeNull();
 
         // Each report replaces the stored one whole, so a report without a message clears it.
-        (await store.UpdateTimeJobProgressAsync(JobsLeaseTables.TimeJob(owned, 1), new(50), ct))
-            .Should()
-            .BeTrue();
+        (await store.UpdateTimeJobProgressAsync(JobsLeaseTables.TimeJob(owned, 1), new(50), ct)).Should().BeTrue();
         var cleared = (await reader.Persistence.GetTimeJobByIdAsync(owned, ct))!;
         cleared.ProgressPercent.Should().Be(50);
         cleared.ProgressMessage.Should().BeNull();
@@ -448,8 +446,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
             var registered = services.Last(descriptor =>
                 descriptor.ServiceType == typeof(IJobPersistenceProvider<TimeJobEntity, CronJobEntity>)
             );
-            var factory =
-                registered.ImplementationFactory
+            var factory = registered.ImplementationFactory
                 ?? throw new InvalidOperationException("The Jobs store is expected to register through a factory.");
             services.Remove(registered);
             services.AddSingleton(provider =>

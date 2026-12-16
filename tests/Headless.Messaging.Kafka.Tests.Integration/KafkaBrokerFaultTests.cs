@@ -20,9 +20,8 @@ public sealed class KafkaBrokerFaultTests(KafkaFixture fixture) : BrokerFaultTes
     )
     {
         return _refreshesMetadataQuickly
-            ? fixture.CreateConformanceSessionAsync(
-                cancellationToken,
-                configure: options => options.MainConfig["topic.metadata.refresh.interval.ms"] = "1000"
+            ? fixture.CreateConformanceSessionAsync(cancellationToken, configure: options =>
+                options.MainConfig["topic.metadata.refresh.interval.ms"] = "1000"
             )
             : fixture.CreateConformanceSessionAsync(cancellationToken);
     }

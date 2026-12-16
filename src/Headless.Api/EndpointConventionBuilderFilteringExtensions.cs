@@ -85,9 +85,8 @@ public static class EndpointConventionBuilderFilteringExtensions
         {
             Argument.IsNotNull(builder);
 
-            return new FilteredEndpointConventionBuilder(
-                builder,
-                static endpoint => !_HasMetadata<TMetadata>(endpoint)
+            return new FilteredEndpointConventionBuilder(builder, static endpoint =>
+                !_HasMetadata<TMetadata>(endpoint)
             );
         }
     }

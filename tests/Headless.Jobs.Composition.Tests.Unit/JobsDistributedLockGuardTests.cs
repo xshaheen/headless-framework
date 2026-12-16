@@ -256,9 +256,7 @@ public sealed class JobsDistributedLockGuardTests : TestBase
         }
 
         // The `await using` must release the lease on both normal completion and throw, so the resource is free.
-        (await lockProvider.IsLockedAsync(JobsKeys.CronSeedMigrationResource, AbortToken))
-            .Should()
-            .BeFalse();
+        (await lockProvider.IsLockedAsync(JobsKeys.CronSeedMigrationResource, AbortToken)).Should().BeFalse();
     }
 
     [Fact]
@@ -363,9 +361,8 @@ public sealed class JobsDistributedLockGuardTests : TestBase
         var manager = Substitute.For<IInternalJobManager>();
         var services = new ServiceCollection();
         services.AddSingleton(manager);
-        services.AddKeyedSingleton<IDistributedLock>(
-            JobsKeys.LockProvider,
-            (_, _) => throw new InvalidOperationException("no IDistributedLock registered")
+        services.AddKeyedSingleton<IDistributedLock>(JobsKeys.LockProvider, (_, _) =>
+            throw new InvalidOperationException("no IDistributedLock registered")
         );
         await using var sp = services.BuildServiceProvider();
         var options = new SchedulerOptionsBuilder { UseStorageLock = true };

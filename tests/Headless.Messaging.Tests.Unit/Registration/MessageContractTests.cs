@@ -599,20 +599,17 @@ public sealed class MessageContractTests : TestBase
         // given
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging => messaging.RestrictTo<OrderPlaced>(MessageLane.Queue));
-        _AddMessagingHost(
-            services,
-            setup =>
+        _AddMessagingHost(services, setup =>
+        {
+            if (string.Equals(backing, "mapping-only", StringComparison.Ordinal))
             {
-                if (string.Equals(backing, "mapping-only", StringComparison.Ordinal))
-                {
-                    setup.WithMessageNameMapping<OrderPlaced>(_OrderPlacedName);
-                }
-                else if (string.Equals(backing, "convention-only", StringComparison.Ordinal))
-                {
-                    setup.UseConventions(c => c.UseKebabCaseMessageNames());
-                }
+                setup.WithMessageNameMapping<OrderPlaced>(_OrderPlacedName);
             }
-        );
+            else if (string.Equals(backing, "convention-only", StringComparison.Ordinal))
+            {
+                setup.UseConventions(c => c.UseKebabCaseMessageNames());
+            }
+        });
         using var provider = services.BuildServiceProvider();
 
         // when
@@ -880,17 +877,14 @@ public sealed class MessageContractTests : TestBase
             }
         });
         _Restrict<OrderPlaced>(services, MessageLane.Queue);
-        _AddMessagingHost(
-            services,
-            setup =>
+        _AddMessagingHost(services, setup =>
+        {
+            setup.Options.MessageNamePrefix = "acme";
+            if (mechanism is "mapping" or "consumer")
             {
-                setup.Options.MessageNamePrefix = "acme";
-                if (mechanism is "mapping" or "consumer")
-                {
-                    setup.WithMessageNameMapping<OtherOrderPlaced>(conflictingName);
-                }
+                setup.WithMessageNameMapping<OtherOrderPlaced>(conflictingName);
             }
-        );
+        });
         await using var provider = services.BuildServiceProvider();
 
         // when

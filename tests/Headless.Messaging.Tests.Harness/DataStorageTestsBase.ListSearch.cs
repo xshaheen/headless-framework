@@ -176,9 +176,7 @@ public abstract partial class DataStorageTestsBase
             ];
 
         // then
-        (await search("ord-991"))
-            .Should()
-            .Equal(order.StorageId);
+        (await search("ord-991")).Should().Equal(order.StorageId);
         (await search("50%")).Should().Equal(order.StorageId);
         (await search("ORD-99")).Should().BeEquivalentTo([order.StorageId, wildcard.StorageId]);
         (await search("ORD-993")).Should().BeEmpty();
@@ -192,7 +190,9 @@ public abstract partial class DataStorageTestsBase
                 },
                 cancellationToken: AbortToken
             )
-        ).Should().Be(new MessageCount(1, Capped: false));
+        )
+            .Should()
+            .Be(new MessageCount(1, Capped: false));
     }
 
     [Fact]
@@ -294,9 +294,7 @@ public abstract partial class DataStorageTestsBase
             ];
 
         // then
-        (await list(MessageLane.Queue))
-            .Should()
-            .Equal(queue.StorageId);
+        (await list(MessageLane.Queue)).Should().Equal(queue.StorageId);
         (await list(MessageLane.Bus)).Should().Equal(bus.StorageId);
     }
 

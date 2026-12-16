@@ -14,9 +14,7 @@ public sealed class ScopedCacheTests : TestBase
 
     private ScopedCache<string> _CreateSut()
     {
-#pragma warning disable CA2000 // Dispose objects before losing scope
         var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-#pragma warning restore CA2000
         return new ScopedCache<string>(cache, () => _currentScope);
     }
 
@@ -117,14 +115,11 @@ public sealed class ScopedCacheTests : TestBase
             .GetAllAsync<string>(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<string, CacheValue<string>>(StringComparer.Ordinal));
         var scopeReads = 0;
-        var sut = new ScopedCache<string>(
-            inner,
-            () =>
-            {
-                scopeReads++;
-                return "t:tenant-1";
-            }
-        );
+        var sut = new ScopedCache<string>(inner, () =>
+        {
+            scopeReads++;
+            return "t:tenant-1";
+        });
 
         // when
         await sut.GetAllAsync(["key1", "key2", "key3"], AbortToken);
@@ -324,9 +319,7 @@ public sealed class ScopedCacheTests : TestBase
         await sut.RemoveByTagAsync("shared-tag", AbortToken);
 
         // then
-        (await sut.GetAsync("key", AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await sut.GetAsync("key", AbortToken)).HasValue.Should().BeFalse();
 
         _currentScope = "scope-a";
         (await sut.GetAsync("key", AbortToken)).HasValue.Should().BeFalse();
@@ -350,9 +343,7 @@ public sealed class ScopedCacheTests : TestBase
         await sut.ClearAsync(AbortToken);
 
         // then
-        (await sut.GetAsync("key", AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await sut.GetAsync("key", AbortToken)).HasValue.Should().BeFalse();
 
         _currentScope = "scope-a";
         (await sut.GetAsync("key", AbortToken)).HasValue.Should().BeFalse();

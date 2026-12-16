@@ -227,12 +227,10 @@ public sealed class IdempotencyEndToEndTests(ResponseReplayPostgreSqlFixture fix
             fixture.ConfigureStore,
             mapAdditionalEndpoints: static app =>
             {
-                app.MapGet(
-                    "/echo/{key}",
-                    static async (string key, HttpContext http, IHttpIdempotencyLookup lookup) =>
-                        await lookup.TryReplayAsync(http, new IdempotentRequestTarget("POST", "/echo", key))
-                            ? Results.Empty
-                            : Results.NotFound()
+                app.MapGet("/echo/{key}", static async (string key, HttpContext http, IHttpIdempotencyLookup lookup) =>
+                    await lookup.TryReplayAsync(http, new IdempotentRequestTarget("POST", "/echo", key))
+                        ? Results.Empty
+                        : Results.NotFound()
                 );
                 app.MapGet(
                     "/echo/{key}/status",

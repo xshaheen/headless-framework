@@ -52,8 +52,8 @@ internal sealed class AzureServiceBusConsumerClient(
     private IReadOnlySet<string> _arrivalNames = new HashSet<string>(StringComparer.Ordinal);
     private Func<CancellationToken, Task>? _onReestablished;
 
-    private readonly TransportEnvelopeGate _envelopeGate =
-        serviceProvider.GetService<TransportEnvelopeGate>() ?? TransportEnvelopeGate.Strict;
+    private readonly TransportEnvelopeGate _envelopeGate = serviceProvider.GetService<TransportEnvelopeGate>()
+        ?? TransportEnvelopeGate.Strict;
 
     private readonly AzureServiceBusMessagingOptions _asbOptions = Argument.IsNotNull(options.Value);
     private readonly SemaphoreSlim _connectionLock = new(1, 1);

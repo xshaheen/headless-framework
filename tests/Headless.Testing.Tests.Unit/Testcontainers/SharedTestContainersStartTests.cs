@@ -47,9 +47,7 @@ public sealed class SharedTestContainersStartTests : TestBase
         firstStart.SetResult();
 
         // then — the second fixture starts once the first finished, attaching to the container the first created
-        (await firstRun)
-            .Should()
-            .BeSameAs(first);
+        (await firstRun).Should().BeSameAs(first);
         (await secondRun).Should().BeSameAs(second);
         builds.Should().Be(2);
     }

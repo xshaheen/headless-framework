@@ -882,10 +882,8 @@ public sealed class CircuitBreakerStateManagerTests : TestBase
         var groupsValue = typeof(CircuitBreakerStateManager)
             .GetField("_circuits", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
             .GetValue(h.Manager)!;
-#pragma warning disable REFL009 // Both members live on runtime types the analyzer only sees as object.
         var state = groupsValue.GetType().GetProperty("Item")!.GetValue(groupsValue, [_Group]);
         state!.GetType().GetProperty("CurrentEpoch")!.SetValue(state, 999L);
-#pragma warning restore REFL009
 
         h.TimeProvider.Advance(TimeSpan.FromMinutes(1));
 
@@ -947,10 +945,9 @@ public sealed class CircuitBreakerStateManagerTests : TestBase
     public async Task reset_invokes_resume_with_new_epoch()
     {
         var releaseResume = _Tcs();
-        await using var h = _CreateHarness(
-            failureThreshold: 1,
-            onResume: _ => new ValueTask(releaseResume.Task.Bounded())
-        );
+        await using var h = _CreateHarness(failureThreshold: 1, onResume: _ => new ValueTask(
+            releaseResume.Task.Bounded()
+        ));
         await h.TripAsync();
 
         var resetTask = h.Manager.ResetAsync(_Group, AbortToken).AsTask();
@@ -1033,11 +1030,8 @@ public sealed class CircuitBreakerStateManagerTests : TestBase
     {
         var group = viaRetryDecision ? CircuitBreakerKeys.For(MessageLane.Queue, _Group) : _Group;
         var openDuration = viaRetryDecision ? TimeSpan.FromMinutes(1) : TimeSpan.FromMilliseconds(100);
-        await using var h = _CreateHarness(
-            failureThreshold: 1,
-            openDuration: openDuration,
-            group: group,
-            onResume: _ => throw new InvalidOperationException("resume failed")
+        await using var h = _CreateHarness(failureThreshold: 1, openDuration: openDuration, group: group, onResume: _ =>
+            throw new InvalidOperationException("resume failed")
         );
 
         await h.TripAsync();

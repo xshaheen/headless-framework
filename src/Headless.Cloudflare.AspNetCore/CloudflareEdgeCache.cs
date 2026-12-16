@@ -109,8 +109,8 @@ internal static class CloudflareEdgeCache
         public Task Apply()
         {
             var headers = context.Response.Headers;
-            var options =
-                Options ?? EdgeCacheDirectives.ResolveInnermost<ICloudflareCacheControlMetadata>(context)?.Options;
+            var options = Options
+                ?? EdgeCacheDirectives.ResolveInnermost<ICloudflareCacheControlMetadata>(context)?.Options;
             var tags = _ResolveTags();
 
             if (tags.HeaderLength > MaxCacheTagHeaderLength)

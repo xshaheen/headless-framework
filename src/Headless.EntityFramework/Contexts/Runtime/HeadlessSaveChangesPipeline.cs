@@ -86,8 +86,8 @@ internal sealed class HeadlessSaveChangesPipeline(
         ? builtIn.HasHandler
         : null;
 
-    private readonly ILogger<HeadlessSaveChangesPipeline> _logger =
-        logger ?? NullLogger<HeadlessSaveChangesPipeline>.Instance;
+    private readonly ILogger<HeadlessSaveChangesPipeline> _logger = logger
+        ?? NullLogger<HeadlessSaveChangesPipeline>.Instance;
 
     public async Task<int> SaveChangesAsync(
         DbContext context,
@@ -345,7 +345,6 @@ internal sealed class HeadlessSaveChangesPipeline(
 
         try
         {
-#pragma warning disable AsyncFixer04 // Sync intentionally; _RunBlocking blocks on each unit-of-work verb before the using block ends.
             // Sync twin of _ExecuteWithNewTransactionAsync — same open-then-enlist-then-complete shape.
             using var transaction = state.Context.Database.BeginTransaction(IsolationLevel.ReadCommitted);
             using var unitOfWork = unitOfWorkFactory.Enlist(state.Context, transaction);
@@ -372,7 +371,6 @@ internal sealed class HeadlessSaveChangesPipeline(
             }
 
             return saved.Value;
-#pragma warning restore AsyncFixer04
         }
         catch (Exception exception) when (saved.HasValue)
         {
@@ -459,8 +457,8 @@ internal sealed class HeadlessSaveChangesPipeline(
 
             if (state.SaveContext.IntegrationEventEmitters.Count > 0)
             {
-                var dispatcher =
-                    outboxDispatcher ?? throw new InvalidOperationException(_MissingOutboxDispatcherMessage);
+                var dispatcher = outboxDispatcher
+                    ?? throw new InvalidOperationException(_MissingOutboxDispatcherMessage);
 
                 var integrationEvents = state
                     .SaveContext.IntegrationEventEmitters.SelectMany(static emitter => emitter.Events)
@@ -469,8 +467,7 @@ internal sealed class HeadlessSaveChangesPipeline(
 
                 // Handlers can add integration events during the drain, so a caller-owned save that started with
                 // none is re-checked here: with no unit owning the transaction the events would ship non-atomically.
-                var owner =
-                    unitOfWork
+                var owner = unitOfWork
                     ?? throw new InvalidOperationException(
                         HeadlessUnitOfWorkMessages.CallerOwnedTransactionWithoutUnitOfWork
                     );
@@ -605,16 +602,15 @@ internal sealed class HeadlessSaveChangesPipeline(
 
             if (state.SaveContext.IntegrationEventEmitters.Count > 0)
             {
-                var dispatcher =
-                    outboxDispatcher ?? throw new InvalidOperationException(_MissingOutboxDispatcherMessage);
+                var dispatcher = outboxDispatcher
+                    ?? throw new InvalidOperationException(_MissingOutboxDispatcherMessage);
 
                 var integrationEvents = state
                     .SaveContext.IntegrationEventEmitters.SelectMany(static emitter => emitter.Events)
                     .DistinctBy(static occurrence => occurrence.EventId, StringComparer.Ordinal)
                     .ToArray();
 
-                var owner =
-                    unitOfWork
+                var owner = unitOfWork
                     ?? throw new InvalidOperationException(
                         HeadlessUnitOfWorkMessages.CallerOwnedTransactionWithoutUnitOfWork
                     );

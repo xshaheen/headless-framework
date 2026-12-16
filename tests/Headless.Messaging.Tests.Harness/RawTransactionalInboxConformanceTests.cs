@@ -52,10 +52,8 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
         // given: no immediate retry, so one executor call runs exactly one attempt and a failure leaves the row
         // waiting for its delayed retry
         var state = new ExecutionState { Outcome = outcome, InsertEffectSql = InsertEffectSql };
-        await using var provider = await _BuildProviderAsync(
-            state,
-            setup =>
-                setup.DefaultFailurePolicy(policy => policy.Delayed(1, TimeSpan.FromHours(1), TimeSpan.FromHours(1)))
+        await using var provider = await _BuildProviderAsync(state, setup =>
+            setup.DefaultFailurePolicy(policy => policy.Delayed(1, TimeSpan.FromHours(1), TimeSpan.FromHours(1)))
         );
         var storage = provider.GetRequiredService<IDataStorage>();
         var descriptor = _GetDescriptor(provider);
@@ -580,8 +578,7 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
             CancellationToken cancellationToken
         )
         {
-            var unitOfWork =
-                context.UnitOfWork
+            var unitOfWork = context.UnitOfWork
                 ?? throw new InvalidOperationException(
                     "The transactional inbox guarantee must hand the batch consumer its unit."
                 );
@@ -636,8 +633,7 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
             CancellationToken cancellationToken
         )
         {
-            var unitOfWork =
-                context.UnitOfWork
+            var unitOfWork = context.UnitOfWork
                 ?? throw new InvalidOperationException(
                     "The transactional inbox guarantee must hand the consumer its unit."
                 );

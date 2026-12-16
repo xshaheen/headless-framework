@@ -100,11 +100,10 @@ internal sealed record CacheIdempotencyEntry(
 
             var offset = (int)headerLength;
 
-            header =
-                JsonSerializer.Deserialize(
-                    span[..offset],
-                    CacheIdempotencyJsonContext.Default.CacheIdempotencyEntryHeader
-                ) ?? throw new JsonException("The entry header is JSON null.");
+            header = JsonSerializer.Deserialize(
+                span[..offset],
+                CacheIdempotencyJsonContext.Default.CacheIdempotencyEntryHeader
+            ) ?? throw new JsonException("The entry header is JSON null.");
 
             result = _ReadSegment(span, ref offset, resultLength);
             recoveryState = _ReadSegment(span, ref offset, recoveryLength);

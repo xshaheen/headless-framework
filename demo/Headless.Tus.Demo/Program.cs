@@ -39,14 +39,12 @@ builder.Services.AddDeployStepsOnStartup();
 builder.Services.AddSingleton<UploadDirectory>();
 
 builder.Services.AddCors(options =>
-    options.AddPolicy(
-        corsPolicy,
-        policy =>
-            policy
-                .WithOrigins("http://localhost:5173") // Vite dev server
-                // Allowed request headers, exposed response headers, and methods for the tus
-                // protocol — browsers hide Location/Upload-Offset from cross-origin JS otherwise.
-                .WithTusHeaders()
+    options.AddPolicy(corsPolicy, policy =>
+        policy
+            .WithOrigins("http://localhost:5173") // Vite dev server
+            // Allowed request headers, exposed response headers, and methods for the tus
+            // protocol — browsers hide Location/Upload-Offset from cross-origin JS otherwise.
+            .WithTusHeaders()
     )
 );
 
@@ -54,34 +52,29 @@ var app = builder.Build();
 
 app.UseCors(corsPolicy);
 
-app.MapTus(
-    "/files",
-    httpContext =>
+app.MapTus("/files", httpContext =>
+{
+    var tusConfiguration = new DefaultTusConfiguration
     {
-        var tusConfiguration = new DefaultTusConfiguration
-        {
-            Store = httpContext.RequestServices.GetRequiredService<TusAzureStore>(),
-            // For multi-node deployments, call UseDistributedLocks (Headless.Tus.DistributedLocks) in
-            // AddHeadlessTus and set FileLockProvider from DI. Omitting it uses tusdotnet's
-            // in-process lock, which is sufficient for this single-node demo.
-            UsePipelinesIfAvailable = true,
-            AllowedExtensions = TusExtensions.All,
-            MaxAllowedUploadSizeInBytesLong = 2L * 1024 * 1024 * 1024, // 2 GB demo cap
-            // Unfinished uploads expire after 30 idle minutes and are removed by the cleanup
-            // service; completed uploads are never removed by expiration.
-            Expiration = new SlidingExpiration(TimeSpan.FromMinutes(30)),
-        };
+        Store = httpContext.RequestServices.GetRequiredService<TusAzureStore>(),
+        // For multi-node deployments, call UseDistributedLocks (Headless.Tus.DistributedLocks) in
+        // AddHeadlessTus and set FileLockProvider from DI. Omitting it uses tusdotnet's
+        // in-process lock, which is sufficient for this single-node demo.
+        UsePipelinesIfAvailable = true,
+        AllowedExtensions = TusExtensions.All,
+        MaxAllowedUploadSizeInBytesLong = 2L * 1024 * 1024 * 1024, // 2 GB demo cap
+        // Unfinished uploads expire after 30 idle minutes and are removed by the cleanup
+        // service; completed uploads are never removed by expiration.
+        Expiration = new SlidingExpiration(TimeSpan.FromMinutes(30)),
+    };
 
-        return Task.FromResult(tusConfiguration);
-    }
-);
+    return Task.FromResult(tusConfiguration);
+});
 
 var api = app.MapGroup("/api");
 
-api.MapGet(
-    "/files",
-    async (UploadDirectory directory, CancellationToken cancellationToken) =>
-        Results.Ok(await directory.ListAsync(cancellationToken))
+api.MapGet("/files", async (UploadDirectory directory, CancellationToken cancellationToken) =>
+    Results.Ok(await directory.ListAsync(cancellationToken))
 );
 
 api.MapGet(
@@ -125,11 +118,9 @@ if (File.Exists(indexHtml))
 }
 else
 {
-    app.MapGet(
-        "/",
-        () =>
-            "TUS demo backend is running. Build the frontend (cd frontend && pnpm install && pnpm run build) "
-            + "and restart, or run it in dev mode (pnpm run dev) at http://localhost:5173."
+    app.MapGet("/", () =>
+        "TUS demo backend is running. Build the frontend (cd frontend && pnpm install && pnpm run build) "
+        + "and restart, or run it in dev mode (pnpm run dev) at http://localhost:5173."
     );
 }
 

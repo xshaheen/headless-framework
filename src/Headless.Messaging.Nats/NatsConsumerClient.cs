@@ -49,8 +49,8 @@ internal sealed class NatsConsumerClient(
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     // Tests build the client without a container, and a client without raw routes keeps the strict header check.
-    private readonly TransportEnvelopeGate _envelopeGate =
-        serviceProvider.GetService<TransportEnvelopeGate>() ?? TransportEnvelopeGate.Strict;
+    private readonly TransportEnvelopeGate _envelopeGate = serviceProvider.GetService<TransportEnvelopeGate>()
+        ?? TransportEnvelopeGate.Strict;
 
     private readonly SemaphoreSlim? _semaphore = groupConcurrent > 0 ? new SemaphoreSlim(groupConcurrent) : null;
 
@@ -303,8 +303,7 @@ internal sealed class NatsConsumerClient(
     {
         if (kind is ConsumerSubscriptionKind.EveryInstance)
         {
-            var everyInstance =
-                _everyInstance
+            var everyInstance = _everyInstance
                 ?? throw new InvalidOperationException("ConnectAsync must complete before the NATS consumer listens.");
             await everyInstance.ListenAsync(_subscribedMessageNames!, cancellationToken).ConfigureAwait(false);
             return;
@@ -330,7 +329,6 @@ internal sealed class NatsConsumerClient(
 
                 var startupReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 startupTasks.Add(startupReady.Task);
-#pragma warning disable AsyncFixer04 // Every durable's task is joined below, including the startup-failure path.
                 tasks.Add(
                     _ConsumeDurableAsync(
                         streamName,
@@ -340,7 +338,6 @@ internal sealed class NatsConsumerClient(
                         listeningCts.Token
                     )
                 );
-#pragma warning restore AsyncFixer04
             }
         }
 
@@ -988,8 +985,7 @@ internal sealed class NatsConsumerClient(
 
         // Let exceptions propagate. The framework's OnMessageCallback handler
         // calls CommitAsync on success and RejectAsync on failure.
-        var onMessage =
-            OnMessageCallback
+        var onMessage = OnMessageCallback
             ?? throw new InvalidOperationException(
                 "OnMessageCallback must be set before the NATS consumer client starts listening."
             );

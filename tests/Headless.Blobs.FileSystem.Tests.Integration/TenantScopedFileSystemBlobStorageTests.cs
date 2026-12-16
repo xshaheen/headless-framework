@@ -122,9 +122,8 @@ public sealed class TenantScopedFileSystemBlobStorageTests : BlobStorageTestsBas
             }
             else
             {
-                blobs.AddNamed(
-                    store,
-                    instance => instance.UseFileSystem(options => options.BaseDirectoryPath = _baseDirectoryPath)
+                blobs.AddNamed(store, instance =>
+                    instance.UseFileSystem(options => options.BaseDirectoryPath = _baseDirectoryPath)
                 );
             }
         });

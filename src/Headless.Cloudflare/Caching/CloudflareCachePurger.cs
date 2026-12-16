@@ -292,10 +292,9 @@ internal sealed class CloudflareCachePurger(
             return;
         }
 
-        var errors =
-            envelope
-                ?.Errors?.Select(static e => new CloudflareApiError { Code = e.Code, Message = e.Message ?? "" })
-                .ToArray()
+        var errors = envelope
+            ?.Errors?.Select(static e => new CloudflareApiError { Code = e.Code, Message = e.Message ?? "" })
+            .ToArray()
             ?? [];
         var cfRay = response.Headers.TryGetValues(CloudflareHeaders.Ray, out var rays) ? string.Join(", ", rays) : null;
         var errorCodes = errors.Length == 0 ? "none" : string.Join(", ", errors.Select(static e => e.Code));

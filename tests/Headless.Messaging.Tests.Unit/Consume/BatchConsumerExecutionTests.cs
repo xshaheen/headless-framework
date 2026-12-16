@@ -50,9 +50,8 @@ public sealed class BatchConsumerExecutionTests : TestBase
     {
         // given: two immediate retries before the delayed one
         _probe.Behavior = static (_, _, _) => throw new TimeoutException("dependency timed out");
-        await using var host = await _StartAsync(
-            maxSize: 3,
-            tune: consumer => consumer.FailurePolicy(policy => policy.Immediate(2).Delayed(1, _RetryDelay, _RetryDelay))
+        await using var host = await _StartAsync(maxSize: 3, tune: consumer =>
+            consumer.FailurePolicy(policy => policy.Immediate(2).Delayed(1, _RetryDelay, _RetryDelay))
         );
         var ids = _Ids(3);
 
@@ -77,9 +76,8 @@ public sealed class BatchConsumerExecutionTests : TestBase
         // given: an exception the failure policy treats as permanent, thrown on every attempt, under a budget of two
         // delayed retries so only the classification can end a row after its first retry
         _probe.Behavior = static (batch, _, _) => throw new ArgumentException("bad input", nameof(batch));
-        await using var host = await _StartAsync(
-            maxSize: 3,
-            tune: consumer => consumer.FailurePolicy(policy => policy.Delayed(2, _RetryDelay, _RetryDelay))
+        await using var host = await _StartAsync(maxSize: 3, tune: consumer =>
+            consumer.FailurePolicy(policy => policy.Delayed(2, _RetryDelay, _RetryDelay))
         );
         var ids = _Ids(3);
 
@@ -291,9 +289,8 @@ public sealed class BatchConsumerExecutionTests : TestBase
     public async Task should_run_the_handler_under_the_batch_tenant_with_no_ambient_consume_context()
     {
         // given
-        await using var host = await _StartAsync(
-            maxSize: 2,
-            configureServices: static services => new MessagingBuilder(services).AddTenantPropagationServices()
+        await using var host = await _StartAsync(maxSize: 2, configureServices: static services =>
+            new MessagingBuilder(services).AddTenantPropagationServices()
         );
         var currentTenant = host.GetRequiredService<ICurrentTenant>();
 
@@ -320,14 +317,11 @@ public sealed class BatchConsumerExecutionTests : TestBase
         // given: leases the store loses three seconds after granting them, renewed every five
         _probe.Behavior = static (_, _, cancellationToken) =>
             new(new TaskCompletionSource().Task.WaitAsync(cancellationToken));
-        await using var host = await _StartAsync(
-            maxSize: 2,
-            configure: static setup =>
-            {
-                PipelineHosts.QuietRetryPickup(setup);
-                setup.Options.RetryPolicy.LeaseRenewalInterval = TimeSpan.FromSeconds(5);
-            }
-        );
+        await using var host = await _StartAsync(maxSize: 2, configure: static setup =>
+        {
+            PipelineHosts.QuietRetryPickup(setup);
+            setup.Options.RetryPolicy.LeaseRenewalInterval = TimeSpan.FromSeconds(5);
+        });
         host.Faults.ExpireLeasesAfter(TimeSpan.FromSeconds(3));
         await _EnqueueAsync(host, "m-1");
         await _EnqueueAsync(host, "m-2");
@@ -362,16 +356,13 @@ public sealed class BatchConsumerExecutionTests : TestBase
                 setup.Options.RetryProcessor.AdaptivePolling = false;
                 setup.Options.RetryProcessor.BaseInterval = PipelineHosts.PollInterval;
                 setup.Options.RetryPolicy.OnTerminal = _probe.RecordTerminalAsync;
-                setup.Tune(
-                    BatchExecutionConsumer.Identity,
-                    consumer =>
-                    {
-                        consumer
-                            .Batch(maxSize, _MaxWait)
-                            .FailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay));
-                        tune?.Invoke(consumer);
-                    }
-                );
+                setup.Tune(BatchExecutionConsumer.Identity, consumer =>
+                {
+                    consumer
+                        .Batch(maxSize, _MaxWait)
+                        .FailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay));
+                    tune?.Invoke(consumer);
+                });
                 configure?.Invoke(setup);
             },
             services =>

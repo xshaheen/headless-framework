@@ -57,14 +57,11 @@ public sealed class HeadlessRateLimitingTests : TestBase
     {
         // given
         await using var limiter = PartitionedRateLimiter.Create<HttpContext, string>(_ =>
-            RateLimitPartition.Get(
-                "quota",
-                static _ => new RejectingQuotaLimiter(
-                    limit: 10,
-                    window: TimeSpan.FromMinutes(2),
-                    retryAfter: TimeSpan.FromSeconds(45)
-                )
-            )
+            RateLimitPartition.Get("quota", static _ => new RejectingQuotaLimiter(
+                limit: 10,
+                window: TimeSpan.FromMinutes(2),
+                retryAfter: TimeSpan.FromSeconds(45)
+            ))
         );
         await using var app = await _CreateAppAsync(limiter);
         using var client = _CreateClient(app);
@@ -126,18 +123,14 @@ public sealed class HeadlessRateLimitingTests : TestBase
         builder.Services.AddRateLimiter(options =>
         {
             options.UseHeadlessProblemDetails();
-            options.GlobalLimiter =
-                globalLimiter
+            options.GlobalLimiter = globalLimiter
                 ?? PartitionedRateLimiter.Create<HttpContext, string>(_ =>
-                    RateLimitPartition.GetFixedWindowLimiter(
-                        "all",
-                        _ => new FixedWindowRateLimiterOptions
-                        {
-                            PermitLimit = 1,
-                            Window = TimeSpan.FromMinutes(1),
-                            QueueLimit = 0,
-                        }
-                    )
+                    RateLimitPartition.GetFixedWindowLimiter("all", _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 1,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0,
+                    })
                 );
         });
 

@@ -114,31 +114,25 @@ public static class SetupCloudflareR2Blob
                 (options, monitor) => _ApplyR2ForcedDefaults(options, monitor.Get(name).GetEffectiveEndpointUrl())
             );
 
-        services.TryAddKeyedSingleton<S3BlobClient>(
-            name,
-            (serviceProvider, _) =>
-                new S3BlobClient(
-                    R2ClientFactory.Create(
-                        serviceProvider.GetRequiredService<IOptionsMonitor<R2BlobStorageOptions>>().Get(name)
-                    ),
-                    _Normalizer
-                )
-        );
-
-        services.AddKeyedSingleton<IBlobStorage>(
-            name,
-            (serviceProvider, _) =>
-                _CreateR2Storage(
-                    serviceProvider,
-                    serviceProvider.GetRequiredKeyedService<S3BlobClient>(name).Client,
+        services.TryAddKeyedSingleton<S3BlobClient>(name, (serviceProvider, _) =>
+            new S3BlobClient(
+                R2ClientFactory.Create(
                     serviceProvider.GetRequiredService<IOptionsMonitor<R2BlobStorageOptions>>().Get(name)
-                )
+                ),
+                _Normalizer
+            )
         );
 
-        services.AddKeyedSingleton<IPresignedUrlBlobStorage>(
-            name,
-            (serviceProvider, _) =>
-                (IPresignedUrlBlobStorage)serviceProvider.GetRequiredKeyedService<IBlobStorage>(name)
+        services.AddKeyedSingleton<IBlobStorage>(name, (serviceProvider, _) =>
+            _CreateR2Storage(
+                serviceProvider,
+                serviceProvider.GetRequiredKeyedService<S3BlobClient>(name).Client,
+                serviceProvider.GetRequiredService<IOptionsMonitor<R2BlobStorageOptions>>().Get(name)
+            )
+        );
+
+        services.AddKeyedSingleton<IPresignedUrlBlobStorage>(name, (serviceProvider, _) =>
+            (IPresignedUrlBlobStorage)serviceProvider.GetRequiredKeyedService<IBlobStorage>(name)
         );
 
         _RegisterHealthCheck(services, checkName: "blobs-cloudflare-r2-" + name, optionsName: name, storeKey: name);

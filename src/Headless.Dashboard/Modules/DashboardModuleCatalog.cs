@@ -29,8 +29,7 @@ internal sealed class DashboardModuleCatalog(
     /// <exception cref="KeyNotFoundException">No module is registered under <paramref name="moduleId"/>.</exception>
     public DashboardModulePolicy GetPolicy(string moduleId)
     {
-        var module =
-            registration.Modules.FirstOrDefault(m => string.Equals(m.Id, moduleId, StringComparison.Ordinal))
+        var module = registration.Modules.FirstOrDefault(m => string.Equals(m.Id, moduleId, StringComparison.Ordinal))
             ?? throw new KeyNotFoundException($"No dashboard module is registered under '{moduleId}'.");
 
         var host = auth.Get(SetupDashboard.AuthenticationName).Host;

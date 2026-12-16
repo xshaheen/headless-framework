@@ -443,21 +443,17 @@ public abstract class DistributedLockTestsBase : TestBase
         const int count = 500;
         var counter = 0;
 
-        await Parallel.ForEachAsync(
-            Enumerable.Range(1, count),
-            AbortToken,
-            async (_, ct) =>
-            {
-                var success = await locker.TryUsingAsync(
-                    resource,
-                    work: () => Interlocked.Increment(ref counter),
-                    acquireTimeout: 10.Seconds(),
-                    cancellationToken: ct
-                );
+        await Parallel.ForEachAsync(Enumerable.Range(1, count), AbortToken, async (_, ct) =>
+        {
+            var success = await locker.TryUsingAsync(
+                resource,
+                work: () => Interlocked.Increment(ref counter),
+                acquireTimeout: 10.Seconds(),
+                cancellationToken: ct
+            );
 
-                success.Should().BeTrue();
-            }
-        );
+            success.Should().BeTrue();
+        });
 
         counter.Should().Be(count);
     }
@@ -472,37 +468,33 @@ public abstract class DistributedLockTestsBase : TestBase
         var used = new List<int>();
         var concurrency = 0;
 
-        await Parallel.ForEachAsync(
-            Enumerable.Range(1, count),
-            AbortToken,
-            async (_, ct) =>
-            {
-                await using var myLock = await locker.TryAcquireAsync(
-                    resource,
-                    new DistributedLockAcquireOptions
-                    {
-                        TimeUntilExpires = TimeSpan.FromMinutes(2),
-                        AcquireTimeout = TimeSpan.FromMinutes(2),
-                    },
-                    ct
-                );
+        await Parallel.ForEachAsync(Enumerable.Range(1, count), AbortToken, async (_, ct) =>
+        {
+            await using var myLock = await locker.TryAcquireAsync(
+                resource,
+                new DistributedLockAcquireOptions
+                {
+                    TimeUntilExpires = TimeSpan.FromMinutes(2),
+                    AcquireTimeout = TimeSpan.FromMinutes(2),
+                },
+                ct
+            );
 
-                myLock.Should().NotBeNull();
+            myLock.Should().NotBeNull();
 
-                var currentConcurrency = Interlocked.Increment(ref concurrency);
-                currentConcurrency.Should().Be(1);
+            var currentConcurrency = Interlocked.Increment(ref concurrency);
+            currentConcurrency.Should().Be(1);
 
-                var item = current;
+            var item = current;
 
-                // Yielding inside the critical section lets every other worker run while this one holds the lock, so a
-                // lock that admits two holders shows up as concurrency above 1.
-                await Task.Yield();
-                used.Add(item);
-                current++;
+            // Yielding inside the critical section lets every other worker run while this one holds the lock, so a
+            // lock that admits two holders shows up as concurrency above 1.
+            await Task.Yield();
+            used.Add(item);
+            current++;
 
-                Interlocked.Decrement(ref concurrency);
-            }
-        );
+            Interlocked.Decrement(ref concurrency);
+        });
 
         used.Should().OnlyHaveUniqueItems();
         used.Should().HaveCount(count);

@@ -46,9 +46,7 @@ public sealed class DatabaseResetPreservationTests : TestBase
         await reset.ResetAsync(connection, AbortToken);
 
         // then
-        (await _CountAsync(connection, SchemaRunner.HistoryTableName))
-            .Should()
-            .Be(1);
+        (await _CountAsync(connection, SchemaRunner.HistoryTableName)).Should().Be(1);
         (await _CountAsync(connection, _EfHistory)).Should().Be(1);
         (await _CountAsync(connection, _Custom)).Should().Be(1);
         (await _CountAsync(connection, _AppData)).Should().Be(0);
@@ -73,9 +71,7 @@ public sealed class DatabaseResetPreservationTests : TestBase
         await reset.ResetAsync(connection, AbortToken);
 
         // then
-        (await _CountAsync(connection, _HostState))
-            .Should()
-            .Be(1);
+        (await _CountAsync(connection, _HostState)).Should().Be(1);
         (await _CountAsync(connection, SchemaRunner.HistoryTableName)).Should().Be(1);
         (await _CountAsync(connection, _EfHistory)).Should().Be(1);
         (await _CountAsync(connection, _AppData)).Should().Be(0);
@@ -141,9 +137,7 @@ public sealed class DatabaseResetPreservationTests : TestBase
         await reset.ResetAsync(connection, AbortToken);
 
         // then
-        (await _CountAsync(connection, _HostState))
-            .Should()
-            .Be(0);
+        (await _CountAsync(connection, _HostState)).Should().Be(0);
         (await _CountAsync(connection, SchemaRunner.HistoryTableName)).Should().Be(1);
     }
 
@@ -160,9 +154,7 @@ public sealed class DatabaseResetPreservationTests : TestBase
         await _server.ResetDatabaseAsync(AbortToken);
 
         // then
-        (await _CountAsync(keeper, _HostState))
-            .Should()
-            .Be(1);
+        (await _CountAsync(keeper, _HostState)).Should().Be(1);
         (await _CountAsync(keeper, SchemaRunner.HistoryTableName)).Should().Be(1);
         (await _CountAsync(keeper, _AppData)).Should().Be(0);
     }
@@ -180,9 +172,7 @@ public sealed class DatabaseResetPreservationTests : TestBase
         await _server.ResetDatabaseAsync(AbortToken);
 
         // then
-        (await _CountAsync(keeper, _HostState))
-            .Should()
-            .Be(0);
+        (await _CountAsync(keeper, _HostState)).Should().Be(0);
         (await _CountAsync(keeper, SchemaRunner.HistoryTableName)).Should().Be(1);
     }
 

@@ -34,9 +34,7 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         await provisioner.ProvisionAsync(AbortToken);
 
         // then
-        (await _BucketExistsAsync())
-            .Should()
-            .BeTrue();
+        (await _BucketExistsAsync()).Should().BeTrue();
     }
 
     [Fact]
@@ -106,9 +104,7 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         await provisioner.PurgeAsync(AbortToken);
 
         // then
-        (await _KeysAsync())
-            .Should()
-            .BeEquivalentTo(_Prefix + "foreign", "other/kept");
+        (await _KeysAsync()).Should().BeEquivalentTo(_Prefix + "foreign", "other/kept");
     }
 
     [Fact]
@@ -140,9 +136,7 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         await provisioner.DeleteAsync(AbortToken);
 
         // then
-        (await _BucketExistsAsync())
-            .Should()
-            .BeFalse();
+        (await _BucketExistsAsync()).Should().BeFalse();
     }
 
     [Fact]
@@ -158,9 +152,7 @@ public abstract class TusS3BucketProvisionerTestsBase(IS3TestBackend backend) : 
         await provisioner.DeleteAsync(AbortToken);
 
         // then
-        (await _BucketExistsAsync())
-            .Should()
-            .BeTrue();
+        (await _BucketExistsAsync()).Should().BeTrue();
         (await _KeysAsync()).Should().Equal("other/kept");
     }
 

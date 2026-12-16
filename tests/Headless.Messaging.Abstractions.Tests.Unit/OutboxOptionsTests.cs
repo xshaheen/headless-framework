@@ -75,10 +75,7 @@ public sealed class OutboxOptionsTests : TestBase
         var original = _FullyPopulated(scheduled);
 
         // when
-        var mutated = original with
-        {
-            MessageId = "changed",
-        };
+        var mutated = original with { MessageId = "changed" };
 
         // then
         mutated.MessageId.Should().Be("changed");

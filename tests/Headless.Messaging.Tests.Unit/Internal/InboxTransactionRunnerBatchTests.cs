@@ -11,8 +11,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tests.Internal;
 
-#pragma warning disable CA2000 // False positive: the fake attempt is handed to the runner, which disposes every attempt it begins.
-
 /// <summary>
 /// The batch form of the inbox attempt protocol: every row's outcome joins the attempt's transaction, so the handler's
 /// writes and the rows' outcomes commit together or not at all, and a refused row rolls the whole batch back.
@@ -384,4 +382,3 @@ public sealed class InboxTransactionRunnerBatchTests : TestBase
 
     #endregion
 }
-#pragma warning restore CA2000

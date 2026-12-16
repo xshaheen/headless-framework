@@ -276,10 +276,7 @@ public sealed class FcmPushNotificationServiceTests : TestBase
     public async Task should_throw_when_collapse_key_exceeds_64_utf8_bytes()
     {
         // given 33 two-byte characters = 66 UTF-8 bytes, though only 33 chars
-        var request = _Request() with
-        {
-            CollapseKey = new string('é', 33),
-        };
+        var request = _Request() with { CollapseKey = new string('é', 33) };
 
         // when
         var action = async () => await _CreateService().SendToDeviceAsync("fid", request, AbortToken);

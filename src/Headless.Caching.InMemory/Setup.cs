@@ -23,14 +23,11 @@ public static class SetupInMemoryCache
         /// <returns>The setup builder for chaining.</returns>
         public HeadlessCachingSetupBuilder UseInMemory(Action<InMemoryCacheOptions>? setupAction = null)
         {
-            setup.RegisterDefaultProvider(
-                CacheConstants.MemoryCacheProvider,
-                services =>
-                {
-                    services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
-                    _AddCacheCore(services, isDefault: true);
-                }
-            );
+            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, services =>
+            {
+                services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
+                _AddCacheCore(services, isDefault: true);
+            });
 
             return setup;
         }
@@ -45,14 +42,11 @@ public static class SetupInMemoryCache
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterDefaultProvider(
-                CacheConstants.MemoryCacheProvider,
-                services =>
-                {
-                    services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
-                    _AddCacheCore(services, isDefault: true);
-                }
-            );
+            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, services =>
+            {
+                services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
+                _AddCacheCore(services, isDefault: true);
+            });
 
             return setup;
         }
@@ -67,14 +61,11 @@ public static class SetupInMemoryCache
         {
             Argument.IsNotNull(configuration);
 
-            setup.RegisterDefaultProvider(
-                CacheConstants.MemoryCacheProvider,
-                services =>
-                {
-                    services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(configuration);
-                    _AddCacheCore(services, isDefault: true);
-                }
-            );
+            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, services =>
+            {
+                services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(configuration);
+                _AddCacheCore(services, isDefault: true);
+            });
 
             return setup;
         }
@@ -88,22 +79,19 @@ public static class SetupInMemoryCache
         /// <returns>The setup builder for chaining.</returns>
         public HeadlessCachingSetupBuilder AddMemoryTier(Action<InMemoryCacheOptions>? setupAction = null)
         {
-            setup.RegisterTierProvider(
-                CacheConstants.MemoryCacheProvider,
-                services =>
+            setup.RegisterTierProvider(CacheConstants.MemoryCacheProvider, services =>
+            {
+                if (setupAction is null)
                 {
-                    if (setupAction is null)
-                    {
-                        services.AddOptions<InMemoryCacheOptions, InMemoryCacheOptionsValidator>();
-                    }
-                    else
-                    {
-                        services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
-                    }
-
-                    _AddCacheCore(services, isDefault: false);
+                    services.AddOptions<InMemoryCacheOptions, InMemoryCacheOptionsValidator>();
                 }
-            );
+                else
+                {
+                    services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
+                }
+
+                _AddCacheCore(services, isDefault: false);
+            });
 
             return setup;
         }
@@ -118,14 +106,11 @@ public static class SetupInMemoryCache
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterTierProvider(
-                CacheConstants.MemoryCacheProvider,
-                services =>
-                {
-                    services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
-                    _AddCacheCore(services, isDefault: false);
-                }
-            );
+            setup.RegisterTierProvider(CacheConstants.MemoryCacheProvider, services =>
+            {
+                services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(setupAction);
+                _AddCacheCore(services, isDefault: false);
+            });
 
             return setup;
         }
@@ -140,14 +125,11 @@ public static class SetupInMemoryCache
         {
             Argument.IsNotNull(configuration);
 
-            setup.RegisterTierProvider(
-                CacheConstants.MemoryCacheProvider,
-                services =>
-                {
-                    services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(configuration);
-                    _AddCacheCore(services, isDefault: false);
-                }
-            );
+            setup.RegisterTierProvider(CacheConstants.MemoryCacheProvider, services =>
+            {
+                services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(configuration);
+                _AddCacheCore(services, isDefault: false);
+            });
 
             return setup;
         }
@@ -164,17 +146,15 @@ public static class SetupInMemoryCache
             static (options, prefix) => options.KeyPrefix = prefix + ":" + options.KeyPrefix
         );
 
-        services.AddKeyedSingleton<ICache>(
-            name,
-            (provider, _) =>
-                new InMemoryCache(
-                    provider.GetRequiredService<TimeProvider>(),
-                    provider.GetRequiredService<IOptionsMonitor<InMemoryCacheOptions>>().Get(name),
-                    provider.GetService<ILogger<InMemoryCache>>(),
-                    provider.GetService<ICacheFactoryLockProvider>(),
-                    provider.GetService<CacheInstrumentationConfig>(),
-                    provider.GetService<CacheEventsConfig>()
-                )
+        services.AddKeyedSingleton<ICache>(name, (provider, _) =>
+            new InMemoryCache(
+                provider.GetRequiredService<TimeProvider>(),
+                provider.GetRequiredService<IOptionsMonitor<InMemoryCacheOptions>>().Get(name),
+                provider.GetService<ILogger<InMemoryCache>>(),
+                provider.GetService<ICacheFactoryLockProvider>(),
+                provider.GetService<CacheInstrumentationConfig>(),
+                provider.GetService<CacheEventsConfig>()
+            )
         );
 
         return services;
@@ -196,9 +176,8 @@ public static class SetupInMemoryCache
 
         if (!isDefault)
         {
-            services.AddKeyedSingleton<ICache>(
-                CacheConstants.MemoryCacheProvider,
-                provider => provider.GetRequiredService<IInMemoryCache>()
+            services.AddKeyedSingleton<ICache>(CacheConstants.MemoryCacheProvider, provider =>
+                provider.GetRequiredService<IInMemoryCache>()
             );
         }
         else

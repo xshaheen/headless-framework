@@ -108,16 +108,15 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
         // Registered here rather than in StartAsync so a scheduler that never started, or one started manually after
         // the host started, still measures from the host's stop.
-        _hostStoppingRegistration =
-            hostLifetime?.ApplicationStopping.Register(
-                static state =>
-                    Interlocked.CompareExchange(
-                        ref ((JobsSchedulerBackgroundService)state!)._hostStopStartedAt,
-                        TimeProvider.System.GetTimestamp(),
-                        0
-                    ),
-                this
-            )
+        _hostStoppingRegistration = hostLifetime?.ApplicationStopping.Register(
+            static state =>
+                Interlocked.CompareExchange(
+                    ref ((JobsSchedulerBackgroundService)state!)._hostStopStartedAt,
+                    TimeProvider.System.GetTimestamp(),
+                    0
+                ),
+            this
+        )
             ?? default;
     }
 

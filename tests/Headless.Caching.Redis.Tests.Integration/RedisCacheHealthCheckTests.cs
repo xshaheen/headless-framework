@@ -22,9 +22,8 @@ public sealed class RedisCacheHealthCheckTests(RedisCacheFixture fixture) : Test
         services.AddHeadlessCaching(setup =>
         {
             setup.UseRedis(options => options.ConnectionMultiplexer = fixture.ConnectionMultiplexer);
-            setup.AddNamed(
-                "tenant",
-                instance => instance.UseRedis(options => options.ConnectionMultiplexer = fixture.ConnectionMultiplexer)
+            setup.AddNamed("tenant", instance =>
+                instance.UseRedis(options => options.ConnectionMultiplexer = fixture.ConnectionMultiplexer)
             );
         });
         await using var provider = services.BuildServiceProvider();

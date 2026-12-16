@@ -25,8 +25,7 @@ public sealed class ConsumerModule<TConsumer> : IMessagingModule
     public static void Register(MessagingCatalogBuilder catalog)
 #pragma warning restore CA1000
     {
-        var attribute =
-            typeof(TConsumer).GetCustomAttribute<MessageConsumerAttribute>()
+        var attribute = typeof(TConsumer).GetCustomAttribute<MessageConsumerAttribute>()
             ?? throw new InvalidOperationException(
                 $"{typeof(TConsumer).FullName} needs a [BusConsumer] or [QueueConsumer] attribute to be registered."
             );

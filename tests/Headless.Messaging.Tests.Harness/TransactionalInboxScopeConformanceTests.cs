@@ -354,8 +354,7 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
             // The runner enlisted this attempt in a unit and handed it over on the context; publishing through
             // it is what makes the rows share the attempt's fate. An injected IBus/IQueue would write standalone
             // rows that survive the fence rejection this test forces.
-            var unitOfWork =
-                context.UnitOfWork
+            var unitOfWork = context.UnitOfWork
                 ?? throw new InvalidOperationException(
                     "The transactional inbox guarantee must hand the consumer its unit."
                 );

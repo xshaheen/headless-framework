@@ -64,10 +64,8 @@ public static class AuthEndpoints
             }
         );
 
-        app.MapGet(
-                "/me",
-                (HttpContext context) =>
-                    Results.Ok(new { userName = context.User.FindFirst(UserClaimTypes.Name)?.Value })
+        app.MapGet("/me", (HttpContext context) =>
+                Results.Ok(new { userName = context.User.FindFirst(UserClaimTypes.Name)?.Value })
             )
             .RequireAuthorization()
             .RequireCors(HeadlessCorsConstants.RestrictedCors);
@@ -112,32 +110,26 @@ public static class NoteEndpoints
         var notes = app.MapGroup("/notes").RequireAuthorization().RequireCors(HeadlessCorsConstants.RestrictedCors);
 
         notes
-            .MapPost(
-                "",
-                (NoteRequest request, NoteStore store) =>
-                {
-                    var note = store.Create(request.Text);
+            .MapPost("", (NoteRequest request, NoteStore store) =>
+            {
+                var note = store.Create(request.Text);
 
-                    return Results.Created($"/notes/{note.Id}", note);
-                }
-            )
+                return Results.Created($"/notes/{note.Id}", note);
+            })
             .WithEntityTag();
 
         notes
-            .MapGet(
-                "/{id:guid}",
-                (Guid id, NoteStore store) => store.Find(id) is { } note ? Results.Ok(note) : Results.NotFound()
+            .MapGet("/{id:guid}", (Guid id, NoteStore store) =>
+                store.Find(id) is { } note ? Results.Ok(note) : Results.NotFound()
             )
             .WithOperationId(_GetNoteOperationId)
             .WithEntityTag();
 
         notes
-            .MapPut(
-                "/{id:guid}",
-                (Guid id, NoteRequest request, IIfMatchContext ifMatch, NoteStore store) =>
-                    store.Update(id, request.Text, ifMatch.GetRequiredEntityTag()) is { } note
-                        ? Results.Ok(note)
-                        : Results.NotFound()
+            .MapPut("/{id:guid}", (Guid id, NoteRequest request, IIfMatchContext ifMatch, NoteStore store) =>
+                store.Update(id, request.Text, ifMatch.GetRequiredEntityTag()) is { } note
+                    ? Results.Ok(note)
+                    : Results.NotFound()
             )
             .RequireIfMatch()
             .WithEntityTagSource(_GetNoteOperationId)
@@ -157,21 +149,18 @@ public static class OrderEndpoints
 
     public static void MapOrderEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapPost(
-                "/orders",
-                async (OrderRequest request, CancellationToken cancellationToken) =>
+        app.MapPost("/orders", async (OrderRequest request, CancellationToken cancellationToken) =>
+            {
+                if (request.DelayMs is > 0)
                 {
-                    if (request.DelayMs is > 0)
-                    {
-                        var delay = TimeSpan.FromMilliseconds(request.DelayMs.Value);
-                        await Task.Delay(delay < _MaxDelay ? delay : _MaxDelay, cancellationToken);
-                    }
-
-                    var order = new OrderView(Guid.CreateVersion7(), request.Item);
-
-                    return Results.Created($"/orders/{order.Id}", order);
+                    var delay = TimeSpan.FromMilliseconds(request.DelayMs.Value);
+                    await Task.Delay(delay < _MaxDelay ? delay : _MaxDelay, cancellationToken);
                 }
-            )
+
+                var order = new OrderView(Guid.CreateVersion7(), request.Item);
+
+                return Results.Created($"/orders/{order.Id}", order);
+            })
             .RequireIdempotencyKey()
             .RequireAuthorization()
             .RequireCors(HeadlessCorsConstants.RestrictedCors);
@@ -187,41 +176,34 @@ public static class UploadEndpoints
 {
     public static void MapUploadEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapPost(
-                "/uploads",
-                async (HttpRequest request, CancellationToken cancellationToken) =>
+        app.MapPost("/uploads", async (HttpRequest request, CancellationToken cancellationToken) =>
+            {
+                if (!request.HasFormContentType)
                 {
-                    if (!request.HasFormContentType)
-                    {
-                        return Results.Problem(statusCode: StatusCodes.Status415UnsupportedMediaType);
-                    }
-
-                    var form = await request.ReadFormAsync(cancellationToken);
-                    var boundary = HeaderUtilities
-                        .RemoveQuotes(MediaTypeHeaderValue.Parse(request.ContentType).Boundary)
-                        .ToString();
-
-                    return Results.Ok(
-                        new UploadEcho(
-                            request.ContentType!,
-                            boundary,
-                            form.ToDictionary(
-                                field => field.Key,
-                                field => field.Value.ToString(),
-                                StringComparer.Ordinal
-                            ),
-                            [
-                                .. form.Files.Select(file => new UploadedFile(
-                                    file.Name,
-                                    file.FileName,
-                                    file.ContentType,
-                                    file.Length
-                                )),
-                            ]
-                        )
-                    );
+                    return Results.Problem(statusCode: StatusCodes.Status415UnsupportedMediaType);
                 }
-            )
+
+                var form = await request.ReadFormAsync(cancellationToken);
+                var boundary = HeaderUtilities
+                    .RemoveQuotes(MediaTypeHeaderValue.Parse(request.ContentType).Boundary)
+                    .ToString();
+
+                return Results.Ok(
+                    new UploadEcho(
+                        request.ContentType!,
+                        boundary,
+                        form.ToDictionary(field => field.Key, field => field.Value.ToString(), StringComparer.Ordinal),
+                        [
+                            .. form.Files.Select(file => new UploadedFile(
+                                file.Name,
+                                file.FileName,
+                                file.ContentType,
+                                file.Length
+                            )),
+                        ]
+                    )
+                );
+            })
             .RequireAuthorization()
             .RequireCors(HeadlessCorsConstants.RestrictedCors);
     }
@@ -251,13 +233,10 @@ public static class ProblemEndpoints
         // 409 with errors[].code g:concurrency_failure: a conflict lists its errors. The declaration puts the code in the
         // operation's x-headless-problem-codes.
         problems
-            .MapPost(
-                "/conflict",
-                () =>
-                {
-                    throw new ConflictException(GeneralErrors.ConcurrencyFailure());
-                }
-            )
+            .MapPost("/conflict", () =>
+            {
+                throw new ConflictException(GeneralErrors.ConcurrencyFailure());
+            })
             .ProducesErrorCode(StatusCodes.Status409Conflict, GeneralErrors.Codes.ConcurrencyFailure);
 
         // 200 once per hour, then 429 with error.code g:rate_limit_exceeded and Retry-After.

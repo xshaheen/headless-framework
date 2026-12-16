@@ -71,9 +71,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         }
 
         // then
-        (await _CountGrantsAsync())
-            .Should()
-            .Be(0);
+        (await _CountGrantsAsync()).Should().Be(0);
         (await store.IsGrantedAsync("Users.Create", "Role", "admin", AbortToken))
             .Should()
             .Be(PermissionGrantStatus.Undefined);
@@ -174,9 +172,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         }
 
         // then — rollback leaves both rows intact
-        (await _CountGrantsAsync())
-            .Should()
-            .Be(2);
+        (await _CountGrantsAsync()).Should().Be(2);
 
         // when — commit the selective unset of Users.Create only
         await using (var committed = await _BeginAsync(host, connection))
@@ -186,18 +182,14 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         }
 
         // then — only Users.Delete remains
-        (await _CountGrantsAsync())
-            .Should()
-            .Be(1);
+        (await _CountGrantsAsync()).Should().Be(1);
 
         // when — unset the remaining permission via IPermissionManager.UnsetAsync (and unsetting an already-absent name is a no-op)
         await manager.UnsetAsync("Users.Delete", PermissionGrantProviderNames.Role, "admin", AbortToken);
         await manager.UnsetAsync("Users.Delete", PermissionGrantProviderNames.Role, "admin", AbortToken);
 
         // then — all rows removed cleanly
-        (await _CountGrantsAsync())
-            .Should()
-            .Be(0);
+        (await _CountGrantsAsync()).Should().Be(0);
     }
 
     [Fact]
@@ -418,15 +410,12 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
     private async Task<IHost> _StartHostAsync()
     {
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var host = fixture.CreateHost(
-            _Schema,
-            configureServices: services =>
-            {
-                // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
-                services.AddSingleton(Substitute.For<IDistributedLock>());
-                services.AddPermissionDefinitionProvider<UsersPermissionDefinitionProvider>();
-            }
-        );
+        var host = fixture.CreateHost(_Schema, configureServices: services =>
+        {
+            // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
+            services.AddSingleton(Substitute.For<IDistributedLock>());
+            services.AddPermissionDefinitionProvider<UsersPermissionDefinitionProvider>();
+        });
         await host.StartAsync(AbortToken);
 
         return host;

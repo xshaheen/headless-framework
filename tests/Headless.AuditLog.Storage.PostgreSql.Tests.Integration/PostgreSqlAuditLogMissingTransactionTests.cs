@@ -49,9 +49,7 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
         }
 
         // then — only the first save's entity and audit row exist
-        (await _CountNotesAsync(host, id))
-            .Should()
-            .Be(1);
+        (await _CountNotesAsync(host, id)).Should().Be(1);
         (await _CountAuditRowsAsync("entity_id", id.ToString())).Should().Be(1);
     }
 
@@ -73,9 +71,7 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
         }
 
         // then
-        (await _CountNotesAsync(host, id))
-            .Should()
-            .Be(0);
+        (await _CountNotesAsync(host, id)).Should().Be(0);
         (await _CountAuditRowsAsync("entity_id", id.ToString())).Should().Be(0);
     }
 
@@ -145,9 +141,7 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
         await auditLog.LogAsync(new AuditLogWriteRequest { Action = "lenient.log_outside" }, AbortToken);
 
         // then
-        (await _CountAuditRowsAsync("action", "lenient.log_outside"))
-            .Should()
-            .Be(1);
+        (await _CountAuditRowsAsync("action", "lenient.log_outside")).Should().Be(1);
     }
 
     [Fact]
@@ -165,9 +159,7 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
         await transaction.RollbackAsync(AbortToken);
 
         // then
-        (await _CountAuditRowsAsync("action", "strict.writer"))
-            .Should()
-            .Be(1);
+        (await _CountAuditRowsAsync("action", "strict.writer")).Should().Be(1);
     }
 
     [Fact]

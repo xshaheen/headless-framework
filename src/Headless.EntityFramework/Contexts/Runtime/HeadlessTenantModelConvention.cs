@@ -29,8 +29,8 @@ internal sealed class HeadlessTenantModelConvention(DbContext db) : IModelFinali
             _ValidateMapping(root);
             var name = root.GetTenantPropertyName()!;
             var property = root.FindProperty(name);
-            var clrPropertyType =
-                root.ClrType.GetProperty(name)?.PropertyType ?? root.ClrType.GetField(name)?.FieldType;
+            var clrPropertyType = root.ClrType.GetProperty(name)?.PropertyType
+                ?? root.ClrType.GetField(name)?.FieldType;
             if (
                 (property is not null && property.ClrType != typeof(string))
                 || (property is null && clrPropertyType is not null && clrPropertyType != typeof(string))

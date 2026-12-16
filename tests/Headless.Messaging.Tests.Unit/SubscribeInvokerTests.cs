@@ -76,9 +76,8 @@ public sealed class SubscribeInvokerTests : TestBase
         var mediumMessage = _CreateRawMediumMessage("""{"id":"camel-case-payload"}""");
 
         // when
-        await _InvokeAsync<InvokerTestConsumer>(
-            mediumMessage,
-            setup => setup.Options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        await _InvokeAsync<InvokerTestConsumer>(mediumMessage, setup =>
+            setup.Options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase
         );
 
         // then

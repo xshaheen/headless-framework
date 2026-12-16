@@ -494,10 +494,8 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
             BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
         )!;
         var gate = gateField.GetValue(client)!;
-#pragma warning disable REFL009, REFL017 // REFL009/REFL017: refactor-safe nameof(ConsumerPauseGate.IsPaused) reflected over an object-typed private field; the member exists.
         var isPausedProp = gate.GetType()
             .GetProperty(nameof(ConsumerPauseGate.IsPaused), BindingFlags.Public | BindingFlags.Instance)!;
-#pragma warning restore REFL009, REFL017
 
         ((bool)isPausedProp.GetValue(gate)!).Should().BeFalse();
 
@@ -521,9 +519,7 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
         await client.ResumeAsync(AbortToken);
 
         // Resume only opens the gate before first ListeningAsync startup.
-        ((int)startedField.GetValue(client)!)
-            .Should()
-            .Be(0);
+        ((int)startedField.GetValue(client)!).Should().Be(0);
     }
 
     [Theory]

@@ -104,14 +104,8 @@ public sealed class EndpointsExtensionsWireShapeTests : TestBase
         var app = builder.Build();
 
         app.UseExceptionHandler();
-        app.MapGet(
-            "/redirect-mismatch",
-            (IProblemDetailsCreator problemDetailsCreator) =>
-                EndpointsExtensions.BuildRedirectResultOrBadRequest(
-                    synthesizedRedirectUri,
-                    mainHost,
-                    problemDetailsCreator
-                )
+        app.MapGet("/redirect-mismatch", (IProblemDetailsCreator problemDetailsCreator) =>
+            EndpointsExtensions.BuildRedirectResultOrBadRequest(synthesizedRedirectUri, mainHost, problemDetailsCreator)
         );
 
         await app.StartAsync(AbortToken);

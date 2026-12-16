@@ -153,9 +153,7 @@ public sealed class RedisHybridCacheBackplaneTests(RedisCacheFixture fixture) : 
             await _RunMaintenanceAsync(cache);
             _GetTagMarkerCount(cache).Should().Be(2);
             // Redis and the imported L1 copy agree that the frame and the marker have the same timestamp.
-            (await cache.GetAsync<string>("redis-origin", AbortToken))
-                .Value.Should()
-                .Be("remote");
+            (await cache.GetAsync<string>("redis-origin", AbortToken)).Value.Should().Be("remote");
         }
         finally
         {
@@ -194,17 +192,14 @@ public sealed class RedisHybridCacheBackplaneTests(RedisCacheFixture fixture) : 
         return (Task)method!.Invoke(cache, parameters: null)!;
     }
 
-#pragma warning disable REFL009 // The private storage field differs on the base revision used for regression proof.
     private static int _GetTagMarkerCount(InMemoryCache cache)
     {
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
         var state = typeof(InMemoryCache).GetField("_state", flags)?.GetValue(cache);
-        var markers =
-            state?.GetType().GetProperty("TagMarkers")?.GetValue(state)
+        var markers = state?.GetType().GetProperty("TagMarkers")?.GetValue(state)
             ?? typeof(InMemoryCache).GetField("_tagMarkers", flags)!.GetValue(cache)!;
         return (int)markers.GetType().GetProperty("Count")!.GetValue(markers)!;
     }
-#pragma warning restore REFL009
 
     private async Task<BackplaneHost> _StartHostAsync(string keyPrefix, TimeProvider? timeProvider = null)
     {

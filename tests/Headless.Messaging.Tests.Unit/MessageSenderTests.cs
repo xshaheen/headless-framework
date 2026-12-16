@@ -173,57 +173,50 @@ public sealed class MessageSenderTests : TestBase
     private static MeterListener _ListenToOutboxTerminal(
         string destinationName,
         List<(string? ErrorType, string? Lane)> terminal
-    ) =>
-        _ListenToMetric(
-            MessagingMetrics.OutboxTerminalName,
-            tags =>
+    ) => _ListenToMetric(MessagingMetrics.OutboxTerminalName, tags =>
+        {
+            string? destination = null;
+            string? errorType = null;
+            string? lane = null;
+            foreach (var tag in tags)
             {
-                string? destination = null;
-                string? errorType = null;
-                string? lane = null;
-                foreach (var tag in tags)
+                if (string.Equals(tag.Key, MessagingMetrics.TagDestinationName, StringComparison.Ordinal))
                 {
-                    if (string.Equals(tag.Key, MessagingMetrics.TagDestinationName, StringComparison.Ordinal))
-                    {
-                        destination = tag.Value?.ToString();
-                    }
-                    else if (string.Equals(tag.Key, MessagingMetrics.TagErrorType, StringComparison.Ordinal))
-                    {
-                        errorType = tag.Value?.ToString();
-                    }
-                    else if (string.Equals(tag.Key, MessagingTags.Lane, StringComparison.Ordinal))
-                    {
-                        lane = tag.Value?.ToString();
-                    }
+                    destination = tag.Value?.ToString();
                 }
-
-                if (string.Equals(destination, destinationName, StringComparison.Ordinal))
+                else if (string.Equals(tag.Key, MessagingMetrics.TagErrorType, StringComparison.Ordinal))
                 {
-                    lock (terminal)
-                    {
-                        terminal.Add((errorType, lane));
-                    }
+                    errorType = tag.Value?.ToString();
+                }
+                else if (string.Equals(tag.Key, MessagingTags.Lane, StringComparison.Ordinal))
+                {
+                    lane = tag.Value?.ToString();
                 }
             }
-        );
+
+            if (string.Equals(destination, destinationName, StringComparison.Ordinal))
+            {
+                lock (terminal)
+                {
+                    terminal.Add((errorType, lane));
+                }
+            }
+        });
 
     private static MeterListener _ListenToSendExpired(List<string?> lanes) =>
-        _ListenToMetric(
-            MessagingMetrics.SendExpiredName,
-            tags =>
+        _ListenToMetric(MessagingMetrics.SendExpiredName, tags =>
+        {
+            foreach (var tag in tags)
             {
-                foreach (var tag in tags)
+                if (string.Equals(tag.Key, MessagingTags.Lane, StringComparison.Ordinal))
                 {
-                    if (string.Equals(tag.Key, MessagingTags.Lane, StringComparison.Ordinal))
+                    lock (lanes)
                     {
-                        lock (lanes)
-                        {
-                            lanes.Add(tag.Value?.ToString());
-                        }
+                        lanes.Add(tag.Value?.ToString());
                     }
                 }
             }
-        );
+        });
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static Exception _CatchBrokerTimeout()

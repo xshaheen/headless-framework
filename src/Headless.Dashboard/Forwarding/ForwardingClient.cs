@@ -336,13 +336,12 @@ internal sealed class ForwardingClient(
         }
         else if (identity is ClaimsIdentity claimsIdentity)
         {
-            candidate =
-                claimsIdentity
-                    .FindFirst(claim =>
-                        string.Equals(claim.Type, ClaimTypes.NameIdentifier, StringComparison.Ordinal)
-                        && !string.IsNullOrWhiteSpace(claim.Value)
-                    )
-                    ?.Value
+            candidate = claimsIdentity
+                .FindFirst(claim =>
+                    string.Equals(claim.Type, ClaimTypes.NameIdentifier, StringComparison.Ordinal)
+                    && !string.IsNullOrWhiteSpace(claim.Value)
+                )
+                ?.Value
                 ?? claimsIdentity
                     .FindFirst(claim =>
                         string.Equals(claim.Type, "sub", StringComparison.Ordinal)

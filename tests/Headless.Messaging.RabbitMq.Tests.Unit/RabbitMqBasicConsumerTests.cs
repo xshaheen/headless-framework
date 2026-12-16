@@ -62,14 +62,11 @@ public sealed class RabbitMqBasicConsumerTests : TestBase
     {
         var consumeCallCount = 0;
 
-        using var consumer = _CreateConsumer(
-            concurrent: concurrent,
-            onMessage: (_, _) =>
-            {
-                consumeCallCount++;
-                return Task.CompletedTask;
-            }
-        );
+        using var consumer = _CreateConsumer(concurrent: concurrent, onMessage: (_, _) =>
+        {
+            consumeCallCount++;
+            return Task.CompletedTask;
+        });
 
         await _DeliverAsync(consumer, 123ul);
         await _WaitForHandlersAsync(consumer);
@@ -449,14 +446,11 @@ public sealed class RabbitMqBasicConsumerTests : TestBase
     {
         var handlerStarted = _CreateSignal();
         var releaseHandler = _CreateSignal();
-        using var consumer = _CreateConsumer(
-            concurrent: concurrent,
-            onMessage: async (_, _) =>
-            {
-                handlerStarted.TrySetResult();
-                await releaseHandler.Task.Bounded();
-            }
-        );
+        using var consumer = _CreateConsumer(concurrent: concurrent, onMessage: async (_, _) =>
+        {
+            handlerStarted.TrySetResult();
+            await releaseHandler.Task.Bounded();
+        });
 
         // The handler runs off the delivering call, so the test waits for it to start before draining.
 #pragma warning disable CA2025 // False positive: the test awaits this delivery below, before the consumer is disposed.
@@ -480,14 +474,11 @@ public sealed class RabbitMqBasicConsumerTests : TestBase
     {
         var handlerStarted = _CreateSignal();
         var releaseHandler = _CreateSignal();
-        using var consumer = _CreateConsumer(
-            concurrent: 1,
-            onMessage: async (_, _) =>
-            {
-                handlerStarted.TrySetResult();
-                await releaseHandler.Task.Bounded();
-            }
-        );
+        using var consumer = _CreateConsumer(concurrent: 1, onMessage: async (_, _) =>
+        {
+            handlerStarted.TrySetResult();
+            await releaseHandler.Task.Bounded();
+        });
 
         await _DeliverAsync(consumer);
         await _WaitForSignalAsync(handlerStarted.Task);
@@ -506,15 +497,12 @@ public sealed class RabbitMqBasicConsumerTests : TestBase
         var handlerStarted = _CreateSignal();
         var releaseHandler = _CreateSignal();
         var dispatched = 0;
-        using var consumer = _CreateConsumer(
-            concurrent: 1,
-            onMessage: async (_, _) =>
-            {
-                Interlocked.Increment(ref dispatched);
-                handlerStarted.TrySetResult();
-                await releaseHandler.Task.Bounded();
-            }
-        );
+        using var consumer = _CreateConsumer(concurrent: 1, onMessage: async (_, _) =>
+        {
+            Interlocked.Increment(ref dispatched);
+            handlerStarted.TrySetResult();
+            await releaseHandler.Task.Bounded();
+        });
 
         await _DeliverAsync(consumer, 1ul);
         await _WaitForSignalAsync(handlerStarted.Task);
@@ -537,14 +525,11 @@ public sealed class RabbitMqBasicConsumerTests : TestBase
     {
         var handlerStarted = _CreateSignal();
         var releaseHandler = _CreateSignal();
-        using var consumer = _CreateConsumer(
-            concurrent: 1,
-            onMessage: async (_, _) =>
-            {
-                handlerStarted.TrySetResult();
-                await releaseHandler.Task.Bounded();
-            }
-        );
+        using var consumer = _CreateConsumer(concurrent: 1, onMessage: async (_, _) =>
+        {
+            handlerStarted.TrySetResult();
+            await releaseHandler.Task.Bounded();
+        });
 
         await _DeliverAsync(consumer, 1ul);
         await _WaitForSignalAsync(handlerStarted.Task);
@@ -666,14 +651,11 @@ public sealed class RabbitMqBasicConsumerTests : TestBase
     public async Task should_not_dispatch_deliveries_after_dispatching_stops(byte concurrent)
     {
         var callbackInvoked = false;
-        using var consumer = _CreateConsumer(
-            concurrent: concurrent,
-            onMessage: (_, _) =>
-            {
-                callbackInvoked = true;
-                return Task.CompletedTask;
-            }
-        );
+        using var consumer = _CreateConsumer(concurrent: concurrent, onMessage: (_, _) =>
+        {
+            callbackInvoked = true;
+            return Task.CompletedTask;
+        });
         await consumer.DrainAsync(TimeSpan.FromSeconds(5), TimeProvider.System);
 
         await _DeliverAsync(consumer, 7ul);

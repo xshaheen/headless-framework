@@ -167,10 +167,7 @@ public sealed class TraceTreeBuilderTests : TestBase
     {
         var parent = _Run("run-p", at: 10);
         // A chain child waiting on its parent has no due time; answered first, it still lists after timed siblings.
-        var waiting = _Run("run-wait", at: 0, causation: _Key(DashboardTraceKeyKind.Run, "run-p")) with
-        {
-            At = null,
-        };
+        var waiting = _Run("run-wait", at: 0, causation: _Key(DashboardTraceKeyKind.Run, "run-p")) with { At = null };
         var timedChild = _Run("run-c", at: 20, causation: _Key(DashboardTraceKeyKind.Run, "run-p"));
         var waitingRoot = _Run("run-root-wait", at: 0) with { At = null };
         var laterRoot = _Run("run-late", at: 30);

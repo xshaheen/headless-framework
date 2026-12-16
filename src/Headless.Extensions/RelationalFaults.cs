@@ -474,9 +474,8 @@ public static partial class RelationalFaults
     {
         return
             _ConstraintNameProperties
-                .GetOrAdd(
-                    exception.GetType(),
-                    static type => type.GetProperty("ConstraintName", BindingFlags.Public | BindingFlags.Instance)
+                .GetOrAdd(exception.GetType(), static type =>
+                    type.GetProperty("ConstraintName", BindingFlags.Public | BindingFlags.Instance)
                 )
                 ?.GetValue(exception) as string
                 is { Length: > 0 } name
@@ -492,10 +491,8 @@ public static partial class RelationalFaults
         }
 
         return _SqliteExtendedErrorCodeProperties
-                .GetOrAdd(
-                    exception.GetType(),
-                    static type =>
-                        type.GetProperty("SqliteExtendedErrorCode", BindingFlags.Public | BindingFlags.Instance)
+                .GetOrAdd(exception.GetType(), static type =>
+                    type.GetProperty("SqliteExtendedErrorCode", BindingFlags.Public | BindingFlags.Instance)
                 )
                 ?.GetValue(exception) as int?;
     }

@@ -39,9 +39,7 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
         }
 
         // Assert while the holding connection is still open so connection-close cannot be what drops the lock.
-        (await _CountAdvisoryLocksAsync(key))
-            .Should()
-            .Be(0);
+        (await _CountAdvisoryLocksAsync(key)).Should().Be(0);
     }
 
     [Fact]
@@ -533,7 +531,6 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
         return (long)(await command.ExecuteScalarAsync(AbortToken) ?? 0L);
     }
 
-#pragma warning disable CA2000 // Test fake with no resources; it must stay externally owned, so nothing disposes it.
     // isExternallyOwned MUST stay true: the savepoint-failure path under test only runs when the connection is
     // externally owned; flipping it to false skips the SAVEPOINT entirely and the wrong exception surfaces.
     private sealed class ThrowingSavePointDatabaseConnection()
@@ -551,7 +548,6 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
             CancellationToken cancellationToken
         ) => throw new NotSupportedException();
     }
-#pragma warning restore CA2000
 
     private sealed class ThrowingSavePointDbConnection : DbConnection
     {

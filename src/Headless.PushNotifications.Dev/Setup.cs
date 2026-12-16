@@ -41,10 +41,8 @@ public static class SetupDevPushNotifications
             Argument.IsNotNull(config);
 
             setup.RegisterDefaultProvider(services =>
-                DevPushNotificationRegistration.AddCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(config, n)
+                DevPushNotificationRegistration.AddCore(services, name: null, (s, n) =>
+                    s.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(config, n)
                 )
             );
 
@@ -62,10 +60,8 @@ public static class SetupDevPushNotifications
             Argument.IsNotNull(configure);
 
             setup.RegisterDefaultProvider(services =>
-                DevPushNotificationRegistration.AddCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(configure, n)
+                DevPushNotificationRegistration.AddCore(services, name: null, (s, n) =>
+                    s.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(configure, n)
                 )
             );
 
@@ -86,10 +82,8 @@ public static class SetupDevPushNotifications
             Argument.IsNotNull(configure);
 
             setup.RegisterDefaultProvider(services =>
-                DevPushNotificationRegistration.AddCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(configure, n)
+                DevPushNotificationRegistration.AddCore(services, name: null, (s, n) =>
+                    s.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(configure, n)
                 )
             );
 
@@ -146,10 +140,8 @@ public static class SetupDevPushNotificationsNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                DevPushNotificationRegistration.AddCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(config, n)
+                DevPushNotificationRegistration.AddCore(services, name, (s, n) =>
+                    s.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(config, n)
                 )
             );
 
@@ -170,10 +162,8 @@ public static class SetupDevPushNotificationsNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                DevPushNotificationRegistration.AddCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(configure, n)
+                DevPushNotificationRegistration.AddCore(services, name, (s, n) =>
+                    s.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(configure, n)
                 )
             );
 
@@ -196,10 +186,8 @@ public static class SetupDevPushNotificationsNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                DevPushNotificationRegistration.AddCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(configure, n)
+                DevPushNotificationRegistration.AddCore(services, name, (s, n) =>
+                    s.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(configure, n)
                 )
             );
 

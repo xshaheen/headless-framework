@@ -97,24 +97,19 @@ public sealed class ReCaptchaSetupTests
     [InlineData(false, "factory")]
     public void named_overloads_resolve_by_name(bool isV3, string mode)
     {
-        using var sp = _BuildProvider(builder =>
-            builder.AddNamed(
-                "named",
-                instance =>
+        using var sp = _BuildProvider(builder => builder.AddNamed("named", instance =>
+            {
+                _ = (isV3, mode) switch
                 {
-                    _ = (isV3, mode) switch
-                    {
-                        (true, "action") => instance.UseReCaptchaV3(static _ => { }),
-                        (true, "config") => instance.UseReCaptchaV3(_Section("ReCaptchaV3", "ck", "cs")),
-                        (true, "factory") => instance.UseReCaptchaV3(static (_, _) => { }),
-                        (false, "action") => instance.UseReCaptchaV2(static _ => { }),
-                        (false, "config") => instance.UseReCaptchaV2(_Section("ReCaptchaV2", "ck", "cs")),
-                        (false, "factory") => instance.UseReCaptchaV2(static (_, _) => { }),
-                        _ => throw new ArgumentOutOfRangeException(nameof(mode)),
-                    };
-                }
-            )
-        );
+                    (true, "action") => instance.UseReCaptchaV3(static _ => { }),
+                    (true, "config") => instance.UseReCaptchaV3(_Section("ReCaptchaV3", "ck", "cs")),
+                    (true, "factory") => instance.UseReCaptchaV3(static (_, _) => { }),
+                    (false, "action") => instance.UseReCaptchaV2(static _ => { }),
+                    (false, "config") => instance.UseReCaptchaV2(_Section("ReCaptchaV2", "ck", "cs")),
+                    (false, "factory") => instance.UseReCaptchaV2(static (_, _) => { }),
+                    _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+                };
+            }));
 
         var verifier = sp.GetRequiredService<ICaptchaProvider>().GetVerifier("named");
         if (isV3)

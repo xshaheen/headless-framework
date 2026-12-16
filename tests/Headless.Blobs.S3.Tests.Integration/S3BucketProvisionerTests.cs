@@ -30,15 +30,13 @@ public sealed class S3BucketProvisionerTests(RustFsFixture fixture) : TestBase
                 options.SecretAccessKey = RustFsFixture.SecretKey;
                 options.EndpointUrl = fixture.ConnectionString;
             });
-            blobs.AddNamed(
-                "archive",
-                store =>
-                    store.UseS3Compatible(
-                        fixture.ConnectionString,
-                        RustFsFixture.AccessKey,
-                        RustFsFixture.SecretKey,
-                        options => options.AllowInsecureHttp = true
-                    )
+            blobs.AddNamed("archive", store =>
+                store.UseS3Compatible(
+                    fixture.ConnectionString,
+                    RustFsFixture.AccessKey,
+                    RustFsFixture.SecretKey,
+                    options => options.AllowInsecureHttp = true
+                )
             );
             blobs.AddS3BucketProvisioner(container, createOnLoopback: true);
             blobs.AddS3BucketProvisioner(container, storeName: "archive", createOnLoopback: true);

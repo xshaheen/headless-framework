@@ -22,13 +22,11 @@ public static class SetupGuidGenerator
         /// <returns>The same service collection for chaining.</returns>
         public IServiceCollection AddHeadlessGuidGenerator(SequentialGuidType defaultType = SequentialGuidType.Version7)
         {
-            services.TryAddKeyedSingleton<IGuidGenerator>(
-                SequentialGuidType.Version7,
-                static (_, _) => new SequentialGuidGenerator(SequentialGuidType.Version7)
+            services.TryAddKeyedSingleton<IGuidGenerator>(SequentialGuidType.Version7, static (_, _) =>
+                new SequentialGuidGenerator(SequentialGuidType.Version7)
             );
-            services.TryAddKeyedSingleton<IGuidGenerator>(
-                SequentialGuidType.SqlServer,
-                static (_, _) => new SequentialGuidGenerator(SequentialGuidType.SqlServer)
+            services.TryAddKeyedSingleton<IGuidGenerator>(SequentialGuidType.SqlServer, static (_, _) =>
+                new SequentialGuidGenerator(SequentialGuidType.SqlServer)
             );
             services.TryAddSingleton<IGuidGenerator>(new SequentialGuidGenerator(defaultType));
 

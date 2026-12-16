@@ -596,34 +596,29 @@ internal class S3BlobStorage(
         };
 
         await Parallel
-            .ForAsync(
-                0,
-                batchEntries.Count,
-                existsOptions,
-                async (j, ct) =>
-                {
-                    var entry = batchEntries[j];
+            .ForAsync(0, batchEntries.Count, existsOptions, async (j, ct) =>
+            {
+                var entry = batchEntries[j];
 
-                    try
+                try
+                {
+                    if (await _ExistsAsync(entry.Bucket, entry.Key, ct).ConfigureAwait(false))
                     {
-                        if (await _ExistsAsync(entry.Bucket, entry.Key, ct).ConfigureAwait(false))
-                        {
-                            keyExists[j] = true;
-                        }
-                        else
-                        {
-                            results[entry.Index] = new BlobBulkResult(
-                                entry.Location,
-                                Result<bool, Exception>.Ok(value: false)
-                            );
-                        }
+                        keyExists[j] = true;
                     }
-                    catch (Exception e) when (e is not OperationCanceledException)
+                    else
                     {
-                        results[entry.Index] = new BlobBulkResult(entry.Location, Result<bool, Exception>.Fail(e));
+                        results[entry.Index] = new BlobBulkResult(
+                            entry.Location,
+                            Result<bool, Exception>.Ok(value: false)
+                        );
                     }
                 }
-            )
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    results[entry.Index] = new BlobBulkResult(entry.Location, Result<bool, Exception>.Fail(e));
+                }
+            })
             .ConfigureAwait(false);
 
         var deleteEntries = new List<(int Index, BlobLocation Location, string Bucket, string Key)>(batchEntries.Count);
@@ -965,8 +960,7 @@ internal class S3BlobStorage(
 
         initiated.HttpStatusCode.EnsureSuccessStatusCode();
 
-        var uploadId =
-            initiated.UploadId
+        var uploadId = initiated.UploadId
             ?? throw new InvalidOperationException("S3 initiated a multipart copy without returning an upload id.");
 
         var ranges = ComputeCopyPartRanges(head.ContentLength);
@@ -1363,34 +1357,29 @@ internal class S3BlobStorage(
         };
 
         await Parallel
-            .ForAsync(
-                0,
-                items.Count,
-                options,
-                async (i, ct) =>
-                {
-                    var item = items[i];
-                    var request = new GetObjectMetadataRequest { BucketName = bucket, Key = item.BlobKey };
+            .ForAsync(0, items.Count, options, async (i, ct) =>
+            {
+                var item = items[i];
+                var request = new GetObjectMetadataRequest { BucketName = bucket, Key = item.BlobKey };
 
-                    try
+                try
+                {
+                    var response = await s3.GetObjectMetadataAsync(request, ct).ConfigureAwait(false);
+                    var metadata = _ToDictionary(response.Metadata);
+                    enriched[i] = new BlobInfo
                     {
-                        var response = await s3.GetObjectMetadataAsync(request, ct).ConfigureAwait(false);
-                        var metadata = _ToDictionary(response.Metadata);
-                        enriched[i] = new BlobInfo
-                        {
-                            BlobKey = item.BlobKey,
-                            Created = BlobStorageHelpers.ParseUploadDate(metadata, DateTimeOffset.MinValue),
-                            Modified = item.Modified,
-                            Size = item.Size,
-                            Metadata = BlobStorageHelpers.ToUserMetadata(metadata),
-                        };
-                    }
-                    catch (AmazonS3Exception e) when (e.StatusCode is HttpStatusCode.NotFound)
-                    {
-                        enriched[i] = item;
-                    }
+                        BlobKey = item.BlobKey,
+                        Created = BlobStorageHelpers.ParseUploadDate(metadata, DateTimeOffset.MinValue),
+                        Modified = item.Modified,
+                        Size = item.Size,
+                        Metadata = BlobStorageHelpers.ToUserMetadata(metadata),
+                    };
                 }
-            )
+                catch (AmazonS3Exception e) when (e.StatusCode is HttpStatusCode.NotFound)
+                {
+                    enriched[i] = item;
+                }
+            })
             .ConfigureAwait(false);
 
         return enriched;

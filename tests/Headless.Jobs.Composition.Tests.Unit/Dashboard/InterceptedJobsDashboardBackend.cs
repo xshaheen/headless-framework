@@ -66,23 +66,19 @@ internal class InterceptedJobsDashboardBackend : DispatchProxy
         var method = targetMethod ?? throw new InvalidOperationException("The proxy was called with no method.");
         var arguments = args ?? [];
 
-        return _intercept(
-            method.Name,
-            arguments,
-            () =>
+        return _intercept(method.Name, arguments, () =>
+        {
+            try
             {
-                try
-                {
-                    return method.Invoke(_inner, arguments);
-                }
-                catch (TargetInvocationException exception) when (exception.InnerException is { } inner)
-                {
-                    ExceptionDispatchInfo.Throw(inner);
-
-                    throw;
-                }
+                return method.Invoke(_inner, arguments);
             }
-        );
+            catch (TargetInvocationException exception) when (exception.InnerException is { } inner)
+            {
+                ExceptionDispatchInfo.Throw(inner);
+
+                throw;
+            }
+        });
     }
 }
 

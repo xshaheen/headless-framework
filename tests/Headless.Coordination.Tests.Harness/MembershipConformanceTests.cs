@@ -507,9 +507,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
         // Alive immediately after register.
-        (await store.ReadNodeLivenessAsync(identity, AbortToken))
-            .Should()
-            .Be(NodeLivenessState.Alive);
+        (await store.ReadNodeLivenessAsync(identity, AbortToken)).Should().Be(NodeLivenessState.Alive);
 
         // Aged into the suspicion band -> Suspected.
         // real-wait: the store's own clock ages the node (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); no fake clock moves it
@@ -551,9 +549,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
 
         secondIdentity.Incarnation.Value.Should().BeGreaterThan(firstIdentity.Incarnation.Value);
         // The superseded prior incarnation is not current-generation -> absent (null).
-        (await store.ReadNodeLivenessAsync(firstIdentity, AbortToken))
-            .Should()
-            .BeNull();
+        (await store.ReadNodeLivenessAsync(firstIdentity, AbortToken)).Should().BeNull();
         (await store.ReadNodeLivenessAsync(secondIdentity, AbortToken)).Should().Be(NodeLivenessState.Alive);
     }
 
@@ -650,9 +646,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
 
         // The current incarnation is alive; the superseded prior incarnation is not.
-        (await second.Membership.IsAliveAsync(secondIdentity, AbortToken))
-            .Should()
-            .BeTrue();
+        (await second.Membership.IsAliveAsync(secondIdentity, AbortToken)).Should().BeTrue();
         (await second.Membership.IsAliveAsync(firstIdentity, AbortToken)).Should().BeFalse();
 
         // IsAliveAsync maps every non-Alive targeted state to false, not just absence. As the current-generation
@@ -697,9 +691,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         entry.Endpoints["grpc"].Should().Be("https://node-endpoints.internal:5002");
 
         // Heartbeat must preserve endpoints.
-        (await node.Membership.HeartbeatAsync(AbortToken))
-            .Should()
-            .BeTrue();
+        (await node.Membership.HeartbeatAsync(AbortToken)).Should().BeTrue();
         var afterBeat = await node.Membership.GetLivenessSnapshotAsync(AbortToken);
         var entryAfterBeat = afterBeat.Should().ContainSingle(x => x.Identity == identity).Subject;
         entryAfterBeat.Endpoints["headless.dashboard"].Should().Be("https://node-endpoints.internal:5001");

@@ -86,24 +86,21 @@ public sealed class SetupMailkitNamedEmailTests
         using var provider = _BuildProvider(setup =>
         {
             setup.UseNoop();
-            setup.AddNamed(
-                "smtp",
-                instance =>
+            setup.AddNamed("smtp", instance =>
+            {
+                if (string.Equals(mode, "action", StringComparison.Ordinal))
                 {
-                    if (string.Equals(mode, "action", StringComparison.Ordinal))
+                    instance.UseMailkit(static o =>
                     {
-                        instance.UseMailkit(static o =>
-                        {
-                            o.Server = "smtp.example.com";
-                            o.Port = 2525;
-                        });
-                    }
-                    else
-                    {
-                        instance.UseMailkit(_SmtpConfig("smtp.example.com", 2525));
-                    }
+                        o.Server = "smtp.example.com";
+                        o.Port = 2525;
+                    });
                 }
-            );
+                else
+                {
+                    instance.UseMailkit(_SmtpConfig("smtp.example.com", 2525));
+                }
+            });
         });
 
         provider.GetRequiredService<IEmailSender>().Should().BeOfType<NoopEmailSender>();

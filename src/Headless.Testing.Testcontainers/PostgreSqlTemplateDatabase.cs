@@ -52,10 +52,9 @@ internal static class PostgreSqlTemplateDatabase
     // 55006 "source database is being accessed by other users".
     private const int _MaxCloneAttempts = 5;
 
-    private static readonly string _FrameworkVersion =
-        typeof(PostgreSqlTemplateDatabase)
-            .Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
-            ?.InformationalVersion
+    private static readonly string _FrameworkVersion = typeof(PostgreSqlTemplateDatabase)
+        .Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+        ?.InformationalVersion
         ?? typeof(PostgreSqlTemplateDatabase).Assembly.GetName().Version?.ToString()
         ?? "unknown";
 

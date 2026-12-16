@@ -200,16 +200,11 @@ public sealed class MessagingPayloadPolicyTests : TestBase
     }
 
     private Task<WebApplication> _StartAsync(string? payloadPolicy) =>
-        MessagingCommandHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services =>
-            {
-                services.AddAuthorizationBuilder().AddPolicy(_NobodyPolicy, policy => policy.RequireRole("privacy"));
-                services.Configure<MessagingDashboardOptions>(options => options.PayloadPolicy = payloadPolicy);
-            }
-        );
+        MessagingCommandHost.StartAsync(_time, _log, AbortToken, configure: services =>
+        {
+            services.AddAuthorizationBuilder().AddPolicy(_NobodyPolicy, policy => policy.RequireRole("privacy"));
+            services.Configure<MessagingDashboardOptions>(options => options.PayloadPolicy = payloadPolicy);
+        });
 
     private async Task<MediumMessage> _StorePublishedAsync(WebApplication app)
     {

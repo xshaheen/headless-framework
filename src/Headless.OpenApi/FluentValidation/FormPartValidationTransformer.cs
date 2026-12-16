@@ -102,8 +102,8 @@ internal sealed class FormPartValidationTransformer : IOpenApiOperationTransform
     // One logger per transformer, which belongs to one application's document; a race only creates a spare logger.
     private ILogger _GetLogger(IServiceProvider services)
     {
-        return _logger ??=
-            (ILogger?)services.GetService<ILoggerFactory>()?.CreateLogger<FormPartValidationTransformer>()
+        return _logger ??= (ILogger?)
+            services.GetService<ILoggerFactory>()?.CreateLogger<FormPartValidationTransformer>()
             ?? NullLogger.Instance;
     }
 }

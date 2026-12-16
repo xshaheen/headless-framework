@@ -79,10 +79,8 @@ public sealed class LockEndpointsTests : TestBase
     {
         // given
         var locks = _Listing([_Row("orders:rebuild", leaseId: null, ttl: null) with { FencingToken = null }]);
-        await using var app = await LeasesDashboardHost.StartAsync(
-            AbortToken,
-            _time,
-            before: services => services.AddSingleton(locks)
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, before: services =>
+            services.AddSingleton(locks)
         );
 
         // when
@@ -103,10 +101,8 @@ public sealed class LockEndpointsTests : TestBase
             .Select(static i => _Row(string.Create(CultureInfo.InvariantCulture, $"lock:{i:D3}")))
             .Reverse()
             .ToList();
-        await using var app = await LeasesDashboardHost.StartAsync(
-            AbortToken,
-            _time,
-            before: services => services.AddSingleton(_Listing(rows))
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, before: services =>
+            services.AddSingleton(_Listing(rows))
         );
 
         // when
@@ -136,11 +132,8 @@ public sealed class LockEndpointsTests : TestBase
     public async Task should_look_up_one_held_lock_and_answer_not_found_or_bad_request_otherwise()
     {
         // given
-        await using var app = await LeasesDashboardHost.StartAsync(
-            AbortToken,
-            _time,
-            before: services =>
-                services.AddSingleton(_Listing([_Row("orders:rebuild", ttl: TimeSpan.FromSeconds(267))]))
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, before: services =>
+            services.AddSingleton(_Listing([_Row("orders:rebuild", ttl: TimeSpan.FromSeconds(267))]))
         );
 
         // when
@@ -160,19 +153,15 @@ public sealed class LockEndpointsTests : TestBase
         // given
         var locks = Substitute.For<IDistributedLock>();
         locks.ListActiveLocksAsync(Arg.Any<CancellationToken>()).ThrowsAsync(new InvalidOperationException("down"));
-        await using var app = await LeasesDashboardHost.StartAsync(
-            AbortToken,
-            _time,
-            before: services => services.AddSingleton(locks)
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, before: services =>
+            services.AddSingleton(locks)
         );
 
         // when
         using var response = await LeasesDashboardHost.SendAsync(app, _Locks, AbortToken);
 
         // then
-        ((int)response.StatusCode)
-            .Should()
-            .BeGreaterThanOrEqualTo(500);
+        ((int)response.StatusCode).Should().BeGreaterThanOrEqualTo(500);
     }
 
     [Fact]
@@ -180,10 +169,8 @@ public sealed class LockEndpointsTests : TestBase
     {
         // given
         var locks = _Listing([_Row("orders:rebuild")]);
-        await using var app = await LeasesDashboardHost.StartAsync(
-            AbortToken,
-            _time,
-            before: services => services.AddSingleton(locks)
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, before: services =>
+            services.AddSingleton(locks)
         );
 
         // when

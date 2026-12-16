@@ -84,9 +84,7 @@ public sealed class PostgreSqlFeaturesStorageTests(PostgreSqlFeaturesFixture fix
         await host.StartAsync(AbortToken);
 
         // then
-        (await _IndexExistsAsync("ix_feature_group_definitions_name"))
-            .Should()
-            .BeTrue();
+        (await _IndexExistsAsync("ix_feature_group_definitions_name")).Should().BeTrue();
         (await _IndexExistsAsync("ix_feature_definitions_group_name")).Should().BeTrue();
         (await _IndexExistsAsync("ix_feature_definitions_name")).Should().BeTrue();
         (await _IndexExistsAsync("ix_feature_values_provider_name_provider_key")).Should().BeTrue();

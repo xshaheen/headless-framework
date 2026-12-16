@@ -37,8 +37,7 @@ internal static class ExplicitAuditLogData
                         result.Add(name, "***");
                         break;
                     case SensitiveDataStrategy.Transform:
-                        var transform =
-                            options.SensitiveValueTransformer
+                        var transform = options.SensitiveValueTransformer
                             ?? throw new InvalidOperationException("Transform requires a SensitiveValueTransformer.");
                         var context = new SensitiveValueContext(
                             request.EntityType ?? request.Action,

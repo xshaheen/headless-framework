@@ -160,14 +160,11 @@ internal sealed class ConsumerServiceSelector(IServiceProvider serviceProvider) 
 
             // Built once per pattern: the static Regex.IsMatch cache holds only a few patterns, so more wildcard
             // subscriptions than that would re-parse their patterns on every delivery.
-            var pattern = _patternCache.GetOrAdd(
-                descriptor.MessageName,
-                static name => new Regex(
-                    TransportNaming.WildcardToRegex(name),
-                    RegexOptions.Singleline,
-                    TimeSpan.FromSeconds(1)
-                )
-            );
+            var pattern = _patternCache.GetOrAdd(descriptor.MessageName, static name => new Regex(
+                TransportNaming.WildcardToRegex(name),
+                RegexOptions.Singleline,
+                TimeSpan.FromSeconds(1)
+            ));
 
             if (pattern.IsMatch(key))
             {

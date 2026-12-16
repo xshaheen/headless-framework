@@ -185,9 +185,7 @@ public abstract class InboxOperationPolicyConformanceTests : TestBase
         if (orphaned)
         {
             // Deferral releases the claim, so re-lease to keep an orphan under a live execution claim.
-            (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken))
-                .Should()
-                .BeTrue();
+            (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
             await _LeaseAsync(storage, message);
         }
 

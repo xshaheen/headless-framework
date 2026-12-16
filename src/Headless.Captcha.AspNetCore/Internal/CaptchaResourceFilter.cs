@@ -18,8 +18,7 @@ internal sealed class CaptchaResourceFilter : IAsyncResourceFilter
 
     public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
-        IEnumerable<object> metadata =
-            context.HttpContext.GetEndpoint()?.Metadata
+        IEnumerable<object> metadata = context.HttpContext.GetEndpoint()?.Metadata
             ?? (IEnumerable<object>)context.ActionDescriptor.EndpointMetadata;
 
         if (metadata.OfType<ISkipCaptchaMetadata>().Any())

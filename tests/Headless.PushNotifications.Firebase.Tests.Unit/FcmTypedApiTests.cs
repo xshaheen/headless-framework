@@ -164,11 +164,7 @@ public sealed class FcmTypedApiTests : TestBase
     public async Task should_carry_the_analytics_label_and_dry_run_on_every_multicast_message()
     {
         // given
-        var message = _Message with
-        {
-            AnalyticsLabel = "campaign_1",
-            DryRun = true,
-        };
+        var message = _Message with { AnalyticsLabel = "campaign_1", DryRun = true };
 
         // when
         var result = await _rig.CreateService().SendMulticastAsync(["fid-1", "fid-2"], message, AbortToken);

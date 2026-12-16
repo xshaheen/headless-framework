@@ -92,9 +92,7 @@ public sealed class PostgreSqlPermissionsStorageTests(PostgreSqlPermissionsFixtu
         await host.StartAsync(AbortToken);
 
         // then
-        (await _IndexExistsAsync("ix_permission_group_definitions_name"))
-            .Should()
-            .BeTrue();
+        (await _IndexExistsAsync("ix_permission_group_definitions_name")).Should().BeTrue();
         (await _IndexExistsAsync("ix_permission_definitions_group_name")).Should().BeTrue();
         (await _IndexExistsAsync("ix_permission_definitions_name")).Should().BeTrue();
         (await _IndexExistsAsync("ix_permission_grants_tenant_id_name_provider_name_provider_key")).Should().BeTrue();

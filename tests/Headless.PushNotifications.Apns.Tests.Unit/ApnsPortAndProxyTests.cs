@@ -38,15 +38,13 @@ public sealed class ApnsPortAndProxyTests : TestBase
                 o.Environment = environment;
                 o.UseAlternativePort = useAlternativePort;
             });
-            setup.AddNamed(
-                "named",
-                i =>
-                    i.UseApns(o =>
-                    {
-                        _ConfigureKey(o);
-                        o.Environment = environment;
-                        o.UseAlternativePort = useAlternativePort;
-                    })
+            setup.AddNamed("named", i =>
+                i.UseApns(o =>
+                {
+                    _ConfigureKey(o);
+                    o.Environment = environment;
+                    o.UseAlternativePort = useAlternativePort;
+                })
             );
         });
         using var provider = services.BuildServiceProvider();

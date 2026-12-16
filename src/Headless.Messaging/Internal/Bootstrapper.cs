@@ -360,8 +360,7 @@ internal sealed class Bootstrapper(
 
     private void _CheckRequirement()
     {
-        _ =
-            serviceProvider.GetService<MessagingMarkerService>()
+        _ = serviceProvider.GetService<MessagingMarkerService>()
             ?? throw new InvalidOperationException(
                 "AddHeadlessMessaging() must be added on the service collection.   eg: services.AddHeadlessMessaging(...)"
             );

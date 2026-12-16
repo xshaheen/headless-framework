@@ -329,31 +329,23 @@ public sealed class JobsModuleSourcesTests : TestBase
     {
         // given: the store reports Failed past the cap, and one run waits Idle
         var counted = new List<JobRunQuery>();
-        await using var node = JobsModuleNode.Create(
-            _time,
-            backend: inner =>
-                InterceptedJobsDashboardBackend.Wrap(
-                    inner,
-                    (method, args, proceed) =>
-                    {
-                        if (
-                            !string.Equals(
-                                method,
-                                nameof(IJobsDashboardReader.CountRunsAsync),
-                                StringComparison.Ordinal
-                            ) || args[0] is not JobRunQuery query
-                        )
-                        {
-                            return proceed();
-                        }
-
-                        counted.Add(query);
-
-                        return query.Statuses is { Count: 1 } statuses && statuses.Contains(JobStatus.Failed)
-                            ? Task.FromResult(new JobRunCount(JobRunCount.DefaultCap, Capped: true))
-                            : proceed();
-                    }
+        await using var node = JobsModuleNode.Create(_time, backend: inner =>
+            InterceptedJobsDashboardBackend.Wrap(inner, (method, args, proceed) =>
+            {
+                if (
+                    !string.Equals(method, nameof(IJobsDashboardReader.CountRunsAsync), StringComparison.Ordinal)
+                    || args[0] is not JobRunQuery query
                 )
+                {
+                    return proceed();
+                }
+
+                counted.Add(query);
+
+                return query.Statuses is { Count: 1 } statuses && statuses.Contains(JobStatus.Failed)
+                    ? Task.FromResult(new JobRunCount(JobRunCount.DefaultCap, Capped: true))
+                    : proceed();
+            })
         );
         await node.Store.AddTimeJobsAsync([JobsModuleNode.IdleJob(_time.GetUtcNow())], AbortToken);
 

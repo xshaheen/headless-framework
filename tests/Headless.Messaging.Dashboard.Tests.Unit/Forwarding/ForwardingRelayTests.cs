@@ -152,13 +152,11 @@ public sealed class ForwardingRelayTests : TestBase
         using var client = MessagingCommandHost.Client(nodeA);
         var viewer = await MessagingCommandHost.SignInAsync(client, "viewer", AbortToken);
         const string id = "node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f";
-        _network.Answer(
-            "node-b",
-            _ =>
-                _Json(
-                    HttpStatusCode.OK,
-                    $"{{\"row\":{_RowJson(id)},\"headers\":{{\"headless-corr-id\":\"corr-7\",\"x-tenant\":\"t-1\"}},\"content\":\"NATIONAL-ID-991\",\"exceptionInfo\":\"boom\"}}"
-                )
+        _network.Answer("node-b", _ =>
+            _Json(
+                HttpStatusCode.OK,
+                $"{{\"row\":{_RowJson(id)},\"headers\":{{\"headless-corr-id\":\"corr-7\",\"x-tenant\":\"t-1\"}},\"content\":\"NATIONAL-ID-991\",\"exceptionInfo\":\"boom\"}}"
+            )
         );
 
         // when
@@ -433,16 +431,13 @@ public sealed class ForwardingRelayTests : TestBase
     public async Task should_report_node_b_as_not_answering_and_follow_no_redirect_when_node_b_answers_302()
     {
         // given
-        _network.Answer(
-            "node-b",
-            _ =>
-            {
-                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
-                redirect.Headers.Location = new Uri("https://node-x/stolen");
+        _network.Answer("node-b", _ =>
+        {
+            var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+            redirect.Headers.Location = new Uri("https://node-x/stolen");
 
-                return redirect;
-            }
-        );
+            return redirect;
+        });
         await using var nodeA = await _StartAAsync();
         using var client = MessagingCommandHost.Client(nodeA);
         var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
@@ -535,10 +530,10 @@ public sealed class ForwardingRelayTests : TestBase
     {
         // given
         const string body = "<script>alert(document.cookie)</script>";
-        _network.Answer(
-            "node-b",
-            _ => new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "text/html") }
-        );
+        _network.Answer("node-b", _ => new HttpResponseMessage(status)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "text/html"),
+        });
         await using var nodeA = await _StartAAsync();
         using var client = MessagingCommandHost.Client(nodeA);
         var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
@@ -562,13 +557,8 @@ public sealed class ForwardingRelayTests : TestBase
     public async Task should_report_node_b_as_not_answering_when_its_answer_is_larger_than_the_cap()
     {
         // given
-        _network.Answer(
-            "node-b",
-            _ =>
-                _Json(
-                    HttpStatusCode.OK,
-                    "\"" + new string('x', DashboardForwardingOptions.DefaultMaxResponseBytes) + "\""
-                )
+        _network.Answer("node-b", _ =>
+            _Json(HttpStatusCode.OK, "\"" + new string('x', DashboardForwardingOptions.DefaultMaxResponseBytes) + "\"")
         );
         await using var nodeA = await _StartAAsync();
         using var client = MessagingCommandHost.Client(nodeA);

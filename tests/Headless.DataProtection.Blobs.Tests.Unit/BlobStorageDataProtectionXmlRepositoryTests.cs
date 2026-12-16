@@ -155,12 +155,12 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     [InlineData(
         "xxe.xml",
         """
-            <?xml version="1.0"?>
-            <!DOCTYPE key [
-              <!ENTITY xxe SYSTEM "file:///etc/passwd">
-            ]>
-            <key id="malicious">&xxe;</key>
-            """
+        <?xml version="1.0"?>
+        <!DOCTYPE key [
+          <!ENTITY xxe SYSTEM "file:///etc/passwd">
+        ]>
+        <key id="malicious">&xxe;</key>
+        """
     )]
     public void should_skip_empty_or_dtd_xml_files(string fileName, string xmlContent)
     {
@@ -197,9 +197,7 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
                 _CreateXmlWithByteLength(BlobStorageDataProtectionXmlRepository.MaxXmlBlobSizeBytes + 1)
             )
         );
-#pragma warning disable CA2000 // Ownership is transferred to the repository and disposal is asserted below.
         var oversizedDownload = new BlobDownloadResult(oversizedStream, "oversized.xml");
-#pragma warning restore CA2000
         storage
             .OpenReadStreamAsync(
                 Arg.Is<BlobLocation>(location => location.Path == "oversized.xml"),
@@ -292,14 +290,11 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     {
         var storage = Substitute.For<IBlobStorage>();
         string? capturedFileName = null;
-        _StubUpload(
-            storage,
-            (location, _) =>
-            {
-                capturedFileName = location.Path;
-                return ValueTask.CompletedTask;
-            }
-        );
+        _StubUpload(storage, (location, _) =>
+        {
+            capturedFileName = location.Path;
+            return ValueTask.CompletedTask;
+        });
 
         new BlobStorageDataProtectionXmlRepository(storage).StoreElement(_TestKey(), friendlyName);
 
@@ -330,15 +325,12 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     {
         var storage = Substitute.For<IBlobStorage>();
         byte[]? capturedBytes = null;
-        _StubUpload(
-            storage,
-            async (_, stream) =>
-            {
-                await using var ms = new MemoryStream();
-                await stream.CopyToAsync(ms, AbortToken);
-                capturedBytes = ms.ToArray();
-            }
-        );
+        _StubUpload(storage, async (_, stream) =>
+        {
+            await using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms, AbortToken);
+            capturedBytes = ms.ToArray();
+        });
         var element = new XElement("key", new XAttribute("id", "test"), new XElement("child", "value"));
 
         new BlobStorageDataProtectionXmlRepository(storage).StoreElement(element, "test-key");
@@ -355,18 +347,15 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     {
         var storage = Substitute.For<IBlobStorage>();
         var callCount = 0;
-        _StubUpload(
-            storage,
-            (_, _) =>
+        _StubUpload(storage, (_, _) =>
+        {
+            if (++callCount == 1)
             {
-                if (++callCount == 1)
-                {
-                    throw new IOException("Simulated transient failure");
-                }
-
-                return ValueTask.CompletedTask;
+                throw new IOException("Simulated transient failure");
             }
-        );
+
+            return ValueTask.CompletedTask;
+        });
 
         new BlobStorageDataProtectionXmlRepository(storage).StoreElement(_TestKey(), "test-key");
 
@@ -432,14 +421,11 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
         var manager = Substitute.For<IBlobContainerManager>();
         var calls = new List<string>();
 
-        _StubUpload(
-            storage,
-            (_, _) =>
-            {
-                calls.Add("upload");
-                return ValueTask.CompletedTask;
-            }
-        );
+        _StubUpload(storage, (_, _) =>
+        {
+            calls.Add("upload");
+            return ValueTask.CompletedTask;
+        });
         storage
             .DeleteAsync(default!, AbortToken)
             .ReturnsForAnyArgs(_ =>
@@ -634,9 +620,7 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     {
         var stream = new MemoryStream(Encoding.UTF8.GetBytes(xmlContent));
 
-#pragma warning disable CA2000 // Dispose objects before losing scope
         var blobDownloadResult = new BlobDownloadResult(stream, "test.xml");
-#pragma warning restore CA2000
 
         return ValueTask.FromResult<BlobDownloadResult?>(blobDownloadResult);
     }

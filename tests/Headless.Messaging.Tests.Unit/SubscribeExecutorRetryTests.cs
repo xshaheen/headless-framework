@@ -109,12 +109,8 @@ public sealed class SubscribeExecutorRetryTests : TestBase
         {
             RetryPolicy = { RetryStrategy = TestRetryStrategies.FixedDelay(1, TimeSpan.Zero) },
         };
-        await using var harness = new SubscribeExecutorHarness(
-            options: options,
-            invoke: attempt =>
-                attempt == 1
-                    ? Task.FromException<ConsumerExecutedResult>(new InvalidOperationException("boom"))
-                    : _OkResult
+        await using var harness = new SubscribeExecutorHarness(options: options, invoke: attempt =>
+            attempt == 1 ? Task.FromException<ConsumerExecutedResult>(new InvalidOperationException("boom")) : _OkResult
         );
         var message = _CreateMediumMessage();
         message.Origin.Headers[Headers.ExecutionInstanceId] = HostIdentity.GetInstanceHostname();
@@ -345,16 +341,13 @@ public sealed class SubscribeExecutorRetryTests : TestBase
     public async Task should_not_rerun_a_succeeded_handler_when_its_success_write_fails()
     {
         var circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
-        await using var harness = new SubscribeExecutorHarness(
-            circuitBreaker: circuitBreaker,
-            beforeWrite: write =>
+        await using var harness = new SubscribeExecutorHarness(circuitBreaker: circuitBreaker, beforeWrite: write =>
+        {
+            if (write.Status == StatusName.Succeeded)
             {
-                if (write.Status == StatusName.Succeeded)
-                {
-                    throw new TimeoutException("storage blip");
-                }
+                throw new TimeoutException("storage blip");
             }
-        );
+        });
 
         var result = await harness.ExecuteAsync(
             policy: _Policy(2, 3, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10))

@@ -41,15 +41,12 @@ public sealed class DisposableFactoryTests
         // given
         var invocations = new List<string>();
 
-        var disposable = DisposableFactory.Create(
-            invocations,
-            static state =>
-            {
-                state.Add("disposed");
+        var disposable = DisposableFactory.Create(invocations, static state =>
+        {
+            state.Add("disposed");
 
-                return ValueTask.CompletedTask;
-            }
-        );
+            return ValueTask.CompletedTask;
+        });
 
         // when
         await disposable.DisposeAsync();
@@ -64,15 +61,12 @@ public sealed class DisposableFactoryTests
         // given
         var counter = new Counter();
 
-        var disposable = DisposableFactory.Create(
-            counter,
-            static state =>
-            {
-                state.Value++;
+        var disposable = DisposableFactory.Create(counter, static state =>
+        {
+            state.Value++;
 
-                return ValueTask.CompletedTask;
-            }
-        );
+            return ValueTask.CompletedTask;
+        });
 
         // when
         await disposable.DisposeAsync();
@@ -109,9 +103,8 @@ public sealed class DisposableFactoryTests
         // invisible to the dispose callback — pin that so callers don't rely on late binding.
         var state = new MutableStruct { Value = 1 };
         var counter = new Counter();
-        var disposable = DisposableFactory.Create(
-            (State: state, Sink: counter),
-            static scope => scope.Sink.Value = scope.State.Value
+        var disposable = DisposableFactory.Create((State: state, Sink: counter), static scope =>
+            scope.Sink.Value = scope.State.Value
         );
 
         // when

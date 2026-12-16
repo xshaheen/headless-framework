@@ -23,11 +23,8 @@ public sealed class S3CompatibleRustFsBlobStorageTests(RustFsFixture fixture) : 
         services.AddLogging();
         services.TryAddSingleton<IMimeTypeProvider, MimeTypeProvider>();
         services.AddHeadlessBlobs(blobs =>
-            blobs.UseS3Compatible(
-                fixture.ConnectionString,
-                RustFsFixture.AccessKey,
-                RustFsFixture.SecretKey,
-                options => options.AllowInsecureHttp = true
+            blobs.UseS3Compatible(fixture.ConnectionString, RustFsFixture.AccessKey, RustFsFixture.SecretKey, options =>
+                options.AllowInsecureHttp = true
             )
         );
 

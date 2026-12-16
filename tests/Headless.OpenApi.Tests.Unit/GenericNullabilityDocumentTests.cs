@@ -54,9 +54,8 @@ public sealed class GenericNullabilityDocumentTests : TestBase
             builder => builder.Services.AddHeadlessOpenApi(),
             app =>
             {
-                app.MapGet(
-                        "/envelopes/user",
-                        () => new Headless.Primitives.DataEnvelope<EnvelopeUser>(new EnvelopeUser("Ada"))
+                app.MapGet("/envelopes/user", () =>
+                        new Headless.Primitives.DataEnvelope<EnvelopeUser>(new EnvelopeUser("Ada"))
                     )
                     .AllowAnonymous();
                 app.MapGet(

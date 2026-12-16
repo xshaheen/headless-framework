@@ -114,8 +114,7 @@ internal static class ClaimCheckEnvelope
             );
         }
 
-        var body =
-            await claimCheck.ReadAsync(messageName, reference.Location, cancellationToken).ConfigureAwait(false)
+        var body = await claimCheck.ReadAsync(messageName, reference.Location, cancellationToken).ConfigureAwait(false)
             ?? throw new MessageClaimCheckException(
                 $"The claimed body of message '{messageName}' is missing from '{reference.Location}'. It was deleted, or never stored."
             );

@@ -104,9 +104,7 @@ public sealed class ClaimCheckPipelineTests : TestBase
         };
 
         // then
-        (await start.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Message.Should()
-            .Contain("conflicting");
+        (await start.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("conflicting");
     }
 
     [Fact]

@@ -149,9 +149,8 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
         var rawConnectionString = await fixture.CreateDatabaseAsync(AbortToken);
         var flooredConnectionString = PostgreSqlSearch.WithWordSimilarityThreshold(rawConnectionString);
 
-        using var host = PostgreSqlSearchFixture.CreateHost(
-            flooredConnectionString,
-            services => _AddPeopleContext(services, flooredConnectionString)
+        using var host = PostgreSqlSearchFixture.CreateHost(flooredConnectionString, services =>
+            _AddPeopleContext(services, flooredConnectionString)
         );
         await host.Services.ProvisionResourcesAsync(AbortToken);
 
@@ -237,9 +236,8 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
         var connectionString = PostgreSqlSearch.WithWordSimilarityThreshold(
             await fixture.CreateDatabaseAsync(AbortToken)
         );
-        using var host = PostgreSqlSearchFixture.CreateHost(
-            connectionString,
-            services => _AddPeopleContext(services, connectionString)
+        using var host = PostgreSqlSearchFixture.CreateHost(connectionString, services =>
+            _AddPeopleContext(services, connectionString)
         );
         await host.Services.ProvisionResourcesAsync(AbortToken);
 
@@ -290,9 +288,8 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
         var connectionString = PostgreSqlSearch.WithWordSimilarityThreshold(
             await fixture.CreateDatabaseAsync(AbortToken)
         );
-        using var host = PostgreSqlSearchFixture.CreateHost(
-            connectionString,
-            services => _AddPeopleContext(services, connectionString)
+        using var host = PostgreSqlSearchFixture.CreateHost(connectionString, services =>
+            _AddPeopleContext(services, connectionString)
         );
         await host.Services.ProvisionResourcesAsync(AbortToken);
 
@@ -408,9 +405,8 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
         var healthyDefault = await _RunHealthCheckAsync(emptyDb);
         healthyDefault.Status.Should().Be(HealthStatus.Healthy);
 
-        var healthyWithFunctions = await _RunHealthCheckAsync(
-            emptyDb,
-            o => o.RequireArabicSearch().RequireFunction("lower_trim", "  Café  ", "café", schema: "custom")
+        var healthyWithFunctions = await _RunHealthCheckAsync(emptyDb, o =>
+            o.RequireArabicSearch().RequireFunction("lower_trim", "  Café  ", "café", schema: "custom")
         );
         healthyWithFunctions.Status.Should().Be(HealthStatus.Healthy);
 

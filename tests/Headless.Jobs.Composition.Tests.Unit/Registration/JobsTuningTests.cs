@@ -88,9 +88,8 @@ public sealed class JobsTuningTests : TestBase
         var services = _Services(options =>
             options
                 .ConfigureDefaults(defaults => defaults.WithNodeDeathPolicy(NodeDeathPolicy.Skip))
-                .Tune(
-                    TestJobs.BillingCloseDay,
-                    job => job.Options(policy => policy.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed))
+                .Tune(TestJobs.BillingCloseDay, job =>
+                    job.Options(policy => policy.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed))
                 )
         );
         await using var provider = services.BuildServiceProvider();
@@ -117,9 +116,8 @@ public sealed class JobsTuningTests : TestBase
         var services = _Services(options =>
             options
                 .ConfigureJob<InvoiceArgs>(policy => policy.WithNodeDeathPolicy(NodeDeathPolicy.Skip))
-                .Tune(
-                    TestJobs.BillingSendInvoice,
-                    job => job.Options(new JobOptions { OnNodeDeath = NodeDeathPolicy.MarkFailed })
+                .Tune(TestJobs.BillingSendInvoice, job =>
+                    job.Options(new JobOptions { OnNodeDeath = NodeDeathPolicy.MarkFailed })
                 )
         );
         await using var provider = services.BuildServiceProvider();

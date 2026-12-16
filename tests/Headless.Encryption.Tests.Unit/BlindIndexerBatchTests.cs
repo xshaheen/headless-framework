@@ -81,9 +81,7 @@ public sealed class BlindIndexerBatchTests : TestBase
         var batch = await host.BlindIndexer.ComputeAllAsync(_Tenant(), _Values, AbortToken);
 
         // then
-        (_store.ActiveReads - readsBefore)
-            .Should()
-            .Be(1);
+        (_store.ActiveReads - readsBefore).Should().Be(1);
         _store.ScopeListings.Should().Be(0);
         batch.Should().HaveCount(_Values.Length);
     }

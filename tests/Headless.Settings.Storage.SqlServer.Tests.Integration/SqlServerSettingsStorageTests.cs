@@ -43,9 +43,7 @@ public sealed class SqlServerSettingsStorageTests(SqlServerSettingsFixture fixtu
         await host.StartAsync(AbortToken);
 
         // then
-        (await _IndexExistsAsync("SettingDefinitions", "IX_SettingDefinitions_Name"))
-            .Should()
-            .BeTrue();
+        (await _IndexExistsAsync("SettingDefinitions", "IX_SettingDefinitions_Name")).Should().BeTrue();
         (await _IndexExistsAsync("SettingValues", "IX_SettingValues_Name_ProviderName_ProviderKey")).Should().BeTrue();
     }
 
@@ -92,15 +90,13 @@ public sealed class SqlServerSettingsStorageTests(SqlServerSettingsFixture fixtu
         const string schema = "settings_sql_parameters";
         var providerKey = "ws_" + new string('a', 32) + ":usr_" + new string('b', 32);
         await fixture.DropSchemaAsync(schema, AbortToken);
-        using var host = fixture.CreateHost(
-            schema,
-            configureServices: services =>
-                services.Configure<SettingsStorageOptions>(options =>
-                {
-                    options.SettingValuesNameMaxLength = 133;
-                    options.SettingValuesProviderNameMaxLength = 67;
-                    options.SettingValuesProviderKeyMaxLength = 131;
-                })
+        using var host = fixture.CreateHost(schema, configureServices: services =>
+            services.Configure<SettingsStorageOptions>(options =>
+            {
+                options.SettingValuesNameMaxLength = 133;
+                options.SettingValuesProviderNameMaxLength = 67;
+                options.SettingValuesProviderKeyMaxLength = 131;
+            })
         );
         await host.StartAsync(AbortToken);
         var repository = host.Services.GetRequiredService<ISettingValueRecordRepository>();

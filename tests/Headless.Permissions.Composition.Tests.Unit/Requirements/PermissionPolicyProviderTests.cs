@@ -166,9 +166,7 @@ public sealed class PermissionPolicyProviderTests : TestBase
         var act = () => sut.GetPolicyAsync("Orders.Edit");
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Should()
-            .BeSameAs(failure);
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
         _Define("Orders.Edit");
         (await sut.GetPolicyAsync("Orders.Edit")).Should().NotBeNull();
         await _definitionManager.Received(2).FindAsync("Orders.Edit", Arg.Any<CancellationToken>());

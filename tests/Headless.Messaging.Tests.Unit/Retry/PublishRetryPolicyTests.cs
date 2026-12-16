@@ -30,10 +30,8 @@ public sealed class PublishRetryPolicyTests : TestBase
         // given: two sends per pickup and two persisted retries, so (1 + 1) x (2 + 1) = 6 sends in all; the broker
         // refuses more sends than that
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            static setup => _PublishPolicy(setup, inlineRetries: 1, persistedRetries: 2, backoff: TimeSpan.Zero)
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            _PublishPolicy(setup, inlineRetries: 1, persistedRetries: 2, backoff: TimeSpan.Zero)
         );
         host.Faults.FailPublishes(20);
 
@@ -80,11 +78,8 @@ public sealed class PublishRetryPolicyTests : TestBase
         using var lifetime = new StoppingLifetime();
         static void policy(MessagingSetupBuilder setup) =>
             _PublishPolicy(setup, inlineRetries: 1, persistedRetries: 0, backoff: TimeSpan.Zero);
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            policy,
-            configureServices: services => services.AddSingleton<IHostApplicationLifetime>(lifetime)
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, policy, configureServices: services =>
+            services.AddSingleton<IHostApplicationLifetime>(lifetime)
         );
         host.Faults.FailPublishes(1).HangPublishes(1);
 
@@ -122,10 +117,8 @@ public sealed class PublishRetryPolicyTests : TestBase
         // given: one send per pickup, a fixed five-second back-off, and a broker that never confirms the first send
         var backoff = TimeSpan.FromSeconds(5);
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            setup => _PublishPolicy(setup, inlineRetries: 0, persistedRetries: 3, backoff)
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
+            _PublishPolicy(setup, inlineRetries: 0, persistedRetries: 3, backoff)
         );
         host.Faults.HangPublishes(1);
         var publishTimeout = host.GetRequiredService<IOptions<MessagingOptions>>().Value.TransportPublishTimeout;
@@ -167,11 +160,8 @@ public sealed class PublishRetryPolicyTests : TestBase
         using var lifetime = new StoppingLifetime();
         static void policy(MessagingSetupBuilder setup) =>
             _PublishPolicy(setup, inlineRetries: 0, persistedRetries: 3, backoff: TimeSpan.FromSeconds(5));
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            policy,
-            configureServices: services => services.AddSingleton<IHostApplicationLifetime>(lifetime)
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, policy, configureServices: services =>
+            services.AddSingleton<IHostApplicationLifetime>(lifetime)
         );
         host.Faults.HangPublishes(1);
 

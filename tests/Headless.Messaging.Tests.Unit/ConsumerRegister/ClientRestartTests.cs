@@ -31,10 +31,8 @@ public sealed class ClientRestartTests : TestBase
 
         // given: two clients on one subscription
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            static setup => setup.Options.ConsumerThreadCount = 2
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            setup.Options.ConsumerThreadCount = 2
         );
         var subscription = host
             .Broker.SubscriptionsFor(MessageLane.Queue, PipelineOrder.Name)
@@ -247,12 +245,10 @@ public sealed class ClientRestartTests : TestBase
         _OnlyClient(host, order).CloseChannel();
         var failNextSubscribe = 1;
         host.ClientFactory()
-            .WrapClients(inner => new FailOnSubscribeClient(
-                inner,
-                () =>
-                    Interlocked.Exchange(ref failNextSubscribe, 0) == 1
-                        ? new InvalidOperationException("The client subscribe failed.")
-                        : null
+            .WrapClients(inner => new FailOnSubscribeClient(inner, () =>
+                Interlocked.Exchange(ref failNextSubscribe, 0) == 1
+                    ? new InvalidOperationException("The client subscribe failed.")
+                    : null
             ));
 
         // when
@@ -369,12 +365,10 @@ public sealed class ClientRestartTests : TestBase
         var order = host.OrderSubscription();
         var failNextSubscribe = 1;
         host.ClientFactory()
-            .WrapClients(inner => new FailOnSubscribeClient(
-                inner,
-                () =>
-                    Interlocked.Exchange(ref failNextSubscribe, 0) == 1
-                        ? new BrokerConnectionException(new InvalidOperationException("The broker is down."))
-                        : null
+            .WrapClients(inner => new FailOnSubscribeClient(inner, () =>
+                Interlocked.Exchange(ref failNextSubscribe, 0) == 1
+                    ? new BrokerConnectionException(new InvalidOperationException("The broker is down."))
+                    : null
             ));
 
         var failed = async () => await host.Register().ReStartAsync(force: true, AbortToken);

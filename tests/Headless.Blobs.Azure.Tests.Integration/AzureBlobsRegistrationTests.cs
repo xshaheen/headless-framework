@@ -48,19 +48,16 @@ public sealed class AzureBlobsRegistrationTests
             blobs.UseAzure(options => options.ContainerPublicAccessType = PublicAccessType.None);
 
             // Named "archive": per-store client factory — simulates a second Azure account
-            blobs.AddNamed(
-                "archive",
-                instance =>
-                    instance.UseAzure(
-                        setupAction: options => options.ContainerPublicAccessType = PublicAccessType.None,
-                        clientFactory: _ => archiveClient
-                    )
+            blobs.AddNamed("archive", instance =>
+                instance.UseAzure(
+                    setupAction: options => options.ContainerPublicAccessType = PublicAccessType.None,
+                    clientFactory: _ => archiveClient
+                )
             );
 
             // Named "docs": per-store client factory
-            blobs.AddNamed(
-                "docs",
-                instance => instance.UseAzure(setupAction: options => { }, clientFactory: _ => docsClient)
+            blobs.AddNamed("docs", instance =>
+                instance.UseAzure(setupAction: options => { }, clientFactory: _ => docsClient)
             );
         });
 
@@ -112,9 +109,8 @@ public sealed class AzureBlobsRegistrationTests
         {
             blobs.UseAzure(options => { });
 
-            blobs.AddNamed(
-                "cdn",
-                instance => instance.UseAzure(setupAction: options => { }, clientFactory: _ => client)
+            blobs.AddNamed("cdn", instance =>
+                instance.UseAzure(setupAction: options => { }, clientFactory: _ => client)
             );
         });
 
@@ -146,9 +142,8 @@ public sealed class AzureBlobsRegistrationTests
 
         services.AddHeadlessBlobs(blobs =>
         {
-            blobs.AddNamed(
-                "reports",
-                instance => instance.UseAzure(setupAction: options => { }, clientFactory: _ => client)
+            blobs.AddNamed("reports", instance =>
+                instance.UseAzure(setupAction: options => { }, clientFactory: _ => client)
             );
         });
 

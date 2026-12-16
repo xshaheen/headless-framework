@@ -399,8 +399,6 @@ public sealed class JobsModuleHostTests : TestBase
         var start = () => JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken, addJobs: false);
 
         // then
-        (await start.Should().ThrowAsync<Exception>())
-            .Which.Message.Should()
-            .Contain("AddHeadlessJobs");
+        (await start.Should().ThrowAsync<Exception>()).Which.Message.Should().Contain("AddHeadlessJobs");
     }
 }

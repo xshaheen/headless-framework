@@ -36,13 +36,10 @@ internal static class PeerEndpoints
 {
     public static void Map(RouteGroupBuilder peer, MessagingModule module)
     {
-        peer.MapGet(
-            "/attention",
-            Task<IResult> (HttpContext context) =>
-                _AnswerAsync(
-                    context,
-                    async token => await module.LocalSources.GetAttentionAsync(token).ConfigureAwait(false)
-                )
+        peer.MapGet("/attention", Task<IResult> (HttpContext context) =>
+            _AnswerAsync(context, async token =>
+                await module.LocalSources.GetAttentionAsync(token).ConfigureAwait(false)
+            )
         );
         // A POST only so the looked-up text and the correlation id stay out of the URL; both read, so a view-only node
         // admits them.
@@ -50,60 +47,39 @@ internal static class PeerEndpoints
             .WithMetadata(DashboardReadEndpoint.Instance);
         peer.MapPost("/trace", Task<IResult> (HttpContext context) => _TraceAsync(context, module))
             .WithMetadata(DashboardReadEndpoint.Instance);
-        peer.MapGet(
-            "/payload",
-            (HttpContext context, string? kind, string? id) => _PayloadAsync(context, module, kind, id)
+        peer.MapGet("/payload", (HttpContext context, string? kind, string? id) =>
+            _PayloadAsync(context, module, kind, id)
         );
-        peer.MapGet(
-            "/allowed",
-            (HttpContext context, string? kind, string[]? id) => _AllowedAsync(context, module, kind, id)
+        peer.MapGet("/allowed", (HttpContext context, string? kind, string[]? id) =>
+            _AllowedAsync(context, module, kind, id)
         );
-        peer.MapGet(
-            "/changes/start",
-            Task<IResult> (HttpContext context) =>
-                _AnswerAsync(
-                    context,
-                    async token => new PeerCursor(
-                        await module.PeerChanges.GetStartCursorAsync(token).ConfigureAwait(false)
-                    )
-                )
+        peer.MapGet("/changes/start", Task<IResult> (HttpContext context) =>
+            _AnswerAsync(context, async token => new PeerCursor(
+                await module.PeerChanges.GetStartCursorAsync(token).ConfigureAwait(false)
+            ))
         );
         peer.MapGet("/changes", (HttpContext context, string? cursor) => _ChangesAsync(context, module, cursor));
-        peer.MapGet(
-            "/counts",
-            Task<IResult> (HttpContext context) =>
-                _AnswerAsync(
-                    context,
-                    async token => await module.LocalCounts.GetCountsAsync(token).ConfigureAwait(false)
-                )
+        peer.MapGet("/counts", Task<IResult> (HttpContext context) =>
+            _AnswerAsync(context, async token => await module.LocalCounts.GetCountsAsync(token).ConfigureAwait(false))
         );
-        peer.MapGet(
-            "/overview",
-            Task<IResult> (HttpContext context) =>
-                _AnswerAsync(
-                    context,
-                    async token => await module.LocalSources.GetOverviewAsync(token).ConfigureAwait(false)
-                )
+        peer.MapGet("/overview", Task<IResult> (HttpContext context) =>
+            _AnswerAsync(context, async token =>
+                await module.LocalSources.GetOverviewAsync(token).ConfigureAwait(false)
+            )
         );
-        peer.MapGet(
-            "/sequential",
-            (HttpContext context, string? resource, string? consumer) =>
-                _IntakeHoldAsync(context, module, resource, consumer)
+        peer.MapGet("/sequential", (HttpContext context, string? resource, string? consumer) =>
+            _IntakeHoldAsync(context, module, resource, consumer)
         );
         // A ping proves this node admits the calling node's signed call and answers; it reads nothing.
-        peer.MapGet(
-            "/ping",
-            Task<IResult> (HttpContext context) =>
-                _AnswerAsync(context, _ => Task.FromResult(new PeerPing(module.NodeName)))
+        peer.MapGet("/ping", Task<IResult> (HttpContext context) =>
+            _AnswerAsync(context, _ => Task.FromResult(new PeerPing(module.NodeName)))
         );
 #pragma warning disable ASP0018 // False positive: the handlers read commandId from the route values, not a bound parameter.
-        peer.MapPost(
-            "/operations/{commandId}/scope",
-            Task<IResult> (HttpContext context) => _ScopeAsync(context, module)
+        peer.MapPost("/operations/{commandId}/scope", Task<IResult> (HttpContext context) =>
+            _ScopeAsync(context, module)
         );
-        peer.MapPost(
-            "/operations/{commandId}/chunk",
-            Task<IResult> (HttpContext context) => _ChunkAsync(context, module)
+        peer.MapPost("/operations/{commandId}/chunk", Task<IResult> (HttpContext context) =>
+            _ChunkAsync(context, module)
         );
 #pragma warning restore ASP0018
         peer.ExcludeFromDescription();

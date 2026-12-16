@@ -213,27 +213,21 @@ public abstract class SchemaRunnerConformanceTests(ISchemaRunnerFixture fixture)
         await host.Services.PurgeResourcesAsync(AbortToken);
 
         // then: clear deletes rows only, so every table and every history row is still there
-        (await fixture.CountTablesAsync(schema, AbortToken))
-            .Should()
-            .Be(fixture.ExpectedTableCount);
+        (await fixture.CountTablesAsync(schema, AbortToken)).Should().Be(fixture.ExpectedTableCount);
         (await fixture.CountHistoryRowsAsync(schema, AbortToken)).Should().Be(fixture.ExpectedStepCount);
 
         // and when
         await host.Services.DeleteResourcesAsync(AbortToken);
 
         // then: only the history table is left, and it no longer records the features
-        (await fixture.CountTablesAsync(schema, AbortToken))
-            .Should()
-            .Be(1);
+        (await fixture.CountTablesAsync(schema, AbortToken)).Should().Be(1);
         (await fixture.CountHistoryRowsAsync(schema, AbortToken)).Should().Be(0);
 
         // and when: the next setup trusts the emptied history and creates everything again
         await host.Services.ProvisionResourcesAsync(AbortToken);
 
         // then
-        (await fixture.CountTablesAsync(schema, AbortToken))
-            .Should()
-            .Be(fixture.ExpectedTableCount);
+        (await fixture.CountTablesAsync(schema, AbortToken)).Should().Be(fixture.ExpectedTableCount);
         (await fixture.CountHistoryRowsAsync(schema, AbortToken)).Should().Be(fixture.ExpectedStepCount);
         await fixture.DropSchemaAsync(schema, AbortToken);
     }
@@ -252,9 +246,7 @@ public abstract class SchemaRunnerConformanceTests(ISchemaRunnerFixture fixture)
         await host.Services.PurgeResourcesAsync(AbortToken);
 
         // then
-        (await fixture.CountForeignRowsAsync(schema, AbortToken))
-            .Should()
-            .Be(1);
+        (await fixture.CountForeignRowsAsync(schema, AbortToken)).Should().Be(1);
         (await fixture.CountHistoryRowsAsync(schema, ISchemaRunnerFixture.ForeignFeature, AbortToken)).Should().Be(1);
         (await fixture.CountHistoryRowsAsync(schema, AbortToken)).Should().Be(fixture.ExpectedStepCount + 1);
 

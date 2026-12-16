@@ -136,9 +136,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
 
         // and the client's next final PATCH records it
-        (await _AppendAsync(fileId, content[300..]))
-            .Should()
-            .Be(700);
+        (await _AppendAsync(fileId, content[300..])).Should().Be(700);
         (await _raw.ReadCompletedRecordAsync(fileId, AbortToken))!.UploadLength.Should().Be(content.Length);
         (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
     }
@@ -155,9 +153,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         _client.Gate.Disarm();
 
         // and a re-sent final PATCH that finishes and records the upload
-        (await _AppendAsync(fileId, content[300..]))
-            .Should()
-            .Be(700);
+        (await _AppendAsync(fileId, content[300..])).Should().Be(700);
 
         // when - the first completion goes on and finds the state it read deleted
         _client.Gate.ReleaseOne();
@@ -187,9 +183,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         _client.Gate.FailWhen(null);
 
         // then - it still reads as completing: the client is sent back to the start of its final PATCH
-        (await _raw.ReadStateAsync(fileId, AbortToken))!
-            .Status.Should()
-            .Be(TusS3UploadStatus.Committing);
+        (await _raw.ReadStateAsync(fileId, AbortToken))!.Status.Should().Be(TusS3UploadStatus.Committing);
         (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(3 * _MiB);
         (await _store.GetExpirationAsync(fileId, AbortToken)).Should().BeNull();
 
@@ -281,14 +275,10 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         _clock.Advance(TimeSpan.FromHours(2));
 
         // then - the upload still exists, because its parts already became the finished object
-        (await store.FileExistAsync(fileId, AbortToken))
-            .Should()
-            .BeTrue();
+        (await store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
 
         // and the re-sent final PATCH records it with the original bytes
-        (await _AppendAsync(fileId, content[(3 * _MiB)..], store))
-            .Should()
-            .Be(4 * _MiB);
+        (await _AppendAsync(fileId, content[(3 * _MiB)..], store)).Should().Be(4 * _MiB);
         (await _raw.ReadCompletedRecordAsync(fileId, AbortToken))!.UploadLength.Should().Be(content.Length);
         (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
         (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();

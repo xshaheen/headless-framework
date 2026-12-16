@@ -48,21 +48,18 @@ public static class SetupBclCache
             // cache's native wire format, so the callback only selects the backing provider; reject a serializer
             // configured on the instance (it would be silently ignored on the byte[] path) to fail fast on the
             // meaningless configuration.
-            setup.AddNamed(
-                cacheName,
-                instance =>
-                {
-                    configureCache(instance);
+            setup.AddNamed(cacheName, instance =>
+            {
+                configureCache(instance);
 
-                    if (instance.SerializerFactory is not null)
-                    {
-                        throw new InvalidOperationException(
-                            "The BCL distributed-cache adapter stores byte[] verbatim (the cache's native wire "
-                                + "format); do not configure a serializer on the named cache instance via WithSerializer."
-                        );
-                    }
+                if (instance.SerializerFactory is not null)
+                {
+                    throw new InvalidOperationException(
+                        "The BCL distributed-cache adapter stores byte[] verbatim (the cache's native wire "
+                            + "format); do not configure a serializer on the named cache instance via WithSerializer."
+                    );
                 }
-            );
+            });
 
             setup.RegisterCrossCuttingExtension(services => services._AddBclCacheCore(configuredOptions));
 

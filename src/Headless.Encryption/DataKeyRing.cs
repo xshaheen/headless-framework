@@ -55,8 +55,7 @@ internal sealed class DataKeyRing(
                 return null;
             }
 
-            var lease =
-                cache.TryAcquire(stored.KeyId)
+            var lease = cache.TryAcquire(stored.KeyId)
                 ?? await _LoadAsync(stored, generation, cancellationToken).ConfigureAwait(false);
 
             if (lease is null)
@@ -192,8 +191,7 @@ internal sealed class DataKeyRing(
                 {
                     // Null means the key was evicted between caching and leasing, or shredded on this host since the
                     // store read; a shredded key is skipped once the rounds run out.
-                    var lease =
-                        cache.TryAcquire(key.KeyId)
+                    var lease = cache.TryAcquire(key.KeyId)
                         ?? await _LoadAsync(key, generation, cancellationToken).ConfigureAwait(false);
 
                     if (lease is not null)
@@ -272,8 +270,7 @@ internal sealed class DataKeyRing(
     /// </summary>
     public async ValueTask<byte[]> UnwrapAsync(StoredDataKey stored, CancellationToken cancellationToken)
     {
-        var kek =
-            providers.Find(stored.KekProvider)
+        var kek = providers.Find(stored.KekProvider)
             ?? throw new InvalidOperationException(
                 $"Data key {stored.KeyId} was wrapped by the '{stored.KekProvider}' key-encryption-key provider, which "
                     + $"is not configured (the active provider is '{providers.Active.Name}'). Register it with "

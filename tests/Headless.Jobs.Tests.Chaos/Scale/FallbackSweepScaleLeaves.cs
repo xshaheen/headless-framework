@@ -23,32 +23,30 @@ public sealed class PostgreSqlFallbackSweepScaleTests(StoreChaosPostgreSqlFixtur
     protected override IReadOnlyCollection<string> JobsTables { get; } = ["time_jobs", "cron_job_occurrences"];
 
     // One row in ten failed, the rest succeeded: a finished history the claimable and owner indexes must step past.
-    protected override string SeedTimeJobHistorySql =>
-        """
-            INSERT INTO headless.time_jobs ("id", "function", "status", "created_at", "updated_at", "elapsed_time",
-                "retries", "retry_count", "on_node_death", "lease_generation", "lease_state", "lease_expires_at",
-                "lease_holder", "lease_takeover_count", "contract_version", "execution_time", "executed_at")
-            SELECT gen_random_uuid(), 'chaos.history', CASE WHEN g % 10 = 0 THEN 'Failed' ELSE 'Succeeded' END,
-                now() - interval '30 days', now() - interval '30 days', 0, 0, 0, 'Retry', 1, 2, NULL,
-                'jobs-it/history-node@1', 0, '1', now() - interval '30 days' + g * interval '1 millisecond',
-                now() - interval '30 days'
-            FROM generate_series(1, @rows) AS g;
-            """;
+    protected override string SeedTimeJobHistorySql => """
+        INSERT INTO headless.time_jobs ("id", "function", "status", "created_at", "updated_at", "elapsed_time",
+            "retries", "retry_count", "on_node_death", "lease_generation", "lease_state", "lease_expires_at",
+            "lease_holder", "lease_takeover_count", "contract_version", "execution_time", "executed_at")
+        SELECT gen_random_uuid(), 'chaos.history', CASE WHEN g % 10 = 0 THEN 'Failed' ELSE 'Succeeded' END,
+            now() - interval '30 days', now() - interval '30 days', 0, 0, 0, 'Retry', 1, 2, NULL,
+            'jobs-it/history-node@1', 0, '1', now() - interval '30 days' + g * interval '1 millisecond',
+            now() - interval '30 days'
+        FROM generate_series(1, @rows) AS g;
+        """;
 
-    protected override string SeedOccurrenceHistorySql =>
-        """
-            INSERT INTO headless.cron_job_occurrences ("id", "cron_job_id", "status", "execution_time", "created_at",
-                "updated_at", "elapsed_time", "retry_count", "on_node_death", "lease_generation", "lease_state",
-                "lease_expires_at", "lease_holder", "lease_takeover_count", "disposition", "function",
-                "contract_version", "request")
-            SELECT gen_random_uuid(), c."id", CASE WHEN g % 10 = 0 THEN 'Skipped' ELSE 'Succeeded' END,
-                now() - interval '60 days' + g * interval '1 second', now() - interval '60 days',
-                now() - interval '60 days', 0, 0, 'Retry', 1, 2, NULL, 'jobs-it/history-node@1', 0, 'Accounted',
-                c."function", c."contract_version", c."request"
-            FROM generate_series(1, @rows) AS g
-            CROSS JOIN headless.cron_jobs AS c
-            WHERE c."id" = @cronJobId;
-            """;
+    protected override string SeedOccurrenceHistorySql => """
+        INSERT INTO headless.cron_job_occurrences ("id", "cron_job_id", "status", "execution_time", "created_at",
+            "updated_at", "elapsed_time", "retry_count", "on_node_death", "lease_generation", "lease_state",
+            "lease_expires_at", "lease_holder", "lease_takeover_count", "disposition", "function",
+            "contract_version", "request")
+        SELECT gen_random_uuid(), c."id", CASE WHEN g % 10 = 0 THEN 'Skipped' ELSE 'Succeeded' END,
+            now() - interval '60 days' + g * interval '1 second', now() - interval '60 days',
+            now() - interval '60 days', 0, 0, 'Retry', 1, 2, NULL, 'jobs-it/history-node@1', 0, 'Accounted',
+            c."function", c."contract_version", c."request"
+        FROM generate_series(1, @rows) AS g
+        CROSS JOIN headless.cron_jobs AS c
+        WHERE c."id" = @cronJobId;
+        """;
 
     protected override async Task AnalyzeAsync(DbConnection connection, CancellationToken ct)
     {

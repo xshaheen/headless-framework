@@ -51,8 +51,9 @@ internal static class HttpIdempotencyContract
             return;
         }
 
-        var appOptions =
-            endpoint.ApplicationServices.GetService<IOptionsMonitor<HttpIdempotencyOptions>>()?.CurrentValue
+        var appOptions = endpoint
+            .ApplicationServices.GetService<IOptionsMonitor<HttpIdempotencyOptions>>()
+            ?.CurrentValue
             ?? new HttpIdempotencyOptions();
         var options = appOptions.WithEndpointMetadata([.. endpoint.Metadata]);
 

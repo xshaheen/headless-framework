@@ -99,9 +99,7 @@ public sealed class JobsDurableRetryTests : TestBase
         }
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-#pragma warning disable AsyncFixer04 // False positive: the run is awaited below, before the token source is disposed.
         var execution = fixture.Handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: stop.Token);
-#pragma warning restore AsyncFixer04
 
         // when: the failure was observed, which happens only once the in-process wait was planned
         await fixture.Observed.Task.WaitAsync(_RunBound, AbortToken);
@@ -205,14 +203,11 @@ public sealed class JobsDurableRetryTests : TestBase
         var probe = new RetryProbe(failures: int.MaxValue);
         var exhausted = 0;
         var exhaustedOnce = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var host = _BuildHost(
-            probe,
-            onExhausted: () =>
-            {
-                Interlocked.Increment(ref exhausted);
-                exhaustedOnce.TrySetResult();
-            }
-        );
+        using var host = _BuildHost(probe, onExhausted: () =>
+        {
+            Interlocked.Increment(ref exhausted);
+            exhaustedOnce.TrySetResult();
+        });
         await host.StartAsync(AbortToken);
         try
         {

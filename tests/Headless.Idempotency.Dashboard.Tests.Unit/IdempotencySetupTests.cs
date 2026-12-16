@@ -95,21 +95,18 @@ public sealed class IdempotencySetupTests : TestBase
     {
         // given
         var start = () =>
-            IdempotencyHost.StartAsync(
-                _time,
-                AbortToken,
-                addModule: dashboard =>
-                    dashboard.AddIdempotency(options =>
+            IdempotencyHost.StartAsync(_time, AbortToken, addModule: dashboard =>
+                dashboard.AddIdempotency(options =>
+                {
+                    if (string.Equals(policy, "view", StringComparison.Ordinal))
                     {
-                        if (string.Equals(policy, "view", StringComparison.Ordinal))
-                        {
-                            options.ViewPolicy = "  ";
-                        }
-                        else
-                        {
-                            options.OperatePolicy = "  ";
-                        }
-                    })
+                        options.ViewPolicy = "  ";
+                    }
+                    else
+                    {
+                        options.OperatePolicy = "  ";
+                    }
+                })
             );
 
         // then
@@ -121,16 +118,12 @@ public sealed class IdempotencySetupTests : TestBase
     {
         // given
         var start = () =>
-            IdempotencyHost.StartAsync(
-                _time,
-                AbortToken,
-                addModule: static dashboard => dashboard.AddIdempotency().AddIdempotency()
+            IdempotencyHost.StartAsync(_time, AbortToken, addModule: static dashboard =>
+                dashboard.AddIdempotency().AddIdempotency()
             );
 
         // then
-        (await start.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Message.Should()
-            .Contain("idempotency");
+        (await start.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("idempotency");
     }
 
     [Fact]

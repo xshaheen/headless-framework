@@ -189,9 +189,7 @@ public sealed class AttemptLimiterInspectionTests : TestBase
         await limiter.ResetAsync(_Purpose, _Subject, _ThreePerMinute, AbortToken);
 
         // then
-        (await limiter.PeekAsync(_Purpose, _Subject, _ThreePerMinute, AbortToken))
-            .Count.Should()
-            .Be(0);
+        (await limiter.PeekAsync(_Purpose, _Subject, _ThreePerMinute, AbortToken)).Count.Should().Be(0);
         (await limiter.PeekAsync("password-reset", _Subject, _ThreePerMinute, AbortToken)).Count.Should().Be(1);
         (await limiter.PeekAsync(_Purpose, "other@example.com", _ThreePerMinute, AbortToken)).Count.Should().Be(1);
     }
@@ -304,9 +302,7 @@ public sealed class AttemptLimiterInspectionTests : TestBase
         var act = async () => await limiter.ResetAsync(_Purpose, _Subject, _ThreePerMinute, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<AttemptLimiterUnavailableException>())
-            .Which.Purpose.Should()
-            .Be(_Purpose);
+        (await act.Should().ThrowAsync<AttemptLimiterUnavailableException>()).Which.Purpose.Should().Be(_Purpose);
     }
 
     [Fact]

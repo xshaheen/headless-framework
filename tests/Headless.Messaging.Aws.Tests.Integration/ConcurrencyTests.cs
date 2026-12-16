@@ -26,23 +26,19 @@ public sealed class ConcurrencyTests(LocalStackTestFixture fixture) : TestBase
         var results = new OperateResult[parallelCount];
 
         // when
-        await Parallel.ForEachAsync(
-            Enumerable.Range(0, parallelCount),
-            AbortToken,
-            async (messageId, _) =>
-            {
-                var message = new TransportMessage(
-                    new Dictionary<string, string?>(StringComparer.Ordinal)
-                    {
-                        [MessagingHeaders.MessageName] = topicName,
-                        [MessagingHeaders.MessageId] = messageId.ToString(CultureInfo.InvariantCulture),
-                    },
-                    Encoding.UTF8.GetBytes($"{{\"id\":{messageId}}}")
-                );
+        await Parallel.ForEachAsync(Enumerable.Range(0, parallelCount), AbortToken, async (messageId, _) =>
+        {
+            var message = new TransportMessage(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [MessagingHeaders.MessageName] = topicName,
+                    [MessagingHeaders.MessageId] = messageId.ToString(CultureInfo.InvariantCulture),
+                },
+                Encoding.UTF8.GetBytes($"{{\"id\":{messageId}}}")
+            );
 
-                results[messageId] = await transport.SendAsync(message, AbortToken);
-            }
-        );
+            results[messageId] = await transport.SendAsync(message, AbortToken);
+        });
 
         // then
         results.Should().HaveCount(parallelCount);
@@ -64,23 +60,16 @@ public sealed class ConcurrencyTests(LocalStackTestFixture fixture) : TestBase
         var results = new OperateResult[parallelCount];
 
         // when - send to ten topics at once, two messages each
-        await Parallel.ForEachAsync(
-            Enumerable.Range(0, parallelCount),
-            AbortToken,
-            async (messageId, _) =>
-            {
-                var topicName = $"auto-topic-{messageId % 10}";
-                var message = new TransportMessage(
-                    new Dictionary<string, string?>(StringComparer.Ordinal)
-                    {
-                        [MessagingHeaders.MessageName] = topicName,
-                    },
-                    Encoding.UTF8.GetBytes($"{{\"index\":{messageId}}}")
-                );
+        await Parallel.ForEachAsync(Enumerable.Range(0, parallelCount), AbortToken, async (messageId, _) =>
+        {
+            var topicName = $"auto-topic-{messageId % 10}";
+            var message = new TransportMessage(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { [MessagingHeaders.MessageName] = topicName },
+                Encoding.UTF8.GetBytes($"{{\"index\":{messageId}}}")
+            );
 
-                results[messageId] = await transport.SendAsync(message, AbortToken);
-            }
-        );
+            results[messageId] = await transport.SendAsync(message, AbortToken);
+        });
 
         // then
         results.Should().HaveCount(parallelCount);

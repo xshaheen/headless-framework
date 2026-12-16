@@ -101,7 +101,9 @@ public sealed class LeaseFencingProviderTests : TestBase
                 ],
                 AbortToken
             )
-        ).Should().Be(1);
+        )
+            .Should()
+            .Be(1);
 
         await _AssertTimeJobCompletionRefusedAsync(provider, job.Id, JobStatus.Idle, RowLeaseState.Revoked);
     }

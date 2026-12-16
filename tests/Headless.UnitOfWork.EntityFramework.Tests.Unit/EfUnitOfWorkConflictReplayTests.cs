@@ -693,9 +693,7 @@ public sealed class EfUnitOfWorkConflictReplayTests : TestBase
         public static async Task<ContendedDatabase> CreateAsync(CancellationToken cancellationToken)
         {
             var connectionString = $"Data Source=conflict-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
-#pragma warning disable CA2000 // False positive: the returned database owns the connection and disposes it.
             var keepAlive = new SqliteConnection(connectionString);
-#pragma warning restore CA2000
             await keepAlive.OpenAsync(cancellationToken);
 
             var services = new ServiceCollection();

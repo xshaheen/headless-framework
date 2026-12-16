@@ -108,9 +108,7 @@ public sealed class HybridCacheExpireTests : HybridCacheTestBase
         );
 
         // then — the entry is removed outright: no reserve remains, a failing factory propagates
-        (await l1.GetAsync<int>(key, AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
         var act = async () =>
             await cache.GetOrAddAsync<int>(
                 key,

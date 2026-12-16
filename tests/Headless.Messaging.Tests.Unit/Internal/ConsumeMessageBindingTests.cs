@@ -142,15 +142,11 @@ public sealed class ConsumeMessageBindingTests : TestBase
         var nextCalled = false;
 
         // when
-        await binding.InvokeMiddlewareAsync(
-            middleware,
-            context,
-            () =>
-            {
-                nextCalled = true;
-                return ValueTask.CompletedTask;
-            }
-        );
+        await binding.InvokeMiddlewareAsync(middleware, context, () =>
+        {
+            nextCalled = true;
+            return ValueTask.CompletedTask;
+        });
 
         // then
         middleware.Context.Should().BeSameAs(context);

@@ -156,8 +156,8 @@ internal sealed class NatsStreamProvisioner(
         {
             // Startup already refused a filter no declared stream covers; a foreign subject never gets a derived stream.
             return _options.Streams.Streams.FirstOrDefault(stream =>
-                    stream.Subjects.Any(pattern => NatsStreamReconciliation.Covers(pattern, external.Filter))
-                )
+                stream.Subjects.Any(pattern => NatsStreamReconciliation.Covers(pattern, external.Filter))
+            )
                 ?? throw new InvalidOperationException(
                     $"No stream declared in NatsMessagingOptions.Streams covers NATS external subject '{external.Filter}' "
                         + $"of message '{messageName}' on the {lane} lane."

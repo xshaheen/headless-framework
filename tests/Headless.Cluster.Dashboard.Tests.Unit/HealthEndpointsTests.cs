@@ -186,14 +186,11 @@ public sealed class HealthEndpointsTests : TestBase
     public async Task should_answer_409_naming_the_monitor_when_checks_are_registered_without_it()
     {
         // given
-        await using var app = await ClusterDashboardHost.StartAsync(
-            AbortToken,
-            after: services =>
-            {
-                _dependency.AddTo(services.AddHealthChecks(), "sandbox-dependency");
-                services.RemoveAll<IHealthCheckMonitor>();
-            }
-        );
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, after: services =>
+        {
+            _dependency.AddTo(services.AddHealthChecks(), "sandbox-dependency");
+            services.RemoveAll<IHealthCheckMonitor>();
+        });
         using var client = ClusterDashboardHost.Client(app);
         var cookie = await ClusterDashboardHost.SignInAsync(client, "ops", AbortToken);
 
@@ -222,13 +219,10 @@ public sealed class HealthEndpointsTests : TestBase
     }
 
     private Task<Microsoft.AspNetCore.Builder.WebApplication> _StartAsync() =>
-        ClusterDashboardHost.StartAsync(
-            AbortToken,
-            before: services =>
-            {
-                var checks = services.AddHealthChecks();
-                _dependency.AddTo(checks, "sandbox-dependency");
-                _scheduler.AddTo(checks, "jobs-scheduler");
-            }
-        );
+        ClusterDashboardHost.StartAsync(AbortToken, before: services =>
+        {
+            var checks = services.AddHealthChecks();
+            _dependency.AddTo(checks, "sandbox-dependency");
+            _scheduler.AddTo(checks, "jobs-scheduler");
+        });
 }

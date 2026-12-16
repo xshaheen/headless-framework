@@ -67,9 +67,7 @@ public sealed class AzureServiceBusEveryInstanceTests(AzureServiceBusFixture fix
         }
 
         // then
-        (await fixture.GetSubscriptionOrDefaultAsync(topic, subscription, AbortToken))
-            .Should()
-            .BeNull();
+        (await fixture.GetSubscriptionOrDefaultAsync(topic, subscription, AbortToken)).Should().BeNull();
     }
 
     private static TransportConformanceEndpoint _Endpoint(string logicalName) =>

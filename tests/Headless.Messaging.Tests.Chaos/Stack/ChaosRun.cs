@@ -374,18 +374,15 @@ public sealed class ChaosRun : IAsyncDisposable
                 return Task.CompletedTask;
             };
 
-            setup.Tune(
-                ChaosModule.WorkConsumer,
-                consumer =>
-                {
-                    consumer.Concurrency(Settings.WorkConcurrency).FailurePolicy(Settings.WorkFailurePolicy);
+            setup.Tune(ChaosModule.WorkConsumer, consumer =>
+            {
+                consumer.Concurrency(Settings.WorkConcurrency).FailurePolicy(Settings.WorkFailurePolicy);
 
-                    if (Settings.WorkCircuitBreaker is { } circuitBreaker)
-                    {
-                        consumer.CircuitBreaker(circuitBreaker);
-                    }
+                if (Settings.WorkCircuitBreaker is { } circuitBreaker)
+                {
+                    consumer.CircuitBreaker(circuitBreaker);
                 }
-            );
+            });
             Settings.ConfigureMessaging?.Invoke(setup);
         });
         services.ConfigureMessaging(messaging =>

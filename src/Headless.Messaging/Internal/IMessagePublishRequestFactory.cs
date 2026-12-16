@@ -152,9 +152,9 @@ internal sealed class MessagePublishRequestFactory(
     // A host can replace IConsumerRegistry for name lookup. Its declarations still govern sends and reply schemas.
     private readonly MessageLanePolicy _lanePolicy = hostRegistry?.LanePolicy ?? MessageLanePolicy.Empty;
 
-    private readonly FrozenDictionary<Type, MessageContract> _contracts =
-        hostRegistry?.Contracts.ToFrozenDictionary(static contract => contract.MessageType)
-        ?? FrozenDictionary<Type, MessageContract>.Empty;
+    private readonly FrozenDictionary<Type, MessageContract> _contracts = hostRegistry?.Contracts.ToFrozenDictionary(
+        static contract => contract.MessageType
+    ) ?? FrozenDictionary<Type, MessageContract>.Empty;
 
     public void EnsureLaneAllowed(Type declaredMessageType, MessageLane lane, MessageOptions? options)
     {
@@ -308,8 +308,7 @@ internal sealed class MessagePublishRequestFactory(
             headers[Headers.DeliverBy] = deadline.ToString("O", CultureInfo.InvariantCulture);
         }
 
-        var affinityKey =
-            options?.RoutingAffinityKey
+        var affinityKey = options?.RoutingAffinityKey
             ?? _ResolveRoutingAffinityKeyFromSelector(metadata, contentObj, declaredMessageType);
 
         if (affinityKey is not null)

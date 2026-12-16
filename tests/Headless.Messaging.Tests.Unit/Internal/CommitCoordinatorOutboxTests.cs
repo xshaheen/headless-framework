@@ -165,9 +165,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
         var act = () => writer.WriteAsync(request, decision, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Should()
-            .BeSameAs(failure);
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
         await shipping
             .Storage.DidNotReceive()
             .StoreMessageAsync(

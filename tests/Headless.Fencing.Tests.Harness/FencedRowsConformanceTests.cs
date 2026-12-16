@@ -755,10 +755,8 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
             _ReadStatusAsync,
             AbortToken
         );
-        var conditionOnly = new FencedRowWrite(
-            Condition: "status = @Expected",
-            Returning: ["status"],
-            Bind: command => Dialect.AddParameter(command, "Expected", _Status, "pending")
+        var conditionOnly = new FencedRowWrite(Condition: "status = @Expected", Returning: ["status"], Bind: command =>
+            Dialect.AddParameter(command, "Expected", _Status, "pending")
         );
         var releasedOnly = await FencedRows.ReleaseAsync(
             _table,
@@ -1178,9 +1176,8 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         await connection.OpenAsync(AbortToken);
         var row = (await FencedRows.GrantAsync(_table, connection, null, id, LongDuration, new(), AbortToken))!.Row!;
         await ExpireAsync(id);
-        var sweep = new FencedRowWrite(
-            Condition: "status = @Tag",
-            Bind: command => Dialect.AddParameter(command, "Tag", _Status, tag)
+        var sweep = new FencedRowWrite(Condition: "status = @Tag", Bind: command =>
+            Dialect.AddParameter(command, "Tag", _Status, tag)
         );
 
         await using (var transaction = await connection.BeginTransactionAsync(AbortToken))
@@ -1253,15 +1250,11 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
             .Equal(secondRow, null, firstRow);
 
         // The condition narrows the sweep to this test's rows, so rows other tests leave expired stay as they are.
-        var sweep = new FencedRowWrite(
-            Set: "status = @Swept",
-            Condition: "status = @Tag",
-            Bind: command =>
-            {
-                Dialect.AddParameter(command, "Swept", _Status, "swept");
-                Dialect.AddParameter(command, "Tag", _Status, tag);
-            }
-        );
+        var sweep = new FencedRowWrite(Set: "status = @Swept", Condition: "status = @Tag", Bind: command =>
+        {
+            Dialect.AddParameter(command, "Swept", _Status, "swept");
+            Dialect.AddParameter(command, "Tag", _Status, tag);
+        });
         (await FencedRows.AbandonExpiredAsync(_table, connection, null, 50, sweep, AbortToken))
             .Should()
             .Equal(expiredRow);
@@ -1314,15 +1307,11 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         )!.Row!;
         await FencedRows.ReleaseAsync(_table, connection, null, endedRow, cancellationToken: AbortToken);
         await FencedRows.GrantAsync(_table, connection, null, third, LongDuration, Holder(nodeC), AbortToken);
-        var write = new FencedRowWrite(
-            Set: "status = @Revoked",
-            Condition: "status = @Tag",
-            Bind: command =>
-            {
-                Dialect.AddParameter(command, "Revoked", _Status, "revoked");
-                Dialect.AddParameter(command, "Tag", _Status, tag);
-            }
-        );
+        var write = new FencedRowWrite(Set: "status = @Revoked", Condition: "status = @Tag", Bind: command =>
+        {
+            Dialect.AddParameter(command, "Revoked", _Status, "revoked");
+            Dialect.AddParameter(command, "Tag", _Status, tag);
+        });
 
         (await FencedRows.RevokeHeldByAsync(_table, connection, null, [], 10, write, AbortToken)).Should().BeEmpty();
 
@@ -1395,9 +1384,8 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         var id = await InsertAsync("pending");
         await using var connection = Fixture.CreateConnection();
         var row = (await FencedRows.GrantAsync(_table, connection, null, id, LongDuration, new(), AbortToken))!.Row!;
-        var reserved = new FencedRowWrite(
-            Set: "status = @LeaseStatus",
-            Bind: command => Dialect.AddParameter(command, "LeaseStatus", _Status, "done")
+        var reserved = new FencedRowWrite(Set: "status = @LeaseStatus", Bind: command =>
+            Dialect.AddParameter(command, "LeaseStatus", _Status, "done")
         );
         var conditional = SetStatus("done") with { Condition = "status = 'pending'" };
 
@@ -1406,9 +1394,8 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
         var settleConditional = async () =>
             await FencedRows.SettleAsync(_table, connection, null, row, conditional, AbortToken);
 
-        var dialectVariable = new FencedRowWrite(
-            Set: "status = @now",
-            Bind: command => Dialect.AddParameter(command, "now", _Status, "done")
+        var dialectVariable = new FencedRowWrite(Set: "status = @now", Bind: command =>
+            Dialect.AddParameter(command, "now", _Status, "done")
         );
         var bindDialectVariable = async () =>
             await FencedRows.SettleAsync(_table, connection, null, row, dialectVariable, AbortToken);
@@ -1538,13 +1525,8 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
     protected static LeaseGrantOptions Holder(string holder) => new() { Holder = holder };
 
     protected FencedRowClaim Claim(string tag, int batchSize, string? holder) =>
-        new(
-            "status = @Tag",
-            ["id"],
-            batchSize,
-            LongDuration,
-            holder,
-            Bind: command => Dialect.AddParameter(command, "Tag", _Status, tag)
+        new("status = @Tag", ["id"], batchSize, LongDuration, holder, Bind: command =>
+            Dialect.AddParameter(command, "Tag", _Status, tag)
         );
 
     /// <summary>
@@ -1629,16 +1611,11 @@ public abstract class FencedRowsConformanceTests<TFixture>(TFixture fixture) : T
     }
 
     private FencedRowWrite _ConditionalEnd(string next, string expected) =>
-        new(
-            Set: "status = @Next",
-            Condition: "status = @Expected",
-            Returning: ["status"],
-            Bind: command =>
-            {
-                Dialect.AddParameter(command, "Next", _Status, next);
-                Dialect.AddParameter(command, "Expected", _Status, expected);
-            }
-        );
+        new(Set: "status = @Next", Condition: "status = @Expected", Returning: ["status"], Bind: command =>
+        {
+            Dialect.AddParameter(command, "Next", _Status, next);
+            Dialect.AddParameter(command, "Expected", _Status, expected);
+        });
 
     private async Task<List<(Guid Id, long Generation, string Status)>> _ClaimThroughScopeAsync(
         FencedRowGrantScope<Guid> scope,

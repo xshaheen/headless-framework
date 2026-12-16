@@ -247,14 +247,10 @@ public sealed class AzureKeyVaultAesKeyTests : TestBase
         }
 
         await using (
-            var migrating = _Host(
-                store,
-                setup =>
-                    setup
-                        .UseAzureKeyVaultAesKey(o => o.KeyName = _KeyName)
-                        .KeepPreviousKeyEncryptionKey(previous =>
-                            previous.UseAzureKeyVault(o => o.KeyName = _RsaKeyName)
-                        )
+            var migrating = _Host(store, setup =>
+                setup
+                    .UseAzureKeyVaultAesKey(o => o.KeyName = _KeyName)
+                    .KeepPreviousKeyEncryptionKey(previous => previous.UseAzureKeyVault(o => o.KeyName = _RsaKeyName))
             )
         )
         {
@@ -292,14 +288,12 @@ public sealed class AzureKeyVaultAesKeyTests : TestBase
         }
 
         await using (
-            var migrating = _Host(
-                store,
-                setup =>
-                    setup
-                        .UseAzureKeyVaultAesKey(o => o.KeyName = _KeyName)
-                        .KeepPreviousKeyEncryptionKey(previous =>
-                            previous.UseLocalKey(EncryptionFixtureExtensions.UseKeyOne)
-                        )
+            var migrating = _Host(store, setup =>
+                setup
+                    .UseAzureKeyVaultAesKey(o => o.KeyName = _KeyName)
+                    .KeepPreviousKeyEncryptionKey(previous =>
+                        previous.UseLocalKey(EncryptionFixtureExtensions.UseKeyOne)
+                    )
             )
         )
         {

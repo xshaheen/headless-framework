@@ -215,12 +215,11 @@ public sealed class MessagingCapabilityModel : IMessageCapabilityGate
             return;
         }
 
-        var transport =
-            (
-                _providersByRole.TryGetValue(MessagingProviderRole.Transport, out var transports)
-                    ? transports.SingleOrDefault()
-                    : null
-            )
+        var transport = (
+            _providersByRole.TryGetValue(MessagingProviderRole.Transport, out var transports)
+                ? transports.SingleOrDefault()
+                : null
+        )
             ?? throw new MessagingConfigurationException(
                 $"{lane} direct delivery is unsupported by the declared transport capabilities. "
                     + "Register the provider through AddMessagingProviderCapabilities; raw transport registrations are not capability evidence."

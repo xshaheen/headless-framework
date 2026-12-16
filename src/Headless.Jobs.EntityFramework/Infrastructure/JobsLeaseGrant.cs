@@ -234,17 +234,14 @@ internal static class JobsLeaseGrant
     public static JobsGrantColumns Columns<TEntity>(DbContext context)
         where TEntity : class
     {
-        var entity =
-            context.Model.FindEntityType(typeof(TEntity))
+        var entity = context.Model.FindEntityType(typeof(TEntity))
             ?? throw new InvalidOperationException($"{typeof(TEntity).Name} is not mapped by the Jobs DbContext.");
-        var tableName =
-            entity.GetTableName()
+        var tableName = entity.GetTableName()
             ?? throw new InvalidOperationException($"{typeof(TEntity).Name} is not mapped to a relational table.");
         var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
         var sql = context.GetService<ISqlGenerationHelper>();
         var lease = JobsLeaseColumns.Create(entity, store, sql);
-        var id =
-            entity.FindProperty(nameof(TimeJobEntity.Id))?.GetColumnName(store)
+        var id = entity.FindProperty(nameof(TimeJobEntity.Id))?.GetColumnName(store)
             ?? throw new InvalidOperationException($"{typeof(TEntity).Name}.Id has no column mapping.");
 
         return new JobsGrantColumns(

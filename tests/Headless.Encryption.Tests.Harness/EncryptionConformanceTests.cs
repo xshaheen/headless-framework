@@ -177,9 +177,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         await Task.WhenAll([.. encryptions, shred]);
 
         // Every insert either landed before the shred, which deleted it, or saw the shred and was refused.
-        (await hostA.Store.ListScopeAsync(scope, AbortToken))
-            .Should()
-            .BeEmpty();
+        (await hostA.Store.ListScopeAsync(scope, AbortToken)).Should().BeEmpty();
 
         var encrypt = () => hostB.Encryptor.EncryptAsync(_NationalId, context, AbortToken).AsTask();
         await encrypt.Should().ThrowAsync<DataKeyScopeShreddedException>();
@@ -211,9 +209,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         )
         {
             // The host Data and Lookup keys plus the tenant's Data key.
-            (await rotating.Manager.RewrapAsync(AbortToken))
-                .Should()
-                .Be(3);
+            (await rotating.Manager.RewrapAsync(AbortToken)).Should().Be(3);
             (await rotating.Manager.RewrapAsync(AbortToken)).Should().Be(0);
             (await rotating.Store.ListAsync(null, 100, AbortToken))
                 .Should()

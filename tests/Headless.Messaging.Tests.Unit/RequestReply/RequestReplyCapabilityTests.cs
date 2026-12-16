@@ -99,9 +99,8 @@ public sealed class RequestReplyCapabilityTests : TestBase
     public async Task should_fail_bootstrap_naming_the_message_when_its_name_is_inside_the_reply_namespace()
     {
         // given
-        await using var provider = _CreateProvider(
-            transport: null,
-            declare: static messaging => messaging.Message<GetQuote>("headless.reply.quotes", MessageLanes.Queue)
+        await using var provider = _CreateProvider(transport: null, declare: static messaging =>
+            messaging.Message<GetQuote>("headless.reply.quotes", MessageLanes.Queue)
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 
@@ -140,9 +139,8 @@ public sealed class RequestReplyCapabilityTests : TestBase
     public async Task should_start_when_a_message_name_only_resembles_the_reply_namespace()
     {
         // given
-        await using var provider = _CreateProvider(
-            transport: null,
-            declare: static messaging => messaging.Message<GetQuote>("headless.replyish.quotes", MessageLanes.Queue)
+        await using var provider = _CreateProvider(transport: null, declare: static messaging =>
+            messaging.Message<GetQuote>("headless.replyish.quotes", MessageLanes.Queue)
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 
@@ -216,9 +214,8 @@ public sealed class RequestReplyCapabilityTests : TestBase
     {
         public static void Register(MessagingCatalogBuilder catalog)
         {
-            catalog.AddQueueResponder<GetQuoteResponder, GetQuote, Quote>(
-                _ResponderIdentity,
-                static (_, _, _) => ValueTask.CompletedTask
+            catalog.AddQueueResponder<GetQuoteResponder, GetQuote, Quote>(_ResponderIdentity, static (_, _, _) =>
+                ValueTask.CompletedTask
             );
         }
     }

@@ -146,9 +146,7 @@ public sealed class RedisConsumerConformanceTests(RedisMessagingFixture fixture)
             }
 
             // then: the stream the publish created is shared, but no read left a group or pending entry on it
-            (await database.KeyExistsAsync(stream))
-                .Should()
-                .BeTrue();
+            (await database.KeyExistsAsync(stream)).Should().BeTrue();
             (await database.StreamGroupInfoAsync(stream)).Should().BeEmpty();
         }
         finally
@@ -259,15 +257,11 @@ public sealed class RedisConsumerConformanceTests(RedisMessagingFixture fixture)
         );
 
         // when
-        (await session.PublishAsync(message, AbortToken))
-            .Succeeded.Should()
-            .BeTrue();
+        (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
         await reported.Task.Bounded();
 
         // then: the failure acknowledged nothing, and the claim pass hands the same entry over again
-        (await database.StreamPendingAsync(stream, group))
-            .PendingMessageCount.Should()
-            .Be(1);
+        (await database.StreamPendingAsync(stream, group)).PendingMessageCount.Should().Be(1);
         var delivery = await session.ReceiveAsync(TimeSpan.FromSeconds(10), AbortToken);
         delivery.Message.Id.Should().Be(message.Id);
         Volatile.Read(ref attempts).Should().Be(2);

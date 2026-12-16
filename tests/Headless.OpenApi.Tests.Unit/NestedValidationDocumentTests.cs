@@ -374,9 +374,8 @@ public sealed class NestedValidationDocumentTests : TestBase
             {
                 app.MapPost("/lines", ([FromBody] LinesCustomer customer) => TypedResults.Ok(customer))
                     .AllowAnonymous();
-                app.MapPost(
-                        "/lines/not-empty",
-                        ([FromBody] NotEmptyLinesCustomer customer) => TypedResults.Ok(customer)
+                app.MapPost("/lines/not-empty", ([FromBody] NotEmptyLinesCustomer customer) =>
+                        TypedResults.Ok(customer)
                     )
                     .AllowAnonymous();
                 app.MapPost("/lines/mixed", ([FromBody] MixedLinesCustomer customer) => TypedResults.Ok(customer))

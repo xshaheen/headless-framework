@@ -207,8 +207,7 @@ internal sealed class UnitOfWorkIdempotencyFeature(IdempotencyRequestResolver re
         string? expectedContract
     )
     {
-        var stored =
-            record.Result
+        var stored = record.Result
             ?? throw new InvalidOperationException(
                 $"The idempotency record for key '{key.Key}' is completed but carries no result; the record store "
                     + "returned an inconsistent row."

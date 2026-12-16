@@ -87,14 +87,11 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     {
         await using var client = _CreateClient(consumerConfig: new RabbitMqConsumerConfig(20));
 
-        await _WhileListeningAsync(
-            client,
-            async () =>
-            {
-                await _channel.Received(1).BasicQosAsync(0, 20, false, Arg.Any<CancellationToken>());
-                await _channel.ReceivedWithAnyArgs(1).BasicQosAsync(0u, 0, false, AbortToken);
-            }
-        );
+        await _WhileListeningAsync(client, async () =>
+        {
+            await _channel.Received(1).BasicQosAsync(0, 20, false, Arg.Any<CancellationToken>());
+            await _channel.ReceivedWithAnyArgs(1).BasicQosAsync(0u, 0, false, AbortToken);
+        });
     }
 
     [Theory]
@@ -109,9 +106,8 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     {
         await using var client = _CreateClient(concurrency: concurrency);
 
-        await _WhileListeningAsync(
-            client,
-            () => _channel.Received(1).BasicQosAsync(0, expectedPrefetch, false, Arg.Any<CancellationToken>())
+        await _WhileListeningAsync(client, () =>
+            _channel.Received(1).BasicQosAsync(0, expectedPrefetch, false, Arg.Any<CancellationToken>())
         );
     }
 
@@ -648,20 +644,17 @@ public sealed class RabbitMqConsumerClientTests : TestBase
         await using var client = _CreateClient();
         _channel.IsClosed.Returns(false);
 
-        await _WhileListeningAsync(
-            client,
-            async () =>
-            {
-                _CountBasicConsumeCalls().Should().Be(1);
+        await _WhileListeningAsync(client, async () =>
+        {
+            _CountBasicConsumeCalls().Should().Be(1);
 
-                await client.PauseAsync(AbortToken);
-                await client.ResumeAsync(AbortToken);
+            await client.PauseAsync(AbortToken);
+            await client.ResumeAsync(AbortToken);
 
-                // The consumer built by ListeningAsync is registered again after the cancel.
-                _HasChannelCall(nameof(IChannel.BasicCancelAsync)).Should().BeTrue();
-                _CountBasicConsumeCalls().Should().Be(2);
-            }
-        );
+            // The consumer built by ListeningAsync is registered again after the cancel.
+            _HasChannelCall(nameof(IChannel.BasicCancelAsync)).Should().BeTrue();
+            _CountBasicConsumeCalls().Should().Be(2);
+        });
     }
 
     [Fact]
@@ -749,36 +742,33 @@ public sealed class RabbitMqConsumerClientTests : TestBase
         _channel.IsClosed.Returns(false);
         _ConfigureBasicConsume("consumer-tag");
 
-        await _WhileListeningAsync(
-            client,
-            async () =>
-            {
-                var cancellationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var allowCancellation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var brokerCancellationToken = new TaskCompletionSource<CancellationToken>(
-                    TaskCreationOptions.RunContinuationsAsynchronously
-                );
-                _channel
-                    .BasicCancelAsync(string.Empty, false, AbortToken)
-                    .ReturnsForAnyArgs(callInfo =>
-                    {
-                        brokerCancellationToken.TrySetResult(callInfo.ArgAt<CancellationToken>(2));
-                        cancellationStarted.TrySetResult();
-                        return allowCancellation.Task;
-                    });
-                using var pauseCts = new CancellationTokenSource();
+        await _WhileListeningAsync(client, async () =>
+        {
+            var cancellationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowCancellation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var brokerCancellationToken = new TaskCompletionSource<CancellationToken>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            _channel
+                .BasicCancelAsync(string.Empty, false, AbortToken)
+                .ReturnsForAnyArgs(callInfo =>
+                {
+                    brokerCancellationToken.TrySetResult(callInfo.ArgAt<CancellationToken>(2));
+                    cancellationStarted.TrySetResult();
+                    return allowCancellation.Task;
+                });
+            using var pauseCts = new CancellationTokenSource();
 
-                var pauseTask = client.PauseAsync(pauseCts.Token).AsTask();
-                await cancellationStarted.Task.Bounded();
-                await pauseCts.CancelAsync();
-                allowCancellation.TrySetResult();
-                await pauseTask;
+            var pauseTask = client.PauseAsync(pauseCts.Token).AsTask();
+            await cancellationStarted.Task.Bounded();
+            await pauseCts.CancelAsync();
+            allowCancellation.TrySetResult();
+            await pauseTask;
 
-                (await brokerCancellationToken.Task.Bounded()).Should().Be(CancellationToken.None);
-                await client.ResumeAsync(AbortToken);
-                _CountBasicConsumeCalls().Should().Be(2);
-            }
-        );
+            (await brokerCancellationToken.Task.Bounded()).Should().Be(CancellationToken.None);
+            await client.ResumeAsync(AbortToken);
+            _CountBasicConsumeCalls().Should().Be(2);
+        });
     }
 
     [Fact]
@@ -788,21 +778,18 @@ public sealed class RabbitMqConsumerClientTests : TestBase
         _channel.IsClosed.Returns(false);
         _ConfigureBasicConsume("consumer-tag");
 
-        await _WhileListeningAsync(
-            client,
-            async () =>
-            {
-                _channel
-                    .BasicCancelAsync(string.Empty, false, AbortToken)
-                    .ReturnsForAnyArgs(_ => Task.FromException(new InvalidOperationException("cancel failed")));
+        await _WhileListeningAsync(client, async () =>
+        {
+            _channel
+                .BasicCancelAsync(string.Empty, false, AbortToken)
+                .ReturnsForAnyArgs(_ => Task.FromException(new InvalidOperationException("cancel failed")));
 
-                var act = async () => await client.PauseAsync(AbortToken);
+            var act = async () => await client.PauseAsync(AbortToken);
 
-                await act.Should().ThrowAsync<InvalidOperationException>();
-                await client.ResumeAsync(AbortToken);
-                _CountBasicConsumeCalls().Should().Be(1, "failed pause restores the prior resumed registration");
-            }
-        );
+            await act.Should().ThrowAsync<InvalidOperationException>();
+            await client.ResumeAsync(AbortToken);
+            _CountBasicConsumeCalls().Should().Be(1, "failed pause restores the prior resumed registration");
+        });
     }
 
     [Fact]
@@ -812,26 +799,21 @@ public sealed class RabbitMqConsumerClientTests : TestBase
         _channel.IsClosed.Returns(false);
         _ConfigureBasicConsume("consumer-tag");
 
-        await _WhileListeningAsync(
-            client,
-            async () =>
-            {
-                await client.PauseAsync(AbortToken);
-                _channel
-                    .BasicConsumeAsync(string.Empty, false, string.Empty, false, false, null, default!, AbortToken)
-                    .ReturnsForAnyArgs(_ =>
-                        Task.FromException<string>(new InvalidOperationException("consume failed"))
-                    );
+        await _WhileListeningAsync(client, async () =>
+        {
+            await client.PauseAsync(AbortToken);
+            _channel
+                .BasicConsumeAsync(string.Empty, false, string.Empty, false, false, null, default!, AbortToken)
+                .ReturnsForAnyArgs(_ => Task.FromException<string>(new InvalidOperationException("consume failed")));
 
-                var act = async () => await client.ResumeAsync(AbortToken);
+            var act = async () => await client.ResumeAsync(AbortToken);
 
-                await act.Should().ThrowAsync<InvalidOperationException>();
+            await act.Should().ThrowAsync<InvalidOperationException>();
 
-                _ConfigureBasicConsume("resumed-tag");
-                await client.ResumeAsync(AbortToken);
-                _CountBasicConsumeCalls().Should().Be(3, "the failed resume leaves the gate available for retry");
-            }
-        );
+            _ConfigureBasicConsume("resumed-tag");
+            await client.ResumeAsync(AbortToken);
+            _CountBasicConsumeCalls().Should().Be(3, "the failed resume leaves the gate available for retry");
+        });
     }
 
     [Fact]

@@ -327,9 +327,7 @@ public sealed class TusFileSystemStoreTests : TestBase
         await store.SetExpirationAsync(fileId, _clock.GetUtcNow().AddHours(1), AbortToken);
 
         // when, then - not before the hour
-        (await store.GetExpiredFilesAsync(AbortToken))
-            .Should()
-            .BeEmpty();
+        (await store.GetExpiredFilesAsync(AbortToken)).Should().BeEmpty();
 
         // when, then - after it
         _clock.Advance(TimeSpan.FromHours(2));

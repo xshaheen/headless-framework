@@ -236,9 +236,7 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
     public async Task should_return_original_child_for_single_canonical_request()
     {
         var provider = _CreateProvider();
-#pragma warning disable CA2000 // Ownership transfers to the composite returned by the acquisition.
         var child = new CompositeTestLease("a", fencingToken: new LockFencingToken(42));
-#pragma warning restore CA2000
         _StubWrite(provider, "a", child);
 
         var result = await provider.TryAcquireAllAsync(
@@ -282,17 +280,14 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
         var provider = _CreateProvider(timeProvider);
         List<TimeSpan?> observedTimeouts = [];
 
-        _RecordSuccessfulAcquires(
-            provider,
-            (mode, _, options) =>
+        _RecordSuccessfulAcquires(provider, (mode, _, options) =>
+        {
+            observedTimeouts.Add(options.AcquireTimeout);
+            if (mode is DistributedLockMode.Read)
             {
-                observedTimeouts.Add(options.AcquireTimeout);
-                if (mode is DistributedLockMode.Read)
-                {
-                    timeProvider.Advance(TimeSpan.FromSeconds(3));
-                }
+                timeProvider.Advance(TimeSpan.FromSeconds(3));
             }
-        );
+        });
 
         var result = await provider.TryAcquireAllAsync(
             [new("a", DistributedLockMode.Read), new("b", DistributedLockMode.Write)],
@@ -331,9 +326,7 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
     {
         var provider = _CreateProvider();
         List<string> events = [];
-#pragma warning disable CA2000 // Ownership transfers to the composite, which releases and disposes it on failure.
         var first = new CompositeTestLease("a", events);
-#pragma warning restore CA2000
         _StubRead(provider, "a", first);
         _StubWrite(provider, "b", null);
 
@@ -351,9 +344,7 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
     {
         var provider = _CreateProvider();
         var cleanupError = new InvalidOperationException("release failed");
-#pragma warning disable CA2000 // Ownership transfers to the composite returned by the acquisition.
         var first = new CompositeTestLease("a", releaseException: cleanupError);
-#pragma warning restore CA2000
         _StubRead(provider, "a", first);
         _StubWrite(provider, "b", null);
 
@@ -374,9 +365,7 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
         var provider = _CreateProvider();
         var primary = new InvalidOperationException("acquire failed");
         var cleanup = new IOException("release failed");
-#pragma warning disable CA2000 // Ownership transfers to the composite returned by the acquisition.
         var first = new CompositeTestLease("a", releaseException: cleanup);
-#pragma warning restore CA2000
         _StubRead(provider, "a", first);
         _StubWriteTask(provider, "b", Task.FromException<IDistributedLease?>(primary));
 
@@ -406,16 +395,11 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
         var provider = _CreateProvider(timeProvider);
         var timeUntilExpires = leaseSeconds < 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(leaseSeconds);
         var renewedWith = new ConcurrentQueue<TimeSpan?>();
-#pragma warning disable CA2000 // Ownership transfers to the composite returned by the acquisition.
-        var first = new CompositeTestLease(
-            "a",
-            renewal: (ttl, _) =>
-            {
-                renewedWith.Enqueue(ttl);
-                return Task.FromResult(true);
-            }
-        );
-#pragma warning restore CA2000
+        var first = new CompositeTestLease("a", renewal: (ttl, _) =>
+        {
+            renewedWith.Enqueue(ttl);
+            return Task.FromResult(true);
+        });
         var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondResult = new TaskCompletionSource<IDistributedLease?>(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -439,9 +423,7 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
         await secondStarted.Task.Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(advanceSeconds));
         await CompositeTestScheduler.DrainUntilAsync(() => first.RenewalCount == 1);
-#pragma warning disable CA2000 // Ownership transfers to the composite returned by the acquisition.
         secondResult.SetResult(new CompositeTestLease("b"));
-#pragma warning restore CA2000
 
         (await acquireTask).Should().NotBeNull();
         first.RenewalCount.Should().Be(1);
@@ -454,9 +436,7 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
         var timeProvider = new FakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
         List<string> events = [];
-#pragma warning disable CA2000 // Ownership transfers to the composite returned by the acquisition.
         var first = new CompositeTestLease("a", events, renewResult: false);
-#pragma warning restore CA2000
         var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         _StubRead(provider, "a", first);
@@ -520,10 +500,8 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
     public async Task should_link_read_and_write_child_loss_tokens_into_one_composite_loss_signal()
     {
         var provider = _CreateProvider();
-#pragma warning disable CA2000 // Ownership transfers to the composite returned by the acquisition.
         var readChild = new CompositeTestLease("a", canObserveLoss: true);
         var writeChild = new CompositeTestLease("b", canObserveLoss: true);
-#pragma warning restore CA2000
         _StubRead(provider, "a", readChild);
         _StubWrite(provider, "b", writeChild);
 
@@ -551,10 +529,8 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
     public async Task should_reject_read_and_write_children_that_disagree_on_loss_observability()
     {
         var provider = _CreateProvider();
-#pragma warning disable CA2000 // Ownership transfers to the composite, including its rejection cleanup path.
         var readChild = new CompositeTestLease("a");
         var writeChild = new CompositeTestLease("b", canObserveLoss: true);
-#pragma warning restore CA2000
         _StubRead(provider, "a", readChild);
         _StubWrite(provider, "b", writeChild);
 

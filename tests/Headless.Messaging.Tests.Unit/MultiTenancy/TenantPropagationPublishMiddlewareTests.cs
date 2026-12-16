@@ -29,15 +29,12 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         );
         var nextCalled = false;
 
-        await middleware.InvokeAsync(
-            context,
-            () =>
-            {
-                nextCalled = true;
-                context.Options!.TenantId.Should().BeNull();
-                return ValueTask.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, () =>
+        {
+            nextCalled = true;
+            context.Options!.TenantId.Should().BeNull();
+            return ValueTask.CompletedTask;
+        });
 
         nextCalled.Should().BeTrue();
         context.Options.Should().BeSameAs(options);
@@ -61,14 +58,11 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         string? observedDuringNext = null;
 
         // when
-        await middleware.InvokeAsync(
-            context,
-            () =>
-            {
-                observedDuringNext = context.Options?.TenantId;
-                return ValueTask.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, () =>
+        {
+            observedDuringNext = context.Options?.TenantId;
+            return ValueTask.CompletedTask;
+        });
 
         // then
         observedDuringNext.Should().Be("acme");

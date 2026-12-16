@@ -164,9 +164,7 @@ public sealed class FormPartDocumentTests : TestBase
         );
 
         // A Minimal API form model is a component, which the schema transformers constrain like a JSON body.
-        ((string?)_MultipartSchema(document, "/avatars")["$ref"])
-            .Should()
-            .Be("#/components/schemas/UpdateAvatar");
+        ((string?)_MultipartSchema(document, "/avatars")["$ref"]).Should().Be("#/components/schemas/UpdateAvatar");
         document.Schema("UpdateAvatar").Required().Should().Equal("avatar");
     }
 

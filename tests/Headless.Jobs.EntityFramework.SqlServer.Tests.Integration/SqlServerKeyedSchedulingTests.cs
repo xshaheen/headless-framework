@@ -13,9 +13,8 @@ public sealed class SqlServerKeyedSchedulingTests(SqlServerJobsCoordinationFixtu
     : JobsKeyedSchedulingConformanceTests<SqlServerJobsCoordinationFixture>(fixture)
 {
     protected override void ConfigureRetry(DbContextOptionsBuilder options) =>
-        options.UseSqlServer(
-            Fixture.ConnectionString,
-            provider => provider.EnableRetryOnFailure(1, TimeSpan.Zero, null)
+        options.UseSqlServer(Fixture.ConnectionString, provider =>
+            provider.EnableRetryOnFailure(1, TimeSpan.Zero, null)
         );
 
     [Fact]
@@ -23,14 +22,11 @@ public sealed class SqlServerKeyedSchedulingTests(SqlServerJobsCoordinationFixtu
     {
         await Fixture.ResetDatabaseAsync(AbortToken);
         var commits = new FailFirstCommit();
-        using var host = Fixture.BuildCoordinatedEnqueueHost<JobsDbContext>(
-            "ordinary-chain-retry",
-            db =>
-                db.UseSqlServer(
-                        Fixture.ConnectionString,
-                        sql => sql.EnableRetryOnFailure(1, TimeSpan.Zero, errorNumbersToAdd: null)
-                    )
-                    .AddInterceptors(commits)
+        using var host = Fixture.BuildCoordinatedEnqueueHost<JobsDbContext>("ordinary-chain-retry", db =>
+            db.UseSqlServer(Fixture.ConnectionString, sql =>
+                    sql.EnableRetryOnFailure(1, TimeSpan.Zero, errorNumbersToAdd: null)
+                )
+                .AddInterceptors(commits)
         );
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, AbortToken);
         var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();

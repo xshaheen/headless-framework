@@ -253,28 +253,24 @@ internal sealed class TusEndpointTestHost : IAsyncDisposable
         Action<HttpRequestMessage>? configure = null
     )
     {
-        return SendAsync(
-            HttpMethod.Post,
-            route,
-            request =>
+        return SendAsync(HttpMethod.Post, route, request =>
+        {
+            if (uploadLength is null)
             {
-                if (uploadLength is null)
-                {
-                    request.Headers.Add("Upload-Defer-Length", "1");
-                }
-                else
-                {
-                    request.Headers.Add("Upload-Length", uploadLength.Value.ToString(CultureInfo.InvariantCulture));
-                }
-
-                if (metadata is not null)
-                {
-                    request.Headers.Add("Upload-Metadata", metadata);
-                }
-
-                configure?.Invoke(request);
+                request.Headers.Add("Upload-Defer-Length", "1");
             }
-        );
+            else
+            {
+                request.Headers.Add("Upload-Length", uploadLength.Value.ToString(CultureInfo.InvariantCulture));
+            }
+
+            if (metadata is not null)
+            {
+                request.Headers.Add("Upload-Metadata", metadata);
+            }
+
+            configure?.Invoke(request);
+        });
     }
 
     /// <summary>Creates an upload that must succeed and returns its location.</summary>

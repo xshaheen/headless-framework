@@ -506,15 +506,11 @@ internal sealed partial class RelationalDataStorage
                             continue;
                         }
 
-                        var write = _Write(
-                            set: set,
-                            condition: _releaseLeaseCondition[1],
-                            bind: command =>
-                            {
-                                _BindLane(command, message.Lane);
-                                _BindInboxAttempt(command, message.InboxAttemptFence, matchStorageId: true);
-                            }
-                        );
+                        var write = _Write(set: set, condition: _releaseLeaseCondition[1], bind: command =>
+                        {
+                            _BindLane(command, message.Lane);
+                            _BindInboxAttempt(command, message.InboxAttemptFence, matchStorageId: true);
+                        });
                         outcomes[i] = await FencedRows
                             .ReleaseAsync(
                                 leaseTable,

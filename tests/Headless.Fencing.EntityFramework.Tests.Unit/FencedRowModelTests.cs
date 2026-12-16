@@ -21,9 +21,8 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_map_the_lease_onto_the_default_columns_when_no_names_are_given()
     {
-        using var context = _Context(
-            "default",
-            b => b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
+        using var context = _Context("default", b =>
+            b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
         );
 
         var lease = context.Model.FindEntityType(typeof(WorkItem))!.FindComplexProperty(nameof(WorkItem.Lease))!;
@@ -46,9 +45,8 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_never_write_the_lease_columns_on_update_when_the_entity_is_saved()
     {
-        using var context = _Context(
-            "default",
-            b => b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
+        using var context = _Context("default", b =>
+            b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
         );
 
         var lease = context.Model.FindEntityType(typeof(WorkItem))!.FindComplexProperty(nameof(WorkItem.Lease))!;
@@ -71,9 +69,8 @@ public sealed class FencedRowModelTests : TestBase
             Holder = "LeaseHolder",
             TakeoverCount = "LeaseTakeoverCount",
         };
-        using var context = _Context(
-            "custom",
-            b => b.Entity<WorkItem>().ToTable("Work_Items").HasRowLease(w => w.Lease, columns)
+        using var context = _Context("custom", b =>
+            b.Entity<WorkItem>().ToTable("Work_Items").HasRowLease(w => w.Lease, columns)
         );
 
         var table = context.FencedRowTable<WorkItem, Guid>(w => w.Lease, _Dialect);
@@ -87,13 +84,11 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_return_the_cached_descriptor_when_built_twice_for_one_model()
     {
-        using var first = _Context(
-            "default",
-            b => b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
+        using var first = _Context("default", b =>
+            b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
         );
-        using var second = _Context(
-            "default",
-            b => b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
+        using var second = _Context("default", b =>
+            b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
         );
 
         first
@@ -105,15 +100,13 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_bind_the_converted_key_when_the_primary_key_has_a_value_converter()
     {
-        using var context = _Context(
-            "converted",
-            b =>
-                b.Entity<TypedItem>(e =>
-                {
-                    e.ToTable("typed_items");
-                    e.Property(x => x.Id).HasConversion(id => id.Value, value => new TypedId(value));
-                    e.HasRowLease(x => x.Lease);
-                })
+        using var context = _Context("converted", b =>
+            b.Entity<TypedItem>(e =>
+            {
+                e.ToTable("typed_items");
+                e.Property(x => x.Id).HasConversion(id => id.Value, value => new TypedId(value));
+                e.HasRowLease(x => x.Lease);
+            })
         );
         var id = new TypedId(Guid.NewGuid());
 
@@ -155,14 +148,12 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_refuse_an_entity_split_across_tables()
     {
-        using var context = _Context(
-            "split",
-            b =>
-                b.Entity<WorkItem>(e =>
-                {
-                    e.ToTable("work_items").HasRowLease(w => w.Lease);
-                    e.SplitToTable("work_details", t => t.Property(w => w.Status));
-                })
+        using var context = _Context("split", b =>
+            b.Entity<WorkItem>(e =>
+            {
+                e.ToTable("work_items").HasRowLease(w => w.Lease);
+                e.SplitToTable("work_details", t => t.Property(w => w.Status));
+            })
         );
 
         var build = () => context.FencedRowTable<WorkItem, Guid>(w => w.Lease, _Dialect);
@@ -173,14 +164,11 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_refuse_a_table_per_type_derived_entity()
     {
-        using var context = _Context(
-            "tpt",
-            b =>
-            {
-                b.Entity<BaseItem>().ToTable("base_items").HasRowLease(x => x.Lease);
-                b.Entity<DerivedItem>().ToTable("derived_items");
-            }
-        );
+        using var context = _Context("tpt", b =>
+        {
+            b.Entity<BaseItem>().ToTable("base_items").HasRowLease(x => x.Lease);
+            b.Entity<DerivedItem>().ToTable("derived_items");
+        });
 
         var build = () => context.FencedRowTable<DerivedItem, Guid>(x => x.Lease, _Dialect);
 
@@ -190,9 +178,8 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_refuse_a_dialect_that_does_not_match_the_contexts_provider()
     {
-        using var context = _Context(
-            "default",
-            b => b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
+        using var context = _Context("default", b =>
+            b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
         );
 
         var build = () => context.FencedRowTable<WorkItem, Guid>(w => w.Lease, SqlServerDialect.Instance);
@@ -203,9 +190,8 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_refuse_a_key_type_that_is_not_the_primary_keys_type()
     {
-        using var context = _Context(
-            "default",
-            b => b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
+        using var context = _Context("default", b =>
+            b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
         );
 
         var build = () => context.FencedRowTable<WorkItem, long>(w => w.Lease, _Dialect);
@@ -216,9 +202,8 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_refuse_a_lease_that_has_row_lease_never_mapped()
     {
-        using var context = _Context(
-            "unmapped",
-            b => b.Entity<WorkItem>().ToTable("work_items").ComplexProperty(w => w.Lease)
+        using var context = _Context("unmapped", b =>
+            b.Entity<WorkItem>().ToTable("work_items").ComplexProperty(w => w.Lease)
         );
 
         var build = () => context.FencedRowTable<WorkItem, Guid>(w => w.Lease, _Dialect);
@@ -229,9 +214,8 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_refuse_a_lease_expression_that_is_not_a_property_of_the_entity()
     {
-        using var context = _Context(
-            "default",
-            b => b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
+        using var context = _Context("default", b =>
+            b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
         );
 
         var build = () => context.FencedRowTable<WorkItem, Guid>(_ => default, _Dialect);
@@ -242,14 +226,11 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_name_a_sqlite_table_without_a_schema_even_when_the_model_has_one()
     {
-        using var context = _Context(
-            "plain",
-            b =>
-            {
-                b.HasDefaultSchema("ops");
-                b.Entity<WorkItem>().ToTable("items").HasRowLease(w => w.Lease);
-            }
-        );
+        using var context = _Context("plain", b =>
+        {
+            b.HasDefaultSchema("ops");
+            b.Entity<WorkItem>().ToTable("items").HasRowLease(w => w.Lease);
+        });
 
         var table = context.FencedRowTable<WorkItem, Guid>(w => w.Lease, _Dialect, generationSequence: "generations");
 
@@ -344,15 +325,13 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_bind_a_converted_key_in_the_long_its_converter_stores_and_read_it_back()
     {
-        using var context = _Context(
-            "converted-long",
-            b =>
-                b.Entity<KeyedItem<LongId>>(e =>
-                {
-                    e.ToTable("long_items");
-                    e.Property(x => x.Id).HasConversion(id => id.Value, value => new LongId(value));
-                    e.HasRowLease(x => x.Lease);
-                })
+        using var context = _Context("converted-long", b =>
+            b.Entity<KeyedItem<LongId>>(e =>
+            {
+                e.ToTable("long_items");
+                e.Property(x => x.Id).HasConversion(id => id.Value, value => new LongId(value));
+                e.HasRowLease(x => x.Lease);
+            })
         );
 
         var table = context.FencedRowTable<KeyedItem<LongId>, LongId>(x => x.Lease, _Dialect);
@@ -365,9 +344,8 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_refuse_a_primary_key_stored_as_a_type_no_fenced_row_key_binds()
     {
-        using var context = _Context(
-            "decimal-key",
-            b => b.Entity<KeyedItem<decimal>>(e => e.ToTable("decimal_items").HasRowLease(x => x.Lease))
+        using var context = _Context("decimal-key", b =>
+            b.Entity<KeyedItem<decimal>>(e => e.ToTable("decimal_items").HasRowLease(x => x.Lease))
         );
 
         var build = () => context.FencedRowTable<KeyedItem<decimal>, decimal>(x => x.Lease, _Dialect);
@@ -389,9 +367,8 @@ public sealed class FencedRowModelTests : TestBase
     [Fact]
     public void should_compare_the_expiry_with_the_database_clock_when_selecting_live_leases()
     {
-        using var context = _Context(
-            "default",
-            b => b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
+        using var context = _Context("default", b =>
+            b.Entity<WorkItem>().ToTable("work_items").HasRowLease(w => w.Lease)
         );
 
         var live = context.Set<WorkItem>().WhereLeaseLive(w => w.Lease).ToQueryString();
@@ -419,15 +396,13 @@ public sealed class FencedRowModelTests : TestBase
 
     private static ModelContext _CompositeContext()
     {
-        return _Context(
-            "composite",
-            b =>
-                b.Entity<CompositeItem>(e =>
-                {
-                    e.ToTable("composite_items");
-                    e.HasKey(x => new { x.Tenant, x.Number });
-                    e.HasRowLease(x => x.Lease);
-                })
+        return _Context("composite", b =>
+            b.Entity<CompositeItem>(e =>
+            {
+                e.ToTable("composite_items");
+                e.HasKey(x => new { x.Tenant, x.Number });
+                e.HasRowLease(x => x.Lease);
+            })
         );
     }
 
@@ -437,15 +412,13 @@ public sealed class FencedRowModelTests : TestBase
     )
         where TKey : notnull
     {
-        using var context = _Context(
-            key,
-            b =>
-                b.Entity<KeyedItem<TKey>>(e =>
-                {
-                    e.ToTable("keyed_items");
-                    e.HasRowLease(x => x.Lease);
-                    configure?.Invoke(e);
-                })
+        using var context = _Context(key, b =>
+            b.Entity<KeyedItem<TKey>>(e =>
+            {
+                e.ToTable("keyed_items");
+                e.HasRowLease(x => x.Lease);
+                configure?.Invoke(e);
+            })
         );
 
         var table = context.FencedRowTable<KeyedItem<TKey>, TKey>(x => x.Lease, _Dialect);

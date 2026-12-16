@@ -26,15 +26,12 @@ public sealed class HybridCacheInvalidationContractTests : TestBase
                 services.AddHeadlessCaching(setup =>
                 {
                     setup.AddMemoryTier();
-                    setup.RegisterTierProvider(
-                        CacheConstants.RemoteCacheProvider,
-                        svc =>
-                        {
-                            var remote = new InMemoryRemoteCacheAdapter(l2);
-                            svc.AddSingleton<IRemoteCache>(remote);
-                            svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
-                        }
-                    );
+                    setup.RegisterTierProvider(CacheConstants.RemoteCacheProvider, svc =>
+                    {
+                        var remote = new InMemoryRemoteCacheAdapter(l2);
+                        svc.AddSingleton<IRemoteCache>(remote);
+                        svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
+                    });
                     setup.UseHybrid();
                     setup.UseMessagingBackplane();
                 });
@@ -84,15 +81,12 @@ public sealed class HybridCacheInvalidationContractTests : TestBase
         services.AddHeadlessCaching(setup =>
         {
             setup.AddMemoryTier();
-            setup.RegisterTierProvider(
-                CacheConstants.RemoteCacheProvider,
-                svc =>
-                {
-                    var remote = new InMemoryRemoteCacheAdapter(l2);
-                    svc.AddSingleton<IRemoteCache>(remote);
-                    svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
-                }
-            );
+            setup.RegisterTierProvider(CacheConstants.RemoteCacheProvider, svc =>
+            {
+                var remote = new InMemoryRemoteCacheAdapter(l2);
+                svc.AddSingleton<IRemoteCache>(remote);
+                svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
+            });
             setup.UseHybrid();
             setup.UseMessagingBackplane();
         });

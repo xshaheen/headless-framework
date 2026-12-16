@@ -75,20 +75,16 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
 
         var handlerEntries = 0;
         fault.Armed = true;
-        var error = await _ExecuteAttemptAsync(
-            provider,
-            message,
-            async (db, _, ct) =>
+        var error = await _ExecuteAttemptAsync(provider, message, async (db, _, ct) =>
+        {
+            handlerEntries++;
+            await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
+            fault.ThrowOnce(FailurePoint.Handler);
+            if (failurePoint is FailurePoint.Disposal)
             {
-                handlerEntries++;
-                await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
-                fault.ThrowOnce(FailurePoint.Handler);
-                if (failurePoint is FailurePoint.Disposal)
-                {
-                    throw new InvalidOperationException("Trigger transaction disposal without committing.");
-                }
+                throw new InvalidOperationException("Trigger transaction disposal without committing.");
             }
-        );
+        });
         fault.Armed = false;
 
         handlerEntries.Should().Be(1, "only persisted Messaging recovery may enter another handler attempt");
@@ -134,17 +130,13 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
 
         var originalInlineAttempts = recovered.InlineAttempts++;
         (await storage.ReserveReceiveAttemptAsync(recovered, originalInlineAttempts, AbortToken)).Should().BeTrue();
-        (
-            await _ExecuteAttemptAsync(
-                provider,
-                recovered,
-                async (db, _, ct) =>
-                {
-                    handlerEntries++;
-                    await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
-                }
-            )
-        ).Should().BeNull();
+        (await _ExecuteAttemptAsync(provider, recovered, async (db, _, ct) =>
+            {
+                handlerEntries++;
+                await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
+            }))
+            .Should()
+            .BeNull();
 
         handlerEntries.Should().Be(2);
         (await admit()).Disposition.Should().Be(InboxAdmissionDisposition.SucceededDuplicate);
@@ -172,15 +164,11 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
 
         // when
         var handlerEntries = 0;
-        var error = await _ExecuteAttemptAsync(
-            provider,
-            message,
-            (_, _, _) =>
-            {
-                handlerEntries++;
-                return Task.CompletedTask;
-            }
-        );
+        var error = await _ExecuteAttemptAsync(provider, message, (_, _, _) =>
+        {
+            handlerEntries++;
+            return Task.CompletedTask;
+        });
 
         // then: the strategy saw the raw fault and replayed it, and the executor is told the handler never ran; EF
         // reports a fault that outlasts its strategy as RetryLimitExceededException around the last raw fault
@@ -219,21 +207,17 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
 
         var handlerEntries = 0;
         var drainAttempts = 0;
-        var error = await _ExecuteAttemptAsync(
-            provider,
-            message,
-            async (db, unitOfWork, ct) =>
+        var error = await _ExecuteAttemptAsync(provider, message, async (db, unitOfWork, ct) =>
+        {
+            handlerEntries++;
+            unitOfWork.Should().NotBeNull("the runner enlists its transaction for the handler's duration");
+            unitOfWork.OnCompleted(() =>
             {
-                handlerEntries++;
-                unitOfWork.Should().NotBeNull("the runner enlists its transaction for the handler's duration");
-                unitOfWork.OnCompleted(() =>
-                {
-                    drainAttempts++;
-                    throw new InvalidOperationException("drain down");
-                });
-                await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
-            }
-        );
+                drainAttempts++;
+                throw new InvalidOperationException("drain down");
+            });
+            await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
+        });
 
         error.Should().BeNull("the row is durable; the drain fault is logged, never reported as an attempt failure");
         handlerEntries.Should().Be(1);
@@ -276,15 +260,11 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
         // when: the attempt's commit reaches the database, but the database's reply to it never arrives
         var handlerEntries = 0;
         replyCut.Armed = true;
-        var error = await _ExecuteAttemptAsync(
-            provider,
-            message,
-            async (db, _, ct) =>
-            {
-                handlerEntries++;
-                await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
-            }
-        );
+        var error = await _ExecuteAttemptAsync(provider, message, async (db, _, ct) =>
+        {
+            handlerEntries++;
+            await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, ct);
+        });
 
         // then: the client saw its commit fail, and the attempt still resolved as the success it was
         replyCut
@@ -297,9 +277,7 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
             .Be(1, "the handler's effect committed once and was not written again");
 
         // and: a redelivery of the message is a duplicate of the succeeded attempt, not a second run
-        (await admit())
-            .Disposition.Should()
-            .Be(InboxAdmissionDisposition.SucceededDuplicate);
+        (await admit()).Disposition.Should().Be(InboxAdmissionDisposition.SucceededDuplicate);
     }
 
     private ServiceProvider _CreateProvider(

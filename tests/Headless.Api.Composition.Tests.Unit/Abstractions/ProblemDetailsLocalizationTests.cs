@@ -348,14 +348,11 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
 
     private static void _InCulture(CultureInfo culture, Action action)
     {
-        _InCulture(
-            culture,
-            () =>
-            {
-                action();
-                return 0;
-            }
-        );
+        _InCulture(culture, () =>
+        {
+            action();
+            return 0;
+        });
     }
 
     private static ProblemDetailsCreator _CreateCreator(IErrorDescriptionLocalizer? localizer = null)

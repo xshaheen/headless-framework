@@ -732,22 +732,17 @@ public sealed class DashboardHostSessionTests : TestBase
             .Services.AddAuthorizationBuilder()
             .AddPolicy(_ViewersPolicy, policy => policy.RequireRole("viewer", "operator"))
             .AddPolicy(_OperatorsPolicy, policy => policy.RequireRole("operator"))
-            .AddPolicy(
-                "ViewersFromHostCookie",
-                policy => policy.AddAuthenticationSchemes(_HostCookieScheme).RequireRole("viewer", "operator")
+            .AddPolicy("ViewersFromHostCookie", policy =>
+                policy.AddAuthenticationSchemes(_HostCookieScheme).RequireRole("viewer", "operator")
             )
-            .AddPolicy(
-                "OperatorsFromIdp",
-                policy => policy.AddAuthenticationSchemes(_ChallengeScheme).RequireRole("operator")
+            .AddPolicy("OperatorsFromIdp", policy =>
+                policy.AddAuthenticationSchemes(_ChallengeScheme).RequireRole("operator")
             );
-        builder.Services.AddDashboardAuthentication(
-            _Name,
-            auth =>
-            {
-                auth.Mode = AuthMode.Host;
-                configureHost?.Invoke(auth.Host);
-            }
-        );
+        builder.Services.AddDashboardAuthentication(_Name, auth =>
+        {
+            auth.Mode = AuthMode.Host;
+            configureHost?.Invoke(auth.Host);
+        });
         builder.Services.AddDashboardAuthentication(_OtherName, auth => auth.Mode = AuthMode.Host);
 
         var app = builder.Build();
@@ -760,19 +755,16 @@ public sealed class DashboardHostSessionTests : TestBase
             _MapDashboard(app, "/other", _OtherName);
         }
 
-        app.MapPost(
-            "/host/login",
-            async (HttpContext context, string role) =>
-            {
-                var identity = new ClaimsIdentity(
-                    [new(BearerHandler.NameType, role), new(BearerHandler.RoleType, role)],
-                    _HostCookieScheme,
-                    BearerHandler.NameType,
-                    BearerHandler.RoleType
-                );
-                await context.SignInAsync(_HostCookieScheme, new ClaimsPrincipal(identity));
-            }
-        );
+        app.MapPost("/host/login", async (HttpContext context, string role) =>
+        {
+            var identity = new ClaimsIdentity(
+                [new(BearerHandler.NameType, role), new(BearerHandler.RoleType, role)],
+                _HostCookieScheme,
+                BearerHandler.NameType,
+                BearerHandler.RoleType
+            );
+            await context.SignInAsync(_HostCookieScheme, new ClaimsPrincipal(identity));
+        });
         app.MapPost("/host/logout", context => context.SignOutHeadlessDashboardAsync(_Name));
 
         await app.StartAsync(AbortToken);
@@ -786,12 +778,10 @@ public sealed class DashboardHostSessionTests : TestBase
         var api = dashboard.MapGroup("/api").RequireDashboardAuthentication(name).RequireDashboardRequestIntegrity();
         api.MapGet("/stats", (HttpContext context) => context.User.Identity?.Name ?? "<anonymous>");
         api.MapGet("/result", () => Results.Ok());
-        api.MapGet(
-            "/expires",
-            (HttpContext context) =>
-                context
-                    .Features.Get<IAuthenticateResultFeature>()
-                    ?.AuthenticateResult?.Properties?.ExpiresUtc?.ToString("O", CultureInfo.InvariantCulture)
+        api.MapGet("/expires", (HttpContext context) =>
+            context
+                .Features.Get<IAuthenticateResultFeature>()
+                ?.AuthenticateResult?.Properties?.ExpiresUtc?.ToString("O", CultureInfo.InvariantCulture)
         );
         api.MapPost("/requeue", () => "requeued").RequireDashboardOperation(name);
     }

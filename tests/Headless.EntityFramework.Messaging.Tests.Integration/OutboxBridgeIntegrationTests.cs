@@ -73,9 +73,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await db.SaveChangesAsync(AbortToken);
 
         // then
-        (await _CountPublishedContainingAsync(marker))
-            .Should()
-            .Be(1);
+        (await _CountPublishedContainingAsync(marker)).Should().Be(1);
         var row = (await _ReadPublishedAsync(provider, marker)).Single();
         row.Id.Should().Be(occurrence.EventId);
         var message = row.Message;
@@ -103,9 +101,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await db.SaveChangesAsync(AbortToken);
 
         // then — both concrete types persisted (compiled invoker resolved each closed generic correctly)
-        (await _CountPublishedContainingAsync($"{marker}-shipped"))
-            .Should()
-            .Be(1);
+        (await _CountPublishedContainingAsync($"{marker}-shipped")).Should().Be(1);
         (await _CountPublishedContainingAsync($"{marker}-invoiced")).Should().Be(1);
     }
 
@@ -219,9 +215,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         db.SaveChanges();
 
         // then
-        (await _CountPublishedContainingAsync(marker))
-            .Should()
-            .Be(1);
+        (await _CountPublishedContainingAsync(marker)).Should().Be(1);
     }
 
     [Fact]
@@ -278,9 +272,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         );
 
         // then — the event dispatched atomically with the business row (guard did not mis-fire).
-        (await _CountPublishedContainingAsync(marker))
-            .Should()
-            .Be(1);
+        (await _CountPublishedContainingAsync(marker)).Should().Be(1);
         (await _CountOrdersAsync()).Should().Be(1);
     }
 
@@ -303,9 +295,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await db.SaveChangesAsync(AbortToken);
 
         // then — the outbox row is durable post-commit, alongside the committed business row.
-        (await _CountPublishedContainingAsync(marker))
-            .Should()
-            .Be(1);
+        (await _CountPublishedContainingAsync(marker)).Should().Be(1);
         (await _CountOrdersAsync()).Should().Be(1);
     }
 
@@ -332,9 +322,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await unitOfWork.RollbackAsync();
 
         // then — the enlisted row rolled back with the transaction.
-        (await _CountPublishedContainingAsync(marker))
-            .Should()
-            .Be(0);
+        (await _CountPublishedContainingAsync(marker)).Should().Be(0);
     }
 
     [Fact]
@@ -359,9 +347,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await unitOfWork.CompleteAsync(AbortToken);
 
         // then — the enlisted row committed atomically with the transaction.
-        (await _CountPublishedContainingAsync(marker))
-            .Should()
-            .Be(1);
+        (await _CountPublishedContainingAsync(marker)).Should().Be(1);
     }
 
     [Theory]

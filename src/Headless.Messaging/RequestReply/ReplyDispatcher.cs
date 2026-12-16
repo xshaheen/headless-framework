@@ -125,8 +125,8 @@ internal sealed class ReplyDispatcher(
 
         // A responder that returns null sends a null_response fault instead, so an empty ok reply breaks the protocol;
         // it still surfaces as that fault rather than as a null response.
-        var response =
-            message.Value ?? throw new RequestFaultedException(request.RequestId, RequestFaultCodes.NullResponse);
+        var response = message.Value
+            ?? throw new RequestFaultedException(request.RequestId, RequestFaultCodes.NullResponse);
 
         return ReceivedReply.From(response, reply.Headers);
     }

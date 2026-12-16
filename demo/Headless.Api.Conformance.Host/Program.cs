@@ -60,15 +60,12 @@ builder.Services.AddRateLimiter(options =>
     options.UseHeadlessProblemDetails();
 
     // One request per hour: the first call succeeds, every later one answers the framework's 429.
-    options.AddFixedWindowLimiter(
-        ProblemEndpoints.RateLimitPolicy,
-        window =>
-        {
-            window.PermitLimit = 1;
-            window.Window = TimeSpan.FromHours(1);
-            window.QueueLimit = 0;
-        }
-    );
+    options.AddFixedWindowLimiter(ProblemEndpoints.RateLimitPolicy, window =>
+    {
+        window.PermitLimit = 1;
+        window.Window = TimeSpan.FromHours(1);
+        window.QueueLimit = 0;
+    });
 });
 
 builder.Services.AddHeadlessIdempotency(setup => setup.UseInMemory());

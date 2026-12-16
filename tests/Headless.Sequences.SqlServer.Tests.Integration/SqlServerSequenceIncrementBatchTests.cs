@@ -138,9 +138,8 @@ public sealed class SqlServerSequenceIncrementBatchTests(SqlServerSequencesFixtu
     public async Task should_leave_the_callers_xact_abort_setting_unchanged_on_a_gap_free_increment()
     {
         // given: a gap-free counter and a caller's connection with XACT_ABORT OFF
-        await using var services = await _CreateServicesAsync(
-            fixture.CountersConnectionString,
-            setup => setup.Policy("gap-free", new SequencePolicy { Mode = SequenceMode.GapFree })
+        await using var services = await _CreateServicesAsync(fixture.CountersConnectionString, setup =>
+            setup.Policy("gap-free", new SequencePolicy { Mode = SequenceMode.GapFree })
         );
         var factory = services.GetRequiredService<IUnitOfWorkFactory>();
         await using var connection = new SqlConnection(fixture.CountersConnectionString);

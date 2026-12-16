@@ -23,9 +23,7 @@ public sealed class HeadlessConnectionMultiplexerExtensionsTests(RedisTestFixtur
         await fixture.FlushAllAsync(AbortToken);
 
         // then - every database is flushed, not only the default one
-        (await Multiplexer.CountAllKeysAsync(AbortToken))
-            .Should()
-            .Be(0);
+        (await Multiplexer.CountAllKeysAsync(AbortToken)).Should().Be(0);
         (await Multiplexer.GetDatabase(1).KeyExistsAsync("flush-key2")).Should().BeFalse();
     }
 

@@ -232,59 +232,58 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
 
     // Objects owned by an extension are described by the extension line alone: Messaging installs pg_trgm when it
     // can, and its functions are the extension's, not a feature's.
-    protected override string SchemaShapeSql =>
-        """
-            WITH rels AS (
-                SELECT c.oid, n.nspname, c.relname, c.relkind
-                FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-                    AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
-            )
-            SELECT line FROM (
-                SELECT 'relation ' || r.nspname || '.' || r.relname || ' kind=' || r.relkind::text AS line
-                FROM rels r
-                UNION ALL
-                SELECT 'column ' || r.nspname || '.' || r.relname || '.' || a.attname
-                    || ' type=' || format_type(a.atttypid, a.atttypmod)
-                    || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END
-                    || coalesce(' default=' || pg_get_expr(ad.adbin, ad.adrelid), '')
-                    || CASE WHEN a.attidentity <> '' THEN ' identity=' || a.attidentity::text ELSE '' END
-                    || CASE WHEN a.attgenerated <> '' THEN ' generated=' || a.attgenerated::text ELSE '' END
-                    || coalesce(' collation=' || co.collname, '')
-                    || ' position=' || a.attnum
-                FROM rels r
-                    JOIN pg_attribute a ON a.attrelid = r.oid AND a.attnum > 0 AND NOT a.attisdropped
-                    JOIN pg_type ty ON ty.oid = a.atttypid
-                    LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
-                    LEFT JOIN pg_collation co ON co.oid = a.attcollation AND a.attcollation <> ty.typcollation
-                WHERE r.relkind IN ('r', 'p', 'v', 'm')
-                UNION ALL
-                SELECT 'index ' || r.nspname || '.' || r.relname || ' ' || pg_get_indexdef(r.oid)
-                FROM rels r
-                WHERE r.relkind IN ('i', 'I')
-                UNION ALL
-                SELECT 'constraint ' || n.nspname || '.' || t.conname || ' on ' || coalesce(t.conrelid::regclass::text, '-')
-                    || ' ' || pg_get_constraintdef(t.oid)
-                FROM pg_constraint t JOIN pg_namespace n ON n.oid = t.connamespace
-                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-                UNION ALL
-                SELECT 'sequence ' || s.schemaname || '.' || s.sequencename || ' type=' || s.data_type::text
-                    || ' start=' || s.start_value || ' min=' || s.min_value || ' max=' || s.max_value
-                    || ' increment=' || s.increment_by || ' cycle=' || s.cycle || ' cache=' || s.cache_size
-                FROM pg_sequences s
-                WHERE s.schemaname NOT IN ('pg_catalog', 'information_schema')
-                UNION ALL
-                SELECT 'routine ' || n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid)
-                    || ') ' || md5(pg_get_functiondef(p.oid))
-                FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prokind IN ('f', 'p')
-                    AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
-                UNION ALL
-                SELECT 'extension ' || e.extname || ' in ' || n.nspname
-                FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
-            ) shape
-            ORDER BY line COLLATE "C";
-            """;
+    protected override string SchemaShapeSql => """
+        WITH rels AS (
+            SELECT c.oid, n.nspname, c.relname, c.relkind
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+                AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+        )
+        SELECT line FROM (
+            SELECT 'relation ' || r.nspname || '.' || r.relname || ' kind=' || r.relkind::text AS line
+            FROM rels r
+            UNION ALL
+            SELECT 'column ' || r.nspname || '.' || r.relname || '.' || a.attname
+                || ' type=' || format_type(a.atttypid, a.atttypmod)
+                || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END
+                || coalesce(' default=' || pg_get_expr(ad.adbin, ad.adrelid), '')
+                || CASE WHEN a.attidentity <> '' THEN ' identity=' || a.attidentity::text ELSE '' END
+                || CASE WHEN a.attgenerated <> '' THEN ' generated=' || a.attgenerated::text ELSE '' END
+                || coalesce(' collation=' || co.collname, '')
+                || ' position=' || a.attnum
+            FROM rels r
+                JOIN pg_attribute a ON a.attrelid = r.oid AND a.attnum > 0 AND NOT a.attisdropped
+                JOIN pg_type ty ON ty.oid = a.atttypid
+                LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+                LEFT JOIN pg_collation co ON co.oid = a.attcollation AND a.attcollation <> ty.typcollation
+            WHERE r.relkind IN ('r', 'p', 'v', 'm')
+            UNION ALL
+            SELECT 'index ' || r.nspname || '.' || r.relname || ' ' || pg_get_indexdef(r.oid)
+            FROM rels r
+            WHERE r.relkind IN ('i', 'I')
+            UNION ALL
+            SELECT 'constraint ' || n.nspname || '.' || t.conname || ' on ' || coalesce(t.conrelid::regclass::text, '-')
+                || ' ' || pg_get_constraintdef(t.oid)
+            FROM pg_constraint t JOIN pg_namespace n ON n.oid = t.connamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+            UNION ALL
+            SELECT 'sequence ' || s.schemaname || '.' || s.sequencename || ' type=' || s.data_type::text
+                || ' start=' || s.start_value || ' min=' || s.min_value || ' max=' || s.max_value
+                || ' increment=' || s.increment_by || ' cycle=' || s.cycle || ' cache=' || s.cache_size
+            FROM pg_sequences s
+            WHERE s.schemaname NOT IN ('pg_catalog', 'information_schema')
+            UNION ALL
+            SELECT 'routine ' || n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid)
+                || ') ' || md5(pg_get_functiondef(p.oid))
+            FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prokind IN ('f', 'p')
+                AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
+            UNION ALL
+            SELECT 'extension ' || e.extname || ' in ' || n.nspname
+            FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+        ) shape
+        ORDER BY line COLLATE "C";
+        """;
 
     protected override string HistoryLinesSql(string schema)
     {

@@ -65,9 +65,7 @@ public sealed class RedisDistributedLockScriptLoadingTests : TestBase
         }
 
         // then - the host start made no SCRIPT LOAD
-        (await _CachedScriptCountAsync())
-            .Should()
-            .Be(0);
+        (await _CachedScriptCountAsync()).Should().Be(0);
 
         // when - the first acquire of each lock family
         var mutex = await host

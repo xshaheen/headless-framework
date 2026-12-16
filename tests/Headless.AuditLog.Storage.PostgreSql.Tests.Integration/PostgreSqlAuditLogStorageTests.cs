@@ -56,9 +56,7 @@ public sealed class PostgreSqlAuditLogStorageTests(PostgreSqlAuditLogFixture fix
         ).Items;
 
         // then
-        (await _TableExistsAsync("audit_log_entries"))
-            .Should()
-            .BeTrue();
+        (await _TableExistsAsync("audit_log_entries")).Should().BeTrue();
         (await _JsonColumnTypeAsync("new_values")).Should().Be("jsonb");
         var entry = entries.Should().ContainSingle().Subject;
         entry.EntityId.Should().Be("ORD-1");

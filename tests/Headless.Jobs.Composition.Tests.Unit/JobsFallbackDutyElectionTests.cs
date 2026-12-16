@@ -110,9 +110,7 @@ public sealed class JobsFallbackDutyElectionTests : TestBase
         try
         {
             // when the sweep throws
-            (await clock.WaitForTimerAsync(AbortToken))
-                .Should()
-                .Be(_period);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
 
             // then
             duties.Progress("host-a").Should().NotContain(JobsFallbackBackgroundService.StallReclaimDuty);
@@ -257,7 +255,6 @@ public sealed class JobsFallbackDutyElectionTests : TestBase
             .GetLivenessSnapshotAsync(Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromResult<IReadOnlyList<NodeLivenessSnapshot>>([]));
 
-#pragma warning disable CA2000 // FallbackHost owns the provider, the scheduler, and the service, and disposes them together.
         var services = new ServiceCollection();
         services.AddSingleton(manager);
         var serviceProvider = services.BuildServiceProvider();
@@ -295,7 +292,6 @@ public sealed class JobsFallbackDutyElectionTests : TestBase
             wake: null,
             duties.For(name)
         );
-#pragma warning restore CA2000
 
         return new FallbackHost(service, manager, membership, taskScheduler, serviceProvider);
     }

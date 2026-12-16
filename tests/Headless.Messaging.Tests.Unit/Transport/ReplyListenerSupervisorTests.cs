@@ -73,9 +73,7 @@ public sealed class ReplyListenerSupervisorTests : TestBase
         _supervisor.Ready(_Address);
 
         // then
-        (await wait.WaitAsync(_Wait, AbortToken))
-            .Should()
-            .Be(_Address);
+        (await wait.WaitAsync(_Wait, AbortToken)).Should().Be(_Address);
         _logs.Entries.Select(e => e.EventId.Name).Should().Equal("ReplyListenerReady");
 
         await _supervisor.DisposeAsync();

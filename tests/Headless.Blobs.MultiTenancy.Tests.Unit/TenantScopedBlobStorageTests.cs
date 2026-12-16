@@ -441,14 +441,11 @@ public sealed class TenantScopedBlobStorageTests : TestBase
         var inner = Substitute.For<IBlobStorage, IPublicUrlBlobStorage>();
         ((IPublicUrlBlobStorage)inner).GetPublicUrl(new BlobLocation("app-acme", "avatars/1.png")).Returns((Uri?)null);
 
-        var (storage, tenant) = _Build(
-            inner,
-            options =>
-            {
-                options.Strategy = TenantBlobScopingStrategy.ContainerPerTenant;
-                options.ContainerPrefix = "app-";
-            }
-        );
+        var (storage, tenant) = _Build(inner, options =>
+        {
+            options.Strategy = TenantBlobScopingStrategy.ContainerPerTenant;
+            options.ContainerPrefix = "app-";
+        });
 
         // when
         Uri? actual;
@@ -494,13 +491,11 @@ public sealed class TenantScopedBlobStorageTests : TestBase
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
         builder.Services.AddHeadlessBlobs(blobs =>
         {
-            blobs.AddNamed(
-                "tenant-media",
-                instance => instance.RegisterProvider(s => s.AddKeyedSingleton("tenant-media", scopedInner))
+            blobs.AddNamed("tenant-media", instance =>
+                instance.RegisterProvider(s => s.AddKeyedSingleton("tenant-media", scopedInner))
             );
-            blobs.AddNamed(
-                "shared-static",
-                instance => instance.RegisterProvider(s => s.AddKeyedSingleton("shared-static", unscopedInner))
+            blobs.AddNamed("shared-static", instance =>
+                instance.RegisterProvider(s => s.AddKeyedSingleton("shared-static", unscopedInner))
             );
         });
         builder.AddHeadlessTenancy(tenancy =>

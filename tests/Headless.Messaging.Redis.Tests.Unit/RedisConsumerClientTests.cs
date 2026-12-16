@@ -81,17 +81,14 @@ public sealed class RedisConsumerClientTests : TestBase
         await using var client = await _SubscribeClientAsync();
 
         // when & then - a failed read proves nothing about the group; the first one that reaches it does
-        await _ListenDuringAsync(
-            client,
-            async () =>
-            {
-                await firstRead.Task.Bounded();
-                var readyBeforeSuccess = client.WaitUntilReadyAsync(AbortToken).AsTask();
-                readyBeforeSuccess.IsCompleted.Should().BeFalse();
-                release.TrySetResult();
-                await readyBeforeSuccess.Bounded();
-            }
-        );
+        await _ListenDuringAsync(client, async () =>
+        {
+            await firstRead.Task.Bounded();
+            var readyBeforeSuccess = client.WaitUntilReadyAsync(AbortToken).AsTask();
+            readyBeforeSuccess.IsCompleted.Should().BeFalse();
+            release.TrySetResult();
+            await readyBeforeSuccess.Bounded();
+        });
     }
 
     [Fact]
@@ -162,16 +159,13 @@ public sealed class RedisConsumerClientTests : TestBase
             }
         );
 
-        var sender = await _ListenAndWaitAsync(
-            client,
-            async () =>
-            {
-                var delivery = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
-                await client.CommitAsync(delivery, AbortToken);
-                await client.RejectAsync(delivery, AbortToken);
-                return delivery;
-            }
-        );
+        var sender = await _ListenAndWaitAsync(client, async () =>
+        {
+            var delivery = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+            await client.CommitAsync(delivery, AbortToken);
+            await client.RejectAsync(delivery, AbortToken);
+            return delivery;
+        });
 
         sender.Should().Be(new RedisEveryInstanceDelivery(stream, "1-0"));
         await _mockStreamManager.DidNotReceiveWithAnyArgs().Ack(default!, default!, default!, AbortToken);
@@ -201,9 +195,8 @@ public sealed class RedisConsumerClientTests : TestBase
             }
         );
 
-        var message = await _ListenAndWaitAsync(
-            client,
-            () => delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken)
+        var message = await _ListenAndWaitAsync(client, () =>
+            delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken)
         );
 
         message.Headers[Headers.TransportAddress].Should().Be(stream);
@@ -220,15 +213,13 @@ public sealed class RedisConsumerClientTests : TestBase
         // given a read, then a failed read, then a successful one after the gap (EveryInstanceStreamMaxAge is 5 minutes)
         const string stream = "headless:messaging:bus:orders.created";
         var timeProvider = new FakeTimeProvider();
-        _StubEveryInstanceReads(
-            stream,
-            reads: onRead =>
-                _ReadsAfterGap(
-                    onRead,
-                    timeProvider,
-                    TimeSpan.FromMinutes(gapMinutes),
-                    new RedisStreamMessages(stream, [_ValidEntry("2-0")])
-                )
+        _StubEveryInstanceReads(stream, reads: onRead =>
+            _ReadsAfterGap(
+                onRead,
+                timeProvider,
+                TimeSpan.FromMinutes(gapMinutes),
+                new RedisStreamMessages(stream, [_ValidEntry("2-0")])
+            )
         );
         var events = new ConcurrentQueue<string>();
         var delivered = _Signal();

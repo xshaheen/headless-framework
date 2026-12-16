@@ -28,13 +28,12 @@ internal static class DashboardOperatorAuthority
         }
         else if (identity is ClaimsIdentity claimsIdentity)
         {
-            candidateActor =
-                claimsIdentity
-                    .FindFirst(claim =>
-                        string.Equals(claim.Type, ClaimTypes.NameIdentifier, StringComparison.Ordinal)
-                        && !string.IsNullOrWhiteSpace(claim.Value)
-                    )
-                    ?.Value
+            candidateActor = claimsIdentity
+                .FindFirst(claim =>
+                    string.Equals(claim.Type, ClaimTypes.NameIdentifier, StringComparison.Ordinal)
+                    && !string.IsNullOrWhiteSpace(claim.Value)
+                )
+                ?.Value
                 ?? claimsIdentity
                     .FindFirst(claim =>
                         string.Equals(claim.Type, "sub", StringComparison.Ordinal)

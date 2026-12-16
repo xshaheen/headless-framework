@@ -159,15 +159,11 @@ public sealed class KafkaProducerProviderTests : TestBase
         // given
         var producer = Substitute.For<IProducer<string, byte[]>>();
         var builds = 0;
-        using var provider = new KafkaProducerProvider(
-            _logger,
-            _options,
-            _ =>
-            {
-                Interlocked.Increment(ref builds);
-                return producer;
-            }
-        );
+        using var provider = new KafkaProducerProvider(_logger, _options, _ =>
+        {
+            Interlocked.Increment(ref builds);
+            return producer;
+        });
 
         // when
         var producers = new IProducer<string, byte[]>[32];
@@ -184,10 +180,8 @@ public sealed class KafkaProducerProviderTests : TestBase
         // given
         var producer = Substitute.For<IProducer<string, byte[]>>();
         var attempts = 0;
-        using var provider = new KafkaProducerProvider(
-            _logger,
-            _options,
-            _ => ++attempts == 1 ? throw new KafkaException(ErrorCode.Local_Fail) : producer
+        using var provider = new KafkaProducerProvider(_logger, _options, _ =>
+            ++attempts == 1 ? throw new KafkaException(ErrorCode.Local_Fail) : producer
         );
 
         // when

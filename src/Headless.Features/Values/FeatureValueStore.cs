@@ -22,8 +22,9 @@ public sealed class FeatureValueStore(
     ILogger<FeatureValueStore> logger
 ) : IFeatureValueStore
 {
-    private readonly IFeatureValueRecordRepository _repository =
-        (repository as IFeatureValueRepositoryForStore)?.ForStore(cache) ?? repository;
+    private readonly IFeatureValueRecordRepository _repository = (
+        repository as IFeatureValueRepositoryForStore
+    )?.ForStore(cache) ?? repository;
 
     // Concurrent misses for one provider key share one load: the first caller reads the repository and fills the
     // cache, and the others re-read the cache it filled. A waiter only ever uses what the cache holds for its own key,

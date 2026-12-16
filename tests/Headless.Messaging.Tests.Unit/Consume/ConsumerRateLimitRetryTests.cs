@@ -62,10 +62,8 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
             {
                 setup.AddConsumer<ThrottledPipelineOrderConsumer>();
                 setup.DefaultFailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay));
-                setup.Tune(
-                    ThrottledPipelineOrderConsumer.Identity,
-                    consumer =>
-                        consumer.Concurrency(4).RateLimit(ConsumerRateLimit.TokenBucket(1, 1, TimeSpan.FromHours(1)))
+                setup.Tune(ThrottledPipelineOrderConsumer.Identity, consumer =>
+                    consumer.Concurrency(4).RateLimit(ConsumerRateLimit.TokenBucket(1, 1, TimeSpan.FromHours(1)))
                 );
             },
             configureServices: static services =>
@@ -117,10 +115,8 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
             static setup =>
             {
                 setup.AddConsumer<ThrottledPipelineOrderConsumer>();
-                setup.Tune(
-                    ThrottledPipelineOrderConsumer.Identity,
-                    consumer =>
-                        consumer.Concurrency(4).RateLimit(ConsumerRateLimit.TokenBucket(1, 1, TimeSpan.FromHours(1)))
+                setup.Tune(ThrottledPipelineOrderConsumer.Identity, consumer =>
+                    consumer.Concurrency(4).RateLimit(ConsumerRateLimit.TokenBucket(1, 1, TimeSpan.FromHours(1)))
                 );
             },
             configureServices: _ConfigureServices
@@ -256,9 +252,8 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
             {
                 setup.AddConsumer<ThrottledPipelineOrderConsumer>();
                 setup.DefaultFailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay));
-                setup.Tune(
-                    ThrottledPipelineOrderConsumer.Identity,
-                    consumer => consumer.Sequential().RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)))
+                setup.Tune(ThrottledPipelineOrderConsumer.Identity, consumer =>
+                    consumer.Sequential().RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)))
                 );
             },
             configureServices: _ConfigureServices
@@ -274,9 +269,8 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
                 );
         }
 
-        await _WaitForThrottledRowAsync(
-            host,
-            row => row.StatusName == StatusName.Failed && row.NextRetryAt > host.Clock.GetUtcNow()
+        await _WaitForThrottledRowAsync(host, row =>
+            row.StatusName == StatusName.Failed && row.NextRetryAt > host.Clock.GetUtcNow()
         );
         var failed = (await _ThrottledRowsAsync(host)).Should().ContainSingle().Subject;
 
@@ -298,13 +292,11 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
     {
         setup.AddConsumer<ThrottledPipelineOrderConsumer>();
         setup.DefaultFailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay));
-        setup.Tune(
-            ThrottledPipelineOrderConsumer.Identity,
-            consumer =>
-                consumer
-                    .Concurrency(4)
-                    .FailurePolicy(policy => policy.Immediate(2).Delayed(1, _RetryDelay, _RetryDelay))
-                    .RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)))
+        setup.Tune(ThrottledPipelineOrderConsumer.Identity, consumer =>
+            consumer
+                .Concurrency(4)
+                .FailurePolicy(policy => policy.Immediate(2).Delayed(1, _RetryDelay, _RetryDelay))
+                .RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)))
         );
     }
 

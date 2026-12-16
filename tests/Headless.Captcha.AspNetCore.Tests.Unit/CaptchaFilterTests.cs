@@ -764,9 +764,7 @@ public sealed class CaptchaFilterTests : TestBase
 
     private static MultipartFormDataContent _Multipart()
     {
-#pragma warning disable CA2000 // False positive: the multipart content owns the field content and disposes it with the request.
         return new MultipartFormDataContent { { new StringContent(_Token), "cf-turnstile-response" } };
-#pragma warning restore CA2000
     }
 
     private async Task<string?> _DetailAsync(HttpClient client, string culture)

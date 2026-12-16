@@ -179,9 +179,8 @@ public sealed class ClearOperationTests : TestBase
     {
         // given
         var published = new RecordingEventPublisher();
-        await using var app = await DevInboxTestHost.StartAsync(
-            AbortToken,
-            configure: services => services.AddSingleton<IDashboardEventPublisher>(published)
+        await using var app = await DevInboxTestHost.StartAsync(AbortToken, configure: services =>
+            services.AddSingleton<IDashboardEventPublisher>(published)
         );
         var module = _Module(app);
         var first = await DevInboxTestHost.SendSmsAsync(app, "one", AbortToken);

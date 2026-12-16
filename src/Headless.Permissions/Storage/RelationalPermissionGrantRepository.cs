@@ -597,15 +597,12 @@ internal sealed class RelationalPermissionGrantRepository(
             + $" AND {_dialect.InList(providerKeyColumn, "ProviderKeys", keyList)}"
             + $" AND {_byTenant};";
 
-        return (
-            sql,
-            command =>
-            {
-                _dialect.AddListParameter(command, "ProviderKeys", keyList, providerKeys);
-                _AddFilter(command, "ProviderName", _lengths.PermissionGrantsProviderNameMaxLength, providerName);
-                _AddTenant(command, tenantId);
-            }
-        );
+        return (sql, command =>
+        {
+            _dialect.AddListParameter(command, "ProviderKeys", keyList, providerKeys);
+            _AddFilter(command, "ProviderName", _lengths.PermissionGrantsProviderNameMaxLength, providerName);
+            _AddTenant(command, tenantId);
+        });
     }
 
     private (string Sql, Action<DbCommand> Bind) _ByProviderKeyPrefix(
@@ -621,15 +618,12 @@ internal sealed class RelationalPermissionGrantRepository(
             + $" AND {tables.Column("ProviderKey")} LIKE @ProviderKeyPrefix ESCAPE '{SqlLikePattern.EscapeCharacter}'"
             + $" AND {_byTenant};";
 
-        return (
-            sql,
-            command =>
-            {
-                _AddFilter(command, "ProviderName", _lengths.PermissionGrantsProviderNameMaxLength, providerName);
-                _AddFilter(command, "ProviderKeyPrefix", _lengths.PermissionGrantsProviderKeyMaxLength, pattern);
-                _AddTenant(command, tenantId);
-            }
-        );
+        return (sql, command =>
+        {
+            _AddFilter(command, "ProviderName", _lengths.PermissionGrantsProviderNameMaxLength, providerName);
+            _AddFilter(command, "ProviderKeyPrefix", _lengths.PermissionGrantsProviderKeyMaxLength, pattern);
+            _AddTenant(command, tenantId);
+        });
     }
 
     private string? _GetTenantId() =>
@@ -686,14 +680,11 @@ internal sealed class RelationalPermissionGrantRepository(
 
         var sql = $"{_select} WHERE {_dialect.InList(_name, "Names", nameList)} AND {_byScope} AND {_byTenant};";
 
-        return (
-            sql,
-            command =>
-            {
-                _dialect.AddListParameter(command, "Names", nameList, names);
-                _AddScope(command, providerName, providerKey, tenantId);
-            }
-        );
+        return (sql, command =>
+        {
+            _dialect.AddListParameter(command, "Names", nameList, names);
+            _AddScope(command, providerName, providerKey, tenantId);
+        });
     }
 
     private async Task<List<PermissionGrantRecord>> _ReadAsync(

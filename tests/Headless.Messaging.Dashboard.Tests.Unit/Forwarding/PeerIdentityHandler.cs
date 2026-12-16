@@ -29,9 +29,8 @@ internal sealed class PeerIdentityHandler(
         services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, PeerIdentityHandler>(SchemeName, _ => { });
         services
             .AddAuthorizationBuilder()
-            .AddPolicy(
-                PolicyName,
-                policy => policy.AddAuthenticationSchemes(SchemeName).RequireAuthenticatedUser().RequireRole("peer")
+            .AddPolicy(PolicyName, policy =>
+                policy.AddAuthenticationSchemes(SchemeName).RequireAuthenticatedUser().RequireRole("peer")
             );
     }
 

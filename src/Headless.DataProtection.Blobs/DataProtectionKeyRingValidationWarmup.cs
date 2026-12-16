@@ -52,8 +52,9 @@ internal sealed class DataProtectionKeyRingValidationWarmup(
         // materializing KeyManagementOptions / IKeyManager can itself throw the misconfiguration this validation
         // exists to surface (e.g. the PersistKeysToBlobStorage provisioning guardrail throws at first options
         // resolution), and that failure must be reported like any other instead of failing the warm-up's construction.
-        var logger =
-            serviceProvider.GetService<ILoggerFactory>()?.CreateLogger(typeof(DataProtectionKeyRingValidationWarmup))
+        var logger = serviceProvider
+            .GetService<ILoggerFactory>()
+            ?.CreateLogger(typeof(DataProtectionKeyRingValidationWarmup))
             ?? NullLogger.Instance;
 
         var containerName = _ConfiguredContainerName();

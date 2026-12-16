@@ -281,10 +281,8 @@ public sealed class MessagingModuleSourcesTests : TestBase
     public async Task should_dispose_the_host_without_throwing_after_a_pipeline_reported_a_state_write()
     {
         var events = new NotifyingEventPublisher();
-        var app = await MessagingModuleTestHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services => services.AddSingleton<IDashboardEventPublisher>(events)
+        var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddSingleton<IDashboardEventPublisher>(events)
         );
         var storage = app.Services.GetRequiredService<IDataStorage>();
         var failed = await MessagingRows.ReceivedFailureAsync(storage, "r-8", cancellationToken: AbortToken);

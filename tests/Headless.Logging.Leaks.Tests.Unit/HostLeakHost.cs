@@ -34,16 +34,10 @@ internal static class HostScenarios
 {
     public static readonly IReadOnlyDictionary<string, HostScenario> All = new HostScenario[]
     {
-        new(
-            "h1",
-            "request path segment with an e-mail",
-            Pii.Email("h1"),
-            RedactPath: false,
-            async (client, token) =>
-            {
-                using var response = await client.GetAsync($"/marker-h1/users/{Pii.Email("h1")}/orders", token);
-            }
-        ),
+        new("h1", "request path segment with an e-mail", Pii.Email("h1"), RedactPath: false, async (client, token) =>
+        {
+            using var response = await client.GetAsync($"/marker-h1/users/{Pii.Email("h1")}/orders", token);
+        }),
         new(
             "h1b",
             "request path segment with an e-mail, an ILogPathRedactor declared for the route",
@@ -54,28 +48,16 @@ internal static class HostScenarios
                 using var response = await client.GetAsync($"/marker-h1b/users/{Pii.Email("h1b")}/orders", token);
             }
         ),
-        new(
-            "h2",
-            "query string value with an e-mail",
-            Pii.Email("h2"),
-            RedactPath: false,
-            async (client, token) =>
-            {
-                using var response = await client.GetAsync($"/marker-h2/orders?email={Pii.Email("h2")}", token);
-            }
-        ),
-        new(
-            "h3",
-            "Authorization: Bearer header",
-            Pii.Token("h3"),
-            RedactPath: false,
-            async (client, token) =>
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Get, "/marker-h3/orders");
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Pii.Token("h3"));
-                using var response = await client.SendAsync(request, token);
-            }
-        ),
+        new("h2", "query string value with an e-mail", Pii.Email("h2"), RedactPath: false, async (client, token) =>
+        {
+            using var response = await client.GetAsync($"/marker-h2/orders?email={Pii.Email("h2")}", token);
+        }),
+        new("h3", "Authorization: Bearer header", Pii.Token("h3"), RedactPath: false, async (client, token) =>
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/marker-h3/orders");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Pii.Token("h3"));
+            using var response = await client.SendAsync(request, token);
+        }),
         new(
             "h4",
             "custom request header with an e-mail (X-User-Email)",
@@ -133,9 +115,7 @@ internal static class HostLeakHost
     )
     {
         var otlp = new OtlpCapture();
-#pragma warning disable CA2000 // False positive: AddProcessor hands the processor to the tracer provider, which disposes it with the host.
         var serverSpanEnded = new ServerSpanEnded();
-#pragma warning restore CA2000
         var builder = WebApplication.CreateSlimBuilder(
             new WebApplicationOptions { EnvironmentName = Environments.Production }
         );
@@ -215,9 +195,8 @@ internal static class HostLeakHost
             app.UseHttpLogging();
             app.MapGet("/marker-{id}/users/{user}/orders", (string id, string user) => "ok");
             app.MapGet("/marker-{id}/orders", (string id) => "ok");
-            app.MapGet(
-                "/marker-{id}/fail",
-                string (string id) => throw new InvalidOperationException("failed for " + Pii.NationalId(305))
+            app.MapGet("/marker-{id}/fail", string (string id) =>
+                throw new InvalidOperationException("failed for " + Pii.NationalId(305))
             );
 
             await app.StartAsync(cancellationToken);

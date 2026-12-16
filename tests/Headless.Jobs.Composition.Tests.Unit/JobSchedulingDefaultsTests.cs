@@ -485,9 +485,8 @@ public sealed class JobSchedulingDefaultsTests : TestBase
                     break;
                 default:
                     options.ConfigureJob<Request>(j => j.WithNodeDeathPolicy(NodeDeathPolicy.Skip));
-                    options.Tune(
-                        _Typed.FunctionName,
-                        t => t.Options(j => j.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed))
+                    options.Tune(_Typed.FunctionName, t =>
+                        t.Options(j => j.WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed))
                     );
                     break;
             }

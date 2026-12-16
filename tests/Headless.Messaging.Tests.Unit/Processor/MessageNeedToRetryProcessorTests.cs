@@ -1195,9 +1195,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         var descriptor = h.WithRateLimited();
         await h.RateLimiters.WaitAsync(descriptor, Guid.NewGuid(), AbortToken);
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-#pragma warning disable AsyncFixer04 // False positive: the task is started to observe it while it waits, and is awaited before the using scope ends.
         var delivery = h.RateLimiters.WaitAsync(descriptor, limited.StorageId, shutdown.Token).AsTask();
-#pragma warning restore AsyncFixer04
         h.WithReceived(limited);
         h.WithDeferralAccepted();
 
@@ -1836,12 +1834,10 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     {
         var callCount = 0;
         var h = _Harness(baseInterval: _FastInterval, useStorageLock: true, contendedLock: true, captureLogs: true);
-        h.WithLockOutcome(
-            direction,
-            _ =>
-                Interlocked.Increment(ref callCount) <= 3
-                    ? throw new InvalidOperationException("lock store down")
-                    : Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>())
+        h.WithLockOutcome(direction, _ =>
+            Interlocked.Increment(ref callCount) <= 3
+                ? throw new InvalidOperationException("lock store down")
+                : Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>())
         );
 
         await h.RunQuadrantAsync(direction);
@@ -1891,12 +1887,10 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     {
         var publishLockCall = 0;
         var h = _Harness(baseInterval: _FastInterval, useStorageLock: true, contendedLock: true, captureLogs: true);
-        h.WithLockOutcome(
-            MessageType.Publish,
-            _ =>
-                Interlocked.Increment(ref publishLockCall) == 1
-                    ? Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>())
-                    : throw new InvalidOperationException("lock store down")
+        h.WithLockOutcome(MessageType.Publish, _ =>
+            Interlocked.Increment(ref publishLockCall) == 1
+                ? Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>())
+                : throw new InvalidOperationException("lock store down")
         );
         h.Storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
             .Returns(_ =>

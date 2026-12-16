@@ -132,16 +132,11 @@ public sealed class ProviderHeaderContributionTests
     {
         // given
         var invoked = false;
-        var factory = _CreateFactory(
-            new FakeProviderConfig(
-                _ProviderHeader,
-                message =>
-                {
-                    invoked = true;
-                    return message.Key;
-                }
-            )
-        );
+        var factory = _CreateFactory(new FakeProviderConfig(_ProviderHeader, message =>
+            {
+                invoked = true;
+                return message.Key;
+            }));
 
         // when
         var prepared = factory.Create<TestMessage>(null);

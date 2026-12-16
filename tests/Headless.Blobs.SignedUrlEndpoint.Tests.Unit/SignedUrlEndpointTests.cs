@@ -302,14 +302,12 @@ public sealed class SignedUrlEndpointTests : TestBase
     [Fact]
     public async Task should_refuse_unstable_logical_container_when_minting_tenant_url()
     {
-        await using var app = await SignedUrlTestApp.StartAsync(
-            AbortToken,
-            configureBuilder: builder =>
-                builder.AddHeadlessTenancy(tenancy =>
-                    tenancy.Blobs(blobs =>
-                        blobs.ScopeByTenant(options => options.Strategy = TenantBlobScopingStrategy.ContainerPerTenant)
-                    )
+        await using var app = await SignedUrlTestApp.StartAsync(AbortToken, configureBuilder: builder =>
+            builder.AddHeadlessTenancy(tenancy =>
+                tenancy.Blobs(blobs =>
+                    blobs.ScopeByTenant(options => options.Strategy = TenantBlobScopingStrategy.ContainerPerTenant)
                 )
+            )
         );
         using var tenant = app.App.Services.GetRequiredService<ICurrentTenant>().Change("acme");
         var location = new BlobLocation("daily:2026", "report.txt");

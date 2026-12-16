@@ -10,9 +10,7 @@ public partial class SqlServerStorageTests
 {
     protected override async Task<DbTransaction?> BeginStorageTransactionAsync(CancellationToken cancellationToken)
     {
-#pragma warning disable CA2000 // False positive: the caller owns the connection through the returned transaction and disposes it.
         var connection = new SqlConnection(fixture.ConnectionString);
-#pragma warning restore CA2000
         await connection.OpenAsync(cancellationToken);
 
         return await connection.BeginTransactionAsync(cancellationToken);

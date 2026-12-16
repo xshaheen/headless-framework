@@ -93,9 +93,7 @@ public sealed class DirtyTablesResetTests(ResetPostgreSqlFixture fixture) : Test
         await reset.ResetAsync(connection, AbortToken);
 
         // then
-        (await _CountAsync(connection, "app.countries"))
-            .Should()
-            .Be(2);
+        (await _CountAsync(connection, "app.countries")).Should().Be(2);
         (await _CountAsync(connection, "public.\"__EFMigrationsHistory\"")).Should().Be(1);
         (await _CountAsync(connection, "app.orders")).Should().Be(0);
     }
@@ -114,9 +112,7 @@ public sealed class DirtyTablesResetTests(ResetPostgreSqlFixture fixture) : Test
         await _ExecuteAsync(connection, "INSERT INTO app.orders (name) VALUES ('c');");
 
         // then
-        (await _ScalarAsync(connection, "SELECT id FROM app.orders;"))
-            .Should()
-            .Be(3L);
+        (await _ScalarAsync(connection, "SELECT id FROM app.orders;")).Should().Be(3L);
     }
 
     [Theory]
@@ -210,9 +206,7 @@ public sealed class DirtyTablesResetTests(ResetPostgreSqlFixture fixture) : Test
         await reset.ResetAsync(connection, AbortToken);
 
         // then
-        (await _FileNodesAsync(connection))
-            .Should()
-            .BeEquivalentTo(before);
+        (await _FileNodesAsync(connection)).Should().BeEquivalentTo(before);
     }
 
     [Fact]

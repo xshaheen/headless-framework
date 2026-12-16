@@ -21,9 +21,7 @@ public sealed class KafkaNetworkFaultTests : NetworkFaultTestsBase
     {
         // A broker shared with other suites advertises its own mapped port, so a client would leave the proxy after
         // the bootstrap: this broker advertises the route instead.
-#pragma warning disable CA2000 // Ownership moves to the returned session, or the catch disposes it.
         var toxiproxy = new ToxiproxyServer();
-#pragma warning restore CA2000
         ProxiedKafkaContainer? broker = null;
 
         try
@@ -37,21 +35,17 @@ public sealed class KafkaNetworkFaultTests : NetworkFaultTestsBase
             );
             _broker = broker;
 
-            return new NetworkFaultSession(
-                session,
-                broker.Proxy,
-                async () =>
+            return new NetworkFaultSession(session, broker.Proxy, async () =>
+            {
+                try
                 {
-                    try
-                    {
-                        await broker.DisposeAsync();
-                    }
-                    finally
-                    {
-                        await toxiproxy.DisposeAsync();
-                    }
+                    await broker.DisposeAsync();
                 }
-            );
+                finally
+                {
+                    await toxiproxy.DisposeAsync();
+                }
+            });
         }
         catch
         {

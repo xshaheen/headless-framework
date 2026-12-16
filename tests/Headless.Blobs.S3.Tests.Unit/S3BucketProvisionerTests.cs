@@ -95,19 +95,13 @@ public sealed class S3BucketProvisionerTests : TestBase
             .ThrowsAsync(new AmazonS3Exception("created concurrently") { ErrorCode = "BucketAlreadyOwnedByYou" });
 
         var attempts = 0;
-        await using var provider = _BuildProvider(
-            "http://[::1]:9000",
-            true,
-            (client, bucket, token) =>
-            {
-                client.Should().BeSameAs(_client);
-                bucket.Should().Be("my.assets");
-                token.Should().Be(AbortToken);
-                return ++attempts == 1
-                    ? Task.FromException(new AmazonS3Exception("policy failed"))
-                    : Task.CompletedTask;
-            }
-        );
+        await using var provider = _BuildProvider("http://[::1]:9000", true, (client, bucket, token) =>
+        {
+            client.Should().BeSameAs(_client);
+            bucket.Should().Be("my.assets");
+            token.Should().Be(AbortToken);
+            return ++attempts == 1 ? Task.FromException(new AmazonS3Exception("policy failed")) : Task.CompletedTask;
+        });
         var resource = provider.GetRequiredService<IResourceProvisioner>();
 
         Func<Task> provision = () => resource.ProvisionAsync(AbortToken);

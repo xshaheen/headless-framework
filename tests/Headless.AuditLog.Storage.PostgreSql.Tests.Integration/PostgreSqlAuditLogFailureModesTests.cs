@@ -54,9 +54,7 @@ public sealed class PostgreSqlAuditLogFailureModesTests(PostgreSqlAuditLogFixtur
             await Task.WhenAll(hosts.Select(h => h.StartAsync(AbortToken)));
 
             // then — exactly one table and the full 6-index complement exist
-            (await _CountTablesAsync(schema, "audit_log_entries"))
-                .Should()
-                .Be(1);
+            (await _CountTablesAsync(schema, "audit_log_entries")).Should().Be(1);
             (await _CountIndexesAsync(schema, "audit_log_entries")).Should().Be(6);
         }
         finally
@@ -86,9 +84,7 @@ public sealed class PostgreSqlAuditLogFailureModesTests(PostgreSqlAuditLogFixtur
         await archive.StartAsync(AbortToken);
 
         // then
-        (await _CountTablesAsync(schema, "audit_log_entries"))
-            .Should()
-            .Be(1);
+        (await _CountTablesAsync(schema, "audit_log_entries")).Should().Be(1);
         (await _CountTablesAsync(schema, "audit_log_archive")).Should().Be(1);
         (await _CountIndexesAsync(schema, "audit_log_entries")).Should().Be(6);
         (await _CountIndexesAsync(schema, "audit_log_archive")).Should().Be(6);

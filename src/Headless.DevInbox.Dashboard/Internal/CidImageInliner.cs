@@ -33,35 +33,32 @@ internal static partial class CidImageInliner
         var uris = new Dictionary<CapturedEmailAttachment, string>(ReferenceEqualityComparer.Instance);
         var remaining = MaxInlineLength;
 
-        return _CidReference.Replace(
-            html,
-            match =>
+        return _CidReference.Replace(html, match =>
+        {
+            var token = match.Groups["token"].Value;
+
+            if (!images.TryGetValue(token, out var image))
             {
-                var token = match.Groups["token"].Value;
-
-                if (!images.TryGetValue(token, out var image))
-                {
-                    image = _Resolve(token, attachments);
-                    images[token] = image;
-                }
-
-                // The length is known before encoding, so a reference past the budget never allocates its copy.
-                if (image is not { } kept || kept.UriLength > remaining)
-                {
-                    return match.Value;
-                }
-
-                if (!uris.TryGetValue(kept.Attachment, out var uri))
-                {
-                    uri = $"data:{kept.Type};base64,{Convert.ToBase64String(kept.Content.Span)}";
-                    uris[kept.Attachment] = uri;
-                }
-
-                remaining -= uri.Length;
-
-                return match.Groups["prefix"].Value + uri;
+                image = _Resolve(token, attachments);
+                images[token] = image;
             }
-        );
+
+            // The length is known before encoding, so a reference past the budget never allocates its copy.
+            if (image is not { } kept || kept.UriLength > remaining)
+            {
+                return match.Value;
+            }
+
+            if (!uris.TryGetValue(kept.Attachment, out var uri))
+            {
+                uri = $"data:{kept.Type};base64,{Convert.ToBase64String(kept.Content.Span)}";
+                uris[kept.Attachment] = uri;
+            }
+
+            remaining -= uri.Length;
+
+            return match.Groups["prefix"].Value + uri;
+        });
     }
 
     private static InlineImage? _Resolve(string token, IReadOnlyList<CapturedEmailAttachment> attachments)

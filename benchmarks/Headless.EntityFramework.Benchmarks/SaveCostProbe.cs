@@ -439,19 +439,18 @@ internal static class SaveCostProbe
             {
                 ("plain", c => new Env("plain", typeof(PlainDb), c)),
                 ("headless-bare", c => new Env("headless-bare", typeof(BareDb), c)),
-                (
+                ("headless-bare-singleton", c => new Env(
                     "headless-bare-singleton",
-                    c => new Env(
-                        "headless-bare-singleton",
-                        typeof(BareDb),
-                        c,
-                        optionsLifetime: ServiceLifetime.Singleton
-                    )
-                ),
-                (
+                    typeof(BareDb),
+                    c,
+                    optionsLifetime: ServiceLifetime.Singleton
+                )),
+                ("headless-audit-registered", c => new Env(
                     "headless-audit-registered",
-                    c => new Env("headless-audit-registered", typeof(AuditDb), c, _AuditOn<AuditDb>)
-                ),
+                    typeof(AuditDb),
+                    c,
+                    _AuditOn<AuditDb>
+                )),
             }
         )
         {
@@ -830,11 +829,8 @@ internal static class AuditRowCost
 {
     public static async Task RunAsync()
     {
-        using var env = new Env(
-            "headless-audit",
-            typeof(AuditDb),
-            counted: false,
-            s => s.AddHeadlessAuditLog(x => x.UseEntityFramework<AuditDb>())
+        using var env = new Env("headless-audit", typeof(AuditDb), counted: false, s =>
+            s.AddHeadlessAuditLog(x => x.UseEntityFramework<AuditDb>())
         );
         await using var scope = env.CreateScope();
         var db = env.Resolve(scope.ServiceProvider);

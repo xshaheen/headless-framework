@@ -49,25 +49,19 @@ public sealed class DispatcherTests : TestBase
         var sender = Substitute.For<IMessageSender>();
         if (isPublished)
         {
-            _StubRetrySend(
-                sender,
-                state =>
-                {
-                    state.RecordLeaseTransition(affected: true, keepLease: false);
-                    completed.TrySetResult();
-                }
-            );
+            _StubRetrySend(sender, state =>
+            {
+                state.RecordLeaseTransition(affected: true, keepLease: false);
+                completed.TrySetResult();
+            });
         }
         else
         {
-            _StubRetryExecute(
-                _executor,
-                state =>
-                {
-                    state.RecordLeaseTransition(affected: true, keepLease: false);
-                    completed.TrySetResult();
-                }
-            );
+            _StubRetryExecute(_executor, state =>
+            {
+                state.RecordLeaseTransition(affected: true, keepLease: false);
+                completed.TrySetResult();
+            });
         }
 
         var (storage, releaser) = _CreateLeaseStorage();
@@ -131,17 +125,14 @@ public sealed class DispatcherTests : TestBase
     )
     {
         var sender = Substitute.For<IMessageSender>();
-        _StubRetrySend(
-            sender,
-            state =>
+        _StubRetrySend(sender, state =>
+        {
+            state.RecordLeaseTransition(affected: firstAffected, keepLease: false);
+            if (recordFollowUpKeepLease)
             {
-                state.RecordLeaseTransition(affected: firstAffected, keepLease: false);
-                if (recordFollowUpKeepLease)
-                {
-                    state.RecordLeaseTransition(affected: true, keepLease: true);
-                }
+                state.RecordLeaseTransition(affected: true, keepLease: true);
             }
-        );
+        });
         var (storage, releaser) = _CreateLeaseStorage();
         await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, storage: storage);
         var message = _CreateRetryMessage();
@@ -164,15 +155,12 @@ public sealed class DispatcherTests : TestBase
         var runningEntered = _Tcs();
         var releaseRunning = _Tcs();
         var executor = Substitute.For<ISubscribeExecutor>();
-        _StubRetryExecute(
-            executor,
-            async _ =>
-            {
-                runningEntered.TrySetResult();
-                await releaseRunning.Task.ConfigureAwait(false);
-                return OperateResult.Success;
-            }
-        );
+        _StubRetryExecute(executor, async _ =>
+        {
+            runningEntered.TrySetResult();
+            await releaseRunning.Task.ConfigureAwait(false);
+            return OperateResult.Success;
+        });
         var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
         await using var dispatcher = await _CreateStartedDispatcherAsync(
             sender: Substitute.For<IMessageSender>(),
@@ -217,16 +205,13 @@ public sealed class DispatcherTests : TestBase
         var releaseRunning = _Tcs();
         var leaseReleased = _Tcs<MessageLeaseIdentity>();
         var sender = Substitute.For<IMessageSender>();
-        _StubRetrySend(
-            sender,
-            async state =>
-            {
-                state.RecordLeaseTransition(affected: true, keepLease: true);
-                runningEntered.TrySetResult();
-                await releaseRunning.Task.ConfigureAwait(false);
-                return OperateResult.Success;
-            }
-        );
+        _StubRetrySend(sender, async state =>
+        {
+            state.RecordLeaseTransition(affected: true, keepLease: true);
+            runningEntered.TrySetResult();
+            await releaseRunning.Task.ConfigureAwait(false);
+            return OperateResult.Success;
+        });
         var (storage, releaser) = _CreateLeaseStorage();
         releaser
             .ReleasePublishedLeasesAsync(default!, AbortToken)
@@ -304,15 +289,12 @@ public sealed class DispatcherTests : TestBase
         var (storage, releaser) = _CreateLeaseStorage();
         releaser.ReleasePublishedLeasesAsync(default!, AbortToken).ReturnsForAnyArgs(_ => blockReleaseAsync());
         var sender = Substitute.For<IMessageSender>();
-        _StubRetrySend(
-            sender,
-            async _ =>
-            {
-                runningEntered.TrySetResult();
-                await runningBlocked.Task.ConfigureAwait(false);
-                return OperateResult.Success;
-            }
-        );
+        _StubRetrySend(sender, async _ =>
+        {
+            runningEntered.TrySetResult();
+            await runningBlocked.Task.ConfigureAwait(false);
+            return OperateResult.Success;
+        });
         await using var dispatcher = await _CreateStartedDispatcherAsync(
             sender: sender,
             storage: storage,
@@ -413,15 +395,12 @@ public sealed class DispatcherTests : TestBase
     public async Task should_invoke_send_when_enqueue_to_publish_parallel_send_disabled()
     {
         var sender = new TestThreadSafeMessageSender();
-        await using var dispatcher = await _CreateStartedDispatcherAsync(
-            sender: sender,
-            configure: o =>
-            {
-                o.EnableSubscriberParallelExecute = true;
-                o.SubscriberParallelExecuteThreadCount = 2;
-                o.SubscriberParallelExecuteBufferFactor = 2;
-            }
-        );
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, configure: o =>
+        {
+            o.EnableSubscriberParallelExecute = true;
+            o.SubscriberParallelExecuteThreadCount = 2;
+            o.SubscriberParallelExecuteBufferFactor = 2;
+        });
         var storageId = Guid.NewGuid();
 
         await dispatcher.EnqueueToPublish(_CreateTestMessage(storageId), AbortToken);
@@ -454,14 +433,11 @@ public sealed class DispatcherTests : TestBase
 
                 return Task.FromResult(OperateResult.Success);
             });
-        await using var dispatcher = await _CreateStartedDispatcherAsync(
-            sender: sender,
-            configure: o =>
-            {
-                o.EnablePublishParallelSend = true;
-                o.PublishBatchSize = 3;
-            }
-        );
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, configure: o =>
+        {
+            o.EnablePublishParallelSend = true;
+            o.PublishBatchSize = 3;
+        });
 
         await dispatcher.EnqueueToPublish(_CreateTestMessage(slowId), AbortToken);
         for (var i = 0; i < 5; i++)
@@ -487,15 +463,12 @@ public sealed class DispatcherTests : TestBase
                 entered.TrySetResult();
                 return release.Task;
             });
-        await using var dispatcher = await _CreateStartedDispatcherAsync(
-            sender: sender,
-            configure: o =>
-            {
-                o.EnablePublishParallelSend = true;
-                o.PublishBatchSize = 2;
-                o.ShutdownTimeout = TimeSpan.FromSeconds(10);
-            }
-        );
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, configure: o =>
+        {
+            o.EnablePublishParallelSend = true;
+            o.PublishBatchSize = 2;
+            o.ShutdownTimeout = TimeSpan.FromSeconds(10);
+        });
         await dispatcher.EnqueueToPublish(_CreateTestMessage(), AbortToken);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
@@ -510,15 +483,12 @@ public sealed class DispatcherTests : TestBase
     public async Task should_be_thread_safe_when_enqueue_to_publish_parallel_send_disabled()
     {
         var sender = new TestThreadSafeMessageSender();
-        await using var dispatcher = await _CreateStartedDispatcherAsync(
-            sender: sender,
-            configure: o =>
-            {
-                o.EnableSubscriberParallelExecute = true;
-                o.SubscriberParallelExecuteThreadCount = 2;
-                o.SubscriberParallelExecuteBufferFactor = 2;
-            }
-        );
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, configure: o =>
+        {
+            o.EnableSubscriberParallelExecute = true;
+            o.SubscriberParallelExecuteThreadCount = 2;
+            o.SubscriberParallelExecuteBufferFactor = 2;
+        });
         var messages = Enumerable.Range(1, 100).Select(_CreateTestMessage).ToArray();
 
         var tasks = messages.Select(msg => Task.Run(() => dispatcher.EnqueueToPublish(msg, AbortToken), AbortToken));
@@ -559,10 +529,8 @@ public sealed class DispatcherTests : TestBase
         var messages = Enumerable.Range(1, 10000).Select(_CreateTestMessage).ToArray();
         var publishTime = timeProvider.GetUtcNow();
 
-        await Parallel.ForEachAsync(
-            messages,
-            AbortToken,
-            async (m, ct) => await dispatcher.EnqueueToScheduler(m, publishTime, null, ct)
+        await Parallel.ForEachAsync(messages, AbortToken, async (m, ct) =>
+            await dispatcher.EnqueueToScheduler(m, publishTime, null, ct)
         );
         await sender.WaitForCountAsync(10000, AbortToken);
 
@@ -626,16 +594,13 @@ public sealed class DispatcherTests : TestBase
     public async Task should_send_messages_in_correct_order_when_enqueue_to_scheduler(bool parallelSend)
     {
         var sender = new TestThreadSafeMessageSender();
-        await using var dispatcher = await _CreateStartedDispatcherAsync(
-            sender: sender,
-            configure: o =>
-            {
-                o.EnableSubscriberParallelExecute = true;
-                o.EnablePublishParallelSend = parallelSend;
-                o.SubscriberParallelExecuteThreadCount = 2;
-                o.SubscriberParallelExecuteBufferFactor = 2;
-            }
-        );
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, configure: o =>
+        {
+            o.EnableSubscriberParallelExecute = true;
+            o.EnablePublishParallelSend = parallelSend;
+            o.SubscriberParallelExecuteThreadCount = 2;
+            o.SubscriberParallelExecuteBufferFactor = 2;
+        });
         var messages = Enumerable.Range(1, 3).Select(_CreateTestMessage).ToArray();
         var dateTime = DateTimeOffset.UtcNow;
 
@@ -774,14 +739,11 @@ public sealed class DispatcherTests : TestBase
     public async Task should_process_all_messages_in_parallel_send_mode(int? batchSize, int messageCount)
     {
         var sender = new TestThreadSafeMessageSender();
-        await using var dispatcher = await _CreateStartedDispatcherAsync(
-            sender: sender,
-            configure: o =>
-            {
-                o.EnablePublishParallelSend = true;
-                o.PublishBatchSize = batchSize;
-            }
-        );
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, configure: o =>
+        {
+            o.EnablePublishParallelSend = true;
+            o.PublishBatchSize = batchSize;
+        });
         var messages = Enumerable.Range(1, messageCount).Select(_CreateTestMessage).ToArray();
 
         foreach (var message in messages)
@@ -1047,12 +1009,8 @@ public sealed class DispatcherTests : TestBase
         await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender);
         var committed = (ICommittedMessageDispatcher)dispatcher;
 
-        await Parallel.ForAsync(
-            0,
-            messageCount,
-            AbortToken,
-            async (index, _) =>
-                await committed.EnqueueCommittedMessageAsync(_CreateTestMessage(index + 1), Stopwatch.GetTimestamp())
+        await Parallel.ForAsync(0, messageCount, AbortToken, async (index, _) =>
+            await committed.EnqueueCommittedMessageAsync(_CreateTestMessage(index + 1), Stopwatch.GetTimestamp())
         );
 
         await sender.WaitForCountAsync(messageCount, TimeSpan.FromSeconds(10), AbortToken);

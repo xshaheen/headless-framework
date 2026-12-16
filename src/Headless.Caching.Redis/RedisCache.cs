@@ -2814,16 +2814,13 @@ public sealed class RedisCache(
             .Select(static kvp => (kvp.Key, kvp.Value.MarkerMs, kvp.Value.FetchedTicks))
             .ToArray();
 
-        Array.Sort(
-            snapshot,
-            static (a, b) =>
-            {
-                var aRaised = a.MarkerMs != _MarkerAbsent;
-                var bRaised = b.MarkerMs != _MarkerAbsent;
+        Array.Sort(snapshot, static (a, b) =>
+        {
+            var aRaised = a.MarkerMs != _MarkerAbsent;
+            var bRaised = b.MarkerMs != _MarkerAbsent;
 
-                return aRaised != bRaised ? (aRaised ? 1 : -1) : a.FetchedTicks.CompareTo(b.FetchedTicks);
-            }
-        );
+            return aRaised != bRaised ? (aRaised ? 1 : -1) : a.FetchedTicks.CompareTo(b.FetchedTicks);
+        });
 
         var toRemove = Math.Min(overflow, snapshot.Length);
 

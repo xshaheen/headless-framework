@@ -46,9 +46,7 @@ public sealed class ResetStorageWaitScopeTests : TestBase
         );
 
         // then: the reset returned within its default timeout and cleared the in-memory rows with the rest
-        (await _CountAsync(harness, _ScheduledReceives))
-            .Should()
-            .Be(0);
+        (await _CountAsync(harness, _ScheduledReceives)).Should().Be(0);
         (await _CountAsync(harness, _ScheduledPublishes)).Should().Be(0);
 
         // and: the harness keeps working after it

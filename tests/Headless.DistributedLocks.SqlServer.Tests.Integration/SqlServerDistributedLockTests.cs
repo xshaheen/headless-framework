@@ -323,9 +323,7 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
 
             // Cross-process reader counts are presence-only on SQL Server: APPLOCK_TEST reports the lock mode but not a
             // holder count, so a remotely-held read lock reads as 1 regardless of how many remote readers hold it.
-            (await secondLocks.GetReaderCountAsync(resource, AbortToken))
-                .Should()
-                .Be(1);
+            (await secondLocks.GetReaderCountAsync(resource, AbortToken)).Should().Be(1);
             return;
         }
 
@@ -387,9 +385,7 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
 
         // The probe (APPLOCK_TEST on a separate connection) must see the transaction-owned exclusive lock as a
         // conflict, even though it is held under the Transaction owner.
-        (await locks.IsLockedAsync(resource, AbortToken))
-            .Should()
-            .BeTrue();
+        (await locks.IsLockedAsync(resource, AbortToken)).Should().BeTrue();
     }
 
     [Theory]
@@ -440,9 +436,8 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
     {
         // given (a failed probe reports the lock lost but leaves its connection open, still holding the application lock)
         var timeProvider = new FakeTimeProvider();
-        await using var storage = _CreateStorage(
-            timeProvider,
-            probeGateAcquiredAsync: () => throw new TimeoutException("Simulated probe failure.")
+        await using var storage = _CreateStorage(timeProvider, probeGateAcquiredAsync: () =>
+            throw new TimeoutException("Simulated probe failure.")
         );
         var resource = Faker.Random.AlphaNumeric(12);
         var handle = await storage.TryAcquireAsync(

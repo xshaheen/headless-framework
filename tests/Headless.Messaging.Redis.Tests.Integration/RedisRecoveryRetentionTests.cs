@@ -208,9 +208,7 @@ public sealed class RedisRecoveryRetentionTests(RedisMessagingFixture fixture) :
         var message = _Message(destination);
 
         // when
-        (await session.PublishAsync(message, AbortToken))
-            .Succeeded.Should()
-            .BeTrue();
+        (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
 
         // then: approximate trimming drops whole nodes only, so it removes the full old nodes and keeps the new entry
         var remaining = await database.StreamRangeAsync(stream);
@@ -256,14 +254,10 @@ public sealed class RedisRecoveryRetentionTests(RedisMessagingFixture fixture) :
         var message = _Message(destination, lane: MessageLane.Bus);
 
         // when
-        (await session.PublishAsync(message, AbortToken))
-            .Succeeded.Should()
-            .BeTrue();
+        (await session.PublishAsync(message, AbortToken)).Succeeded.Should().BeTrue();
 
         // then
-        (await database.StreamGroupInfoAsync(stream))
-            .Should()
-            .HaveCount(everyInstanceOnly ? 0 : 1);
+        (await database.StreamGroupInfoAsync(stream)).Should().HaveCount(everyInstanceOnly ? 0 : 1);
         var remaining = await database.StreamRangeAsync(stream);
         RedisMessage.Create(remaining[^1]).Id.Should().Be(message.Id);
 
@@ -327,9 +321,7 @@ public sealed class RedisRecoveryRetentionTests(RedisMessagingFixture fixture) :
         byte[] body = [0, 255, 34, 92, 0, 128];
 
         // when
-        (await session.PublishAsync(_Message(destination, body), AbortToken))
-            .Succeeded.Should()
-            .BeTrue();
+        (await session.PublishAsync(_Message(destination, body), AbortToken)).Succeeded.Should().BeTrue();
 
         // then
         var entry = (await database.StreamRangeAsync(stream)).Should().ContainSingle().Which;

@@ -38,9 +38,8 @@ public sealed class FencedRowKey<TKey>
     {
         Argument.IsNotNullOrWhiteSpace(column);
 
-        return new(
-            [new FencedRowKeyPart<TKey>(column, type, static key => key)],
-            static (reader, ordinal) => reader.GetFieldValue<TKey>(ordinal)
+        return new([new FencedRowKeyPart<TKey>(column, type, static key => key)], static (reader, ordinal) =>
+            reader.GetFieldValue<TKey>(ordinal)
         );
     }
 

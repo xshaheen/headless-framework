@@ -22,8 +22,7 @@ internal static class DestructiveOperationGuard
             return null;
         }
 
-        var allowed =
-            services.GetService<IOptions<ResourceProvisioningOptions>>()?.Value.DestructiveEnvironments
+        var allowed = services.GetService<IOptions<ResourceProvisioningOptions>>()?.Value.DestructiveEnvironments
             ?? new ResourceProvisioningOptions().DestructiveEnvironments;
 
         if (allowed.Exists(environment.IsEnvironment))

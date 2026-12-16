@@ -259,10 +259,8 @@ public sealed class FencedLeaseEndpointsTests : TestBase
                     new LeaseCount(0, Capped: false)
                 )
             );
-        await using var app = await LeasesDashboardHost.StartAsync(
-            AbortToken,
-            _time,
-            before: services => services.AddSingleton(inspector)
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, before: services =>
+            services.AddSingleton(inspector)
         );
 
         // when
@@ -302,11 +300,8 @@ public sealed class FencedLeaseEndpointsTests : TestBase
         inspector
             .ListKindsAsync(Arg.Any<CancellationToken>())
             .Returns(_ => ValueTask.FromException<IReadOnlyList<string>>(new InvalidOperationException("store down")));
-        await using var app = await LeasesDashboardHost.StartAsync(
-            AbortToken,
-            _time,
-            locks: true,
-            before: services => services.AddSingleton(inspector)
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, locks: true, before: services =>
+            services.AddSingleton(inspector)
         );
 
         // when
@@ -324,10 +319,8 @@ public sealed class FencedLeaseEndpointsTests : TestBase
         // given
         var inspector = Substitute.For<IFencedLeaseInspector>();
         inspector.ListKindsAsync(Arg.Any<CancellationToken>()).Returns(["cleanup", "ledger-export"]);
-        await using var app = await LeasesDashboardHost.StartAsync(
-            AbortToken,
-            _time,
-            before: services => services.AddSingleton(inspector)
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, before: services =>
+            services.AddSingleton(inspector)
         );
 
         // when read twice within the window
@@ -356,9 +349,7 @@ public sealed class FencedLeaseEndpointsTests : TestBase
         var retried = await LeasesDashboardHost.GetJsonAsync(app, _Fenced + "/kinds", AbortToken);
 
         // then
-        ((int)failed.StatusCode)
-            .Should()
-            .BeGreaterThanOrEqualTo(500);
+        ((int)failed.StatusCode).Should().BeGreaterThanOrEqualTo(500);
         retried.GetProperty("items").GetArrayLength().Should().Be(1);
         await inspector.Received(2).ListKindsAsync(Arg.Any<CancellationToken>());
     }
@@ -376,19 +367,15 @@ public sealed class FencedLeaseEndpointsTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .ThrowsAsync(new InvalidOperationException("store down"));
-        await using var app = await LeasesDashboardHost.StartAsync(
-            AbortToken,
-            _time,
-            before: services => services.AddSingleton(inspector)
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, before: services =>
+            services.AddSingleton(inspector)
         );
 
         // when
         using var response = await LeasesDashboardHost.SendAsync(app, _Fenced, AbortToken);
 
         // then
-        ((int)response.StatusCode)
-            .Should()
-            .BeGreaterThanOrEqualTo(500);
+        ((int)response.StatusCode).Should().BeGreaterThanOrEqualTo(500);
     }
 
     [Fact]

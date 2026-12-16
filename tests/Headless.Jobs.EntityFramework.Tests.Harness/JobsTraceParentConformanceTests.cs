@@ -171,7 +171,10 @@ public abstract class JobsTraceParentConformanceTests<TFixture>(TFixture fixture
                         ct
                     )
                     .ToArrayAsync(ct)
-            ).Should().ContainSingle().Subject;
+            )
+                .Should()
+                .ContainSingle()
+                .Subject;
 
             materialized.TraceParent.Should().BeNull("no request caused a generated occurrence");
             (await persistence.GetAllCronJobOccurrencesAsync(x => x.Id == materialized.Id, ct))

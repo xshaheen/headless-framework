@@ -273,24 +273,19 @@ public sealed partial class HybridCache
         var removeTimestamp = _timeProvider.GetUtcNow();
         var l1Guard = _BuildL1PresenceGuard(key, removeTimestamp);
 
-        queue.Enqueue(
-            key,
-            HybridCacheRecoveryKind.Remove,
-            removeTimestamp + queue.DefaultRetention,
-            async ct =>
+        queue.Enqueue(key, HybridCacheRecoveryKind.Remove, removeTimestamp + queue.DefaultRetention, async ct =>
+        {
+            // Guard against replaying a remove that would delete a value written during the outage: if L1 now
+            // holds an entry newer than this remove, a newer write landed and replaying would clobber it.
+            if (!await l1Guard(ct).ConfigureAwait(false))
             {
-                // Guard against replaying a remove that would delete a value written during the outage: if L1 now
-                // holds an entry newer than this remove, a newer write landed and replaying would clobber it.
-                if (!await l1Guard(ct).ConfigureAwait(false))
-                {
-                    return HybridCacheRecoveryReplayOutcome.Obsolete;
-                }
-
-                await l2Cache.RemoveAsync(key, ct).ConfigureAwait(false);
-                await _PublishReplayedInvalidationAsync(key, removeTimestamp, ct).ConfigureAwait(false);
-                return HybridCacheRecoveryReplayOutcome.Replayed;
+                return HybridCacheRecoveryReplayOutcome.Obsolete;
             }
-        );
+
+            await l2Cache.RemoveAsync(key, ct).ConfigureAwait(false);
+            await _PublishReplayedInvalidationAsync(key, removeTimestamp, ct).ConfigureAwait(false);
+            return HybridCacheRecoveryReplayOutcome.Replayed;
+        });
     }
 
     private void _QueueExpireRecovery(string key)
@@ -299,24 +294,19 @@ public sealed partial class HybridCache
         var expireTimestamp = _timeProvider.GetUtcNow();
         var l1Guard = _BuildL1PresenceGuard(key, expireTimestamp);
 
-        queue.Enqueue(
-            key,
-            HybridCacheRecoveryKind.Expire,
-            expireTimestamp + queue.DefaultRetention,
-            async ct =>
+        queue.Enqueue(key, HybridCacheRecoveryKind.Expire, expireTimestamp + queue.DefaultRetention, async ct =>
+        {
+            // Guard: if L1 now holds an entry newer than this expire, a write landed during the outage and
+            // replaying the expire would evict it on L2 — preserve the newer write.
+            if (!await l1Guard(ct).ConfigureAwait(false))
             {
-                // Guard: if L1 now holds an entry newer than this expire, a write landed during the outage and
-                // replaying the expire would evict it on L2 — preserve the newer write.
-                if (!await l1Guard(ct).ConfigureAwait(false))
-                {
-                    return HybridCacheRecoveryReplayOutcome.Obsolete;
-                }
-
-                await l2Cache.ExpireAsync(key, ct).ConfigureAwait(false);
-                await _PublishReplayedInvalidationAsync(key, expireTimestamp, ct, expire: true).ConfigureAwait(false);
-                return HybridCacheRecoveryReplayOutcome.Replayed;
+                return HybridCacheRecoveryReplayOutcome.Obsolete;
             }
-        );
+
+            await l2Cache.ExpireAsync(key, ct).ConfigureAwait(false);
+            await _PublishReplayedInvalidationAsync(key, expireTimestamp, ct, expire: true).ConfigureAwait(false);
+            return HybridCacheRecoveryReplayOutcome.Replayed;
+        });
     }
 
     private void _QueuePublishRecovery(CacheInvalidationMessage message)

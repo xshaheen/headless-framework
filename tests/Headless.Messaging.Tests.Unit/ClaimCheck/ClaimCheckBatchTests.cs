@@ -139,9 +139,8 @@ public sealed class ClaimCheckBatchTests : TestBase
     {
         // given: the second read times out, and the consumer has one inline retry
         _claimCheck.ReadFault = static read => read == 2 ? new TimeoutException("The blob store timed out.") : null;
-        await using var host = await _StartAsync(
-            maxSize: 3,
-            configurePolicy: static policy => policy.Immediate(1).Delayed(1, _RetryDelay, _RetryDelay)
+        await using var host = await _StartAsync(maxSize: 3, configurePolicy: static policy =>
+            policy.Immediate(1).Delayed(1, _RetryDelay, _RetryDelay)
         );
 
         // when: one batch dispatch runs without any retry pickup
@@ -242,14 +241,12 @@ public sealed class ClaimCheckBatchTests : TestBase
                 setup.Options.RetryProcessor.AdaptivePolling = false;
                 setup.Options.RetryProcessor.BaseInterval = PipelineHosts.PollInterval;
                 setup.Options.RetryPolicy.OnTerminal = _probe.RecordTerminalAsync;
-                setup.Tune(
-                    BatchExecutionConsumer.Identity,
-                    consumer =>
-                        consumer
-                            .Batch(maxSize, _MaxWait)
-                            .FailurePolicy(
-                                configurePolicy ?? (static policy => policy.Delayed(1, _RetryDelay, _RetryDelay))
-                            )
+                setup.Tune(BatchExecutionConsumer.Identity, consumer =>
+                    consumer
+                        .Batch(maxSize, _MaxWait)
+                        .FailurePolicy(
+                            configurePolicy ?? (static policy => policy.Delayed(1, _RetryDelay, _RetryDelay))
+                        )
                 );
             },
             services =>

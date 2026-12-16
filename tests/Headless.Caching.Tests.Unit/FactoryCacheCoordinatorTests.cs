@@ -3052,10 +3052,7 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
             factoryStarted.SetResult();
             await factoryGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             // Adaptive: replace the duration on the background-completion write.
-            context.Options = context.Options with
-            {
-                Duration = TimeSpan.FromSeconds(30),
-            };
+            context.Options = context.Options with { Duration = TimeSpan.FromSeconds(30) };
             return context.Modified("fresh");
         }
 

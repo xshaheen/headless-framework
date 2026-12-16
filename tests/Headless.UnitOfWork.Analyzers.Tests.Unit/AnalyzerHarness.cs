@@ -120,9 +120,7 @@ internal static class AnalyzerHarness
 
     private static Document _CreateDocument(string source, NullableContextOptions nullable, OutputKind outputKind)
     {
-#pragma warning disable CA2000 // False positive: the returned document uses this workspace's services for the rest of the test, so it must outlive this method.
         var workspace = new AdhocWorkspace();
-#pragma warning restore CA2000
         var project = workspace.AddProject(
             ProjectInfo.Create(
                 ProjectId.CreateNewId(),

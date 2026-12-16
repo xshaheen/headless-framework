@@ -95,11 +95,10 @@ internal sealed class IdempotencyResponseSnapshot
             throw new JsonException("The stored idempotent response frame has an inconsistent header length.");
         }
 
-        var header =
-            JsonSerializer.Deserialize(
-                span[bodyLength..^sizeof(int)],
-                IdempotencyJsonContext.Default.IdempotencyResponseSnapshotHeader
-            ) ?? throw new JsonException("The stored idempotent response header is null.");
+        var header = JsonSerializer.Deserialize(
+            span[bodyLength..^sizeof(int)],
+            IdempotencyJsonContext.Default.IdempotencyResponseSnapshotHeader
+        ) ?? throw new JsonException("The stored idempotent response header is null.");
 
         return new IdempotencyResponseSnapshot
         {

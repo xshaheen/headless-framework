@@ -152,18 +152,14 @@ public sealed class RedisDistributedLockStorageTests(RedisTestFixture fixture) :
         var lockIds = Enumerable.Range(0, 50).Select(_ => Guid.NewGuid().ToString("N")).ToList();
 
         // when
-        await Parallel.ForEachAsync(
-            lockIds,
-            new ParallelOptions { MaxDegreeOfParallelism = 50 },
-            async (leaseId, _) =>
+        await Parallel.ForEachAsync(lockIds, new ParallelOptions { MaxDegreeOfParallelism = 50 }, async (leaseId, _) =>
+        {
+            var result = await fixture.LockStorage.InsertAsync(key, leaseId, TimeSpan.FromMinutes(5), AbortToken);
+            if (result.Acquired)
             {
-                var result = await fixture.LockStorage.InsertAsync(key, leaseId, TimeSpan.FromMinutes(5), AbortToken);
-                if (result.Acquired)
-                {
-                    Interlocked.Increment(ref successCount);
-                }
+                Interlocked.Increment(ref successCount);
             }
-        );
+        });
 
         // then - only one should succeed
         successCount.Should().Be(1);

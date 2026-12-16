@@ -434,44 +434,34 @@ public sealed class EntityTagConcurrencyTests : TestBase
             _ = controllers.WithMetadata(new RequireIfMatchAttribute());
         }
 
-        app.MapGet(
-                "/orders/{id}",
-                (string id) => TypedResults.Ok(new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}")))
+        app.MapGet("/orders/{id}", (string id) =>
+                TypedResults.Ok(new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}")))
             )
             .WithEntityTag();
-        app.MapPut(
-                "/orders/{id}",
-                (string id, IIfMatchContext ifMatch) =>
-                    TypedResults.Ok(new { Id = id, ETag = ifMatch.EntityTag!.OpaqueValue })
+        app.MapPut("/orders/{id}", (string id, IIfMatchContext ifMatch) =>
+                TypedResults.Ok(new { Id = id, ETag = ifMatch.EntityTag!.OpaqueValue })
             )
             .RequireIfMatch();
-        app.MapGet(
-                "/envelopes/tagged/{id}",
-                (string id) =>
-                    TypedResults.Ok(
-                        new DataEnvelope<EntityTaggedOrder>(
-                            new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}"))
-                        )
+        app.MapGet("/envelopes/tagged/{id}", (string id) =>
+                TypedResults.Ok(
+                    new DataEnvelope<EntityTaggedOrder>(
+                        new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}"))
                     )
+                )
             )
             .WithEntityTag();
         app.MapGet("/envelopes/untagged", () => TypedResults.Ok(new DataEnvelope<string>("untagged"))).WithEntityTag();
-        app.MapPut(
-            "/versioned/{id}",
-            (string id, IIfMatchContext ifMatch) => ifMatch.GetRequiredEntityTag().OpaqueValue
+        app.MapPut("/versioned/{id}", (string id, IIfMatchContext ifMatch) =>
+            ifMatch.GetRequiredEntityTag().OpaqueValue
         );
-        app.MapPut(
-                "/create-only/{id}",
-                (string id, IIfMatchContext ifMatch) =>
-                    ifMatch.IsCreateOnly ? "created" : ifMatch.GetRequiredEntityTag().OpaqueValue
+        app.MapPut("/create-only/{id}", (string id, IIfMatchContext ifMatch) =>
+                ifMatch.IsCreateOnly ? "created" : ifMatch.GetRequiredEntityTag().OpaqueValue
             )
             .RequireIfMatch(allowCreateOnly: true);
-        app.MapPut(
-                "/create-only-existing/{id}",
-                (string id, IIfMatchContext ifMatch) =>
-                    ifMatch.IsCreateOnly
-                        ? throw new PreconditionFailedException($"Order {id} already exists.")
-                        : ifMatch.GetRequiredEntityTag().OpaqueValue
+        app.MapPut("/create-only-existing/{id}", (string id, IIfMatchContext ifMatch) =>
+                ifMatch.IsCreateOnly
+                    ? throw new PreconditionFailedException($"Order {id} already exists.")
+                    : ifMatch.GetRequiredEntityTag().OpaqueValue
             )
             .RequireIfMatch(allowCreateOnly: true);
 
@@ -505,10 +495,8 @@ public sealed class EntityTagConcurrencyTests : TestBase
 
         var app = builder.Build();
         app.MapControllers();
-        app.MapPut(
-                "/orders/{id}",
-                (string id, IIfMatchContext ifMatch) =>
-                    TypedResults.Ok(new { Id = id, ETag = ifMatch.EntityTag!.OpaqueValue })
+        app.MapPut("/orders/{id}", (string id, IIfMatchContext ifMatch) =>
+                TypedResults.Ok(new { Id = id, ETag = ifMatch.EntityTag!.OpaqueValue })
             )
             .RequireIfMatch();
         app.MapPut("/metadata-only/42", (IIfMatchContext ifMatch) => _Version(ifMatch))

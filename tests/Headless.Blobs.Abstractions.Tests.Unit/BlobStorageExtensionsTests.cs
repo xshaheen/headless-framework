@@ -328,7 +328,6 @@ public sealed class BlobStorageExtensionsTests : TestBase
         result.Should().BeEquivalentTo(new TestData { Name = expectedName, Value = expectedValue });
     }
 
-#pragma warning disable CA2000 // GetBlobContentAsync takes ownership of each download result; these tests assert that it disposes the stream on every exit path.
     [Theory]
     [InlineData("reflection", """{"Name":"Streamed","Value":17}""", "Streamed", 17)]
     [InlineData("aot", """{"Name":"Generated","Value":23}""", "Generated", 23)]
@@ -390,7 +389,6 @@ public sealed class BlobStorageExtensionsTests : TestBase
         await read.Should().ThrowAsync<OperationCanceledException>();
         stream.IsDisposed.Should().BeTrue();
     }
-#pragma warning restore CA2000
 
     #endregion
 }
@@ -476,9 +474,7 @@ file sealed class InMemoryBlobStorage : IBlobStorage
             return ValueTask.FromResult<BlobDownloadResult?>(null);
         }
 
-#pragma warning disable CA2000 // Ownership of the stream and download result transfers to the caller through the returned value.
         var result = new BlobDownloadResult(new MemoryStream(bytes), location.Path);
-#pragma warning restore CA2000
 
         return ValueTask.FromResult<BlobDownloadResult?>(result);
     }

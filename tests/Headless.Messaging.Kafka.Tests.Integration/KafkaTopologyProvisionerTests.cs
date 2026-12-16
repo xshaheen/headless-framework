@@ -56,9 +56,7 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         await provider.ProvisionResourcesAsync(AbortToken);
 
         // then — provisioning twice leaves one topic with the configured partitions
-        (await _PartitionsAsync(topic))
-            .Should()
-            .Be(2);
+        (await _PartitionsAsync(topic)).Should().Be(2);
         await resource.VerifyAsync(AbortToken);
         (await resource.GetStatusAsync(AbortToken))
             .Should()
@@ -69,9 +67,7 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         await provider.PurgeResourcesAsync(AbortToken);
 
         // then — the topic stays, and every partition starts past the records it held
-        (await _TopicExistsAsync(topic))
-            .Should()
-            .BeTrue();
+        (await _TopicExistsAsync(topic)).Should().BeTrue();
         _RetainedRecords(topic, partitions: 2).Should().Be(0);
 
         // and when
@@ -79,9 +75,7 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         await provider.DeleteResourcesAsync(AbortToken);
 
         // then — deleting twice succeeds, and the check fails again
-        (await _TopicExistsAsync(topic))
-            .Should()
-            .BeFalse();
+        (await _TopicExistsAsync(topic)).Should().BeFalse();
         await FluentActions
             .Awaiting(() => resource.VerifyAsync(AbortToken))
             .Should()
@@ -106,9 +100,7 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         await publisher.DeleteResourcesAsync(AbortToken);
 
         // then
-        (await _TopicExistsAsync(topic))
-            .Should()
-            .BeTrue();
+        (await _TopicExistsAsync(topic)).Should().BeTrue();
         _RetainedRecords(topic, partitions: 2).Should().Be(1, "the publisher neither purged nor deleted the topic");
 
         await consumer.DeleteResourcesAsync(AbortToken);
@@ -416,9 +408,7 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         public IAdminClient Connect(AdminClientConfig config)
         {
             var broker = KafkaTopics.BuildAdminClient(config);
-#pragma warning disable CA2000 // False positive: ownership moves to _lifetimes, which DisposeAsync disposes once the creates it cancels have finished.
             var lifetime = new CancellationTokenSource();
-#pragma warning restore CA2000
             _lifetimes.Enqueue(lifetime);
             var admin = Substitute.For<IAdminClient>();
 

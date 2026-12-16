@@ -113,10 +113,8 @@ public abstract class JobsRunOnlyConformanceTests<TFixture>(TFixture fixture) : 
     {
         var ct = AbortToken;
         await fixture.ResetDatabaseAsync(ct);
-        using var host = fixture.BuildHost(
-            "run-only-cron",
-            useNativeClaims: useNativeClaims,
-            configureJobs: jobs => jobs.RunOnly(_Runnable)
+        using var host = fixture.BuildHost("run-only-cron", useNativeClaims: useNativeClaims, configureJobs: jobs =>
+            jobs.RunOnly(_Runnable)
         );
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
         await host.StartAsync(ct);

@@ -104,8 +104,8 @@ public class HeadlessSqlServerFixture : IAsyncLifetime
     /// <summary>Returns the connection string of <paramref name="database"/> on this fixture's server.</summary>
     public string ConnectionStringFor(string database)
     {
-        var container =
-            _container ?? throw new InvalidOperationException("The SQL Server fixture has not been initialized.");
+        var container = _container
+            ?? throw new InvalidOperationException("The SQL Server fixture has not been initialized.");
 
         var builder = new SqlConnectionStringBuilder
         {

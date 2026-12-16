@@ -183,9 +183,8 @@ public sealed class SetupBlobSignedUrlTests : TestBase
         builder.Services.AddHeadlessBlobs(setup =>
         {
             setup.RegisterDefaultProvider(s => s.AddSingleton(publicInner));
-            setup.AddNamed(
-                "plain",
-                instance => instance.RegisterProvider(s => s.AddKeyedSingleton("plain", plainInner))
+            setup.AddNamed("plain", instance =>
+                instance.RegisterProvider(s => s.AddKeyedSingleton("plain", plainInner))
             );
             setup.UseSignedUrlEndpoint(options => options.BaseUrl = new Uri("https://api.example.com"));
         });

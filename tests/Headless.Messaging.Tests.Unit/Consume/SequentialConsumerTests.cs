@@ -82,15 +82,11 @@ public sealed class SequentialConsumerTests : TestBase
     {
         // given: three consumer threads and a concurrency of four, which a sequential consumer applies after admission
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            setup =>
-            {
-                setup.Options.ConsumerThreadCount = 3;
-                _Sequential(concurrency: 4)(setup);
-            }
-        );
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
+        {
+            setup.Options.ConsumerThreadCount = 3;
+            _Sequential(concurrency: 4)(setup);
+        });
 
         // when
         var clients = host.Broker.ClientsOf(PipelineOrder.Name);
@@ -246,15 +242,11 @@ public sealed class SequentialConsumerTests : TestBase
                     : ValueTask.CompletedTask;
             },
         };
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            setup =>
-            {
-                setup.DefaultFailurePolicy(policy => policy.Immediate(0).Delayed(2, _RetryDelay, _RetryDelay));
-                _Sequential(concurrency: 4)(setup);
-            }
-        );
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
+        {
+            setup.DefaultFailurePolicy(policy => policy.Immediate(0).Delayed(2, _RetryDelay, _RetryDelay));
+            _Sequential(concurrency: 4)(setup);
+        });
 
         await _EnqueueAsync(host, "a-1", key: "a");
         await host.WaitForRowAsync(static row => row.NextRetryAt is not null && row.Retries == 1, AbortToken);
@@ -295,15 +287,11 @@ public sealed class SequentialConsumerTests : TestBase
                     : ValueTask.CompletedTask;
             },
         };
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            setup =>
-            {
-                setup.DefaultFailurePolicy(policy => policy.Immediate(0).Delayed(2, _RetryDelay, _RetryDelay));
-                _Sequential(concurrency: 4)(setup);
-            }
-        );
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
+        {
+            setup.DefaultFailurePolicy(policy => policy.Immediate(0).Delayed(2, _RetryDelay, _RetryDelay));
+            _Sequential(concurrency: 4)(setup);
+        });
 
         await _EnqueueAsync(host, "a-1", key: "a");
         await host.WaitForRowAsync(static row => row.NextRetryAt is not null && row.Retries == 1, AbortToken);
@@ -444,8 +432,7 @@ public sealed class SequentialConsumerTests : TestBase
     private void _Release(string id) => _ReleaseOf(id).TrySetResult();
 
     private TaskCompletionSource _ReleaseOf(string id) =>
-        _releases.GetOrAdd(
-            id,
-            static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        );
+        _releases.GetOrAdd(id, static _ => new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        ));
 }

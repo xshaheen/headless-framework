@@ -67,9 +67,8 @@ public static class TransportKeySequencingConformance
             configureTransport(setup);
             setup.UseInMemoryStorage();
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
-            setup.Tune(
-                KeySequencingConformanceModule.Identity,
-                consumer => consumer.Concurrency(_Concurrency).Sequential()
+            setup.Tune(KeySequencingConformanceModule.Identity, consumer =>
+                consumer.Concurrency(_Concurrency).Sequential()
             );
         });
         configureServices(services);

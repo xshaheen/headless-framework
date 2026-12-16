@@ -39,9 +39,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         await Task.Delay(TimeSpan.FromSeconds(1), AbortToken);
 
         // Polling armed a timer every few tens of milliseconds per worker.
-        (timeProvider.TimerCount - before)
-            .Should()
-            .Be(0);
+        (timeProvider.TimerCount - before).Should().Be(0);
     }
 
     [Fact]
@@ -193,7 +191,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         var first = Guid.NewGuid();
         var second = Guid.NewGuid();
 
-#pragma warning disable AsyncFixer04, CA2025 // Each caller awaits admission, and the scheduler drains before the gate is disposed.
+#pragma warning disable CA2025 // Each caller awaits admission, and the scheduler drains before the gate is disposed.
         Task queueClaim(Guid id, long generation, int marker) =>
             scheduler.QueueAsync(
                 _ =>
@@ -213,7 +211,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
                     ClaimGeneration = generation,
                 }
             );
-#pragma warning restore AsyncFixer04, CA2025
+#pragma warning restore CA2025
 
         await scheduler.QueueAsync(
             _ =>

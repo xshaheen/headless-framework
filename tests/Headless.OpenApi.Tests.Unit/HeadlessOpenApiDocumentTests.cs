@@ -170,9 +170,7 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         ((string?)document.Operation("/orders/{id}", "get")["operationId"]).Should().Be("GetOrder");
         ((string?)document.Operation("/unnamed/items/{id}", "get")["operationId"]).Should().Be("GetUnnamedItemsById");
         // A parameter sharing a segment with literal text contributes nothing, so no brace reaches the id.
-        ((string?)document.Operation("/v{version}/things", "get")["operationId"])
-            .Should()
-            .Be("GetVThings");
+        ((string?)document.Operation("/v{version}/things", "get")["operationId"]).Should().Be("GetVThings");
     }
 
     [Fact]
@@ -269,9 +267,8 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
                     _MapThingById(app);
                 }
 
-                app.MapGet(
-                        "/orders/{orderId:guid}/items/{itemId?}",
-                        (Guid orderId, string? itemId) => TypedResults.Ok()
+                app.MapGet("/orders/{orderId:guid}/items/{itemId?}", (Guid orderId, string? itemId) =>
+                        TypedResults.Ok()
                     )
                     .AllowAnonymous();
                 app.MapGet("/files/{**path}", (string path) => TypedResults.Ok(path)).AllowAnonymous();
@@ -490,9 +487,7 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         var tenantRequired = required["examples"]!["tenantRequired"]!["value"]!;
         ((int?)permissionDenied["status"]).Should().Be(403);
         // The tenant example differs from the permission-denied one only in its detail and descriptor.
-        ((string?)tenantRequired["instance"])
-            .Should()
-            .Be((string?)permissionDenied["instance"]);
+        ((string?)tenantRequired["instance"]).Should().Be((string?)permissionDenied["instance"]);
         ((string?)tenantRequired["timestamp"]).Should().Be((string?)permissionDenied["timestamp"]);
         ((string?)tenantRequired["detail"]).Should().NotBe((string?)permissionDenied["detail"]);
 
@@ -596,9 +591,7 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         ((int?)properties["password"]!["minLength"]).Should().Be(8);
         properties["password"]!["maxLength"].Should().BeNull();
         // A minimum-length rule overrides the minLength: 1 that NotEmpty wrote before it.
-        ((int?)properties["code"]!["minLength"])
-            .Should()
-            .Be(4);
+        ((int?)properties["code"]!["minLength"]).Should().Be(4);
     }
 
     [Fact]
@@ -610,9 +603,7 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         ((string?)operation.Parameter("term")["description"]).Should().Be("Text to search for.");
         ((bool?)operation.Parameter("term")["required"]).Should().NotBe(true);
         // [BindRequired] reaches the document through the native generator, which reads the same API Explorer flag.
-        ((bool?)operation.Parameter("page")["required"])
-            .Should()
-            .BeTrue();
+        ((bool?)operation.Parameter("page")["required"]).Should().BeTrue();
     }
 
     [Fact]

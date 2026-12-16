@@ -53,9 +53,7 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         await host.Services.ProvisionResourcesAsync(AbortToken);
 
         // then: nothing but the transport check restores the cancelled consumer, and the other one consumes meanwhile
-        (await _ConsumersOfAsync(host.CancelledQueue))
-            .Should()
-            .BeEmpty();
+        (await _ConsumersOfAsync(host.CancelledQueue)).Should().BeEmpty();
         await host.EnqueueSurvivorAsync("survivor-during", AbortToken);
         await host.Survivor.WaitForAsync("survivor-during", _Wait, AbortToken);
 
@@ -140,9 +138,7 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         var cancelledName = $"cancel-x-{Guid.NewGuid():N}";
         var survivorName = $"cancel-y-{Guid.NewGuid():N}";
         var exchange = $"cancel-{Guid.NewGuid():N}";
-#pragma warning disable CA2000 // The logger factory owns every provider it is given and disposes it with the host.
         var log = new RecordingLoggerProvider();
-#pragma warning restore CA2000
         var services = new ServiceCollection();
         services.AddLogging(builder =>
         {
@@ -409,9 +405,8 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         }
 
         private TaskCompletionSource _Entry(string id) =>
-            _handled.GetOrAdd(
-                id,
-                static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            );
+            _handled.GetOrAdd(id, static _ => new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            ));
     }
 }

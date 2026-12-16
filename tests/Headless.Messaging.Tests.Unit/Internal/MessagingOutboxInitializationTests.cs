@@ -44,9 +44,7 @@ public sealed class MessagingOutboxInitializationTests : TestBase
         var act = () => sut.EnsureInitializedAsync(AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<TimeoutException>())
-            .Which.Should()
-            .BeSameAs(failure);
+        (await act.Should().ThrowAsync<TimeoutException>()).Which.Should().BeSameAs(failure);
         sut.IsInitialized.Should().BeFalse();
 
         await sut.EnsureInitializedAsync(AbortToken);

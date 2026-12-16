@@ -88,15 +88,12 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
         admissionAccessor.Admission.Should().BeNull();
 
         // when
-        await middleware.InvokeAsync(
-            context,
-            ctx =>
-            {
-                observedInsideHandler = admissionAccessor.Admission;
-                ctx.Response.StatusCode = StatusCodes.Status201Created;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, ctx =>
+        {
+            observedInsideHandler = admissionAccessor.Admission;
+            ctx.Response.StatusCode = StatusCodes.Status201Created;
+            return Task.CompletedTask;
+        });
 
         // then
         observedInsideHandler.Should().NotBeNull();
@@ -251,14 +248,11 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
 
         // when
         await middleware.InvokeAsync(keyless, _ => Task.CompletedTask);
-        await middleware.InvokeAsync(
-            keyed,
-            static ctx =>
-            {
-                ctx.Response.StatusCode = StatusCodes.Status201Created;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(keyed, static ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status201Created;
+            return Task.CompletedTask;
+        });
 
         // then
         keyless.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest, "the later metadata still applies");
@@ -280,15 +274,13 @@ public sealed class IdempotencyKeyRequiredTests : IdempotencyMiddlewareTestBase
         // given
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 10, 8, 12, 0, 0, TimeSpan.Zero));
         var operations = Substitute.For<IIdempotentOperations>();
-        AdmitReturns(
-            operations,
-            key =>
-                IdempotentAdmission.InFlight(
-                    new IdempotencyKey(TestTenant, key),
-                    IdempotencyFingerprint.Compute("any"),
-                    5,
-                    clock.GetUtcNow().AddSeconds(41.2)
-                )
+        AdmitReturns(operations, key =>
+            IdempotentAdmission.InFlight(
+                new IdempotencyKey(TestTenant, key),
+                IdempotencyFingerprint.Compute("any"),
+                5,
+                clock.GetUtcNow().AddSeconds(41.2)
+            )
         );
         var middleware = CreateMiddleware(operations: operations, timeProvider: clock);
         var context = CreateContext(idempotencyKey: "k1");

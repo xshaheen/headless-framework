@@ -164,9 +164,7 @@ public sealed class TusConcatenationTests(TusAzureFixture fixture)
         downloadStream.ToArray().Should().BeEquivalentTo(data1.Concat(data2).ToArray());
 
         // and the partials are gone
-        (await deletingStore.FileExistAsync(partial1, AbortToken))
-            .Should()
-            .BeFalse();
+        (await deletingStore.FileExistAsync(partial1, AbortToken)).Should().BeFalse();
         (await deletingStore.FileExistAsync(partial2, AbortToken)).Should().BeFalse();
     }
 }

@@ -250,9 +250,8 @@ public sealed class HeadlessAuthorizationPolicyBuilderExtensionsTests : TestBase
     {
         // given
         var policy = new AuthorizationPolicyBuilder()
-            .RequireSingleClaim(
-                "age",
-                value => int.TryParse(value, CultureInfo.InvariantCulture, out var age) && age >= 18
+            .RequireSingleClaim("age", value =>
+                int.TryParse(value, CultureInfo.InvariantCulture, out var age) && age >= 18
             )
             .Build();
 
@@ -271,9 +270,8 @@ public sealed class HeadlessAuthorizationPolicyBuilderExtensionsTests : TestBase
     {
         // given
         var policy = new AuthorizationPolicyBuilder()
-            .RequireSingleClaim(
-                "age",
-                value => int.TryParse(value, CultureInfo.InvariantCulture, out var age) && age >= 18
+            .RequireSingleClaim("age", value =>
+                int.TryParse(value, CultureInfo.InvariantCulture, out var age) && age >= 18
             )
             .Build();
 
@@ -292,9 +290,8 @@ public sealed class HeadlessAuthorizationPolicyBuilderExtensionsTests : TestBase
     {
         // given
         var policy = new AuthorizationPolicyBuilder()
-            .RequireSingleClaim(
-                "age",
-                value => int.TryParse(value, CultureInfo.InvariantCulture, out var age) && age >= 18
+            .RequireSingleClaim("age", value =>
+                int.TryParse(value, CultureInfo.InvariantCulture, out var age) && age >= 18
             )
             .Build();
 

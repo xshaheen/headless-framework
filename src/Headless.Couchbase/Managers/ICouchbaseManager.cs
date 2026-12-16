@@ -185,9 +185,8 @@ public sealed class CouchbaseManager : ICouchbaseManager
                 static async (state, token) =>
                 {
                     await state
-                        .cluster.QueryIndexes.BuildDeferredIndexesAsync(
-                            state.bucketName,
-                            options => options.CancellationToken(token)
+                        .cluster.QueryIndexes.BuildDeferredIndexesAsync(state.bucketName, options =>
+                            options.CancellationToken(token)
                         )
                         .ConfigureAwait(false);
                 },
@@ -297,33 +296,28 @@ public sealed class CouchbaseManager : ICouchbaseManager
         var (scope, scopeCollections) = await _GetScopeAsync(clusterKey, bucket, scopeName).ConfigureAwait(false);
 
         await Parallel
-            .ForEachAsync(
-                collections,
-                cancellationToken,
-                async (collectionName, token) =>
+            .ForEachAsync(collections, cancellationToken, async (collectionName, token) =>
+            {
+                if (scopeCollections.Contains(collectionName))
                 {
-                    if (scopeCollections.Contains(collectionName))
+                    var collection = await scope.CollectionAsync(collectionName).ConfigureAwait(false);
+
+                    if (!await _HasPrimaryIndexAsync(collection, token).ConfigureAwait(false))
                     {
-                        var collection = await scope.CollectionAsync(collectionName).ConfigureAwait(false);
-
-                        if (!await _HasPrimaryIndexAsync(collection, token).ConfigureAwait(false))
-                        {
-                            await _CreatePrimaryIndexOnCollectionAsync(clusterKey, collection).ConfigureAwait(false);
-                        }
-
-                        return;
+                        await _CreatePrimaryIndexOnCollectionAsync(clusterKey, collection).ConfigureAwait(false);
                     }
 
-                    await _CreateCollectionAsync(clusterKey, bucket, scope, collectionName, token)
-                        .ConfigureAwait(false);
-                    await TimeProvider.System.Delay(TimeSpan.FromMilliseconds(50), token).ConfigureAwait(false);
-                    await _CreatePrimaryIndexOnCollectionAsync(
-                            clusterKey,
-                            await scope.CollectionAsync(collectionName).ConfigureAwait(false)
-                        )
-                        .ConfigureAwait(false);
+                    return;
                 }
-            )
+
+                await _CreateCollectionAsync(clusterKey, bucket, scope, collectionName, token).ConfigureAwait(false);
+                await TimeProvider.System.Delay(TimeSpan.FromMilliseconds(50), token).ConfigureAwait(false);
+                await _CreatePrimaryIndexOnCollectionAsync(
+                        clusterKey,
+                        await scope.CollectionAsync(collectionName).ConfigureAwait(false)
+                    )
+                    .ConfigureAwait(false);
+            })
             .ConfigureAwait(false);
 
         var elapsed = Stopwatch.GetElapsedTime(timestamp);

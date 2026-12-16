@@ -24,9 +24,7 @@ public sealed class EfTestInterceptorsTests : TestBase
 
             db.Items.Add(new Item { Name = "alpha" });
             await db.SaveChangesAsync(AbortToken);
-#pragma warning disable RCS1118 // A constant is inlined into the SQL text; a captured local makes EF bind a parameter.
             var target = "alpha";
-#pragma warning restore RCS1118
             var matched = await db.Items.Where(i => i.Name == target).ToListAsync(AbortToken);
             var count = await db.Items.CountAsync(AbortToken);
             _ = db.Items.ToList(); // sync reader
@@ -284,9 +282,7 @@ public sealed class EfTestInterceptorsTests : TestBase
         await using (var db = _CreateContext(connection, skipOneFailTwo))
         {
             // Match 1 succeeds (skipped).
-            (await db.Items.ToListAsync(AbortToken))
-                .Should()
-                .ContainSingle();
+            (await db.Items.ToListAsync(AbortToken)).Should().ContainSingle();
             skipOneFailTwo.Fired.Should().BeFalse();
 
             // Matches 2 and 3 fail.
@@ -298,11 +294,7 @@ public sealed class EfTestInterceptorsTests : TestBase
             skipOneFailTwo.MatchedCount.Should().Be(3);
 
             // Match 4 succeeds.
-            (await db.Items.ToListAsync(AbortToken))
-                .Should()
-                .ContainSingle()
-                .Which.Name.Should()
-                .Be("retried");
+            (await db.Items.ToListAsync(AbortToken)).Should().ContainSingle().Which.Name.Should().Be("retried");
         }
     }
 

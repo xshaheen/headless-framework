@@ -17,19 +17,17 @@ public sealed class SetupCorsTests : TestBase
     [Fact]
     public async Task should_build_the_restricted_policy_from_options()
     {
-        var policy = await _GetPolicyAsync(
-            HeadlessCorsConstants.RestrictedCors,
-            services =>
-                services.AddHeadlessCors(options =>
-                {
-                    options.AllowedOrigins = ["https://app.example.com"];
-                    options.AllowedOriginTemplates = ["https://*.tenants.example.com"];
-                    options.AllowCredentials = true;
-                    options.AllowedHeaders = ["Content-Type"];
-                    options.AllowedMethods = ["GET"];
-                    options.ExposedHeaders = ["ETag"];
-                    options.MaxAge = TimeSpan.FromMinutes(10);
-                })
+        var policy = await _GetPolicyAsync(HeadlessCorsConstants.RestrictedCors, services =>
+            services.AddHeadlessCors(options =>
+            {
+                options.AllowedOrigins = ["https://app.example.com"];
+                options.AllowedOriginTemplates = ["https://*.tenants.example.com"];
+                options.AllowCredentials = true;
+                options.AllowedHeaders = ["Content-Type"];
+                options.AllowedMethods = ["GET"];
+                options.ExposedHeaders = ["ETag"];
+                options.MaxAge = TimeSpan.FromMinutes(10);
+            })
         );
 
         policy.SupportsCredentials.Should().BeTrue();
@@ -51,9 +49,8 @@ public sealed class SetupCorsTests : TestBase
     [Fact]
     public async Task should_allow_any_header_and_method_and_no_credentials_by_default()
     {
-        var policy = await _GetPolicyAsync(
-            HeadlessCorsConstants.RestrictedCors,
-            services => services.AddHeadlessCors(options => options.AllowedOrigins = ["https://app.example.com"])
+        var policy = await _GetPolicyAsync(HeadlessCorsConstants.RestrictedCors, services =>
+            services.AddHeadlessCors(options => options.AllowedOrigins = ["https://app.example.com"])
         );
 
         policy.SupportsCredentials.Should().BeFalse();
@@ -66,15 +63,13 @@ public sealed class SetupCorsTests : TestBase
     [Fact]
     public async Task should_expose_only_the_listed_headers_when_framework_headers_are_turned_off()
     {
-        var policy = await _GetPolicyAsync(
-            HeadlessCorsConstants.RestrictedCors,
-            services =>
-                services.AddHeadlessCors(options =>
-                {
-                    options.AllowedOrigins = ["https://app.example.com"];
-                    options.ExposeFrameworkHeaders = false;
-                    options.ExposedHeaders = ["Link"];
-                })
+        var policy = await _GetPolicyAsync(HeadlessCorsConstants.RestrictedCors, services =>
+            services.AddHeadlessCors(options =>
+            {
+                options.AllowedOrigins = ["https://app.example.com"];
+                options.ExposeFrameworkHeaders = false;
+                options.ExposedHeaders = ["Link"];
+            })
         );
 
         policy.ExposedHeaders.Should().Equal("Link");
@@ -83,18 +78,15 @@ public sealed class SetupCorsTests : TestBase
     [Fact]
     public async Task should_register_the_any_origin_policy_on_its_own()
     {
-        var policy = await _GetPolicyAsync(
-            HeadlessCorsConstants.AllowAnyCors,
-            services =>
+        var policy = await _GetPolicyAsync(HeadlessCorsConstants.AllowAnyCors, services =>
+        {
+            _AddEnvironment(services, Environments.Development);
+            services.AddHeadlessAllowAnyCors(options =>
             {
-                _AddEnvironment(services, Environments.Development);
-                services.AddHeadlessAllowAnyCors(options =>
-                {
-                    options.ExposedHeaders = ["ETag", "Link"];
-                    options.MaxAge = TimeSpan.FromMinutes(10);
-                });
-            }
-        );
+                options.ExposedHeaders = ["ETag", "Link"];
+                options.MaxAge = TimeSpan.FromMinutes(10);
+            });
+        });
 
         policy.AllowAnyOrigin.Should().BeTrue();
         policy.SupportsCredentials.Should().BeFalse();
@@ -108,23 +100,17 @@ public sealed class SetupCorsTests : TestBase
     public async Task should_build_several_named_policies_independently()
     {
         await using var provider = new ServiceCollection()
-            .AddHeadlessCors(
-                "admin",
-                options =>
-                {
-                    options.AllowedOrigins = ["https://admin.example.com"];
-                    options.AllowCredentials = true;
-                }
-            )
-            .AddHeadlessCors(
-                "public",
-                options =>
-                {
-                    options.AllowAnyOrigin = true;
-                    options.AllowAnyOriginOutsideDevelopment = true;
-                    options.AllowedMethods = ["GET"];
-                }
-            )
+            .AddHeadlessCors("admin", options =>
+            {
+                options.AllowedOrigins = ["https://admin.example.com"];
+                options.AllowCredentials = true;
+            })
+            .AddHeadlessCors("public", options =>
+            {
+                options.AllowAnyOrigin = true;
+                options.AllowAnyOriginOutsideDevelopment = true;
+                options.AllowedMethods = ["GET"];
+            })
             .BuildServiceProvider();
 
         var cors = provider.GetRequiredService<IOptions<CorsOptions>>().Value;
@@ -170,9 +156,8 @@ public sealed class SetupCorsTests : TestBase
     [Fact]
     public async Task should_match_a_hybrid_mobile_webview_origin()
     {
-        var policy = await _GetPolicyAsync(
-            HeadlessCorsConstants.RestrictedCors,
-            services => services.AddHeadlessCors(options => options.AllowedOrigins = ["capacitor://localhost"])
+        var policy = await _GetPolicyAsync(HeadlessCorsConstants.RestrictedCors, services =>
+            services.AddHeadlessCors(options => options.AllowedOrigins = ["capacitor://localhost"])
         );
 
         policy.IsOriginAllowed("capacitor://localhost").Should().BeTrue();
@@ -214,9 +199,8 @@ public sealed class SetupCorsTests : TestBase
     [Fact]
     public async Task should_accept_a_policy_whose_origins_all_come_from_a_source()
     {
-        var policy = await _GetPolicyAsync(
-            HeadlessCorsConstants.RestrictedCors,
-            services => services.AddHeadlessCors(_ => { }).AddHeadlessCorsOriginSource<ApproveNothingSource>()
+        var policy = await _GetPolicyAsync(HeadlessCorsConstants.RestrictedCors, services =>
+            services.AddHeadlessCors(_ => { }).AddHeadlessCorsOriginSource<ApproveNothingSource>()
         );
 
         policy.Origins.Should().BeEmpty();
@@ -258,14 +242,11 @@ public sealed class SetupCorsTests : TestBase
     [Fact]
     public async Task should_allow_a_confirmed_any_origin_policy_in_production()
     {
-        var policy = await _GetPolicyAsync(
-            HeadlessCorsConstants.AllowAnyCors,
-            services =>
-            {
-                _AddEnvironment(services, Environments.Production);
-                services.AddHeadlessAllowAnyCors(options => options.AllowAnyOriginOutsideDevelopment = true);
-            }
-        );
+        var policy = await _GetPolicyAsync(HeadlessCorsConstants.AllowAnyCors, services =>
+        {
+            _AddEnvironment(services, Environments.Production);
+            services.AddHeadlessAllowAnyCors(options => options.AllowAnyOriginOutsideDevelopment = true);
+        });
 
         policy.AllowAnyOrigin.Should().BeTrue();
     }

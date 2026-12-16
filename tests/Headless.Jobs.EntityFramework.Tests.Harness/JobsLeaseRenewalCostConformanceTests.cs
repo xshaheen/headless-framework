@@ -61,9 +61,7 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
             );
 
             // Durable cancellation surfaces in the renewal result itself without a separate poll.
-            (await store.RequestTimeJobCancellationAsync(id, ct))
-                .Should()
-                .BeTrue();
+            (await store.RequestTimeJobCancellationAsync(id, ct)).Should().BeTrue();
             var cancelledTick = await meter.MeasureAsync(() =>
                 store.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(id, 1), owner, slideDescendants: false, ct)
             );
@@ -74,9 +72,7 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
             leafTick.Result.Should().Be(JobLeaseRenewalResult.Active);
             leafTick.Commands.Should().Be(1);
             // No transaction of its own: each statement is one round trip, with no BEGIN or COMMIT around it.
-            (leafTick.RoundTrips ?? leafTick.Commands)
-                .Should()
-                .Be(1);
+            (leafTick.RoundTrips ?? leafTick.Commands).Should().Be(1);
             chainTick.Result.Should().Be(JobLeaseRenewalResult.Active);
             chainTick.Commands.Should().Be(2);
             (chainTick.RoundTrips ?? chainTick.Commands).Should().Be(2);
@@ -128,9 +124,7 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
             cost.Result.Should().Be(JobLeaseRenewalResult.Active);
             cost.Commands.Should().Be(1);
             // No transaction of its own: each statement is one round trip, with no BEGIN or COMMIT around it.
-            (cost.RoundTrips ?? cost.Commands)
-                .Should()
-                .Be(cost.Commands);
+            (cost.RoundTrips ?? cost.Commands).Should().Be(cost.Commands);
         }
         finally
         {

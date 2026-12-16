@@ -118,30 +118,20 @@ public sealed class CompositeSemaphoreAcquireTests : TestBase
             yield return new("a", 5);
         }
 
-        _StubSemaphore(
-            provider,
-            "a",
-            5,
-            _ =>
-            {
-                calls.Add("a");
-                return Task.FromResult<IDistributedLease?>(
-                    new CompositeTestLease("a", fencingToken: new LockFencingToken(7))
-                );
-            }
-        );
-        _StubSemaphore(
-            provider,
-            "b",
-            2,
-            _ =>
-            {
-                calls.Add("b");
-                return Task.FromResult<IDistributedLease?>(
-                    new CompositeTestLease("b", fencingToken: new LockFencingToken(9))
-                );
-            }
-        );
+        _StubSemaphore(provider, "a", 5, _ =>
+        {
+            calls.Add("a");
+            return Task.FromResult<IDistributedLease?>(
+                new CompositeTestLease("a", fencingToken: new LockFencingToken(7))
+            );
+        });
+        _StubSemaphore(provider, "b", 2, _ =>
+        {
+            calls.Add("b");
+            return Task.FromResult<IDistributedLease?>(
+                new CompositeTestLease("b", fencingToken: new LockFencingToken(9))
+            );
+        });
 
         var result = await provider.TryAcquireAllAsync(Requests(), cancellationToken: AbortToken);
 
@@ -180,38 +170,28 @@ public sealed class CompositeSemaphoreAcquireTests : TestBase
         var secondWantsA = _Tcs();
         var releaseA = _Tcs<IDistributedLease?>();
 
-        var semaphoreA = _StubSemaphore(
-            provider,
-            "a",
-            1,
-            _ =>
+        var semaphoreA = _StubSemaphore(provider, "a", 1, _ =>
+        {
+            calls.Enqueue("a");
+
+            // Capacity 1: the sole slot goes to whoever asks first, and the next caller contends for it.
+            if (Interlocked.Increment(ref slotsTakenOfA) == 1)
             {
-                calls.Enqueue("a");
-
-                // Capacity 1: the sole slot goes to whoever asks first, and the next caller contends for it.
-                if (Interlocked.Increment(ref slotsTakenOfA) == 1)
-                {
-                    return Task.FromResult<IDistributedLease?>(new CompositeTestLease("a"));
-                }
-
-                secondWantsA.TrySetResult();
-
-                return releaseA.Task;
+                return Task.FromResult<IDistributedLease?>(new CompositeTestLease("a"));
             }
-        );
 
-        var semaphoreB = _StubSemaphore(
-            provider,
-            "b",
-            1,
-            _ =>
-            {
-                calls.Enqueue("b");
-                firstWantsB.TrySetResult();
+            secondWantsA.TrySetResult();
 
-                return releaseB.Task;
-            }
-        );
+            return releaseA.Task;
+        });
+
+        var semaphoreB = _StubSemaphore(provider, "b", 1, _ =>
+        {
+            calls.Enqueue("b");
+            firstWantsB.TrySetResult();
+
+            return releaseB.Task;
+        });
 
         var options = new DistributedLockAcquireOptions { AcquireTimeout = Timeout.InfiniteTimeSpan };
         var firstTask = provider.TryAcquireAllAsync([new("b", 1), new("a", 1)], options, AbortToken);
@@ -245,27 +225,17 @@ public sealed class CompositeSemaphoreAcquireTests : TestBase
         var provider = _CreateProvider(timeProvider);
         List<TimeSpan?> observedTimeouts = [];
 
-        _StubSemaphore(
-            provider,
-            "a",
-            5,
-            call =>
-            {
-                observedTimeouts.Add(call.ArgAt<DistributedLockAcquireOptions>(0).AcquireTimeout);
-                timeProvider.Advance(TimeSpan.FromSeconds(3));
-                return Task.FromResult<IDistributedLease?>(new CompositeTestLease("a"));
-            }
-        );
-        _StubSemaphore(
-            provider,
-            "b",
-            2,
-            call =>
-            {
-                observedTimeouts.Add(call.ArgAt<DistributedLockAcquireOptions>(0).AcquireTimeout);
-                return Task.FromResult<IDistributedLease?>(new CompositeTestLease("b"));
-            }
-        );
+        _StubSemaphore(provider, "a", 5, call =>
+        {
+            observedTimeouts.Add(call.ArgAt<DistributedLockAcquireOptions>(0).AcquireTimeout);
+            timeProvider.Advance(TimeSpan.FromSeconds(3));
+            return Task.FromResult<IDistributedLease?>(new CompositeTestLease("a"));
+        });
+        _StubSemaphore(provider, "b", 2, call =>
+        {
+            observedTimeouts.Add(call.ArgAt<DistributedLockAcquireOptions>(0).AcquireTimeout);
+            return Task.FromResult<IDistributedLease?>(new CompositeTestLease("b"));
+        });
 
         var result = await provider.TryAcquireAllAsync(
             _DefaultRequests,
@@ -289,16 +259,11 @@ public sealed class CompositeSemaphoreAcquireTests : TestBase
 
         foreach (var request in _DefaultRequests)
         {
-            _StubSemaphore(
-                provider,
-                request.Resource,
-                request.MaxCount,
-                call =>
-                {
-                    attempts.Add((request.Resource, call.ArgAt<DistributedLockAcquireOptions>(0).AcquireTimeout));
-                    return Task.FromResult<IDistributedLease?>(new CompositeTestLease(request.Resource));
-                }
-            );
+            _StubSemaphore(provider, request.Resource, request.MaxCount, call =>
+            {
+                attempts.Add((request.Resource, call.ArgAt<DistributedLockAcquireOptions>(0).AcquireTimeout));
+                return Task.FromResult<IDistributedLease?>(new CompositeTestLease(request.Resource));
+            });
         }
 
         var result = await provider.TryAcquireAllAsync(
@@ -400,14 +365,10 @@ public sealed class CompositeSemaphoreAcquireTests : TestBase
         var rejection = new ArgumentException("a slot is stored with a finite expiry score");
 #pragma warning restore MA0015
 
-        _StubSemaphore(
-            provider,
-            "a",
-            5,
-            call =>
-                call.ArgAt<DistributedLockAcquireOptions>(0).TimeUntilExpires == Timeout.InfiniteTimeSpan
-                    ? Task.FromException<IDistributedLease?>(rejection)
-                    : Task.FromResult<IDistributedLease?>(new CompositeTestLease("a"))
+        _StubSemaphore(provider, "a", 5, call =>
+            call.ArgAt<DistributedLockAcquireOptions>(0).TimeUntilExpires == Timeout.InfiniteTimeSpan
+                ? Task.FromException<IDistributedLease?>(rejection)
+                : Task.FromResult<IDistributedLease?>(new CompositeTestLease("a"))
         );
 
         var act = async () =>
@@ -420,9 +381,7 @@ public sealed class CompositeSemaphoreAcquireTests : TestBase
         // A semaphore slot carries a finite expiry score, so an infinite TTL never reaches a held slot. The
         // coordinator's infinite-TTL "skip renewal" branch is therefore unreachable for semaphore composites: held
         // slots always have a finite TTL and are always renewed during formation (see the half-TTL test above).
-        (await act.Should().ThrowAsync<ArgumentException>())
-            .Which.Should()
-            .BeSameAs(rejection);
+        (await act.Should().ThrowAsync<ArgumentException>()).Which.Should().BeSameAs(rejection);
     }
 
     [Theory]

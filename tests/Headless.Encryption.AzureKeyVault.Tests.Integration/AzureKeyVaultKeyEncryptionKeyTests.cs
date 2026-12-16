@@ -117,14 +117,12 @@ public sealed class AzureKeyVaultKeyEncryptionKeyTests(LowkeyVaultFixture fixtur
         }
 
         await using (
-            var migrating = _Host(
-                store,
-                setup =>
-                    setup
-                        .UseAzureKeyVault(o => o.KeyName = key.Name, _ => fixture.CreateKeyClient())
-                        .KeepPreviousKeyEncryptionKey(previous =>
-                            previous.UseLocalKey(EncryptionFixtureExtensions.UseKeyOne)
-                        )
+            var migrating = _Host(store, setup =>
+                setup
+                    .UseAzureKeyVault(o => o.KeyName = key.Name, _ => fixture.CreateKeyClient())
+                    .KeepPreviousKeyEncryptionKey(previous =>
+                        previous.UseLocalKey(EncryptionFixtureExtensions.UseKeyOne)
+                    )
             )
         )
         {
@@ -141,9 +139,8 @@ public sealed class AzureKeyVaultKeyEncryptionKeyTests(LowkeyVaultFixture fixtur
                 k.KekProvider == "AzureKeyVault" && k.WrappedKey.KekId.Contains(key.Name, StringComparison.Ordinal)
             );
 
-        await using var vaultOnly = _Host(
-            store,
-            setup => setup.UseAzureKeyVault(o => o.KeyName = key.Name, _ => fixture.CreateKeyClient())
+        await using var vaultOnly = _Host(store, setup =>
+            setup.UseAzureKeyVault(o => o.KeyName = key.Name, _ => fixture.CreateKeyClient())
         );
         (await vaultOnly.GetRequiredService<IFieldEncryptor>().DecryptStringAsync(before, context, AbortToken))
             .Should()

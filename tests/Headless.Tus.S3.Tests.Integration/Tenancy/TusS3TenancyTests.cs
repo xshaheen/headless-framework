@@ -118,9 +118,7 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
         using (_tenant.Change(_Globex))
         {
             // then - it reads as an upload that was never created, and deleting it removes nothing
-            (await _store.FileExistAsync(fileId, AbortToken))
-                .Should()
-                .BeFalse();
+            (await _store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
             (await _store.GetFileAsync(fileId, AbortToken)).Should().BeNull();
             (await _store.GetUploadMetadataAsync(fileId, AbortToken)).Should().BeNull();
             await _store.DeleteFileAsync(fileId, AbortToken);
@@ -288,9 +286,7 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
         }
 
         // then
-        (await _ListKeysAsync(_options.Prefix))
-            .Should()
-            .BeEmpty();
+        (await _ListKeysAsync(_options.Prefix)).Should().BeEmpty();
         (await _ListMultipartUploadIdsAsync($"{_options.Prefix}.tenants/acme/{inProgress}")).Should().BeEmpty();
     }
 
@@ -354,9 +350,7 @@ public abstract class TusS3TenancyTestsBase(IS3TestBackend backend) : TestBase
         await provisioner.PurgeAsync(AbortToken);
 
         // then - only the other writer's object is left
-        (await _ListKeysAsync(_options.Prefix))
-            .Should()
-            .Equal(foreignKey);
+        (await _ListKeysAsync(_options.Prefix)).Should().Equal(foreignKey);
     }
 
     /// <summary>A store an application constructs itself, which keeps uploads outside any tenant.</summary>

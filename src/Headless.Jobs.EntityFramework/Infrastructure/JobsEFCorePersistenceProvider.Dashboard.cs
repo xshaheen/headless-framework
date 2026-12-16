@@ -157,8 +157,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
 
         return await _ProjectTimeJobs(dbContext.Set<TTimeJob>().AsNoTracking().Where(x => x.Id == id))
-                .SingleOrDefaultAsync(cancellationToken)
-                .ConfigureAwait(false)
+            .SingleOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false)
             ?? await _ProjectOccurrences(
                     dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking().Where(x => x.Id == id)
                 )

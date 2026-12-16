@@ -207,9 +207,8 @@ public sealed class MapHeadlessTusTests : TestBase
         await using var host = await TusEndpointTestHost.StartAsync(setup: null, AbortToken);
 
         // when
-        using var response = await host.CreateAsync(
-            uploadLength: 10,
-            configure: request => request.Headers.Add("Upload-Concat", uploadConcat)
+        using var response = await host.CreateAsync(uploadLength: 10, configure: request =>
+            request.Headers.Add("Upload-Concat", uploadConcat)
         );
 
         // then
@@ -424,14 +423,11 @@ public sealed class MapHeadlessTusTests : TestBase
         // when
         using var optionsRequest = new HttpRequestMessage(HttpMethod.Options, TusEndpointTestHost.Route);
         using var optionsResponse = await host.Client.SendAsync(optionsRequest, AbortToken);
-        using var created = await host.CreateAsync(
-            content.Length,
-            configure: request =>
-            {
-                request.Content = new ByteArrayContent(content);
-                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
-            }
-        );
+        using var created = await host.CreateAsync(content.Length, configure: request =>
+        {
+            request.Content = new ByteArrayContent(content);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
+        });
 
         // then - extension is not advertised and POST creates the upload without writing the inline bytes
         var extensions = optionsResponse.Headers.GetValues("Tus-Extension").Should().ContainSingle().Which.Split(',');
@@ -539,14 +535,11 @@ public sealed class MapHeadlessTusTests : TestBase
         {
             ConfigureTus = static (tus, store) =>
                 tus.UseStore(store)
-                    .AddUploadEndpoint(
-                        "docs",
-                        static options =>
-                        {
-                            options.MaxSize = 100;
-                            options.PublicPathPrefix = "/api/";
-                        }
-                    ),
+                    .AddUploadEndpoint("docs", static options =>
+                    {
+                        options.MaxSize = 100;
+                        options.PublicPathPrefix = "/api/";
+                    }),
             ConfigureMiddleware = static app => app.UsePathBase("/api").UsePathBase("/app"),
             Map = static endpoints => endpoints.MapHeadlessTus("/files", "docs"),
         };
@@ -577,15 +570,11 @@ public sealed class MapHeadlessTusTests : TestBase
         await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
 
         // when
-        using var created = await host.SendAsync(
-            HttpMethod.Post,
-            TusEndpointTestHost.Route,
-            static request =>
-            {
-                request.Headers.Add("Upload-Length", "10");
-                request.Headers.Add("X-Forwarded-Prefix", "/api");
-            }
-        );
+        using var created = await host.SendAsync(HttpMethod.Post, TusEndpointTestHost.Route, static request =>
+        {
+            request.Headers.Add("Upload-Length", "10");
+            request.Headers.Add("X-Forwarded-Prefix", "/api");
+        });
         using var unforwarded = await host.CreateAsync(uploadLength: 10);
 
         // then - the client gets the URL it can reach through the proxy, and a direct request keeps its own
@@ -602,10 +591,8 @@ public sealed class MapHeadlessTusTests : TestBase
         await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
 
         // when
-        using var created = await host.SendAsync(
-            HttpMethod.Post,
-            "/api/files",
-            static request => request.Headers.Add("Upload-Length", "10")
+        using var created = await host.SendAsync(HttpMethod.Post, "/api/files", static request =>
+            request.Headers.Add("Upload-Length", "10")
         );
 
         // then

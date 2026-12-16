@@ -185,12 +185,8 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
         provider
             .GetRequiredService<ILoggerFactory>()
             .CreateLogger(_HostingCategory)
-            .Log(
-                LogLevel.Information,
-                default,
-                new HostingState(("Path", "/blobs/" + _Token)),
-                null,
-                static (_, _) => "line"
+            .Log(LogLevel.Information, default, new HostingState(("Path", "/blobs/" + _Token)), null, static (_, _) =>
+                "line"
             );
         await _ValidateAllAsync(provider);
 
@@ -237,12 +233,8 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
             .Log(LogLevel.Information, default, new HostingState(("Path", "/orders/7")), null, static (_, _) => "line");
         factory
             .CreateLogger("App.Orders")
-            .Log(
-                LogLevel.Information,
-                default,
-                new HostingState(("Path", "/blobs/" + _Token)),
-                null,
-                static (_, _) => "x"
+            .Log(LogLevel.Information, default, new HostingState(("Path", "/blobs/" + _Token)), null, static (_, _) =>
+                "x"
             );
 
         _Captured(logs).Should().Equal(("line", "/orders/7", null), ("x", "/blobs/" + _Token, null));

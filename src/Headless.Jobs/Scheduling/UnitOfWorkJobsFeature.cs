@@ -30,9 +30,8 @@ internal sealed class UnitOfWorkJobsFeature<TTimeJob, TCronJob>(
         // Resolve the facade outside the scheduler's factory so the two GetOrAdd calls never nest.
         var facade = _Facade(unitOfWork);
 
-        return unitOfWork.GetOrAdd(
-            (Feature: this, Facade: facade),
-            static (_, state) => state.Feature._CreateScheduler(state.Facade)
+        return unitOfWork.GetOrAdd((Feature: this, Facade: facade), static (_, state) =>
+            state.Feature._CreateScheduler(state.Facade)
         );
     }
 

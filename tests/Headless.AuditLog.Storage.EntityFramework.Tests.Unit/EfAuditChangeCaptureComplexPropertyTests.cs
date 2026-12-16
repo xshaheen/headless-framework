@@ -166,10 +166,7 @@ public sealed partial class EfAuditChangeCaptureTests
             var customer = await _SeedComplexCustomerAsync(db);
 
             // when
-            customer.Shipping = customer.Shipping with
-            {
-                City = "Giza",
-            };
+            customer.Shipping = customer.Shipping with { City = "Giza" };
             db.ChangeTracker.DetectChanges();
             var result = _Capture(_CreateSut(), db);
 
@@ -193,10 +190,7 @@ public sealed partial class EfAuditChangeCaptureTests
             var customer = await _SeedComplexCustomerAsync(db);
 
             // when
-            customer.Shipping = customer.Shipping with
-            {
-                Geo = customer.Shipping.Geo with { Latitude = 29.97 },
-            };
+            customer.Shipping = customer.Shipping with { Geo = customer.Shipping.Geo with { Latitude = 29.97 } };
             db.ChangeTracker.DetectChanges();
             var result = _Capture(_CreateSut(), db);
 
@@ -218,8 +212,7 @@ public sealed partial class EfAuditChangeCaptureTests
             var customer = await _SeedComplexCustomerAsync(db);
 
             // when
-            customer.Shipping = customer.Shipping with
-            { };
+            customer.Shipping = customer.Shipping with { };
             db.ChangeTracker.DetectChanges();
             var result = _Capture(_CreateSut(), db);
 
@@ -293,11 +286,7 @@ public sealed partial class EfAuditChangeCaptureTests
             var seen = new List<string>();
 
             // when
-            customer.Shipping = customer.Shipping with
-            {
-                City = "Giza",
-                Street = "2 Nile St",
-            };
+            customer.Shipping = customer.Shipping with { City = "Giza", Street = "2 Nile St" };
             db.ChangeTracker.DetectChanges();
             var result = _Capture(
                 _CreateSut(options =>
@@ -350,10 +339,7 @@ public sealed partial class EfAuditChangeCaptureTests
             var customer = await _SeedComplexCustomerAsync(db);
 
             // when — DbContext.Update marks every scalar and complex member modified, though only City changed
-            customer.Shipping = customer.Shipping with
-            {
-                City = "Alexandria",
-            };
+            customer.Shipping = customer.Shipping with { City = "Alexandria" };
             db.Update(customer);
             var result = _Capture(_CreateSut(), db);
 

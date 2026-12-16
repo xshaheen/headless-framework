@@ -95,33 +95,26 @@ public static class SetupMessagingInMemory
         {
             services.AddSingleton(new MessageQueueMarkerService("InMemory") { TransportName = name });
             services.AddMessagingProviderCapabilities(name, _Capabilities(supportsRequestReply: false));
-            services.AddKeyedSingleton(
-                name,
-                static (sp, _) => new MemoryQueue(sp.GetRequiredService<ILogger<MemoryQueue>>())
+            services.AddKeyedSingleton(name, static (sp, _) =>
+                new MemoryQueue(sp.GetRequiredService<ILogger<MemoryQueue>>())
             );
-            services.AddKeyedSingleton<IConsumerClientFactory>(
-                name,
-                (sp, _) =>
-                    new InMemoryConsumerClientFactory(
-                        sp.GetRequiredKeyedService<MemoryQueue>(name),
-                        sp.GetRequiredKeyedService<TimeProvider>(MessagingOptions.BackoffClockServiceKey)
-                    )
+            services.AddKeyedSingleton<IConsumerClientFactory>(name, (sp, _) =>
+                new InMemoryConsumerClientFactory(
+                    sp.GetRequiredKeyedService<MemoryQueue>(name),
+                    sp.GetRequiredKeyedService<TimeProvider>(MessagingOptions.BackoffClockServiceKey)
+                )
             );
-            services.AddKeyedSingleton<IBusTransport>(
-                name,
-                (sp, _) =>
-                    new InMemoryBusTransport(
-                        sp.GetRequiredKeyedService<MemoryQueue>(name),
-                        sp.GetRequiredService<ILogger<InMemoryBusTransport>>()
-                    )
+            services.AddKeyedSingleton<IBusTransport>(name, (sp, _) =>
+                new InMemoryBusTransport(
+                    sp.GetRequiredKeyedService<MemoryQueue>(name),
+                    sp.GetRequiredService<ILogger<InMemoryBusTransport>>()
+                )
             );
-            services.AddKeyedSingleton<IQueueTransport>(
-                name,
-                (sp, _) =>
-                    new InMemoryQueueTransport(
-                        sp.GetRequiredKeyedService<MemoryQueue>(name),
-                        sp.GetRequiredService<ILogger<InMemoryQueueTransport>>()
-                    )
+            services.AddKeyedSingleton<IQueueTransport>(name, (sp, _) =>
+                new InMemoryQueueTransport(
+                    sp.GetRequiredKeyedService<MemoryQueue>(name),
+                    sp.GetRequiredService<ILogger<InMemoryQueueTransport>>()
+                )
             );
             services.AddHostedService<InMemoryTransportEnvironmentWarning>();
         }

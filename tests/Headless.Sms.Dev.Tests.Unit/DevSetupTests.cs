@@ -38,20 +38,17 @@ public sealed class DevSetupTests
         using var provider = _BuildProvider(setup =>
         {
             setup.UseNoop();
-            setup.AddNamed(
-                "named",
-                instance =>
+            setup.AddNamed("named", instance =>
+            {
+                if (useDev)
                 {
-                    if (useDev)
-                    {
-                        instance.UseDevelopment(_TempPath());
-                    }
-                    else
-                    {
-                        instance.UseNoop();
-                    }
+                    instance.UseDevelopment(_TempPath());
                 }
-            );
+                else
+                {
+                    instance.UseNoop();
+                }
+            });
         });
 
         var defaultSender = provider.GetRequiredService<ISmsSender>();

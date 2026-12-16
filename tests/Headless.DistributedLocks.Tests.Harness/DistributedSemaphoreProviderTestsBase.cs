@@ -117,9 +117,7 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
             handle.Resource.Should().Be($"{first}+{second}");
 
             // A duplicate request collapses to a single child; it does not take two permits.
-            (await provider.GetHolderCountAsync(first, AbortToken))
-                .Should()
-                .Be(1);
+            (await provider.GetHolderCountAsync(first, AbortToken)).Should().Be(1);
             (await provider.GetHolderCountAsync(second, AbortToken)).Should().Be(1);
         }
         finally

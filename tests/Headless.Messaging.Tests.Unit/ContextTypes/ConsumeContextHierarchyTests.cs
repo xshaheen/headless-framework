@@ -30,10 +30,7 @@ public sealed class ConsumeContextHierarchyTests : TestBase
         var original = _CreateContext(new OrderPlaced("order-1"));
 
         // when
-        var changed = original with
-        {
-            MessageId = "message-2",
-        };
+        var changed = original with { MessageId = "message-2" };
 
         // then
         changed.Should().NotBeSameAs(original);

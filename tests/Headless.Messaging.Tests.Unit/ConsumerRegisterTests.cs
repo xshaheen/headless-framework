@@ -296,9 +296,8 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         var startupClient = new StartupControlledConsumerClient();
         var factory = new SequencedConsumerClientFactory(startupClient);
-        await using var provider = _CreateReadyConsumerProvider(
-            factory: factory,
-            configureMessaging: setup => setup.Options.ConsumerPollTimeout = TimeSpan.FromMilliseconds(250)
+        await using var provider = _CreateReadyConsumerProvider(factory: factory, configureMessaging: setup =>
+            setup.Options.ConsumerPollTimeout = TimeSpan.FromMilliseconds(250)
         );
         var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
         using var hostCts = new CancellationTokenSource();
@@ -722,17 +721,14 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         var recorder = new ReceiveMiddlewareRecorder();
 
-        await using var run = await _RunReceiveDeliveryAsync(
-            "receive-several",
-            configureServices: services =>
-            {
-                services.AddSingleton(recorder);
-                var builder = new MessagingBuilder(services);
-                builder.AddReceiveMiddleware<OrderedReceiveMiddlewareA>().WithPriority(30);
-                builder.AddReceiveMiddleware<OrderedReceiveMiddlewareB>().WithPriority(10);
-                builder.AddReceiveMiddleware<OrderedReceiveMiddlewareC>().WithPriority(20);
-            }
-        );
+        await using var run = await _RunReceiveDeliveryAsync("receive-several", configureServices: services =>
+        {
+            services.AddSingleton(recorder);
+            var builder = new MessagingBuilder(services);
+            builder.AddReceiveMiddleware<OrderedReceiveMiddlewareA>().WithPriority(30);
+            builder.AddReceiveMiddleware<OrderedReceiveMiddlewareB>().WithPriority(10);
+            builder.AddReceiveMiddleware<OrderedReceiveMiddlewareC>().WithPriority(20);
+        });
 
         recorder.Constructions.Should().BeEquivalentTo(["A", "B", "C"]);
         recorder.Invocations.Should().Equal("B", "C", "A");
@@ -744,21 +740,18 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         var recorder = new ReceiveMiddlewareRecorder();
 
-        await using var run = await _RunReceiveDeliveryAsync(
-            "receive-order",
-            configureServices: services =>
-            {
-                services.AddSingleton(recorder);
-                var builder = new MessagingBuilder(services);
-                builder.AddReceiveMiddleware<OrderedReceiveMiddlewareA>().WithPriority(30);
-                builder.AddReceiveMiddleware<OrderedReceiveMiddlewareB>().WithPriority(10);
-                builder
-                    .AddReceiveMiddlewareFor<OrderedReceiveMiddlewareD, BootstrapReadyMessage>(MessageLane.Bus)
-                    .WithPriority(-100);
-                builder.AddReceiveMiddleware<OrderedReceiveMiddlewareC>().WithPriority(20);
-                builder.AddReceiveMiddleware<OrderedReceiveMiddlewareE>().WithPriority(10);
-            }
-        );
+        await using var run = await _RunReceiveDeliveryAsync("receive-order", configureServices: services =>
+        {
+            services.AddSingleton(recorder);
+            var builder = new MessagingBuilder(services);
+            builder.AddReceiveMiddleware<OrderedReceiveMiddlewareA>().WithPriority(30);
+            builder.AddReceiveMiddleware<OrderedReceiveMiddlewareB>().WithPriority(10);
+            builder
+                .AddReceiveMiddlewareFor<OrderedReceiveMiddlewareD, BootstrapReadyMessage>(MessageLane.Bus)
+                .WithPriority(-100);
+            builder.AddReceiveMiddleware<OrderedReceiveMiddlewareC>().WithPriority(20);
+            builder.AddReceiveMiddleware<OrderedReceiveMiddlewareE>().WithPriority(10);
+        });
 
         // Lower priority runs first; ties keep registration order; global wraps per-message whatever their priorities.
         recorder.Invocations.Should().Equal("B", "E", "C", "A", "D");
@@ -2265,9 +2258,7 @@ public sealed class ConsumerRegisterTests : TestBase
         {
             var raw = Activator.CreateInstance(HandleType, nonPublic: true)!;
             _Logger.SetValue(raw, NullLogger<ConsumerRegister>.Instance);
-#pragma warning disable CA2000 // The SubscriptionHandle owns the source once it is assigned.
             _Cts.SetValue(raw, cts ?? new CancellationTokenSource());
-#pragma warning restore CA2000
             _SubscriptionName.SetValue(raw, subscriptionName);
             ConcurrentBag<Task> tasks = consumerTasks is null ? [] : [.. consumerTasks];
             _ConsumerTasks.SetValue(raw, tasks);

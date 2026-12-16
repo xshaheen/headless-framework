@@ -87,14 +87,11 @@ public sealed class SmsSetupBuilderTests
         using var provider = _BuildProvider(setup =>
         {
             setup.UseNoop();
-            setup.AddNamed(
-                "marketing",
-                instance =>
-                {
-                    var name = instance.Name;
-                    instance.RegisterProvider(svc => svc.AddKeyedSingleton(name, namedSender));
-                }
-            );
+            setup.AddNamed("marketing", instance =>
+            {
+                var name = instance.Name;
+                instance.RegisterProvider(svc => svc.AddKeyedSingleton(name, namedSender));
+            });
         });
 
         var senderProvider = provider.GetRequiredService<ISmsSenderProvider>();
@@ -130,14 +127,11 @@ public sealed class SmsSetupBuilderTests
                         setup.AddNamed("marketing", static _ => { });
                         break;
                     case "named-multiple":
-                        setup.AddNamed(
-                            "marketing",
-                            static instance =>
-                            {
-                                instance.RegisterProvider(static _ => { });
-                                instance.RegisterProvider(static _ => { });
-                            }
-                        );
+                        setup.AddNamed("marketing", static instance =>
+                        {
+                            instance.RegisterProvider(static _ => { });
+                            instance.RegisterProvider(static _ => { });
+                        });
                         break;
                     case "named-duplicate":
                         setup.UseNoop();

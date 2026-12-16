@@ -322,25 +322,20 @@ public sealed class MessagingClaimCheckTests : TestBase
     }
 
     private Task<WebApplication> _StartAsync(bool registerClaimCheck = true, int? maxResponseBytes = null) =>
-        MessagingCommandHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services =>
+        MessagingCommandHost.StartAsync(_time, _log, AbortToken, configure: services =>
+        {
+            services.Configure<MessagingDashboardOptions>(options => options.PayloadPolicy = "MessagingOperators");
+
+            if (registerClaimCheck)
             {
-                services.Configure<MessagingDashboardOptions>(options => options.PayloadPolicy = "MessagingOperators");
-
-                if (registerClaimCheck)
-                {
-                    services.AddSingleton<IMessageClaimCheck>(_claimCheck);
-                }
-
-                if (maxResponseBytes is { } cap)
-                {
-                    services.Configure<HeadlessDashboardOptions>(options => options.Forwarding.MaxResponseBytes = cap);
-                }
+                services.AddSingleton<IMessageClaimCheck>(_claimCheck);
             }
-        );
+
+            if (maxResponseBytes is { } cap)
+            {
+                services.Configure<HeadlessDashboardOptions>(options => options.Forwarding.MaxResponseBytes = cap);
+            }
+        });
 
     private static ClaimCheckReference _Reference() =>
         new(_Location, _Body.Length, Convert.ToHexStringLower(SHA256.HashData(_Body)));

@@ -18,9 +18,8 @@ public sealed class SignedUrlAccessLogTests : TestBase
     {
         // given
         using var logs = _CreateRecorder();
-        await using var app = await SignedUrlTestApp.StartAsync(
-            AbortToken,
-            configureBuilder: builder => builder.Logging.AddProvider(logs)
+        await using var app = await SignedUrlTestApp.StartAsync(AbortToken, configureBuilder: builder =>
+            builder.Logging.AddProvider(logs)
         );
         var url = await _MintAsync(app);
         var token = url.Segments[^1];
@@ -42,9 +41,8 @@ public sealed class SignedUrlAccessLogTests : TestBase
     {
         // given
         using var logs = _CreateRecorder();
-        await using var app = await SignedUrlTestApp.StartAsync(
-            AbortToken,
-            configureBuilder: builder => builder.Logging.AddProvider(logs)
+        await using var app = await SignedUrlTestApp.StartAsync(AbortToken, configureBuilder: builder =>
+            builder.Logging.AddProvider(logs)
         );
         var url = await _MintAsync(app);
         using var client = app.CreateClient();
@@ -66,9 +64,8 @@ public sealed class SignedUrlAccessLogTests : TestBase
     {
         // given
         using var logs = _CreateRecorder();
-        await using var app = await SignedUrlTestApp.StartAsync(
-            AbortToken,
-            configureBuilder: builder => builder.Logging.AddProvider(logs)
+        await using var app = await SignedUrlTestApp.StartAsync(AbortToken, configureBuilder: builder =>
+            builder.Logging.AddProvider(logs)
         );
         var url = await _MintAsync(app);
         using var client = app.CreateClient();
@@ -98,14 +95,11 @@ public sealed class SignedUrlAccessLogTests : TestBase
     {
         // given
         using var logs = _CreateRecorder();
-        await using var app = await SignedUrlTestApp.StartAsync(
-            AbortToken,
-            configureBuilder: builder =>
-            {
-                builder.Logging.AddProvider(logs);
-                builder.Services.Configure<BlobSignedUrlOptions>(options => options.LogBlobLocation = true);
-            }
-        );
+        await using var app = await SignedUrlTestApp.StartAsync(AbortToken, configureBuilder: builder =>
+        {
+            builder.Logging.AddProvider(logs);
+            builder.Services.Configure<BlobSignedUrlOptions>(options => options.LogBlobLocation = true);
+        });
         var url = await _MintAsync(app);
         using var client = app.CreateClient();
 

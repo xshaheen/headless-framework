@@ -342,9 +342,8 @@ public sealed class BatchConsumerTuningTests : TestBase
         using var provider = _BuildProvider(setup =>
             setup
                 .AddModule<QueueBatchModule>()
-                .Tune(
-                    _Projection,
-                    consumer => consumer.Batch(10, TimeSpan.FromSeconds(1)).UseMiddleware<AuditMiddleware>()
+                .Tune(_Projection, consumer =>
+                    consumer.Batch(10, TimeSpan.FromSeconds(1)).UseMiddleware<AuditMiddleware>()
                 )
         );
 
@@ -366,13 +365,11 @@ public sealed class BatchConsumerTuningTests : TestBase
         using var provider = _BuildProvider(setup =>
             setup
                 .AddModule<QueueBatchModule>()
-                .Tune(
-                    _Projection,
-                    consumer =>
-                        consumer
-                            .Batch(10, TimeSpan.FromSeconds(1))
-                            .UseBatchMiddleware<BatchAuditMiddleware>()
-                            .UseBatchMiddleware<BatchAuditMiddleware>()
+                .Tune(_Projection, consumer =>
+                    consumer
+                        .Batch(10, TimeSpan.FromSeconds(1))
+                        .UseBatchMiddleware<BatchAuditMiddleware>()
+                        .UseBatchMiddleware<BatchAuditMiddleware>()
                 )
         );
 
@@ -533,12 +530,8 @@ public sealed class BatchConsumerTuningTests : TestBase
                 setup
                     .AddModule<QueueBatchModule>()
                     .AddModule<BillingModule>()
-                    .Tune(
-                        _Projection,
-                        consumer =>
-                            consumer
-                                .Batch(250, TimeSpan.FromMilliseconds(1500))
-                                .UseBatchMiddleware<BatchAuditMiddleware>()
+                    .Tune(_Projection, consumer =>
+                        consumer.Batch(250, TimeSpan.FromMilliseconds(1500)).UseBatchMiddleware<BatchAuditMiddleware>()
                     ),
             failingStore: false
         );
@@ -753,9 +746,8 @@ public sealed class BatchResponderModule : IMessagingModule
     public static void Register(MessagingCatalogBuilder catalog)
     {
         catalog.AddQueueBatchConsumer<QuoteBatchDesk, BatchOrderPlaced>(Identity, BatchConsumers.Dispatch);
-        catalog.AddQueueResponder<QuoteBatchDesk, BatchQuoteRequest, BatchQuote>(
-            Identity,
-            static (_, _, _) => ValueTask.CompletedTask
+        catalog.AddQueueResponder<QuoteBatchDesk, BatchQuoteRequest, BatchQuote>(Identity, static (_, _, _) =>
+            ValueTask.CompletedTask
         );
     }
 }

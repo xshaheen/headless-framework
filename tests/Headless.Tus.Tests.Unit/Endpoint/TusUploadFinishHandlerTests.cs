@@ -96,14 +96,11 @@ public sealed class TusUploadFinishHandlerTests : TestBase
         var content = Faker.Random.Bytes(10);
 
         // when
-        using var response = await host.CreateAsync(
-            content.Length,
-            configure: request =>
-            {
-                request.Content = new ByteArrayContent(content);
-                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
-            }
-        );
+        using var response = await host.CreateAsync(content.Length, configure: request =>
+        {
+            request.Content = new ByteArrayContent(content);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
+        });
 
         // then - the client gets the header with the 201 that created the upload
         response.StatusCode.Should().Be(HttpStatusCode.Created);

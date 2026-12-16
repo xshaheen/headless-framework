@@ -663,9 +663,7 @@ internal sealed class RedactingLoggerFactory(
     {
         public const int Length = 8;
 
-#pragma warning disable RCS1213 // False positive: the runtime repeats this field to lay out the inline array.
         private object? _first;
-#pragma warning restore RCS1213
     }
 
     /// <summary>A copy of a classified log state's values, already redacted, with its rendered text.</summary>

@@ -468,23 +468,18 @@ internal sealed class RedisBlobStorage : IBlobStorage
         };
 
         await Parallel
-            .ForAsync(
-                0,
-                distinctKeys.Count,
-                options,
-                async (i, ct) =>
+            .ForAsync(0, distinctKeys.Count, options, async (i, ct) =>
+            {
+                try
                 {
-                    try
-                    {
-                        deleteOutcomes[i] = await _DeleteResolvedAsync(blobsHash, infoHash, distinctKeys[i], ct)
-                            .ConfigureAwait(false);
-                    }
-                    catch (Exception e) when (e is not OperationCanceledException)
-                    {
-                        deleteErrors[i] = e;
-                    }
+                    deleteOutcomes[i] = await _DeleteResolvedAsync(blobsHash, infoHash, distinctKeys[i], ct)
+                        .ConfigureAwait(false);
                 }
-            )
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    deleteErrors[i] = e;
+                }
+            })
             .ConfigureAwait(false);
 
         var failures = deleteErrors.Where(static e => e is not null).Select(static e => e!).ToList();

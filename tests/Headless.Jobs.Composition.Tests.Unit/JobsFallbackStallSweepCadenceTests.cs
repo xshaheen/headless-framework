@@ -72,9 +72,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             }
 
             // The pass that finds nothing left parks the loop for a full period.
-            (await clock.WaitForTimerAsync(AbortToken))
-                .Should()
-                .Be(_period);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
 
             await manager.Received(drainingPasses + 1).RunTimedOutTickers(Arg.Any<CancellationToken>());
             await manager.Received(1).ReclaimStalledResources(Arg.Any<CancellationToken>());
@@ -98,9 +96,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         try
         {
             // Pass 1 sweeps; pass 2, 10 ms later, does not.
-            (await clock.WaitForTimerAsync(AbortToken))
-                .Should()
-                .Be(_drainSpin);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
             clock.Advance(_drainSpin);
             (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
 
@@ -167,7 +163,6 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
 
         return new FallbackServiceHarness(
-#pragma warning disable CA2000 // FallbackServiceHarness takes ownership of the service and disposes it with the scheduler and provider.
             new JobsFallbackBackgroundService(
                 manager,
                 new SchedulerOptionsBuilder { FallbackIntervalChecker = _period },
@@ -180,7 +175,6 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
                 TestActivationBarrier.Opened(),
                 NullLogger<JobsFallbackBackgroundService>.Instance
             ),
-#pragma warning restore CA2000
             taskScheduler,
             serviceProvider
         );

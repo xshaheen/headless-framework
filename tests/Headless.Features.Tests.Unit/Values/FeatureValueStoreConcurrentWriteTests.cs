@@ -82,9 +82,7 @@ public sealed class FeatureValueStoreConcurrentWriteTests : TestBase
     public async Task should_drop_a_cached_value_when_the_refresh_after_a_versioned_save_cannot_read_the_store()
     {
         // given a cached value, and a versioned save after which the store cannot be read once
-        (await _sut.GetOrDefaultAsync(_Feature, _ProviderName, _ProviderKey, AbortToken))
-            .Should()
-            .Be("initial");
+        (await _sut.GetOrDefaultAsync(_Feature, _ProviderName, _ProviderKey, AbortToken)).Should().Be("initial");
         var version = FeatureValueVersion.Compute(_ProviderName, _ProviderKey, [_Feature], _Snapshot());
         var failNextLoad = false;
         _repository
@@ -129,9 +127,7 @@ public sealed class FeatureValueStoreConcurrentWriteTests : TestBase
         );
 
         // then the next read loads the committed value instead of the cached one
-        (await _sut.GetOrDefaultAsync(_Feature, _ProviderName, _ProviderKey, AbortToken))
-            .Should()
-            .Be("updated");
+        (await _sut.GetOrDefaultAsync(_Feature, _ProviderName, _ProviderKey, AbortToken)).Should().Be("updated");
     }
 
     protected override async ValueTask DisposeAsyncCore()

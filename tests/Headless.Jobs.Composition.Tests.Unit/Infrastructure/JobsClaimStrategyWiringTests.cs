@@ -137,9 +137,8 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
 
     private static ServiceProvider _BuildProvider(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder)
     {
-        ServiceBuilder.UseJobsDbContext<TestJobsDbContext, TimeJobEntity, CronJobEntity>(
-            builder,
-            options => options.UseSqlite("Data Source=:memory:")
+        ServiceBuilder.UseJobsDbContext<TestJobsDbContext, TimeJobEntity, CronJobEntity>(builder, options =>
+            options.UseSqlite("Data Source=:memory:")
         );
 
         var services = new ServiceCollection();

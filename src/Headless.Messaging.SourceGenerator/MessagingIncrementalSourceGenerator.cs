@@ -80,21 +80,18 @@ public sealed class MessagingIncrementalSourceGenerator : IIncrementalGenerator
             .Select(static (result, _) => result.Model)
             .WithTrackingName(TrackingNames.RegistrationModel);
 
-        context.RegisterSourceOutput(
-            registrationModel,
-            static (productionContext, model) =>
+        context.RegisterSourceOutput(registrationModel, static (productionContext, model) =>
+        {
+            if (model is null)
             {
-                if (model is null)
-                {
-                    return;
-                }
-
-                productionContext.AddSource(
-                    SourceGeneratorConstants.GeneratedFileName,
-                    SourceText.From(MessagingSourceEmitter.Emit(model), Encoding.UTF8)
-                );
+                return;
             }
-        );
+
+            productionContext.AddSource(
+                SourceGeneratorConstants.GeneratedFileName,
+                SourceText.From(MessagingSourceEmitter.Emit(model), Encoding.UTF8)
+            );
+        });
 
         context.RegisterDiagnosticsOutput(
             generation.Select(static (result, _) => result.Diagnostics).WithTrackingName(TrackingNames.Diagnostics)

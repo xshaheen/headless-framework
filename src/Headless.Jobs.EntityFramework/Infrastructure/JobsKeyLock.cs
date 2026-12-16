@@ -114,8 +114,7 @@ internal static class JobsKeyLock
     {
         var digests = identities.Select(identity => SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToArray();
         await using var command = context.Database.GetDbConnection().CreateCommand();
-        command.Transaction =
-            context.Database.CurrentTransaction?.GetDbTransaction()
+        command.Transaction = context.Database.CurrentTransaction?.GetDbTransaction()
             ?? throw new InvalidOperationException("A transaction is required for a keyed Jobs write.");
         // The server bounds the whole batch; transport cancellation must not win an ordinary contention timeout.
         command.CommandTimeout = (int)Math.Ceiling(lockTimeout.TotalSeconds * 2);

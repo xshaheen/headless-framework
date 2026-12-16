@@ -131,9 +131,8 @@ public sealed class ConsumerRateLimitTuningTests : TestBase
         var later = ConsumerRateLimit.TokenBucket(5, 1, TimeSpan.FromSeconds(1));
         using var provider = _BuildProvider(setup =>
         {
-            setup.Tune(
-                _Ledger,
-                consumer => consumer.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromSeconds(1)))
+            setup.Tune(_Ledger, consumer =>
+                consumer.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromSeconds(1)))
             );
             setup.Tune(_Ledger, consumer => consumer.Concurrency(2));
             setup.Tune(_Ledger, consumer => consumer.RateLimit(later));
@@ -175,9 +174,8 @@ public sealed class ConsumerRateLimitTuningTests : TestBase
         // given
         using var provider = _BuildProvider(
             setup =>
-                setup.Tune(
-                    _Ledger,
-                    consumer => consumer.RateLimit(ConsumerRateLimit.TokenBucket(1, 1, TimeSpan.FromSeconds(1)))
+                setup.Tune(_Ledger, consumer =>
+                    consumer.RateLimit(ConsumerRateLimit.TokenBucket(1, 1, TimeSpan.FromSeconds(1)))
                 ),
             _Configuration(
                 (_ConfigurationPrefix + ":FixedWindow:PermitLimit", "7"),

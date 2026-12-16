@@ -30,14 +30,12 @@ public static class CredentialCacheRegistrationExtensions
     /// <exception cref="ArgumentException"><paramref name="keyPrefix"/> is blank or not a portable key.</exception>
     public static IServiceCollection AddCredentialCacheInvalidation(this IServiceCollection services, string keyPrefix)
     {
-        return services.AddCredentialCacheInvalidation(
-            keyPrefix,
-            static provider =>
-                provider.GetService<IDistributedCache>()
-                ?? throw new InvalidOperationException(
-                    "Credential cache invalidation needs a shared IDistributedCache. Register one, such as "
-                        + "AddStackExchangeRedisCache, or pass a store factory to AddCredentialCacheInvalidation."
-                )
+        return services.AddCredentialCacheInvalidation(keyPrefix, static provider =>
+            provider.GetService<IDistributedCache>()
+            ?? throw new InvalidOperationException(
+                "Credential cache invalidation needs a shared IDistributedCache. Register one, such as "
+                    + "AddStackExchangeRedisCache, or pass a store factory to AddCredentialCacheInvalidation."
+            )
         );
     }
 

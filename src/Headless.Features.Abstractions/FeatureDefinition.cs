@@ -122,8 +122,7 @@ public sealed class FeatureDefinition : ICanAddChildFeature, IHasExtraProperties
     /// <exception cref="InvalidOperationException">No child with the given <paramref name="name"/> exists under this feature.</exception>
     public void RemoveChild(string name)
     {
-        var featureToRemove =
-            _children.Find(f => string.Equals(f.Name, name, StringComparison.Ordinal))
+        var featureToRemove = _children.Find(f => string.Equals(f.Name, name, StringComparison.Ordinal))
             ?? throw new InvalidOperationException(
                 $"Could not find a feature named '{name}' in the Children of this feature '{Name}'."
             );

@@ -548,11 +548,10 @@ internal sealed record DashboardPeerAdmission(string ModuleId)
         }
 
         var services = context.RequestServices;
-        var policy =
-            await services
-                .GetRequiredService<IAuthorizationPolicyProvider>()
-                .GetPolicyAsync(peer.Policy)
-                .ConfigureAwait(false)
+        var policy = await services
+            .GetRequiredService<IAuthorizationPolicyProvider>()
+            .GetPolicyAsync(peer.Policy)
+            .ConfigureAwait(false)
             ?? throw new InvalidOperationException(
                 $"Dashboard module '{moduleId}' admits peer calls under the authorization policy '{peer.Policy}', which "
                     + "the host does not register."

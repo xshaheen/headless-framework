@@ -125,14 +125,11 @@ public sealed class DbContextHealthCheckTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessDbContext<ProbeDbContext>(options => options.UseSqlite("Data Source=:memory:"));
-        services.ConfigureHeadlessHealthCheck(
-            _Name,
-            options =>
-            {
-                options.TestCommand = testCommand;
-                options.FailureStatus = HealthStatus.Degraded;
-            }
-        );
+        services.ConfigureHeadlessHealthCheck(_Name, options =>
+        {
+            options.TestCommand = testCommand;
+            options.FailureStatus = HealthStatus.Degraded;
+        });
         await using var provider = services.BuildServiceProvider();
 
         // when

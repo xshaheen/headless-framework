@@ -42,9 +42,7 @@ public sealed class NatsTopologyProvisionerTests(NatsFixture fixture) : TestBase
         await host.Provider.ProvisionResourcesAsync(AbortToken);
 
         // then
-        (await _StreamExistsAsync(js, host.StreamName))
-            .Should()
-            .BeTrue();
+        (await _StreamExistsAsync(js, host.StreamName)).Should().BeTrue();
         (await _ConsumerExistsAsync(js, host.StreamName, host.DurableName)).Should().BeTrue();
         await topology.VerifyAsync(AbortToken);
         var status = await topology.GetStatusAsync(AbortToken);
@@ -57,9 +55,7 @@ public sealed class NatsTopologyProvisionerTests(NatsFixture fixture) : TestBase
         await host.Provider.PurgeResourcesAsync(AbortToken);
 
         // then
-        (await _StoredMessagesAsync(js, host.StreamName))
-            .Should()
-            .Be(0);
+        (await _StoredMessagesAsync(js, host.StreamName)).Should().Be(0);
         (await _ConsumerExistsAsync(js, host.StreamName, host.DurableName)).Should().BeTrue();
 
         // and when - a message waits on the stream for a consumer that has not bound yet
@@ -67,9 +63,7 @@ public sealed class NatsTopologyProvisionerTests(NatsFixture fixture) : TestBase
         await host.Provider.DeleteResourcesAsync(AbortToken);
 
         // then - delete removes this host's durable and keeps the stream and the message stored on it
-        (await _ConsumerExistsAsync(js, host.StreamName, host.DurableName))
-            .Should()
-            .BeFalse();
+        (await _ConsumerExistsAsync(js, host.StreamName, host.DurableName)).Should().BeFalse();
         (await _StreamExistsAsync(js, host.StreamName)).Should().BeTrue();
         (await _StoredMessagesAsync(js, host.StreamName)).Should().Be(1);
         await FluentActions
@@ -81,9 +75,7 @@ public sealed class NatsTopologyProvisionerTests(NatsFixture fixture) : TestBase
             );
 
         // Delete keeps streams, so the test removes its own.
-        (await js.DeleteStreamAsync(host.StreamName, AbortToken))
-            .Should()
-            .BeTrue();
+        (await js.DeleteStreamAsync(host.StreamName, AbortToken)).Should().BeTrue();
     }
 
     [Fact]

@@ -28,9 +28,8 @@ public sealed class ClaimedBatchLeaseRenewalTests : TestBase
     {
         var lost = _CreateMessage();
         var kept = _CreateMessage();
-        await using var renewal = _Start(
-            [lost, kept],
-            message => ValueTask.FromResult(!ReferenceEquals(message, lost))
+        await using var renewal = _Start([lost, kept], message =>
+            ValueTask.FromResult(!ReferenceEquals(message, lost))
         );
 
         await _TickAsync(expectedCalls: 2);
@@ -59,12 +58,10 @@ public sealed class ClaimedBatchLeaseRenewalTests : TestBase
     {
         var message = _CreateMessage();
         var attempts = 0;
-        await using var renewal = _Start(
-            [message],
-            _ =>
-                Interlocked.Increment(ref attempts) == 1
-                    ? ValueTask.FromException<bool>(new InvalidOperationException("store blip"))
-                    : ValueTask.FromResult(true)
+        await using var renewal = _Start([message], _ =>
+            Interlocked.Increment(ref attempts) == 1
+                ? ValueTask.FromException<bool>(new InvalidOperationException("store blip"))
+                : ValueTask.FromResult(true)
         );
 
         await _TickAsync(expectedCalls: 1);
@@ -78,9 +75,8 @@ public sealed class ClaimedBatchLeaseRenewalTests : TestBase
     {
         var first = _CreateMessage();
         var second = _CreateMessage();
-        await using var renewal = _Start(
-            [first, second],
-            _ => ValueTask.FromException<bool>(new NotSupportedException())
+        await using var renewal = _Start([first, second], _ =>
+            ValueTask.FromException<bool>(new NotSupportedException())
         );
 
         await _TickAsync(expectedCalls: 1);

@@ -177,14 +177,11 @@ public sealed class PushNotificationsSetupBuilderTests
         services.AddHeadlessPushNotifications(setup =>
         {
             setup.UseNoop();
-            setup.AddNamed(
-                "marketing",
-                instance =>
-                {
-                    var name = instance.Name;
-                    instance.RegisterProvider(svc => svc.AddKeyedSingleton(name, namedService));
-                }
-            );
+            setup.AddNamed("marketing", instance =>
+            {
+                var name = instance.Name;
+                instance.RegisterProvider(svc => svc.AddKeyedSingleton(name, namedService));
+            });
         });
         using var provider = services.BuildServiceProvider();
 
@@ -226,16 +223,11 @@ public sealed class PushNotificationsSetupBuilderTests
 
         // when
         var action = () =>
-            services.AddHeadlessPushNotifications(static setup =>
-                setup.AddNamed(
-                    "marketing",
-                    static instance =>
-                    {
-                        instance.RegisterProvider(static _ => { });
-                        instance.RegisterProvider(static _ => { });
-                    }
-                )
-            );
+            services.AddHeadlessPushNotifications(static setup => setup.AddNamed("marketing", static instance =>
+                {
+                    instance.RegisterProvider(static _ => { });
+                    instance.RegisterProvider(static _ => { });
+                }));
 
         // then
         action.Should().Throw<InvalidOperationException>().WithMessage("*Multiple providers*'marketing'*");

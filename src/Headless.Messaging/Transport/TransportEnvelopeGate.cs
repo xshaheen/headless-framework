@@ -186,8 +186,7 @@ public sealed class TransportEnvelopeGate
         if (messageId is null)
         {
             facts ??= readFacts(state);
-            messageId =
-                _NonBlankValue(facts.Value.ProducerMessageId)
+            messageId = _NonBlankValue(facts.Value.ProducerMessageId)
                 ?? _NonBlankValue(facts.Value.PositionId)
                 ?? throw new InvalidDataException(
                     $"The {transport} delivery of raw message '{route.Name}' has no message id, and the broker gives it no stable identity."

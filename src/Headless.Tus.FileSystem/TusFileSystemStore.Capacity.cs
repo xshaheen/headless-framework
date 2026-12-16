@@ -117,9 +117,13 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
                     continue;
                 }
 
-                var declared =
-                    await _ReadLongAsync(folder, fileId, TusFileSystemPaths.UploadLengthExtension, cancellationToken)
-                        .ConfigureAwait(false)
+                var declared = await _ReadLongAsync(
+                        folder,
+                        fileId,
+                        TusFileSystemPaths.UploadLengthExtension,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
                     ?? await _ReadLongAsync(folder, fileId, TusFileSystemPaths.ReservedExtension, cancellationToken)
                         .ConfigureAwait(false);
 

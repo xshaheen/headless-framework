@@ -64,10 +64,7 @@ public sealed class RedisReplyTransportTests : TestBase
         var act = () => transport.SendAsync(address, _Reply(), AbortToken).AsTask();
 
         // then
-        ((IReplyTransport)transport)
-            .IsReplyAddress(address)
-            .Should()
-            .BeFalse();
+        ((IReplyTransport)transport).IsReplyAddress(address).Should().BeFalse();
         await act.Should().ThrowAsync<ArgumentException>().WithParameterName(nameof(address));
         await _pool.DidNotReceive().ConnectAsync(Arg.Any<CancellationToken>());
     }

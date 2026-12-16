@@ -81,9 +81,7 @@ public abstract partial class DataStorageTestsBase
         {
             // A relational store decides due time on the database clock, which the application clock cannot move:
             // the rows stay undue until the database itself sees them due.
-            (await claimer.ClaimDelayedMessagesAsync(AbortToken))
-                .Should()
-                .BeEmpty();
+            (await claimer.ClaimDelayedMessagesAsync(AbortToken)).Should().BeEmpty();
             await MakeScheduledMessagesDueAsync(handles.Skip(1).ToArray(), AbortToken);
         }
 

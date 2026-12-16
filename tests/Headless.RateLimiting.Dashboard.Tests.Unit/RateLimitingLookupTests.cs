@@ -127,11 +127,8 @@ public sealed class RateLimitingLookupTests : TestBase
                     TimeSpan.FromMinutes(10)
                 )
             );
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services => services.AddSingleton(limiter)
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddSingleton(limiter)
         );
         using var client = RateLimitingHost.Client(app);
         var cookie = await RateLimitingHost.SignInAsync(client, "ops", AbortToken);
@@ -257,11 +254,8 @@ public sealed class RateLimitingLookupTests : TestBase
             .ReturnsForAnyArgs<ValueTask<AttemptSnapshot>>(_ =>
                 throw new AttemptLimiterUnavailableException(RateLimitingHost.Purpose, new TimeoutException())
             );
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services => services.AddSingleton(limiter)
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddSingleton(limiter)
         );
         using var client = RateLimitingHost.Client(app);
         var cookie = await RateLimitingHost.SignInAsync(client, "ops", AbortToken);
@@ -313,11 +307,8 @@ public sealed class RateLimitingLookupTests : TestBase
         // given
         var current = new AttemptQuota(3, TimeSpan.FromMinutes(1));
         var catalog = new MutablePurposeCatalog { [RateLimitingHost.Purpose] = RateLimitingHost.FivePerFifteenMinutes };
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services => services.AddSingleton<IAttemptPurposeCatalog>(catalog)
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddSingleton<IAttemptPurposeCatalog>(catalog)
         );
         catalog[RateLimitingHost.Purpose] = current;
         var limiter = app.Services.GetRequiredService<IAttemptLimiter>();

@@ -218,9 +218,7 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
     {
         RequireEulaAccepted();
 
-#pragma warning disable CA2000 // Ownership moves to the returned session, or the catch disposes it.
         var emulator = await AzureServiceBusEmulatorContainer.StartAsync(stableAmqpAddress: true, cancellationToken);
-#pragma warning restore CA2000
 
         try
         {

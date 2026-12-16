@@ -41,25 +41,22 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     public virtual async Task ordinary_write_retry_uses_fresh_context_and_entities(bool cron)
     {
         var saves = new ArmedSaves();
-        var fault = _FailFirstArmedSave(
-            saves,
-            static context =>
+        var fault = _FailFirstArmedSave(saves, static context =>
+        {
+            // Fail after SQL succeeds so retry must undo the whole transaction and rebuild the graph.
+            foreach (var entry in context.ChangeTracker.Entries<RetryTimeJob>())
             {
-                // Fail after SQL succeeds so retry must undo the whole transaction and rebuild the graph.
-                foreach (var entry in context.ChangeTracker.Entries<RetryTimeJob>())
-                {
-                    entry.Entity.Request![0] = 99;
-                    entry.Entity.RetryIntervals![0] = 99;
-                    entry.Entity.CustomLabel = "failed-attempt";
-                }
-
-                foreach (var entry in context.ChangeTracker.Entries<CronJobOccurrenceEntity<CronJobEntity>>())
-                {
-                    entry.Entity.Request![0] = 99;
-                    entry.Entity.ExecutionTime = entry.Entity.ExecutionTime.AddHours(1);
-                }
+                entry.Entity.Request![0] = 99;
+                entry.Entity.RetryIntervals![0] = 99;
+                entry.Entity.CustomLabel = "failed-attempt";
             }
-        );
+
+            foreach (var entry in context.ChangeTracker.Entries<CronJobOccurrenceEntity<CronJobEntity>>())
+            {
+                entry.Entity.Request![0] = 99;
+                entry.Entity.ExecutionTime = entry.Entity.ExecutionTime.AddHours(1);
+            }
+        });
         await using var host = await _CreateRetryHostAsync(fault);
         var (job, occurrence) = await _SeedOrdinaryRetryAsync(host);
         var newChild = _RetryCandidate();

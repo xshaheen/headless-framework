@@ -31,8 +31,8 @@ internal sealed partial class RelationalAuditLogEnlistment(
         StringComparer.Ordinal
     );
 
-    private readonly ILogger<RelationalAuditLogEnlistment> _logger =
-        logger ?? NullLogger<RelationalAuditLogEnlistment>.Instance;
+    private readonly ILogger<RelationalAuditLogEnlistment> _logger = logger
+        ?? NullLogger<RelationalAuditLogEnlistment>.Instance;
 
     /// <summary>
     /// Returns the caller's connection and transaction when <paramref name="context"/> has an active one on this

@@ -443,20 +443,17 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
         Argument.IsNotNull(contract);
         var (connection, transaction) = _RequireLive(Argument.IsNotNull(unitOfWork));
 
-        var write = new FencedRowWrite(
-            Set: _completeSet,
-            Bind: command =>
-            {
-                _dialect.AddParameter(command, "Result", SqlColumnType.Binary, result);
-                _dialect.AddParameter(
-                    command,
-                    "ResultContract",
-                    SqlColumnType.Text(IdempotencyFieldLimits.ContractMaxLength),
-                    contract
-                );
-                _dialect.AddDuration(command, "Retention", retention);
-            }
-        );
+        var write = new FencedRowWrite(Set: _completeSet, Bind: command =>
+        {
+            _dialect.AddParameter(command, "Result", SqlColumnType.Binary, result);
+            _dialect.AddParameter(
+                command,
+                "ResultContract",
+                SqlColumnType.Text(IdempotencyFieldLimits.ContractMaxLength),
+                contract
+            );
+            _dialect.AddDuration(command, "Retention", retention);
+        });
 
         var status = await _FencedAsync(
                 ct => FencedRows.SettleAsync(_leases, connection, transaction, _Token(key, generation), write, ct),
@@ -477,9 +474,8 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
     {
         var (connection, transaction) = _RequireLive(Argument.IsNotNull(unitOfWork));
 
-        var write = new FencedRowWrite(
-            Set: _releaseSet,
-            Bind: command => _dialect.AddDuration(command, "Retention", retention)
+        var write = new FencedRowWrite(Set: _releaseSet, Bind: command =>
+            _dialect.AddDuration(command, "Retention", retention)
         );
 
         var status = await _FencedAsync(
@@ -505,25 +501,22 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
         Argument.IsNotNull(contract);
         var (connection, transaction) = _RequireLive(Argument.IsNotNull(unitOfWork));
 
-        var write = new FencedRowWrite(
-            Set: _setRecoveryPointSet,
-            Bind: command =>
-            {
-                _dialect.AddParameter(
-                    command,
-                    "RecoveryPoint",
-                    SqlColumnType.Text(IdempotencyFieldLimits.RecoveryPointMaxLength),
-                    point
-                );
-                _dialect.AddParameter(command, "RecoveryState", SqlColumnType.Binary, state);
-                _dialect.AddParameter(
-                    command,
-                    "RecoveryContract",
-                    SqlColumnType.Text(IdempotencyFieldLimits.ContractMaxLength),
-                    contract
-                );
-            }
-        );
+        var write = new FencedRowWrite(Set: _setRecoveryPointSet, Bind: command =>
+        {
+            _dialect.AddParameter(
+                command,
+                "RecoveryPoint",
+                SqlColumnType.Text(IdempotencyFieldLimits.RecoveryPointMaxLength),
+                point
+            );
+            _dialect.AddParameter(command, "RecoveryState", SqlColumnType.Binary, state);
+            _dialect.AddParameter(
+                command,
+                "RecoveryContract",
+                SqlColumnType.Text(IdempotencyFieldLimits.ContractMaxLength),
+                contract
+            );
+        });
 
         var written = await _FencedAsync(
                 ct =>

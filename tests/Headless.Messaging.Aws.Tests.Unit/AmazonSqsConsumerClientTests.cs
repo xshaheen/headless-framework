@@ -171,16 +171,13 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     private static (Task Logged, Action<LogLevel, EventId> OnLog) _SignalOnLog(LogLevel level, int eventId)
     {
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        return (
-            tcs.Task,
-            (loggedLevel, loggedId) =>
+        return (tcs.Task, (loggedLevel, loggedId) =>
+        {
+            if (loggedLevel == level && loggedId.Id == eventId)
             {
-                if (loggedLevel == level && loggedId.Id == eventId)
-                {
-                    tcs.TrySetResult();
-                }
+                tcs.TrySetResult();
             }
-        );
+        });
     }
 
     private Task _RunListeningUntilAsync(

@@ -28,14 +28,11 @@ public sealed class ApiSurfaceOpenApiTests : TestBase
         builder.Logging.ClearProviders();
         builder.Services.AddHeadlessApiSurfaces(options =>
         {
-            options.Add(
-                "portal",
-                portal =>
-                {
-                    portal.OpenApi.DocumentName = "portal-doc";
-                    portal.OpenApi.Title = "Final portal title";
-                }
-            );
+            options.Add("portal", portal =>
+            {
+                portal.OpenApi.DocumentName = "portal-doc";
+                portal.OpenApi.Title = "Final portal title";
+            });
             options.Add("console");
         });
         void Configure(OpenApiOptions options)
@@ -69,11 +66,9 @@ public sealed class ApiSurfaceOpenApiTests : TestBase
             builder.Services.AddHeadlessApiSurfaceDocuments(configure: (options, _) => Configure(options));
         }
 
-        builder.Services.AddOpenApi(
-            "extra",
-            options =>
-                options.ShouldInclude = description =>
-                    string.Equals(description.GroupName, "extra", StringComparison.Ordinal)
+        builder.Services.AddOpenApi("extra", options =>
+            options.ShouldInclude = description =>
+                string.Equals(description.GroupName, "extra", StringComparison.Ordinal)
         );
         await using var app = builder.Build();
         app.MapGet("/portal/visible", () => new PortalPayload("public"))

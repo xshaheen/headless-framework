@@ -37,16 +37,12 @@ public sealed class MessageLedger(TimeProvider clock)
     }
 
     /// <summary>Records a publish the stack accepted, with the time it is due when it was published delayed.</summary>
-    public void RecordPublished(string key, string host, DateTimeOffset? dueAt = null) =>
-        _Update(
-            key,
-            entry =>
-            {
-                entry.Accepted = true;
-                entry.PublishedBy ??= host;
-                entry.DueAt ??= dueAt;
-            }
-        );
+    public void RecordPublished(string key, string host, DateTimeOffset? dueAt = null) => _Update(key, entry =>
+        {
+            entry.Accepted = true;
+            entry.PublishedBy ??= host;
+            entry.DueAt ??= dueAt;
+        });
 
     /// <summary>Records a publish the stack refused, such as one made while storage was down.</summary>
     public void RecordPublishRejected(string key) => _Update(key, entry => entry.Rejections++);
@@ -62,14 +58,11 @@ public sealed class MessageLedger(TimeProvider clock)
     public int RecordStarted(string key, string host)
     {
         var attempt = 0;
-        _Update(
-            key,
-            entry =>
-            {
-                attempt = ++entry.Started;
-                entry.StartedOn.Add(host);
-            }
-        );
+        _Update(key, entry =>
+        {
+            attempt = ++entry.Started;
+            entry.StartedOn.Add(host);
+        });
 
         return attempt;
     }
@@ -78,16 +71,13 @@ public sealed class MessageLedger(TimeProvider clock)
     public void RecordCompleted(string key, string host)
     {
         var at = clock.GetUtcNow();
-        _Update(
-            key,
-            entry =>
-            {
-                entry.Completed++;
-                entry.CompletedOn.Add(host);
-                entry.FirstCompletedAt ??= at;
-                _completions.Add(at);
-            }
-        );
+        _Update(key, entry =>
+        {
+            entry.Completed++;
+            entry.CompletedOn.Add(host);
+            entry.FirstCompletedAt ??= at;
+            _completions.Add(at);
+        });
     }
 
     /// <summary>Records a reply to the message arriving at its reply consumer.</summary>

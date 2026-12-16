@@ -88,11 +88,8 @@ public sealed class S3CompatibleRegistrationTests
         // given
         var services = _BuildBaseServices();
         services.AddHeadlessBlobs(blobs =>
-            blobs.UseS3Compatible(
-                "http://localhost:9000",
-                "access",
-                "secret",
-                options => options.AllowInsecureHttp = true
+            blobs.UseS3Compatible("http://localhost:9000", "access", "secret", options =>
+                options.AllowInsecureHttp = true
             )
         );
 

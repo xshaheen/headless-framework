@@ -23,9 +23,8 @@ public sealed class IfMatchMatcherPolicyTests : TestBase
     public async Task should_answer_428_when_a_metadata_only_endpoint_receives_no_if_match()
     {
         await using var services = _CreateServices();
-        var endpoint = _Map(
-            services,
-            endpoints => endpoints.MapPut("/orders", _Handler).WithMetadata(new RequireIfMatchAttribute())
+        var endpoint = _Map(services, endpoints =>
+            endpoints.MapPut("/orders", _Handler).WithMetadata(new RequireIfMatchAttribute())
         );
         var context = MinimalApiTestHost.CreateHttpContext(services);
 
@@ -41,9 +40,8 @@ public sealed class IfMatchMatcherPolicyTests : TestBase
     public async Task should_run_the_handler_with_the_tag_when_a_metadata_only_endpoint_receives_a_valid_if_match()
     {
         await using var services = _CreateServices();
-        var endpoint = _Map(
-            services,
-            endpoints => endpoints.MapPut("/orders", _Handler).WithMetadata(new RequireIfMatchAttribute())
+        var endpoint = _Map(services, endpoints =>
+            endpoints.MapPut("/orders", _Handler).WithMetadata(new RequireIfMatchAttribute())
         );
         var context = MinimalApiTestHost.CreateHttpContext(services);
         context.Request.Method = HttpMethods.Put;
@@ -65,13 +63,11 @@ public sealed class IfMatchMatcherPolicyTests : TestBase
         using var services = _CreateServices();
         var policy = new IfMatchMatcherPolicy();
 
-        var fromGroup = _Map(
-            services,
-            endpoints => endpoints.MapGroup("/group").WithMetadata(new RequireIfMatchAttribute()).MapPut("/", _Handler)
+        var fromGroup = _Map(services, endpoints =>
+            endpoints.MapGroup("/group").WithMetadata(new RequireIfMatchAttribute()).MapPut("/", _Handler)
         );
-        var fromHandler = _Map(
-            services,
-            endpoints => endpoints.MapPut("/handler", [RequireIfMatch] (IIfMatchContext ifMatch) => _Handler(ifMatch))
+        var fromHandler = _Map(services, endpoints =>
+            endpoints.MapPut("/handler", [RequireIfMatch] (IIfMatchContext ifMatch) => _Handler(ifMatch))
         );
 
         policy.AppliesToEndpoints([fromGroup]).Should().BeTrue();
@@ -107,9 +103,8 @@ public sealed class IfMatchMatcherPolicyTests : TestBase
     public async Task should_reuse_one_guarded_endpoint_and_skip_invalid_candidates()
     {
         await using var services = _CreateServices();
-        var endpoint = _Map(
-            services,
-            endpoints => endpoints.MapPut("/orders", _Handler).WithMetadata(new RequireIfMatchAttribute())
+        var endpoint = _Map(services, endpoints =>
+            endpoints.MapPut("/orders", _Handler).WithMetadata(new RequireIfMatchAttribute())
         );
         var policy = new IfMatchMatcherPolicy();
         var first = _Candidates(endpoint);

@@ -38,9 +38,7 @@ public sealed class SqliteMembershipPruneThrottleTests(SqliteMembershipFixture f
         );
 
         // The first read prunes and starts the throttle window.
-        (await store.ReadLivenessAsync(AbortToken))
-            .Should()
-            .ContainSingle();
+        (await store.ReadLivenessAsync(AbortToken)).Should().ContainSingle();
 
         // Age the node's rows past retention on the store's clock, so the next prune that runs removes them.
         var retention = options.Value.DeadThreshold + options.Value.DeadRetentionWindow;

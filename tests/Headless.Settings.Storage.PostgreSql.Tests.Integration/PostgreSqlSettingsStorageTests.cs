@@ -46,9 +46,7 @@ public sealed class PostgreSqlSettingsStorageTests(PostgreSqlSettingsFixture fix
         await host.StartAsync(AbortToken);
 
         // then
-        (await _IndexExistsAsync("ix_setting_definitions_name"))
-            .Should()
-            .BeTrue();
+        (await _IndexExistsAsync("ix_setting_definitions_name")).Should().BeTrue();
         (await _IndexExistsAsync("ix_setting_values_name_provider_name_provider_key")).Should().BeTrue();
         (await _IndexExistsAsync("ix_setting_values_name_provider_name_null_provider_key")).Should().BeTrue();
     }

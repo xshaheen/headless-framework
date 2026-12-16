@@ -172,10 +172,8 @@ public sealed class ConsumerRetryQueuesTests : TestBase
         // given
         var faulted = _Work("o-1", _Orders);
         var next = _Work("o-2", _Orders);
-        var sut = _CreateSut(
-            concurrency: 1,
-            work =>
-                ReferenceEquals(work, faulted) ? throw new InvalidOperationException("dispatch fault") : _RunAsync(work)
+        var sut = _CreateSut(concurrency: 1, work =>
+            ReferenceEquals(work, faulted) ? throw new InvalidOperationException("dispatch fault") : _RunAsync(work)
         );
 
         // when

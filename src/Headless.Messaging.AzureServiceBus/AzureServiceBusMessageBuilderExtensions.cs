@@ -104,9 +104,8 @@ internal sealed class AzureServiceBusMessageConfig<TMessage>(Func<TMessage, stri
             ? []
             :
             [
-                new ProviderHeaderContribution(
-                    AzureServiceBusMessagingHeaders.PartitionKey,
-                    message => _ValidatePartitionKey(partitionKeySelector((TMessage)message))
+                new ProviderHeaderContribution(AzureServiceBusMessagingHeaders.PartitionKey, message =>
+                    _ValidatePartitionKey(partitionKeySelector((TMessage)message))
                 ),
             ];
 

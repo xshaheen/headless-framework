@@ -119,14 +119,11 @@ internal sealed partial class RelationalDataStorage : IAdditionalOutboxOperation
             ),
         };
 
-        return (
-            where,
-            command =>
-            {
-                bind(command);
-                _dialect.AddParameter(command, "HighWaterMark", SqlColumnType.Timestamp, scope.HighWaterMark);
-            }
-        );
+        return (where, command =>
+        {
+            bind(command);
+            _dialect.AddParameter(command, "HighWaterMark", SqlColumnType.Timestamp, scope.HighWaterMark);
+        });
     }
 
     /// <summary>

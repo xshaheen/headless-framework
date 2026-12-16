@@ -63,26 +63,19 @@ public sealed class TusAzureStoreValidateIdTests : TestBase
                 // still throw: reaching it means tusdotnet's earlier requirements were bypassed.
                 async (store, ct) => _ = await store.VerifyChecksumAsync(_InvalidFileId, "sha256", new byte[32], ct)
             ),
-            (
-                "AppendDataAsync(Stream)",
-                async (store, ct) =>
-                {
-                    await using var body = new MemoryStream([1, 2, 3]);
-                    _ = await store.AppendDataAsync(_InvalidFileId, body, ct);
-                }
-            ),
-            (
-                "AppendDataAsync(PipeReader)",
-                async (store, ct) =>
-                {
-                    var pipe = new Pipe();
-                    await pipe.Writer.CompleteAsync();
-                    _ = await store.AppendDataAsync(_InvalidFileId, pipe.Reader, ct);
-                }
-            ),
-            (
-                "CreateFinalFileAsync(partial id)",
-                async (store, ct) => _ = await store.CreateFinalFileAsync([_InvalidFileId], metadata: null, ct)
+            ("AppendDataAsync(Stream)", async (store, ct) =>
+            {
+                await using var body = new MemoryStream([1, 2, 3]);
+                _ = await store.AppendDataAsync(_InvalidFileId, body, ct);
+            }),
+            ("AppendDataAsync(PipeReader)", async (store, ct) =>
+            {
+                var pipe = new Pipe();
+                await pipe.Writer.CompleteAsync();
+                _ = await store.AppendDataAsync(_InvalidFileId, pipe.Reader, ct);
+            }),
+            ("CreateFinalFileAsync(partial id)", async (store, ct) =>
+                _ = await store.CreateFinalFileAsync([_InvalidFileId], metadata: null, ct)
             ),
         ];
     }

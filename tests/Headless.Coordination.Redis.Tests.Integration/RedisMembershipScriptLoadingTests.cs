@@ -70,9 +70,7 @@ public sealed class RedisMembershipScriptLoadingTests : TestBase
         }
 
         // then - the host start made no SCRIPT LOAD
-        (await _CachedScriptCountAsync())
-            .Should()
-            .Be(0);
+        (await _CachedScriptCountAsync()).Should().Be(0);
 
         // when - the first membership operations
         var membership = provider.GetRequiredService<INodeMembership>();

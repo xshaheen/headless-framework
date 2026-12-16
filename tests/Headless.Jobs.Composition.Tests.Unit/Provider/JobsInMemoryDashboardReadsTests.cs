@@ -125,9 +125,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
             _ReadAllPagesAsync(store, new JobRunQuery { Text = text }, pageSize: 10);
 
         // then
-        (await searchAsync("50%"))
-            .Should()
-            .Equal(percent.Id);
+        (await searchAsync("50%")).Should().Equal(percent.Id);
         (await searchAsync("50% OFF")).Should().Equal(percent.Id);
         (await searchAsync("ge_50")).Should().BeEmpty();
         (await searchAsync("reports.export")).Should().Equal(occurrence);
@@ -453,9 +451,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         var occurrenceMarker = chunk.Targets.Single(x => x.Id == occurrence).ChangedAt;
 
         // when
-        (await store.RequeueTimeJobAsync(job, traceParent: null, AbortToken))
-            .Should()
-            .Be(JobRequeueOutcome.Requeued);
+        (await store.RequeueTimeJobAsync(job, traceParent: null, AbortToken)).Should().Be(JobRequeueOutcome.Requeued);
         var staleDelete = await store.RemoveTimeJobIfUnchangedAsync(job, jobMarker, AbortToken);
         var delete = await store.RemoveCronJobOccurrenceIfUnchangedAsync(occurrence, occurrenceMarker, AbortToken);
 

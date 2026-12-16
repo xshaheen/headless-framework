@@ -128,10 +128,7 @@ public sealed class RabbitMqReplyTransportTests(RabbitMqFixture fixture) : TestB
                 var act = () => transport.SendAsync(address, _Reply("forged"), AbortToken).AsTask();
 
                 // then
-                ((IReplyTransport)transport)
-                    .IsReplyAddress(address)
-                    .Should()
-                    .BeFalse();
+                ((IReplyTransport)transport).IsReplyAddress(address).Should().BeFalse();
                 await act.Should().ThrowAsync<ArgumentException>().WithParameterName(nameof(address));
                 (await channel.QueueDeclarePassiveAsync(address, AbortToken))
                     .MessageCount.Should()

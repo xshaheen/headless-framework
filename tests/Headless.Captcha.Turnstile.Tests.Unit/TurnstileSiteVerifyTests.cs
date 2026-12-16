@@ -89,14 +89,11 @@ public sealed class TurnstileSiteVerifyTests : TestBase
         // given - Cloudflare's success only says the token fits the site key; reCAPTCHA already checked these
         using var stubSiteVerifyHandler = new StubSiteVerifyHandler();
         var stub = stubSiteVerifyHandler.EnqueueJson(HttpStatusCode.OK, _fixture.SuccessResponseBody);
-        var verifier = _fixture.CreateTurnstileVerifier(
-            stub,
-            options =>
-            {
-                options.ExpectedHostName = expectedHostName;
-                options.ExpectedAction = expectedAction;
-            }
-        );
+        var verifier = _fixture.CreateTurnstileVerifier(stub, options =>
+        {
+            options.ExpectedHostName = expectedHostName;
+            options.ExpectedAction = expectedAction;
+        });
 
         // when
         var result = await verifier.VerifyAsync(new TurnstileVerifyRequest { Response = "token" }, AbortToken);
@@ -111,14 +108,11 @@ public sealed class TurnstileSiteVerifyTests : TestBase
     {
         using var stubSiteVerifyHandler = new StubSiteVerifyHandler();
         var stub = stubSiteVerifyHandler.EnqueueJson(HttpStatusCode.OK, _fixture.SuccessResponseBody);
-        var verifier = _fixture.CreateTurnstileVerifier(
-            stub,
-            static options =>
-            {
-                options.ExpectedHostName = "EXAMPLE.com";
-                options.ExpectedAction = "login";
-            }
-        );
+        var verifier = _fixture.CreateTurnstileVerifier(stub, static options =>
+        {
+            options.ExpectedHostName = "EXAMPLE.com";
+            options.ExpectedAction = "login";
+        });
 
         var result = await verifier.VerifyAsync(new TurnstileVerifyRequest { Response = "token" }, AbortToken);
 

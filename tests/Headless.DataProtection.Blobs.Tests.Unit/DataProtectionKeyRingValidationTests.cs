@@ -245,9 +245,7 @@ public sealed class DataProtectionKeyRingValidationTests : TestBase
         await _WaitUntilWarmAsync(host.Services);
 
         // then
-        (await _CheckReadinessAsync(host.Services))
-            .Status.Should()
-            .Be(HealthStatus.Healthy);
+        (await _CheckReadinessAsync(host.Services)).Status.Should().Be(HealthStatus.Healthy);
         _AssertNothingWritten(storage);
         await host.StopAsync(AbortToken);
     }
@@ -276,9 +274,7 @@ public sealed class DataProtectionKeyRingValidationTests : TestBase
         await _WaitUntilWarmAsync(host.Services);
 
         // then: ready, because the failed validation does not gate readiness.
-        (await _CheckReadinessAsync(host.Services))
-            .Status.Should()
-            .Be(HealthStatus.Healthy);
+        (await _CheckReadinessAsync(host.Services)).Status.Should().Be(HealthStatus.Healthy);
 
         // A LogOnly warm-up does not gate readiness, so WaitForWarmupAsync does not wait for it, and another
         // warm-up's WarmupCompleted may come first: wait for the validation's own event. It returns instead of
@@ -465,10 +461,9 @@ public sealed class DataProtectionKeyRingValidationTests : TestBase
         }
 
         private TaskCompletionSource _Waiter(string eventName) =>
-            _waiters.GetOrAdd(
-                eventName,
-                _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            );
+            _waiters.GetOrAdd(eventName, _ => new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            ));
 
         private sealed class RecordingLogger(RecordingLoggerProvider owner) : ILogger
         {

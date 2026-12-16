@@ -57,9 +57,9 @@ public static class CouchbaseBucketContextInitializer
     /// constructor. A Linq2Couchbase upgrade that renames or reshapes either breaks this at runtime, not at
     /// compile time — re-verify on every Linq2Couchbase version bump.
     /// </remarks>
-    private static readonly Type _DocumentSetType =
-        typeof(IDocumentSet<>).Assembly.GetType("Couchbase.Linq.DocumentSet`1")
-        ?? throw new InvalidOperationException("Could not find DocumentSet type.");
+    private static readonly Type _DocumentSetType = typeof(IDocumentSet<>).Assembly.GetType(
+        "Couchbase.Linq.DocumentSet`1"
+    ) ?? throw new InvalidOperationException("Could not find DocumentSet type.");
 
     private static readonly ConditionalWeakTable<Type, Action<CouchbaseBucketContext, string?>> _InitializeCache = [];
 
@@ -113,8 +113,7 @@ public static class CouchbaseBucketContextInitializer
     {
         var documentSetType = _DocumentSetType.MakeGenericType(property.DocumentType);
 
-        var constructor =
-            documentSetType.GetConstructor([typeof(BucketContext), typeof(string), typeof(string)])
+        var constructor = documentSetType.GetConstructor([typeof(BucketContext), typeof(string), typeof(string)])
             ?? throw new InvalidOperationException(
                 $"Could not find the (BucketContext, string, string) constructor of {documentSetType}."
             );
@@ -180,8 +179,7 @@ public static class CouchbaseBucketContextInitializer
 
     private static (string Scope, string Collection) _GetCollectionName(PropertyInfo property)
     {
-        var (scope, collection) =
-            property.GetCustomAttribute<CouchbaseCollectionAttribute>()
+        var (scope, collection) = property.GetCustomAttribute<CouchbaseCollectionAttribute>()
             ?? throw new InvalidOperationException(
                 $"Missing {nameof(CouchbaseCollectionAttribute)} on {property.Name}."
             );

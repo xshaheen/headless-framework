@@ -121,9 +121,7 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
         var finalId = await Store.CreateFinalFileAsync(ids, metadata: null, AbortToken);
 
         // then
-        (await _raw.ReadFinishedObjectAsync(finalId, AbortToken))
-            .Should()
-            .BeEmpty();
+        (await _raw.ReadFinishedObjectAsync(finalId, AbortToken)).Should().BeEmpty();
         (await Store.GetUploadLengthAsync(finalId, AbortToken)).Should().Be(0);
         (await Store.GetUploadOffsetAsync(finalId, AbortToken)).Should().Be(0);
     }

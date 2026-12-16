@@ -120,8 +120,7 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         Argument.IsNotNull(faults);
         Argument.IsNotNull(clock);
 
-        var storage =
-            services.LastOrDefault(static d => d.ServiceType == typeof(IDataStorage) && !d.IsKeyedService)
+        var storage = services.LastOrDefault(static d => d.ServiceType == typeof(IDataStorage) && !d.IsKeyedService)
             ?? throw new InvalidOperationException(
                 "No messaging store is registered to decorate. Call it after AddHeadlessMessaging with a storage."
             );

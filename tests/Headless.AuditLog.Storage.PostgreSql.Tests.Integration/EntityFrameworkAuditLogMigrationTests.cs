@@ -29,21 +29,16 @@ internal static class EntityFrameworkAuditLogServices
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(clock ?? TimeProvider.System);
-        services.AddDbContextFactory<TContext>(options =>
-            options.UseNpgsql(
-                connectionString,
-                npgsql =>
-                {
-                    // Inside the audit schema, so dropping the schema resets the migrations too.
-                    npgsql.MigrationsHistoryTable(AuditLogMigrationScripts.HistoryTable, schema);
+        services.AddDbContextFactory<TContext>(options => options.UseNpgsql(connectionString, npgsql =>
+            {
+                // Inside the audit schema, so dropping the schema resets the migrations too.
+                npgsql.MigrationsHistoryTable(AuditLogMigrationScripts.HistoryTable, schema);
 
-                    if (retryOnFailure)
-                    {
-                        npgsql.EnableRetryOnFailure();
-                    }
+                if (retryOnFailure)
+                {
+                    npgsql.EnableRetryOnFailure();
                 }
-            )
-        );
+            }));
         services.AddHeadlessAuditLog(setup =>
         {
             setup.ConfigureStorage(options =>
@@ -437,7 +432,9 @@ public sealed class EntityFrameworkAuditLogLeastPrivilegeTests(PostgreSqlAuditLo
                 """,
                 AbortToken
             )
-        ).Should().BeEmpty();
+        )
+            .Should()
+            .BeEmpty();
 
         // and the model's columns, key, indexes, check constraint, identity, default, and comment are all there
         (
@@ -470,7 +467,9 @@ public sealed class EntityFrameworkAuditLogLeastPrivilegeTests(PostgreSqlAuditLo
                 """,
                 AbortToken
             )
-        ).Should().Equal(ScaffoldedPartitionedAuditDbContext.CategoryCheck);
+        )
+            .Should()
+            .Equal(ScaffoldedPartitionedAuditDbContext.CategoryCheck);
         (
             await PostgreSqlTestDatabase.ScalarAsync<string>(
                 fixture.ConnectionString,
@@ -566,7 +565,9 @@ public sealed class EntityFrameworkAuditLogLeastPrivilegeTests(PostgreSqlAuditLo
                 """,
                 AbortToken
             )
-        ).Should().Equal(AuditLogMigrationScripts.HistoryTable);
+        )
+            .Should()
+            .Equal(AuditLogMigrationScripts.HistoryTable);
     }
 
     [Fact]
@@ -641,7 +642,9 @@ public sealed class EntityFrameworkAuditLogLeastPrivilegeTests(PostgreSqlAuditLo
                 """,
                 AbortToken
             )
-        ).Should().Be(0);
+        )
+            .Should()
+            .Be(0);
     }
 
     private async Task<ServiceProvider> _MigrateAsOwnerAsync<TContext>(string schema)

@@ -83,17 +83,13 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         }
 
         // then - the data is accepted and the offset advances
-        (await Store.GetUploadOffsetAsync(fileId, AbortToken))
-            .Should()
-            .Be(content.Length);
+        (await Store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
 
         // and when - the client declares the final length on a later request
         await Store.SetUploadLengthAsync(fileId, content.Length, AbortToken);
 
         // then - the upload reads as complete
-        (await Store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .Be(content.Length);
+        (await Store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(content.Length);
         (await Store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
     }
 
@@ -139,9 +135,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         await Store.SetUploadLengthAsync(fileId, content.Length, AbortToken);
 
         // then - the upload reads as complete
-        (await Store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .Be(content.Length);
+        (await Store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(content.Length);
         (await Store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
     }
 

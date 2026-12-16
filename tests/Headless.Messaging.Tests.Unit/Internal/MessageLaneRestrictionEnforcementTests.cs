@@ -38,10 +38,8 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
         // given — QueueOnlyWorker is restricted to Queue; middleware tracks if it ever runs
         var middleware = new RecordingMiddleware();
         await using var busTransport = new RecordingTransport(MessageLane.Bus);
-        await using var host = _BuildHost(
-            busTransport,
-            middleware: middleware,
-            configureBuilder: builder => builder.AddBusPublishMiddleware<RecordingMiddleware>()
+        await using var host = _BuildHost(busTransport, middleware: middleware, configureBuilder: builder =>
+            builder.AddBusPublishMiddleware<RecordingMiddleware>()
         );
         var bus = host.GetRequiredService<IBus>();
         var now = host.GetRequiredService<TimeProvider>().GetUtcNow();
@@ -83,14 +81,11 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
     {
         // given
         var middleware = new RecordingMiddleware();
-        await using var host = _BuildHost(
-            middleware: middleware,
-            configureBuilder: builder =>
-            {
-                builder.AddBusPublishMiddleware<RecordingMiddleware>();
-                builder.AddQueuePublishMiddleware<RecordingMiddleware>();
-            }
-        );
+        await using var host = _BuildHost(middleware: middleware, configureBuilder: builder =>
+        {
+            builder.AddBusPublishMiddleware<RecordingMiddleware>();
+            builder.AddQueuePublishMiddleware<RecordingMiddleware>();
+        });
 
         // when
         Func<Task<PublishReceipt>> act = lane switch
@@ -254,10 +249,8 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
     {
         // given — middleware rewrites an unrestricted publish's name to the excluded Bus name
         await using var busTransport = new RecordingTransport(MessageLane.Bus);
-        await using var host = _BuildHost(
-            busTransport,
-            configureServices: services =>
-                services.AddScoped<IPublishMiddleware<PublishContext>>(_ => new NameRewritingMiddleware(_QueueOnlyName))
+        await using var host = _BuildHost(busTransport, configureServices: services =>
+            services.AddScoped<IPublishMiddleware<PublishContext>>(_ => new NameRewritingMiddleware(_QueueOnlyName))
         );
         var bus = host.GetRequiredService<IBus>();
 

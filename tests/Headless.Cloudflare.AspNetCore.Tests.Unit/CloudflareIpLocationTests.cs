@@ -134,21 +134,17 @@ public sealed class CloudflareIpLocationTests : TestBase
                 )
         );
 
-        var context = await _SendAsync(
-            app,
-            EdgeIpv4,
-            headers =>
-            {
-                headers[CloudflareHeaders.IpCountry] = "EG";
-                headers[CloudflareHeaders.IpCity] = "Cairo";
-                headers[CloudflareHeaders.Region] = "Cairo Governorate";
-                headers[CloudflareHeaders.RegionCode] = "C";
-                headers[CloudflareHeaders.PostalCode] = "11511";
-                headers[CloudflareHeaders.IpLatitude] = "30.04440";
-                headers[CloudflareHeaders.IpLongitude] = "31.23570";
-                headers[CloudflareHeaders.Timezone] = "Africa/Cairo";
-            }
-        );
+        var context = await _SendAsync(app, EdgeIpv4, headers =>
+        {
+            headers[CloudflareHeaders.IpCountry] = "EG";
+            headers[CloudflareHeaders.IpCity] = "Cairo";
+            headers[CloudflareHeaders.Region] = "Cairo Governorate";
+            headers[CloudflareHeaders.RegionCode] = "C";
+            headers[CloudflareHeaders.PostalCode] = "11511";
+            headers[CloudflareHeaders.IpLatitude] = "30.04440";
+            headers[CloudflareHeaders.IpLongitude] = "31.23570";
+            headers[CloudflareHeaders.Timezone] = "Africa/Cairo";
+        });
 
         _Location(context)
             .Should()
@@ -197,15 +193,11 @@ public sealed class CloudflareIpLocationTests : TestBase
         var geolocator = new StubGeolocator((_Visitor, _NewYorkFromDatabase));
         await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.EnrichWithGeolocator, geolocator);
 
-        var context = await _SendAsync(
-            app,
-            EdgeIpv4,
-            headers =>
-            {
-                headers[CloudflareHeaders.IpCountry] = "t1";
-                headers[CloudflareHeaders.Timezone] = "Europe/Berlin";
-            }
-        );
+        var context = await _SendAsync(app, EdgeIpv4, headers =>
+        {
+            headers[CloudflareHeaders.IpCountry] = "t1";
+            headers[CloudflareHeaders.Timezone] = "Europe/Berlin";
+        });
 
         _Location(context)
             .Should()
@@ -239,15 +231,11 @@ public sealed class CloudflareIpLocationTests : TestBase
         await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.CloudflareOnly, geolocator: null);
 
         var unknown = await _SendAsync(app, EdgeIpv4, headers => headers[CloudflareHeaders.IpCountry] = "XX");
-        var unknownWithCity = await _SendAsync(
-            app,
-            EdgeIpv4,
-            headers =>
-            {
-                headers[CloudflareHeaders.IpCountry] = "XX";
-                headers[CloudflareHeaders.IpCity] = "Alexandria";
-            }
-        );
+        var unknownWithCity = await _SendAsync(app, EdgeIpv4, headers =>
+        {
+            headers[CloudflareHeaders.IpCountry] = "XX";
+            headers[CloudflareHeaders.IpCity] = "Alexandria";
+        });
 
         unknown.GetCloudflareRequest()!.IsTorExitNode.Should().BeFalse();
         _Location(unknown).Should().BeNull();
@@ -260,15 +248,11 @@ public sealed class CloudflareIpLocationTests : TestBase
         var geolocator = new StubGeolocator((_Visitor, _NewYorkFromDatabase));
         await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.EnrichWithGeolocator, geolocator);
 
-        var context = await _SendAsync(
-            app,
-            EdgeIpv4,
-            headers =>
-            {
-                headers[CloudflareHeaders.IpCountry] = "XX";
-                headers[CloudflareHeaders.IpCity] = "Alexandria";
-            }
-        );
+        var context = await _SendAsync(app, EdgeIpv4, headers =>
+        {
+            headers[CloudflareHeaders.IpCountry] = "XX";
+            headers[CloudflareHeaders.IpCity] = "Alexandria";
+        });
 
         _Location(context)
             .Should()
@@ -306,15 +290,11 @@ public sealed class CloudflareIpLocationTests : TestBase
         var geolocator = new StubGeolocator((_Visitor, _CairoFromDatabase));
         await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.EnrichWithGeolocator, geolocator);
 
-        var context = await _SendAsync(
-            app,
-            EdgeIpv4,
-            headers =>
-            {
-                headers[CloudflareHeaders.IpCountry] = "EG";
-                headers[header] = value;
-            }
-        );
+        var context = await _SendAsync(app, EdgeIpv4, headers =>
+        {
+            headers[CloudflareHeaders.IpCountry] = "EG";
+            headers[header] = value;
+        });
 
         // When Cloudflare sent any sub-country place detail, only country name, time zone, and network owner come
         // from the database so a city or point never inherits another city's postal code, governorate, or coordinates.
@@ -347,16 +327,12 @@ public sealed class CloudflareIpLocationTests : TestBase
         var geolocator = new StubGeolocator((_Visitor, _CairoFromDatabase));
         await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.EnrichWithGeolocator, geolocator);
 
-        var context = await _SendAsync(
-            app,
-            EdgeIpv4,
-            headers =>
-            {
-                headers[CloudflareHeaders.IpCountry] = "EG";
-                headers[CloudflareHeaders.IpLatitude] = "31.2001";
-                headers[CloudflareHeaders.IpLongitude] = "29.9187";
-            }
-        );
+        var context = await _SendAsync(app, EdgeIpv4, headers =>
+        {
+            headers[CloudflareHeaders.IpCountry] = "EG";
+            headers[CloudflareHeaders.IpLatitude] = "31.2001";
+            headers[CloudflareHeaders.IpLongitude] = "29.9187";
+        });
 
         _Location(context)
             .Should()
@@ -380,15 +356,11 @@ public sealed class CloudflareIpLocationTests : TestBase
         var geolocator = new StubGeolocator((_Visitor, _NewYorkFromDatabase));
         await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.EnrichWithGeolocator, geolocator);
 
-        var context = await _SendAsync(
-            app,
-            EdgeIpv4,
-            headers =>
-            {
-                headers[CloudflareHeaders.IpCountry] = "DE";
-                headers[CloudflareHeaders.IpCity] = "Berlin";
-            }
-        );
+        var context = await _SendAsync(app, EdgeIpv4, headers =>
+        {
+            headers[CloudflareHeaders.IpCountry] = "DE";
+            headers[CloudflareHeaders.IpCity] = "Berlin";
+        });
 
         _Location(context)
             .Should()
@@ -446,16 +418,12 @@ public sealed class CloudflareIpLocationTests : TestBase
     {
         await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.CloudflareOnly, geolocator: null);
 
-        var context = await _SendAsync(
-            app,
-            EdgeIpv4,
-            headers =>
-            {
-                headers[CloudflareHeaders.IpCountry] = "EG";
-                headers[CloudflareHeaders.IpLatitude] = latitude;
-                headers[CloudflareHeaders.IpLongitude] = longitude;
-            }
-        );
+        var context = await _SendAsync(app, EdgeIpv4, headers =>
+        {
+            headers[CloudflareHeaders.IpCountry] = "EG";
+            headers[CloudflareHeaders.IpLatitude] = latitude;
+            headers[CloudflareHeaders.IpLongitude] = longitude;
+        });
 
         var feature = context.GetCloudflareRequest()!;
         (feature.Latitude is null || feature.Longitude is null).Should().BeTrue();
@@ -469,15 +437,11 @@ public sealed class CloudflareIpLocationTests : TestBase
     {
         await using var app = await _StartAsync(CloudflareGeolocationFallbackMode.CloudflareOnly, geolocator: null);
 
-        var context = await _SendAsync(
-            app,
-            EdgeIpv4,
-            headers =>
-            {
-                headers[CloudflareHeaders.IpLatitude] = latitude;
-                headers[CloudflareHeaders.IpLongitude] = longitude;
-            }
-        );
+        var context = await _SendAsync(app, EdgeIpv4, headers =>
+        {
+            headers[CloudflareHeaders.IpLatitude] = latitude;
+            headers[CloudflareHeaders.IpLongitude] = longitude;
+        });
 
         var location = _Location(context)!;
         location.Latitude.Should().Be(double.Parse(latitude, CultureInfo.InvariantCulture));
@@ -510,9 +474,7 @@ public sealed class CloudflareIpLocationTests : TestBase
         var context = await _SendAsync(app, EdgeIpv4, headers => headers[CloudflareHeaders.IpCountry] = "EG");
 
         // Before the proxy, the peer is the Cloudflare edge itself; after it, the verified visitor.
-        ((IpLocation?)context.Items[_BeforeProxy])!
-            .AutonomousSystemNumber.Should()
-            .Be(13335);
+        ((IpLocation?)context.Items[_BeforeProxy])!.AutonomousSystemNumber.Should().Be(13335);
         _Location(context).Should().Be(_CairoFromDatabase);
     }
 

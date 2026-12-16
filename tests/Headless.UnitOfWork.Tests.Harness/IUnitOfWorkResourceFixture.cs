@@ -295,8 +295,7 @@ public static class RelationalUnitOfWorkFixtureSupport
 
     public static Task InsertProbeRowAsync(IUnitOfWork unitOfWork, string name, CancellationToken cancellationToken)
     {
-        var resource =
-            (IRelationalUnitOfWorkResource?)unitOfWork.Resource
+        var resource = (IRelationalUnitOfWorkResource?)unitOfWork.Resource
             ?? throw new InvalidOperationException("The unit of work exposed no relational resource.");
 
         return InsertProbeRowAsync(resource.Connection, resource.Transaction, name, cancellationToken);

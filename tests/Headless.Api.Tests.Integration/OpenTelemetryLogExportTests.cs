@@ -47,12 +47,10 @@ public sealed partial class OpenTelemetryLogExportTests : TestBase
     {
         // given
         var logs = new CapturedItems<CapturedLog>();
-        await using var app = await _CreateAppAsync(
-            logs,
-            services =>
-                services.AddRedaction(redaction =>
-                    redaction.SetRedactor<StarRedactor>(new DataClassificationSet(_Personal))
-                )
+        await using var app = await _CreateAppAsync(logs, services =>
+            services.AddRedaction(redaction =>
+                redaction.SetRedactor<StarRedactor>(new DataClassificationSet(_Personal))
+            )
         );
         var logger = app.Services.GetRequiredService<ILogger<OpenTelemetryLogExportTests>>();
 
@@ -73,12 +71,10 @@ public sealed partial class OpenTelemetryLogExportTests : TestBase
     {
         // given
         var logs = new CapturedItems<CapturedLog>();
-        await using var app = await _CreateAppAsync(
-            logs,
-            services =>
-                services.AddRedaction(redaction =>
-                    redaction.SetRedactor<StarRedactor>(new DataClassificationSet(_Personal))
-                )
+        await using var app = await _CreateAppAsync(logs, services =>
+            services.AddRedaction(redaction =>
+                redaction.SetRedactor<StarRedactor>(new DataClassificationSet(_Personal))
+            )
         );
         var logger = app.Services.GetRequiredService<ILogger<OpenTelemetryLogExportTests>>();
 

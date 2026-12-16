@@ -145,17 +145,12 @@ public sealed partial class LogTextRedactionTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            static setup =>
-                setup.MaskText(
-                    _Pattern(),
-                    scope: static scope =>
-                    {
-                        scope.MinimumLevel = LogLevel.Information;
-                        scope.Categories.Add("Payments");
-                    }
-                )
+        using var provider = _Build(sink, static setup =>
+            setup.MaskText(_Pattern(), scope: static scope =>
+            {
+                scope.MinimumLevel = LogLevel.Information;
+                scope.Categories.Add("Payments");
+            })
         );
         var factory = provider.GetRequiredService<ILoggerFactory>();
         var payments = factory.CreateLogger("payments.Refunds");
@@ -181,9 +176,8 @@ public sealed partial class LogTextRedactionTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            static setup => setup.MaskText(@"\b\d{14}\b", "[id]").MaskText(new UpperCaseRedactor())
+        using var provider = _Build(sink, static setup =>
+            setup.MaskText(@"\b\d{14}\b", "[id]").MaskText(new UpperCaseRedactor())
         );
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
 
@@ -218,13 +212,11 @@ public sealed partial class LogTextRedactionTests : TestBase
     {
         // given: a backtracking pattern that cannot finish within its timeout
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            static setup =>
-                setup.MaskText(
-                    new Regex("(?<run>a+)+$", RegexOptions.None, TimeSpan.FromMilliseconds(1)),
-                    replacement: "[masked]"
-                )
+        using var provider = _Build(sink, static setup =>
+            setup.MaskText(
+                new Regex("(?<run>a+)+$", RegexOptions.None, TimeSpan.FromMilliseconds(1)),
+                replacement: "[masked]"
+            )
         );
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
 
@@ -471,9 +463,8 @@ public sealed partial class LogTextRedactionTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            static setup => setup.MaskText(_Pattern(), scope: static scope => scope.MinimumLevel = LogLevel.Critical)
+        using var provider = _Build(sink, static setup =>
+            setup.MaskText(_Pattern(), scope: static scope => scope.MinimumLevel = LogLevel.Critical)
         );
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
         var original = new InvalidOperationException($"no citizen {_NationalId}");

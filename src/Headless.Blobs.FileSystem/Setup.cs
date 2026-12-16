@@ -94,30 +94,26 @@ public static class SetupFileSystemBlob
         var normalizer = new CrossOsNamingNormalizer();
         services.AddKeyedSingleton(name, new BlobNamingNormalizerRegistration(normalizer));
 
-        services.AddKeyedSingleton<IBlobStorage>(
-            name,
-            (serviceProvider, _) =>
-                new FileSystemBlobStorage(
-                    Options.Create(
-                        serviceProvider.GetRequiredService<IOptionsMonitor<FileSystemBlobStorageOptions>>().Get(name)
-                    ),
-                    serviceProvider.GetRequiredService<IJsonSerializer>(),
-                    normalizer,
-                    serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
-                    serviceProvider.GetService<ILogger<FileSystemBlobStorage>>()
-                )
+        services.AddKeyedSingleton<IBlobStorage>(name, (serviceProvider, _) =>
+            new FileSystemBlobStorage(
+                Options.Create(
+                    serviceProvider.GetRequiredService<IOptionsMonitor<FileSystemBlobStorageOptions>>().Get(name)
+                ),
+                serviceProvider.GetRequiredService<IJsonSerializer>(),
+                normalizer,
+                serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
+                serviceProvider.GetService<ILogger<FileSystemBlobStorage>>()
+            )
         );
 
         // Keyed container-management capability for this named instance (separate registration, not a cast).
-        services.AddKeyedSingleton<IBlobContainerManager>(
-            name,
-            (serviceProvider, _) =>
-                new FileSystemBlobContainerManager(
-                    Options.Create(
-                        serviceProvider.GetRequiredService<IOptionsMonitor<FileSystemBlobStorageOptions>>().Get(name)
-                    ),
-                    normalizer
-                )
+        services.AddKeyedSingleton<IBlobContainerManager>(name, (serviceProvider, _) =>
+            new FileSystemBlobContainerManager(
+                Options.Create(
+                    serviceProvider.GetRequiredService<IOptionsMonitor<FileSystemBlobStorageOptions>>().Get(name)
+                ),
+                normalizer
+            )
         );
 
         return services;

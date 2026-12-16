@@ -1114,17 +1114,14 @@ internal sealed partial class RelationalDataStorage
                     var released = 0;
                     foreach (var identity in ordered)
                     {
-                        var write = _Write(
-                            condition: condition,
-                            bind: command =>
+                        var write = _Write(condition: condition, bind: command =>
+                        {
+                            _BindLane(command, identity.Lane);
+                            if (received)
                             {
-                                _BindLane(command, identity.Lane);
-                                if (received)
-                                {
-                                    _BindInboxAttempt(command, identity.InboxAttemptFence, matchStorageId: true);
-                                }
+                                _BindInboxAttempt(command, identity.InboxAttemptFence, matchStorageId: true);
                             }
-                        );
+                        });
                         var result = await FencedRows
                             .ReleaseAsync(
                                 leaseTable,
@@ -1167,16 +1164,12 @@ internal sealed partial class RelationalDataStorage
     {
         var identity = deferral.Identity;
         var leaseTable = _t.ReceivedLease;
-        var write = _Write(
-            set: _deferReceivedRetrySet,
-            condition: _releaseLeaseCondition[1],
-            bind: command =>
-            {
-                _BindLane(command, identity.Lane);
-                _dialect.AddDuration(command, "RetryDelay", deferral.Delay);
-                _BindInboxAttempt(command, identity.InboxAttemptFence, matchStorageId: true);
-            }
-        );
+        var write = _Write(set: _deferReceivedRetrySet, condition: _releaseLeaseCondition[1], bind: command =>
+        {
+            _BindLane(command, identity.Lane);
+            _dialect.AddDuration(command, "RetryDelay", deferral.Delay);
+            _BindInboxAttempt(command, identity.InboxAttemptFence, matchStorageId: true);
+        });
 
         // The deferral releases the held generation with the new due time, so the row waits out the circuit instead of
         // its lease.

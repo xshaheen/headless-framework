@@ -56,9 +56,7 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
             await provider.ProvisionResourcesAsync(AbortToken);
 
             // then
-            (await administration.TopicExistsAsync(topic, AbortToken))
-                .Value.Should()
-                .BeTrue();
+            (await administration.TopicExistsAsync(topic, AbortToken)).Value.Should().BeTrue();
             (await administration.QueueExistsAsync(queue, AbortToken)).Value.Should().BeTrue();
             var rules = new List<string>();
             await foreach (var rule in administration.GetRulesAsync(topic, subscription, AbortToken))
@@ -99,9 +97,7 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
             await provider.DeleteResourcesAsync(AbortToken);
 
             // then — the owned entities go and the shared topic stays
-            (await administration.QueueExistsAsync(queue, AbortToken))
-                .Value.Should()
-                .BeFalse();
+            (await administration.QueueExistsAsync(queue, AbortToken)).Value.Should().BeFalse();
             (await administration.SubscriptionExistsAsync(topic, subscription, AbortToken)).Value.Should().BeFalse();
             (await administration.TopicExistsAsync(topic, AbortToken))
                 .Value.Should()
@@ -134,9 +130,7 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
             await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
 
             // then — nothing was created, and the readiness warm-up names what is missing
-            (await administration.TopicExistsAsync(topic, AbortToken))
-                .Value.Should()
-                .BeFalse();
+            (await administration.TopicExistsAsync(topic, AbortToken)).Value.Should().BeFalse();
             (await administration.QueueExistsAsync(queue, AbortToken)).Value.Should().BeFalse();
             await FluentActions
                 .Awaiting(() => warmup.WarmUpAsync(AbortToken))

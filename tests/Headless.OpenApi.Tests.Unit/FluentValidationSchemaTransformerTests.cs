@@ -168,17 +168,15 @@ public sealed class FluentValidationSchemaTransformerTests : TestBase
     {
         using var logs = new CapturingLoggerProvider();
 
-        var document = await _GetDocumentAsync(
-            logs,
-            options =>
-                options.FluentValidationRules.Add(
-                    new FluentValidationRule
-                    {
-                        RuleName = "Broken",
-                        Matches = validator => validator is ILengthValidator,
-                        Apply = _ => throw new InvalidOperationException("broken rule"),
-                    }
-                )
+        var document = await _GetDocumentAsync(logs, options =>
+            options.FluentValidationRules.Add(
+                new FluentValidationRule
+                {
+                    RuleName = "Broken",
+                    Matches = validator => validator is ILengthValidator,
+                    Apply = _ => throw new InvalidOperationException("broken rule"),
+                }
+            )
         );
 
         ((int?)document.Schema("ContactRequest")["properties"]!["given_name"]!["maxLength"]).Should().Be(40);

@@ -58,14 +58,11 @@ public sealed class NatsHealthCheckRegistrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureHeadlessHealthCheck(
-            "messaging-nats",
-            options =>
-            {
-                options.FailureStatus = HealthStatus.Degraded;
-                options.Timeout = TimeSpan.FromSeconds(2);
-            }
-        );
+        services.ConfigureHeadlessHealthCheck("messaging-nats", options =>
+        {
+            options.FailureStatus = HealthStatus.Degraded;
+            options.Timeout = TimeSpan.FromSeconds(2);
+        });
 
         // when
         services.AddHeadlessMessaging(setup => setup.UseNats("nats://localhost:4222"));

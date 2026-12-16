@@ -230,8 +230,7 @@ internal sealed class CloudflareProxyMiddleware
 
     private static Task _RejectAsync(HttpContext context)
     {
-        var problemDetails =
-            context.RequestServices.GetService<IProblemDetailsCreator>()?.Forbidden()
+        var problemDetails = context.RequestServices.GetService<IProblemDetailsCreator>()?.Forbidden()
             ?? new ProblemDetails { Status = StatusCodes.Status403Forbidden, Title = "Forbidden" };
 
         // The same URL answers 200 through Cloudflare, so no cache may keep this answer.

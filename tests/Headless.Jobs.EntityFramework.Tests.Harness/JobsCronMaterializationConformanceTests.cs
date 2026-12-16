@@ -14,7 +14,6 @@ using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-#pragma warning disable RCS1196 // False positive: on an array, the instance form binds to the in-place MemoryExtensions.Reverse(Span<T>), which returns void.
 namespace Tests;
 
 public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOptionsBuilder> configureStore) : TestBase
@@ -91,9 +90,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
         candidates.Should().OnlyContain(row => row.Function == "stale-caller");
         (await _LoadOccurrencesAsync(factory)).Should().BeEmpty();
         // A subsequent write to the fenced definition must succeed after the failed transaction rolls back.
-        (await factory.Store.InsertCronJobOccurrencesAsync([candidates[0]], AbortToken))
-            .Should()
-            .Be(1);
+        (await factory.Store.InsertCronJobOccurrencesAsync([candidates[0]], AbortToken)).Should().Be(1);
     }
 
     public virtual async Task retry_rebuilds_context_candidates_and_definition_snapshots()

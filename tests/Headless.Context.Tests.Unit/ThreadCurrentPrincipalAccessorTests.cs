@@ -108,8 +108,6 @@ public sealed class ThreadCurrentPrincipalAccessorTests
         closed.SetResult();
 
         // then
-        (await task)
-            .Should()
-            .NotBeSameAs(overridden);
+        (await task).Should().NotBeSameAs(overridden);
     }
 }

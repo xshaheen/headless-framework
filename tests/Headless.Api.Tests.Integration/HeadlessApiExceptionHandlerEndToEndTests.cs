@@ -491,14 +491,11 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         var app = builder.Build();
 
         app.UseExceptionHandler();
-        app.MapGet(
-            "/throw",
-            () =>
-            {
-                endpoint();
-                return Results.Ok();
-            }
-        );
+        app.MapGet("/throw", () =>
+        {
+            endpoint();
+            return Results.Ok();
+        });
 
         await app.StartAsync(AbortToken);
         return app;

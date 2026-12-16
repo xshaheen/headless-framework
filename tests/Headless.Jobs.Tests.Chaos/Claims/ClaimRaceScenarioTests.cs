@@ -105,9 +105,7 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
 
             for (var m = 0; m < _Mutators; m++)
             {
-#pragma warning disable AsyncFixer04 // False positive: every mutator is awaited below, before the token source is disposed.
                 mutators[m] = _MutateAsync(store, timeJobs, ledger, ids, seed + m, stopMutating.Token);
-#pragma warning restore AsyncFixer04
             }
 
             var unfinished = await _WaitForAllFinishedAsync(spread + TimeSpan.FromMinutes(2), ct);
@@ -133,13 +131,8 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
                 );
             }
 
-            ChaosReport.Record(
-                fixture.Store,
-                _Scenario,
-                violations,
-                verdict.Describe(),
-                verdict.Evidence(),
-                line => output?.WriteLine(line)
+            ChaosReport.Record(fixture.Store, _Scenario, violations, verdict.Describe(), verdict.Evidence(), line =>
+                output?.WriteLine(line)
             );
 
             _AssertOracleCatchesSabotage(ids, ledger, finals);

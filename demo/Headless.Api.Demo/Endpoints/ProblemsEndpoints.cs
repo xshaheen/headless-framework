@@ -15,37 +15,25 @@ public static class ProblemsEndpoints
         api.MapGet("authorized", () => Results.Ok()).RequireAuthorization();
         api.MapGet("policy-authorized", () => Results.Ok()).RequireAuthorization("NamePolicy");
 
-        api.MapPost(
-            "entity-not-found",
-            () =>
-            {
-                throw new EntityNotFoundException("Entity", "Key");
-            }
-        );
+        api.MapPost("entity-not-found", () =>
+        {
+            throw new EntityNotFoundException("Entity", "Key");
+        });
 
-        api.MapPost(
-            "internal-error",
-            () =>
-            {
-                throw new InvalidOperationException("This is a test exception.");
-            }
-        );
+        api.MapPost("internal-error", () =>
+        {
+            throw new InvalidOperationException("This is a test exception.");
+        });
 
-        api.MapPost(
-            "conflict",
-            () =>
-            {
-                throw new ConflictException(new ErrorDescriptor("error-code", "Error message"));
-            }
-        );
+        api.MapPost("conflict", () =>
+        {
+            throw new ConflictException(new ErrorDescriptor("error-code", "Error message"));
+        });
 
-        api.MapPost(
-            "unprocessable",
-            () =>
-            {
-                throw new ValidationException([new("Property", "Error message") { ErrorCode = "error-code" }]);
-            }
-        );
+        api.MapPost("unprocessable", () =>
+        {
+            throw new ValidationException([new("Property", "Error message") { ErrorCode = "error-code" }]);
+        });
 
         api.MapPost("bound-body", (BoundBodyRequest request) => Results.Ok(request));
     }

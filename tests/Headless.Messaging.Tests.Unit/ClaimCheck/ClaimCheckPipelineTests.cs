@@ -138,15 +138,12 @@ public sealed class ClaimCheckPipelineTests : TestBase
     public async Task should_keep_a_failed_published_row_reference_only()
     {
         // given: one send in all, which the broker refuses
-        await using var host = await _StartAsync(
-            thresholdBytes: 1,
-            static setup =>
-            {
-                var policy = setup.Options.RetryPolicy;
-                policy.RetryStrategy.MaxRetryAttempts = 0;
-                policy.MaxPersistedRetries = 0;
-            }
-        );
+        await using var host = await _StartAsync(thresholdBytes: 1, static setup =>
+        {
+            var policy = setup.Options.RetryPolicy;
+            policy.RetryStrategy.MaxRetryAttempts = 0;
+            policy.MaxPersistedRetries = 0;
+        });
         host.Faults.FailPublishes(1);
 
         // when
@@ -192,9 +189,7 @@ public sealed class ClaimCheckPipelineTests : TestBase
         var enqueue = () => host.EnqueueAsync(_OrderId, options, AbortToken);
 
         // then
-        (await enqueue.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Message.Should()
-            .Contain("reserved");
+        (await enqueue.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("reserved");
     }
 
     [Theory]
@@ -269,9 +264,7 @@ public sealed class ClaimCheckPipelineTests : TestBase
         var row = await host.WaitForRowAsync(static row => row.Retries >= 1 || row.NextRetryAt != null, AbortToken);
 
         // then
-        (await _FingerprintAsync(host, row))
-            .Should()
-            .NotBe(MessagingFailureFingerprints.ClaimCheckMissing);
+        (await _FingerprintAsync(host, row)).Should().NotBe(MessagingFailureFingerprints.ClaimCheckMissing);
         _probe.Exhausted.Should().BeEmpty();
         _probe.Attempts(_OrderId).Should().Be(0);
     }
@@ -299,10 +292,8 @@ public sealed class ClaimCheckPipelineTests : TestBase
     {
         // when
         var start = () =>
-            PipelineHosts.StartAsync(
-                _probe,
-                AbortToken,
-                contract: static contract => contract.OnQueue(static queue => _Claim(queue, 1))
+            PipelineHosts.StartAsync(_probe, AbortToken, contract: static contract =>
+                contract.OnQueue(static queue => _Claim(queue, 1))
             );
 
         // then

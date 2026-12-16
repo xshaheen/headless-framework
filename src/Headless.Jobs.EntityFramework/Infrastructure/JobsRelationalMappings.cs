@@ -25,22 +25,18 @@ internal sealed record CronDefinitionRelationalMapping(
         where TCronJob : CronJobEntity
     {
         var entityType = typeof(TCronJob);
-        var entity =
-            dbContext.Model.FindEntityType(entityType)
+        var entity = dbContext.Model.FindEntityType(entityType)
             ?? throw new InvalidOperationException($"{entityType.Name} is not mapped by the Jobs DbContext.");
-        var tableName =
-            entity.GetTableName()
+        var tableName = entity.GetTableName()
             ?? throw new InvalidOperationException($"{entityType.Name} is not mapped to a relational table.");
         var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
         var sql = dbContext.GetService<ISqlGenerationHelper>();
 
         string Column(string propertyName)
         {
-            var property =
-                entity.FindProperty(propertyName)
+            var property = entity.FindProperty(propertyName)
                 ?? throw new InvalidOperationException($"{entityType.Name}.{propertyName} is not mapped.");
-            var column =
-                property.GetColumnName(store)
+            var column = property.GetColumnName(store)
                 ?? throw new InvalidOperationException($"{entityType.Name}.{propertyName} has no column mapping.");
             return sql.DelimitIdentifier(column);
         }
@@ -102,22 +98,18 @@ internal sealed record CronOccurrenceRelationalMapping(
         where TCronJob : CronJobEntity
     {
         var entityType = typeof(CronJobOccurrenceEntity<TCronJob>);
-        var entity =
-            dbContext.Model.FindEntityType(entityType)
+        var entity = dbContext.Model.FindEntityType(entityType)
             ?? throw new InvalidOperationException($"{entityType.Name} is not mapped by the Jobs DbContext.");
-        var tableName =
-            entity.GetTableName()
+        var tableName = entity.GetTableName()
             ?? throw new InvalidOperationException($"{entityType.Name} is not mapped to a relational table.");
         var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
         var sql = dbContext.GetService<ISqlGenerationHelper>();
 
         string Column(string propertyName)
         {
-            var property =
-                entity.FindProperty(propertyName)
+            var property = entity.FindProperty(propertyName)
                 ?? throw new InvalidOperationException($"{entityType.Name}.{propertyName} is not mapped.");
-            var column =
-                property.GetColumnName(store)
+            var column = property.GetColumnName(store)
                 ?? throw new InvalidOperationException($"{entityType.Name}.{propertyName} has no column mapping.");
             return sql.DelimitIdentifier(column);
         }
@@ -168,22 +160,18 @@ internal sealed record TimeJobRelationalMapping(
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
         var entityType = typeof(TTimeJob);
-        var entity =
-            dbContext.Model.FindEntityType(entityType)
+        var entity = dbContext.Model.FindEntityType(entityType)
             ?? throw new InvalidOperationException($"{entityType.Name} is not mapped by the Jobs DbContext.");
-        var tableName =
-            entity.GetTableName()
+        var tableName = entity.GetTableName()
             ?? throw new InvalidOperationException($"{entityType.Name} is not mapped to a relational table.");
         var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
         var sql = dbContext.GetService<ISqlGenerationHelper>();
 
         string Column(string propertyName)
         {
-            var property =
-                entity.FindProperty(propertyName)
+            var property = entity.FindProperty(propertyName)
                 ?? throw new InvalidOperationException($"{entityType.Name}.{propertyName} is not mapped.");
-            var column =
-                property.GetColumnName(store)
+            var column = property.GetColumnName(store)
                 ?? throw new InvalidOperationException($"{entityType.Name}.{propertyName} has no column mapping.");
             return sql.DelimitIdentifier(column);
         }
@@ -215,14 +203,12 @@ internal sealed record JobsLeaseColumns(
 {
     public static JobsLeaseColumns Create(IEntityType entity, StoreObjectIdentifier store, ISqlGenerationHelper sql)
     {
-        var lease =
-            entity.FindComplexProperty(nameof(TimeJobEntity.Lease))
+        var lease = entity.FindComplexProperty(nameof(TimeJobEntity.Lease))
             ?? throw new InvalidOperationException($"{entity.ClrType.Name}.Lease is not mapped.");
 
         string Column(string propertyName)
         {
-            var column =
-                lease.ComplexType.FindProperty(propertyName)?.GetColumnName(store)
+            var column = lease.ComplexType.FindProperty(propertyName)?.GetColumnName(store)
                 ?? throw new InvalidOperationException(
                     $"{entity.ClrType.Name}.Lease.{propertyName} has no column mapping."
                 );

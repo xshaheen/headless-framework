@@ -72,9 +72,8 @@ public static class SetupMessagingNats
         {
             Argument.IsNotNull(config);
 
-            return _RegisterNats(
-                setup,
-                services => services.Configure<NatsMessagingOptions, NatsMessagingOptionsValidator>(config)
+            return _RegisterNats(setup, services =>
+                services.Configure<NatsMessagingOptions, NatsMessagingOptionsValidator>(config)
             );
         }
 
@@ -88,9 +87,8 @@ public static class SetupMessagingNats
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterNats(
-                setup,
-                services => services.Configure<NatsMessagingOptions, NatsMessagingOptionsValidator>(configure)
+            return _RegisterNats(setup, services =>
+                services.Configure<NatsMessagingOptions, NatsMessagingOptionsValidator>(configure)
             );
         }
 
@@ -108,9 +106,8 @@ public static class SetupMessagingNats
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterNats(
-                setup,
-                services => services.Configure<NatsMessagingOptions, NatsMessagingOptionsValidator>(configure)
+            return _RegisterNats(setup, services =>
+                services.Configure<NatsMessagingOptions, NatsMessagingOptionsValidator>(configure)
             );
         }
     }
@@ -220,9 +217,8 @@ public static class SetupMessagingNats
             // A ping on a connection that lost the server waits for the client's reconnect, which never ends while the
             // server is down, so without a limit the health request hangs until the caller gives up. A package default,
             // so configuration and an application's ConfigureHeadlessHealthCheck call override it.
-            services.ConfigureHeadlessHealthCheckDefault(
-                "messaging-nats",
-                static options => options.Timeout = TimeSpan.FromSeconds(5)
+            services.ConfigureHeadlessHealthCheckDefault("messaging-nats", static options =>
+                options.Timeout = TimeSpan.FromSeconds(5)
             );
         }
     }

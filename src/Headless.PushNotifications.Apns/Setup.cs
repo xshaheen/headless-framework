@@ -255,17 +255,14 @@ public static class SetupApnsPushNotifications
         var httpClientName = GetHttpClientName(name);
 
         services
-            .AddHttpClient(
-                httpClientName,
-                (serviceProvider, client) =>
-                {
-                    var options = serviceProvider.GetRequiredService<IOptionsMonitor<ApnsOptions>>().Get(name);
-                    client.BaseAddress = GetBaseAddress(options);
-                    client.DefaultRequestVersion = HttpVersion.Version20;
-                    client.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact;
-                    configureClient?.Invoke(client);
-                }
-            )
+            .AddHttpClient(httpClientName, (serviceProvider, client) =>
+            {
+                var options = serviceProvider.GetRequiredService<IOptionsMonitor<ApnsOptions>>().Get(name);
+                client.BaseAddress = GetBaseAddress(options);
+                client.DefaultRequestVersion = HttpVersion.Version20;
+                client.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact;
+                configureClient?.Invoke(client);
+            })
             .ConfigurePrimaryHttpMessageHandler(serviceProvider =>
                 _CreatePrimaryHandler(serviceProvider, name, configurePrimaryHandler)
             )
@@ -277,9 +274,8 @@ public static class SetupApnsPushNotifications
             // A push is not deduplicated by APNs, so the client is declared unsafe; _ConfigureResilience then narrows
             // retry to pre-send faults. Declaring the effect also removes a host-wide resilience handler, whose stock
             // retry would otherwise wrap this pipeline and resend 429 and 5xx responses.
-            .AddEffectResilienceHandler(
-                OutboundEffect.Unsafe,
-                configureResilience: options => _ConfigureResilience(options, configureResilience)
+            .AddEffectResilienceHandler(OutboundEffect.Unsafe, configureResilience: options =>
+                _ConfigureResilience(options, configureResilience)
             );
 
         // Channel management lives on its own host and port, so it gets its own client; it shares the primary
@@ -287,25 +283,21 @@ public static class SetupApnsPushNotifications
         var channelClientName = GetChannelHttpClientName(name);
 
         services
-            .AddHttpClient(
-                channelClientName,
-                (serviceProvider, client) =>
-                {
-                    var options = serviceProvider.GetRequiredService<IOptionsMonitor<ApnsOptions>>().Get(name);
-                    client.BaseAddress = GetChannelManagementAddress(options);
-                    client.DefaultRequestVersion = HttpVersion.Version20;
-                    client.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact;
-                    configureChannelClient?.Invoke(client);
-                }
-            )
+            .AddHttpClient(channelClientName, (serviceProvider, client) =>
+            {
+                var options = serviceProvider.GetRequiredService<IOptionsMonitor<ApnsOptions>>().Get(name);
+                client.BaseAddress = GetChannelManagementAddress(options);
+                client.DefaultRequestVersion = HttpVersion.Version20;
+                client.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact;
+                configureChannelClient?.Invoke(client);
+            })
             .ConfigurePrimaryHttpMessageHandler(serviceProvider =>
                 _CreatePrimaryHandler(serviceProvider, name, configurePrimaryHandler)
             )
             .SetHandlerLifetime(Timeout.InfiniteTimeSpan)
             .RemoveAllLoggers()
-            .AddEffectResilienceHandler(
-                OutboundEffect.Unsafe,
-                configureResilience: options => _ConfigureResilience(options, configureResilience)
+            .AddEffectResilienceHandler(OutboundEffect.Unsafe, configureResilience: options =>
+                _ConfigureResilience(options, configureResilience)
             );
 
         // One instance serves both service types, so the typed and shared paths share its HTTP client, provider
@@ -329,17 +321,14 @@ public static class SetupApnsPushNotifications
         }
 
         services.AddKeyedSingleton(name, (serviceProvider, _) => _CreateService(serviceProvider, httpClientName, name));
-        services.AddKeyedSingleton<IPushNotificationService>(
-            name,
-            static (serviceProvider, key) => serviceProvider.GetRequiredKeyedService<ApnsPushNotificationService>(key)
+        services.AddKeyedSingleton<IPushNotificationService>(name, static (serviceProvider, key) =>
+            serviceProvider.GetRequiredKeyedService<ApnsPushNotificationService>(key)
         );
-        services.AddKeyedSingleton<IApnsPushNotificationService>(
-            name,
-            static (serviceProvider, key) => serviceProvider.GetRequiredKeyedService<ApnsPushNotificationService>(key)
+        services.AddKeyedSingleton<IApnsPushNotificationService>(name, static (serviceProvider, key) =>
+            serviceProvider.GetRequiredKeyedService<ApnsPushNotificationService>(key)
         );
-        services.AddKeyedSingleton<IApnsBroadcastChannelService>(
-            name,
-            (serviceProvider, _) => _CreateChannelService(serviceProvider, channelClientName, name)
+        services.AddKeyedSingleton<IApnsBroadcastChannelService>(name, (serviceProvider, _) =>
+            _CreateChannelService(serviceProvider, channelClientName, name)
         );
     }
 

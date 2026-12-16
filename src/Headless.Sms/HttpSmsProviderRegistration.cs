@@ -104,9 +104,8 @@ public static class HttpSmsProviderRegistration
 
         if (registersBulkForward)
         {
-            services.AddKeyedSingleton<IBulkSmsSender>(
-                name,
-                (sp, _) => (IBulkSmsSender)sp.GetRequiredKeyedService<ISmsSender>(name)
+            services.AddKeyedSingleton<IBulkSmsSender>(name, (sp, _) =>
+                (IBulkSmsSender)sp.GetRequiredKeyedService<ISmsSender>(name)
             );
         }
     }

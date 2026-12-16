@@ -116,8 +116,7 @@ public sealed class FeatureManager(
                 continue;
             }
 
-            var values =
-                _TryAnswerFromCache(cached?[i]?.Entries, pendingForProvider)
+            var values = _TryAnswerFromCache(cached?[i]?.Entries, pendingForProvider)
                 ?? await provider
                     .GetAllAsync(pendingForProvider, cached?[i]?.Key, cancellationToken)
                     .ConfigureAwait(false);
@@ -412,8 +411,7 @@ public sealed class FeatureManager(
     {
         Argument.IsNotNull(name);
 
-        var feature =
-            await definitionManager.FindAsync(name, cancellationToken).ConfigureAwait(false)
+        var feature = await definitionManager.FindAsync(name, cancellationToken).ConfigureAwait(false)
             ?? throw new ConflictException(errorsDescriptor.FeatureIsNotDefined(name));
 
         // A feature that names its providers (for example only "Edition") must not take a value from another one: a
@@ -728,8 +726,9 @@ public sealed class FeatureManager(
 
         foreach (var featureNameValue in featureNameValues)
         {
-            var feature =
-                await definitionManager.FindAsync(featureNameValue.Name, cancellationToken).ConfigureAwait(false)
+            var feature = await definitionManager
+                .FindAsync(featureNameValue.Name, cancellationToken)
+                .ConfigureAwait(false)
                 ?? throw new ConflictException(errorsDescriptor.FeatureIsNotDefined(featureNameValue.Name));
 
             foreach (var provider in writableProviders)
@@ -863,8 +862,7 @@ public sealed class FeatureManager(
             Argument.IsNotNull(providerName);
         }
 
-        var definition =
-            await definitionManager.FindAsync(name, cancellationToken).ConfigureAwait(false)
+        var definition = await definitionManager.FindAsync(name, cancellationToken).ConfigureAwait(false)
             ?? throw new ConflictException(errorsDescriptor.FeatureIsNotDefined(name));
 
         return await _CoreGetOrDefaultAsync(definition, providerName, providerKey, fallback, cancellationToken)
