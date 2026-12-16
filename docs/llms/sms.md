@@ -40,7 +40,7 @@ builder.Services.AddHeadlessSms(setup =>
 - Give each named sender a non-blank name that is unique in the call (ordinal comparison), and exactly one provider. A blank name throws `ArgumentException`. A duplicate name, or zero or several providers in one named instance, throws `InvalidOperationException`.
 - Resolve a named sender with `ISmsSenderProvider.GetSender(name)`, which throws `InvalidOperationException` for an unregistered name, or `GetSenderOrNull(name)`, which returns `null`. Both throw `ArgumentException` for a blank name. To validate a name from outside input, check `ISmsSenderProvider.RegisteredNames` first. `ISmsSenderProvider` never returns the default sender, and `RegisteredNames` does not list it.
 - Use `UseDevelopment` or `UseNoop` in development and in tests, so no real SMS leaves the machine.
-- Read what a development sender captured through `ISmsCaptureStore`, not by parsing its file. Follow new messages with `WaitForChangeAsync`, not by polling `Query`.
+- Read development captures through `ISmsCaptureStore`. Use `WaitForSmsAsync` for one matching message and `WaitForChangeAsync` for a live feed. Avoid polling `Query` or parsing the file.
 - Address one recipient with `SendSingleSmsRequest.Destination` and the body with `Text`. The request has no `To` or `Message` property. `SmsRequestDestination` takes the country calling code (`Code`) and the local number (`Number`) as separate values.
 - Check `response.Success` after every send. A provider or transport failure returns a failed `SendSingleSmsResponse`. Only cancellation and argument validation (a null request, a null destination, empty text) throw. The response has `Success` and `FailureError`, not `IsSuccess` or `ErrorMessage`.
 - Never retry an `Unknown` failure automatically: a timeout or reset after sending is `Unknown`, because the provider may have delivered the message, and a retry can send it twice. A `Transient` failure means the request never left the process, so a retry is safe.
@@ -443,24 +443,31 @@ builder.Services.AddHeadlessSms(setup =>
 });
 
 // Test
-public sealed class SignupTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+public sealed class SignupTests(WebApplicationFactory<Program> factory)
+    : Headless.Testing.Tests.TestBase, IClassFixture<WebApplicationFactory<Program>>
 {
     [Fact]
     public async Task sends_the_otp()
     {
         var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Testing"));
         var store = app.Services.GetRequiredService<ISmsCaptureStore>();
-        store.Clear(); // the store is a process-wide singleton; clear it so earlier tests do not leak in
+        var before = store.Version;
 
-        await app.CreateClient().PostAsJsonAsync("/otp", new { phone = "+201001234567" });
+        await app.CreateClient().PostAsJsonAsync("/otp", new { phone = "+201001234567" }, AbortToken);
 
-        var sms = store.Query(new SmsCaptureQuery { Search = "+201001234567" }).Should().ContainSingle().Subject;
+        var sms = await store.WaitForSmsAsync(
+            x => x.Sequence > before && x.Destinations.Any(d => d.ToString(hasPlusPrefix: true) == "+201001234567"),
+            TimeSpan.FromSeconds(5),
+            AbortToken
+        );
         sms.Text.Should().Contain("code");
     }
 }
 ```
 
-The store is shared by every test that uses the same host, so run such tests in one xUnit collection, or filter `Query` by a value unique to the test (a recipient or `SenderName`).
+`WaitForSmsAsync` in `Headless.Sms` returns the oldest matching message still in the store, including earlier captures. It leaves the message in place. Record `Version` before triggering the send to exclude earlier captures. If tests share a host, give each a unique recipient or sender name. Keep the predicate short and free of side effects. It runs outside the store lock and can see a capture more than once.
+
+Pass a finite timeout. Zero checks one snapshot. The whole wait uses real time even when the app clock is frozen. A missing match raises `TimeoutException` and caller cancellation raises `OperationCanceledException`. Negative values (including `Timeout.InfiniteTimeSpan`) and values above 4,294,967,294 milliseconds raise `ArgumentOutOfRangeException`.
 
 ### Design and runtime behavior
 

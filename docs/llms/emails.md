@@ -43,7 +43,7 @@ builder.Services.AddHeadlessEmails(setup =>
 - Give each named sender a non-empty name that is unique in the call, and exactly one provider. A blank name throws `ArgumentException`. A duplicate name, or zero or several providers in one named instance, throws `InvalidOperationException`.
 - Resolve a named sender with `IEmailSenderProvider.GetSender(name)`, which throws `InvalidOperationException` for an unregistered name, or `GetSenderOrNull(name)`, which returns `null`. To validate a name from outside input, check `IEmailSenderProvider.RegisteredNames` first. `IEmailSenderProvider` never returns the default sender, and `RegisteredNames` does not list it.
 - Use `UseDevelopment` or `UseNoop` in development and in tests, gated on `builder.Environment.IsDevelopment()`, so no real email leaves the machine.
-- Read what a development sender captured through `IEmailCaptureStore` (`Query`, `Get`, `WriteEmlAsync`), not by parsing its file. Follow new emails with `WaitForChangeAsync`, not by polling `Query`.
+- Read development captures through `IEmailCaptureStore`. Use `WaitForEmailAsync` for one matching email and `WaitForChangeAsync` for a live feed. Avoid polling `Query` or parsing the file.
 - Set both `From` and `Destination` on `SendSingleEmailRequest`; they are `required`. Set `MessageHtml`, `MessageText`, or both. A request with neither body throws `InvalidOperationException` from every sender except `UseNoop`, which discards everything without validation.
 - Check `response.Success` after every `SendAsync`. A provider or transport failure returns a failed `SendSingleEmailResponse` with a non-null `FailureError`. Only cancellation by your token and argument validation throw.
 - Keep an attachment's `File` memory unchanged until `SendAsync` returns. The providers read it during the send, without a copy.
@@ -436,24 +436,31 @@ builder.Services.AddHeadlessEmails(setup =>
 });
 
 // Test
-public sealed class SignupTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+public sealed class SignupTests(WebApplicationFactory<Program> factory)
+    : Headless.Testing.Tests.TestBase, IClassFixture<WebApplicationFactory<Program>>
 {
     [Fact]
     public async Task sends_the_welcome_email()
     {
         var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Testing"));
         var store = app.Services.GetRequiredService<IEmailCaptureStore>();
-        store.Clear(); // the store is a process-wide singleton; clear it so earlier tests do not leak in
+        var before = store.Version;
 
-        await app.CreateClient().PostAsJsonAsync("/signup", new { email = "lina@example.com" });
+        await app.CreateClient().PostAsJsonAsync("/signup", new { email = "lina@example.com" }, AbortToken);
 
-        var email = store.Query(new EmailCaptureQuery { Search = "lina@example.com" }).Should().ContainSingle().Subject;
+        var email = await store.WaitForEmailAsync(
+            x => x.Sequence > before && x.To.Any(a => a.EmailAddress == "lina@example.com"),
+            TimeSpan.FromSeconds(5),
+            AbortToken
+        );
         email.Subject.Should().Be("Welcome");
     }
 }
 ```
 
-The store is shared by every test that uses the same host, so run such tests in one xUnit collection, or filter `Query` by a value unique to the test (a recipient or `SenderName`).
+`WaitForEmailAsync` in `Headless.Emails` returns the oldest matching email still in the store, including earlier captures. It leaves the email in place. Record `Version` before triggering the send to exclude earlier captures. If tests share a host, give each a unique recipient or sender name. Keep the predicate short and free of side effects. It runs outside the store lock and can see a capture more than once.
+
+Pass a finite timeout. Zero checks one snapshot. The whole wait uses real time even when the app clock is frozen. A missing match raises `TimeoutException` and caller cancellation raises `OperationCanceledException`. Negative values (including `Timeout.InfiniteTimeSpan`) and values above 4,294,967,294 milliseconds raise `ArgumentOutOfRangeException`.
 
 ### Design and runtime behavior
 

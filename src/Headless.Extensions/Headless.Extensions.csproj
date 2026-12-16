@@ -5,6 +5,10 @@
     <RootNamespace>Headless</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Emails.Dev" />
+    <InternalsVisibleTo Include="Headless.Sms.Dev" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- Exclude contentfiles to avoid parallel build race condition with .pp preprocessing.
          Instead, we preprocess the .pp file ourselves in _PreprocessMimeTypes target below. -->
     <PackageReference Include="MimeTypes" GeneratePathProperty="true">
