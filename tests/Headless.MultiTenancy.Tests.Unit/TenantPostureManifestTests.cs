@@ -86,17 +86,12 @@ public sealed class TenantPostureManifestTests : TestBase
         var manifest = new TenantPostureManifest();
         const int contributions = 100;
 
-        await Parallel.ForAsync(
-            0,
-            contributions,
-            AbortToken,
-            (i, _) =>
-            {
-                manifest.RecordSeam("Seam", (TenantPostureStatus)(i % 4), $"capability-{i}");
-                manifest.MarkRuntimeApplied("Seam", $"marker-{i}");
-                return ValueTask.CompletedTask;
-            }
-        );
+        await Parallel.ForAsync(0, contributions, AbortToken, (i, _) =>
+        {
+            manifest.RecordSeam("Seam", (TenantPostureStatus)(i % 4), $"capability-{i}");
+            manifest.MarkRuntimeApplied("Seam", $"marker-{i}");
+            return ValueTask.CompletedTask;
+        });
 
         var seam = manifest.GetSeam("Seam");
         seam.Should().NotBeNull();

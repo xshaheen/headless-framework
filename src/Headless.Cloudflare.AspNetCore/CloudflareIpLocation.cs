@@ -129,8 +129,8 @@ internal sealed class CloudflareIpLocation(
         (cloudflare ?? new IpLocation()) with
         {
             AutonomousSystemNumber = cloudflare?.AutonomousSystemNumber ?? located.AutonomousSystemNumber,
-            AutonomousSystemOrganization =
-                cloudflare?.AutonomousSystemOrganization ?? located.AutonomousSystemOrganization,
+            AutonomousSystemOrganization = cloudflare?.AutonomousSystemOrganization
+                ?? located.AutonomousSystemOrganization,
         };
 
     /// <summary>
@@ -163,8 +163,8 @@ internal sealed class CloudflareIpLocation(
                 : located.AccuracyRadiusKilometers,
             TimeZone = cloudflare.TimeZone ?? located.TimeZone,
             AutonomousSystemNumber = cloudflare.AutonomousSystemNumber ?? located.AutonomousSystemNumber,
-            AutonomousSystemOrganization =
-                cloudflare.AutonomousSystemOrganization ?? located.AutonomousSystemOrganization,
+            AutonomousSystemOrganization = cloudflare.AutonomousSystemOrganization
+                ?? located.AutonomousSystemOrganization,
         };
     }
 

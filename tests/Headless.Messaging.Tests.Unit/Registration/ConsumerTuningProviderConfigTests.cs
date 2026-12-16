@@ -22,9 +22,8 @@ public sealed class ConsumerTuningProviderConfigTests : TestBase
         services.AddHeadlessMessaging(setup =>
             setup
                 .AddConsumer<TunedConsumer>()
-                .Tune(
-                    TunedConsumer.Identity,
-                    consumer => ((IConsumerProviderConfigBuilder)consumer).SetConsumerProviderConfig(config)
+                .Tune(TunedConsumer.Identity, consumer =>
+                    ((IConsumerProviderConfigBuilder)consumer).SetConsumerProviderConfig(config)
                 )
         );
 
@@ -47,16 +46,13 @@ public sealed class ConsumerTuningProviderConfigTests : TestBase
         services.AddHeadlessMessaging(setup =>
             setup
                 .AddConsumer<TunedConsumer>()
-                .Tune(
-                    TunedConsumer.Identity,
-                    consumer =>
-                    {
-                        var builder = (IConsumerProviderConfigBuilder)consumer;
-                        builder.SetConsumerProviderConfig(replaced);
-                        builder.SetConsumerProviderConfig(kept);
-                        builder.SetConsumerProviderConfig(other);
-                    }
-                )
+                .Tune(TunedConsumer.Identity, consumer =>
+                {
+                    var builder = (IConsumerProviderConfigBuilder)consumer;
+                    builder.SetConsumerProviderConfig(replaced);
+                    builder.SetConsumerProviderConfig(kept);
+                    builder.SetConsumerProviderConfig(other);
+                })
         );
 
         // when

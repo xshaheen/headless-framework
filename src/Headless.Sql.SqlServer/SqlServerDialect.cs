@@ -408,11 +408,10 @@ public sealed class SqlServerDialect : ISqlDialect
         // A transaction-owned application lock ends with the transaction. The wait is left to the command timeout; a
         // refusal (a deadlock, or a cancelled wait) is raised so it cannot pass for an acquired lock, and THROW ends the
         // batch, so no later name is locked after a refused one. The result variable is declared once per batch.
-        var locks = statement.ResourceParameters.Select(static parameter =>
-            $"""
-                EXEC @lockResult = sp_getapplock @Resource = @{parameter}, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = -1;
-                IF @lockResult < 0 THROW 51000, N'The application lock was not granted.', 1;
-                """
+        var locks = statement.ResourceParameters.Select(static parameter => $"""
+            EXEC @lockResult = sp_getapplock @Resource = @{parameter}, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = -1;
+            IF @lockResult < 0 THROW 51000, N'The application lock was not granted.', 1;
+            """
         );
 
         return "DECLARE @lockResult int;\n" + string.Join('\n', locks);

@@ -87,9 +87,7 @@ public sealed class HybridCacheAutoRecoveryTests : HybridCacheTestBase
         await _AdvanceAndProcessAsync(cache);
 
         // then — replay landed in L2, queue drained, key invalidation republished (live + post-replay)
-        (await l2.GetAsync<int>(key, AbortToken))
-            .Value.Should()
-            .Be(value);
+        (await l2.GetAsync<int>(key, AbortToken)).Value.Should().Be(value);
         cache.RecoveryQueue.Count.Should().Be(0);
         await publisher
             .Received(2)
@@ -648,9 +646,7 @@ public sealed class HybridCacheAutoRecoveryTests : HybridCacheTestBase
         await _AdvanceAndProcessAsync(cache);
 
         // then — newer write survives on L2
-        (await l2.GetAsync<int>(key, AbortToken))
-            .Value.Should()
-            .Be(2);
+        (await l2.GetAsync<int>(key, AbortToken)).Value.Should().Be(2);
     }
 
     [Fact]

@@ -152,9 +152,7 @@ public sealed class PostgreSqlAuditLogRowsWrittenMetricsTests(PostgreSqlAuditLog
         }
 
         // then
-        (await _CountAuditRowsAsync())
-            .Should()
-            .Be(1);
+        (await _CountAuditRowsAsync()).Should().Be(1);
         _RowsCounted(capture).Should().Be(0);
     }
 

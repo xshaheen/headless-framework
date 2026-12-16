@@ -28,8 +28,8 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
 )
     where TConnection : DbConnection
 {
-    private readonly Func<DbTransaction, bool> _isTransactionCompleted =
-        isTransactionCompleted ?? (static transaction => transaction.Connection is null);
+    private readonly Func<DbTransaction, bool> _isTransactionCompleted = isTransactionCompleted
+        ?? (static transaction => transaction.Connection is null);
 
     /// <summary>
     /// Begins an owned unit on <paramref name="connection" />. The refusal runs inside the factory's begin so it
@@ -179,8 +179,7 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
         CancellationToken cancellationToken
     )
     {
-        var connection =
-            await connectionFactory(cancellationToken).ConfigureAwait(false)
+        var connection = await connectionFactory(cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException(
                 $"The {typeof(TConnection).Name} factory passed to RunAsync returned null. Return a new connection for each attempt."
             );

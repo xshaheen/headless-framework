@@ -25,14 +25,11 @@ public sealed class NoTrailingSlashAttributeTests : TestBase
         var nextCalled = false;
 
         // when
-        await attribute.OnResourceExecutionAsync(
-            context,
-            () =>
-            {
-                nextCalled = true;
-                return Task.FromResult<ResourceExecutedContext>(null!);
-            }
-        );
+        await attribute.OnResourceExecutionAsync(context, () =>
+        {
+            nextCalled = true;
+            return Task.FromResult<ResourceExecutedContext>(null!);
+        });
 
         // then
         nextCalled.Should().BeTrue();
@@ -47,14 +44,11 @@ public sealed class NoTrailingSlashAttributeTests : TestBase
         var nextCalled = false;
 
         // when
-        await attribute.OnResourceExecutionAsync(
-            context,
-            () =>
-            {
-                nextCalled = true;
-                return Task.FromResult<ResourceExecutedContext>(null!);
-            }
-        );
+        await attribute.OnResourceExecutionAsync(context, () =>
+        {
+            nextCalled = true;
+            return Task.FromResult<ResourceExecutedContext>(null!);
+        });
 
         // then
         nextCalled.Should().BeFalse();
@@ -70,14 +64,11 @@ public sealed class NoTrailingSlashAttributeTests : TestBase
         var nextCalled = false;
 
         // when
-        await attribute.OnResourceExecutionAsync(
-            context,
-            () =>
-            {
-                nextCalled = true;
-                return Task.FromResult<ResourceExecutedContext>(null!);
-            }
-        );
+        await attribute.OnResourceExecutionAsync(context, () =>
+        {
+            nextCalled = true;
+            return Task.FromResult<ResourceExecutedContext>(null!);
+        });
 
         // then - root path ends with slash but should be allowed
         // Note: actual behavior - root "/" is blocked because it ends with slash
@@ -95,14 +86,11 @@ public sealed class NoTrailingSlashAttributeTests : TestBase
         var nextCalled = false;
 
         // when
-        await attribute.OnResourceExecutionAsync(
-            context,
-            () =>
-            {
-                nextCalled = true;
-                return Task.FromResult<ResourceExecutedContext>(null!);
-            }
-        );
+        await attribute.OnResourceExecutionAsync(context, () =>
+        {
+            nextCalled = true;
+            return Task.FromResult<ResourceExecutedContext>(null!);
+        });
 
         // then
         nextCalled.Should().BeTrue();

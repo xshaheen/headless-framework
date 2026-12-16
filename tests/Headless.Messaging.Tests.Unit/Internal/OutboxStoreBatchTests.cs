@@ -219,9 +219,7 @@ public sealed class OutboxStoreBatchTests : TestBase
         var act = async () => await batch.FlushAsync(AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Should()
-            .BeSameAs(failure);
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
         await unitOfWork.CompleteAsync(AbortToken);
         harness.Dispatcher.CommittedMessages.Should().BeEmpty();
     }

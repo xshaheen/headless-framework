@@ -172,9 +172,7 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
         await firstHost.GetRequiredService<CredentialCacheInvalidator>().InvalidateAsync(_UserId, AbortToken);
 
         // then
-        (await _AuthenticateApiKeyAsync(firstHost, _ApiKey))
-            .None.Should()
-            .BeTrue();
+        (await _AuthenticateApiKeyAsync(firstHost, _ApiKey)).None.Should().BeTrue();
         (await _AuthenticateApiKeyAsync(secondHost, _ApiKey)).None.Should().BeTrue();
         (await _AuthenticateBasicAsync(firstHost, _Password)).Succeeded.Should().BeFalse();
         (await _AuthenticateBasicAsync(secondHost, _Password)).Succeeded.Should().BeFalse();
@@ -269,15 +267,11 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
         (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
 
         Func<Task<AuthenticateResult>> authenticate = () =>
-            _AuthenticateAsync(
-                host,
-                ApiKeyAuthenticationSchemeOptions.DefaultScheme,
-                request =>
-                {
-                    request.Headers["X-Api-Key"] = _ApiKey;
-                    request.HttpContext.RequestAborted = cancellationToken;
-                }
-            );
+            _AuthenticateAsync(host, ApiKeyAuthenticationSchemeOptions.DefaultScheme, request =>
+            {
+                request.Headers["X-Api-Key"] = _ApiKey;
+                request.HttpContext.RequestAborted = cancellationToken;
+            });
 
         await authenticate.Should().ThrowAsync<OperationCanceledException>();
         await _apiKeyStore.Received(1).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
@@ -384,9 +378,7 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
         stalled.Elapsed = TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1);
 
         // when
-        (await _AuthenticateApiKeyAsync(host, _ApiKey))
-            .Succeeded.Should()
-            .BeTrue();
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
 
         // then
         await _apiKeyStore.Received(2).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
@@ -444,9 +436,7 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
         _apiKeyStore.ClearReceivedCalls();
 
         // when
-        (await _AuthenticateApiKeyAsync(host, _ApiKey))
-            .Succeeded.Should()
-            .BeTrue();
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
         (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
 
         // then
@@ -499,15 +489,11 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
         // given: each host's default IDistributedCache is its own process-local memory cache
         var firstLocal = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
         var secondLocal = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
-        await using var firstHost = _BuildProvider(
-            _Duration,
-            versionStore: firstLocal,
-            storeFactory: _ => _versionStore
+        await using var firstHost = _BuildProvider(_Duration, versionStore: firstLocal, storeFactory: _ =>
+            _versionStore
         );
-        await using var secondHost = _BuildProvider(
-            _Duration,
-            versionStore: secondLocal,
-            storeFactory: _ => _versionStore
+        await using var secondHost = _BuildProvider(_Duration, versionStore: secondLocal, storeFactory: _ =>
+            _versionStore
         );
         await _WarmBasicAsync(secondHost, _Password);
         _userStore.ClearReceivedCalls();
@@ -814,19 +800,15 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     {
         var header = $"Basic {Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_UserName}:{password}"))}";
 
-        return _AuthenticateAsync(
-            provider,
-            BasicAuthenticationOptions.DefaultScheme,
-            request => request.Headers.Authorization = header
+        return _AuthenticateAsync(provider, BasicAuthenticationOptions.DefaultScheme, request =>
+            request.Headers.Authorization = header
         );
     }
 
     private static Task<AuthenticateResult> _AuthenticateApiKeyAsync(IServiceProvider provider, string apiKey)
     {
-        return _AuthenticateAsync(
-            provider,
-            ApiKeyAuthenticationSchemeOptions.DefaultScheme,
-            request => request.Headers["X-Api-Key"] = apiKey
+        return _AuthenticateAsync(provider, ApiKeyAuthenticationSchemeOptions.DefaultScheme, request =>
+            request.Headers["X-Api-Key"] = apiKey
         );
     }
 

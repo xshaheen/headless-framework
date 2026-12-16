@@ -168,9 +168,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
         // Nothing signals that disposal reached its wait for the running job, and a check made right away passes whether
         // or not it waits; only elapsed time shows the task stays pending while the job holds its slot.
         // real-wait: a quiet window, not real time under test; observing it needs a production hook.
-        (await Task.WhenAny(dispose, Task.Delay(TimeSpan.FromMilliseconds(50), AbortToken)))
-            .Should()
-            .NotBe(dispose);
+        (await Task.WhenAny(dispose, Task.Delay(TimeSpan.FromMilliseconds(50), AbortToken))).Should().NotBe(dispose);
 
         release.TrySetResult();
         await _AwaitAsync(dispose);
@@ -183,10 +181,8 @@ public sealed class JobsTaskSchedulerTests : TestBase
 
         // Worker 0 starts in the constructor on a clean context and parks at its gate, so every job runs on
         // worker 1: the worker the ambient caller below spawns.
-        await using var scheduler = _Create(
-            maxConcurrency: 2,
-            workerStartGate: static (workerId, cancellationToken) =>
-                workerId == 0 ? Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken) : Task.CompletedTask
+        await using var scheduler = _Create(maxConcurrency: 2, workerStartGate: static (workerId, cancellationToken) =>
+            workerId == 0 ? Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken) : Task.CompletedTask
         );
 
         ambient.Value = "request-a";
@@ -493,10 +489,8 @@ public sealed class JobsTaskSchedulerTests : TestBase
     public async Task queue_async_steals_higher_priority_work_from_other_workers_before_local_low_priority()
     {
         var releaseWorkerOne = _Signal();
-        await using var scheduler = _Create(
-            maxConcurrency: 2,
-            workerStartGate: (workerId, cancellationToken) =>
-                workerId == 1 ? releaseWorkerOne.Task.WaitAsync(cancellationToken) : Task.CompletedTask
+        await using var scheduler = _Create(maxConcurrency: 2, workerStartGate: (workerId, cancellationToken) =>
+            workerId == 1 ? releaseWorkerOne.Task.WaitAsync(cancellationToken) : Task.CompletedTask
         );
 
         // Occupy both workers so the follow-up items stay parked in their queues until we release exactly one

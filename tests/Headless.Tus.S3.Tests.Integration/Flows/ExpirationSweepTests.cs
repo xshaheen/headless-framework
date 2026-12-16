@@ -202,9 +202,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
         (await store.RemoveExpiredFilesAsync(AbortToken)).Should().Be(0);
 
         // then - only the unrecorded one on the tracked key is aborted
-        (await _ListMultipartUploadIdsAsync(_raw.Keys.FinishedObject(tracked)))
-            .Should()
-            .Equal(recorded);
+        (await _ListMultipartUploadIdsAsync(_raw.Keys.FinishedObject(tracked))).Should().Equal(recorded);
         (await _ListMultipartUploadIdsAsync(foreignKey)).Should().Equal(foreign);
     }
 

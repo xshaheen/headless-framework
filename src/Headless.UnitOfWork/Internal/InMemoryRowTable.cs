@@ -53,9 +53,8 @@ internal sealed class InMemoryRowTable<TKey, TRow>(Func<TKey, string> lockName) 
     /// <exception cref="InvalidOperationException">The unit already runs against another table of the same kind.</exception>
     public UnitRowTransaction<TKey, TRow> Join(IUnitOfWork unitOfWork)
     {
-        var transaction = unitOfWork.GetOrAdd(
-            this,
-            static (unit, table) => new UnitRowTransaction<TKey, TRow>(unit, table)
+        var transaction = unitOfWork.GetOrAdd(this, static (unit, table) =>
+            new UnitRowTransaction<TKey, TRow>(unit, table)
         );
 
         if (!ReferenceEquals(transaction.Table, this))

@@ -408,11 +408,10 @@ internal sealed class ConsumerBatcher
             await _abort.CancelAsync().ConfigureAwait(false);
         }
 
-        await using var forward =
-            deadlineTimer?.Token.UnsafeRegister(
-                static state => _ = ((CancellationTokenSource)state!).CancelAsync(),
-                _abort
-            )
+        await using var forward = deadlineTimer?.Token.UnsafeRegister(
+            static state => _ = ((CancellationTokenSource)state!).CancelAsync(),
+            _abort
+        )
             ?? default;
 
         var deadline = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

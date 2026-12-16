@@ -325,15 +325,11 @@ public sealed class TusTenancySetupTests : TestBase
         var content = "avatar-bytes"u8.ToArray();
 
         // when - tenantless caller creates on both endpoints
-        using var refusedDocument = await host.SendAsync(
-            HttpMethod.Post,
-            "/documents",
-            static request => request.Headers.Add("Upload-Length", "10")
+        using var refusedDocument = await host.SendAsync(HttpMethod.Post, "/documents", static request =>
+            request.Headers.Add("Upload-Length", "10")
         );
-        using var createdAvatar = await host.SendAsync(
-            HttpMethod.Post,
-            "/avatars",
-            request => request.Headers.Add("Upload-Length", content.Length.ToString(CultureInfo.InvariantCulture))
+        using var createdAvatar = await host.SendAsync(HttpMethod.Post, "/avatars", request =>
+            request.Headers.Add("Upload-Length", content.Length.ToString(CultureInfo.InvariantCulture))
         );
         var avatarLocation = createdAvatar.Headers.Location!.ToString();
         var avatarId = TusEndpointTestHost.FileIdOf(avatarLocation);
@@ -359,10 +355,8 @@ public sealed class TusTenancySetupTests : TestBase
         crossTenantClaim.StatusCode.Should().Be(HttpStatusCode.NotFound);
 
         // and a caller in tenant "acme" uploading on "avatars" still lands under .tenants/acme/
-        using var tenantAvatar = await host.SendAsync(
-            HttpMethod.Post,
-            "/avatars",
-            request => request.Headers.Add("Upload-Length", content.Length.ToString(CultureInfo.InvariantCulture))
+        using var tenantAvatar = await host.SendAsync(HttpMethod.Post, "/avatars", request =>
+            request.Headers.Add("Upload-Length", content.Length.ToString(CultureInfo.InvariantCulture))
         );
         var tenantAvatarLocation = tenantAvatar.Headers.Location!.ToString();
         var tenantAvatarId = TusEndpointTestHost.FileIdOf(tenantAvatarLocation);
@@ -396,10 +390,8 @@ public sealed class TusTenancySetupTests : TestBase
         s3.ClearRequests();
 
         // when
-        using var created = await host.SendAsync(
-            HttpMethod.Post,
-            "/avatars",
-            static request => request.Headers.Add("Upload-Length", "10")
+        using var created = await host.SendAsync(HttpMethod.Post, "/avatars", static request =>
+            request.Headers.Add("Upload-Length", "10")
         );
         using var head = await host.HeadAsync($"/avatars/{Guid.NewGuid():n}");
 
@@ -552,9 +544,7 @@ public sealed class TusTenancySetupTests : TestBase
         var avatarId = TusEndpointTestHost.FileIdOf(avatarLocation);
 
         // when / then
-        (await uploads.FindUncheckedAsync(avatarId, "avatars", AbortToken))
-            .Should()
-            .NotBeNull();
+        (await uploads.FindUncheckedAsync(avatarId, "avatars", AbortToken)).Should().NotBeNull();
         (await uploads.FindUncheckedAsync(avatarId, "documents", AbortToken)).Should().BeNull();
     }
 
@@ -572,9 +562,8 @@ public sealed class TusTenancySetupTests : TestBase
                     options.Prefix = _Prefix;
                 });
                 tus.ConfigureExpiredUploadsCleanup(static options => options.Enabled = false);
-                tus.AddUploadEndpoint(
-                    "documents",
-                    static options => options.MaxSize = TusEndpointTestHost.DefaultMaxSize
+                tus.AddUploadEndpoint("documents", static options =>
+                    options.MaxSize = TusEndpointTestHost.DefaultMaxSize
                 );
                 tus.AddUploadEndpoint("avatars", static options => options.MaxSize = TusEndpointTestHost.DefaultMaxSize)
                     .AllowTenantless();
@@ -633,10 +622,8 @@ public sealed class TusTenancySetupTests : TestBase
 
     private static async Task<string> _UploadAtAsync(TusEndpointTestHost host, string route, byte[] content)
     {
-        using var created = await host.SendAsync(
-            HttpMethod.Post,
-            route,
-            request => request.Headers.Add("Upload-Length", content.Length.ToString(CultureInfo.InvariantCulture))
+        using var created = await host.SendAsync(HttpMethod.Post, route, request =>
+            request.Headers.Add("Upload-Length", content.Length.ToString(CultureInfo.InvariantCulture))
         );
         created.StatusCode.Should().Be(HttpStatusCode.Created);
         var location = created.Headers.Location!.ToString();

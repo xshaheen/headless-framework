@@ -44,9 +44,7 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         await unitOfWork.RollbackAsync();
 
         // then — the row never lands and nothing is handed to the dispatcher
-        (await host.Monitoring.GetPublishedMessageAsync(receipt.StorageId.Value, AbortToken))
-            .Should()
-            .BeNull();
+        (await host.Monitoring.GetPublishedMessageAsync(receipt.StorageId.Value, AbortToken)).Should().BeNull();
         (await _CountPublishedAsync(host)).Should().Be(0);
         host.Dispatcher.CommittedMessages.Should().BeEmpty();
     }
@@ -67,9 +65,7 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         await unitOfWork.CompleteAsync(AbortToken);
 
         // then
-        (await _CountPublishedAsync(host))
-            .Should()
-            .Be(1);
+        (await _CountPublishedAsync(host)).Should().Be(1);
         (await host.Monitoring.GetPublishedMessageAsync(receipt.StorageId!.Value, AbortToken)).Should().NotBeNull();
         host.Dispatcher.CommittedMessages.Should().ContainSingle().Which.StorageId.Should().Be(receipt.StorageId.Value);
     }
@@ -88,9 +84,7 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         await unitOfWork.Outbox.PublishAsync(new Placed("relational"), AbortToken);
 
         // then — nothing is visible before completion, one row after it
-        (await _CountPublishedAsync(host))
-            .Should()
-            .Be(0);
+        (await _CountPublishedAsync(host)).Should().Be(0);
         host.Dispatcher.CommittedMessages.Should().BeEmpty();
 
         await unitOfWork.CompleteAsync(AbortToken);
@@ -174,17 +168,13 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         await second.RollbackAsync();
 
         // then — the rolled-back unit's row is discarded; the other unit is untouched and still commits its own
-        (await _CountPublishedAsync(host))
-            .Should()
-            .Be(0);
+        (await _CountPublishedAsync(host)).Should().Be(0);
 
         // when
         await first.CompleteAsync(AbortToken);
 
         // then
-        (await _CountPublishedAsync(host))
-            .Should()
-            .Be(1);
+        (await _CountPublishedAsync(host)).Should().Be(1);
         host.Dispatcher.CommittedMessages.Should().ContainSingle();
     }
 

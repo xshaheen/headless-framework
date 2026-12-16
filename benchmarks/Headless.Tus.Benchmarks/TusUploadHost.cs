@@ -64,16 +64,14 @@ internal sealed class TusUploadHost : IAsyncDisposable
         var app = builder.Build();
         var store = _CreateStore(kind, s3, bucket, app.Services.GetRequiredService<IHttpContextAccessor>());
 
-        app.MapTus(
-            _Endpoint,
-            _ =>
-                Task.FromResult(
-                    new DefaultTusConfiguration
-                    {
-                        Store = store,
-                        Expiration = new SlidingExpiration(TimeSpan.FromMinutes(30)),
-                    }
-                )
+        app.MapTus(_Endpoint, _ =>
+            Task.FromResult(
+                new DefaultTusConfiguration
+                {
+                    Store = store,
+                    Expiration = new SlidingExpiration(TimeSpan.FromMinutes(30)),
+                }
+            )
         );
 
         await app.StartAsync();

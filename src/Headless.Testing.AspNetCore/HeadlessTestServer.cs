@@ -464,8 +464,7 @@ public sealed class HeadlessTestServer<TProgram>(
                 var options = new DatabaseResetOptions();
                 _configureDatabaseReset(options);
 
-                _resetConnectionProvider =
-                    options.ConnectionProvider
+                _resetConnectionProvider = options.ConnectionProvider
                     ?? throw new InvalidOperationException(
                         $"{nameof(DatabaseResetOptions)}.{nameof(DatabaseResetOptions.ConnectionProvider)} must be set."
                     );
@@ -650,8 +649,7 @@ public sealed class HeadlessTestServer<TProgram>(
 
     private static IDisposable _ChangeTenant(IServiceProvider scopedServices, string? tenantId)
     {
-        var currentTenant =
-            scopedServices.GetService<ICurrentTenant>()
+        var currentTenant = scopedServices.GetService<ICurrentTenant>()
             ?? throw new InvalidOperationException(
                 $"Running a scope as a tenant needs an {nameof(ICurrentTenant)} registration in the test host. "
                     + "Register the application's tenancy, or a TestCurrentTenant in configureTestServices."

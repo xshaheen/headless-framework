@@ -140,9 +140,7 @@ public sealed class PerEntityCostTests : TestBase
         var large = _AllocatedSavingOwnedLedgers(harness, 400);
 
         // then: four times the rows cost about four times the bytes, where a tracker scan per owned entry costs sixteen
-        ((double)large / small)
-            .Should()
-            .BeLessThan(6);
+        ((double)large / small).Should().BeLessThan(6);
     }
 
     private static long _AllocatedSavingOwnedLedgers(Harness harness, int count)

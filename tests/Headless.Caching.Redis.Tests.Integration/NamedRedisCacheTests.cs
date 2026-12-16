@@ -23,15 +23,13 @@ public sealed class NamedRedisCacheTests(RedisCacheFixture fixture) : TestBase
         {
             setup.UseRedis(options => options.ConnectionMultiplexer = fixture.ConnectionMultiplexer);
 
-            setup.AddNamed(
-                "tenant",
-                instance =>
-                    instance.UseRedis(options =>
-                    {
-                        options.ConnectionMultiplexer = fixture.ConnectionMultiplexer;
-                        options.KeyPrefix = "named-tenant:";
-                        options.DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(7) };
-                    })
+            setup.AddNamed("tenant", instance =>
+                instance.UseRedis(options =>
+                {
+                    options.ConnectionMultiplexer = fixture.ConnectionMultiplexer;
+                    options.KeyPrefix = "named-tenant:";
+                    options.DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(7) };
+                })
             );
         });
 
@@ -48,9 +46,7 @@ public sealed class NamedRedisCacheTests(RedisCacheFixture fixture) : TestBase
         await named.UpsertAsync(key, "named-value", TimeSpan.FromMinutes(5), AbortToken);
 
         // then - the default (unprefixed) cache does not see it, and the prefixed key exists in Redis
-        (await defaultCache.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await defaultCache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
         (await named.GetAsync<string>(key, AbortToken)).Value.Should().Be("named-value");
         var db = fixture.ConnectionMultiplexer.GetDatabase();
         (await db.KeyExistsAsync("named-tenant:" + key)).Should().BeTrue();
@@ -92,27 +88,24 @@ public sealed class NamedRedisCacheTests(RedisCacheFixture fixture) : TestBase
         builder.Services.AddHeadlessCaching(setup =>
         {
             setup.UseRedis(options => options.ConnectionMultiplexer = fixture.ConnectionMultiplexer);
-            setup.AddNamed(
-                instanceName,
-                instance =>
+            setup.AddNamed(instanceName, instance =>
+            {
+                if (configureSerializerBeforeProvider)
                 {
-                    if (configureSerializerBeforeProvider)
-                    {
-                        instance.WithSerializer(serializer);
-                    }
-
-                    instance.UseRedis(options =>
-                    {
-                        options.ConnectionMultiplexer = fixture.ConnectionMultiplexer;
-                        options.KeyPrefix = keyPrefix;
-                    });
-
-                    if (!configureSerializerBeforeProvider)
-                    {
-                        instance.WithSerializer(serializer);
-                    }
+                    instance.WithSerializer(serializer);
                 }
-            );
+
+                instance.UseRedis(options =>
+                {
+                    options.ConnectionMultiplexer = fixture.ConnectionMultiplexer;
+                    options.KeyPrefix = keyPrefix;
+                });
+
+                if (!configureSerializerBeforeProvider)
+                {
+                    instance.WithSerializer(serializer);
+                }
+            });
         });
 
         using var host = builder.Build();
@@ -129,9 +122,7 @@ public sealed class NamedRedisCacheTests(RedisCacheFixture fixture) : TestBase
         await defaultCache.UpsertAsync(defaultKey, 456, TimeSpan.FromMinutes(5), AbortToken);
 
         // then
-        (await named.GetAsync<int>(key, AbortToken))
-            .Value.Should()
-            .Be(123);
+        (await named.GetAsync<int>(key, AbortToken)).Value.Should().Be(123);
         (await defaultCache.GetAsync<int>(defaultKey, AbortToken)).Value.Should().Be(456);
 
         var db = fixture.ConnectionMultiplexer.GetDatabase();
@@ -163,18 +154,15 @@ public sealed class NamedRedisCacheTests(RedisCacheFixture fixture) : TestBase
         builder.Services.AddHeadlessCaching(setup =>
         {
             setup.UseRedis(options => options.ConnectionMultiplexer = fixture.ConnectionMultiplexer);
-            setup.AddNamed(
-                instanceName,
-                instance =>
+            setup.AddNamed(instanceName, instance =>
+            {
+                instance.UseRedis(options =>
                 {
-                    instance.UseRedis(options =>
-                    {
-                        options.ConnectionMultiplexer = fixture.ConnectionMultiplexer;
-                        options.KeyPrefix = keyPrefix;
-                    });
-                    instance.WithSerializer<FixedPrefixIntSerializer>();
-                }
-            );
+                    options.ConnectionMultiplexer = fixture.ConnectionMultiplexer;
+                    options.KeyPrefix = keyPrefix;
+                });
+                instance.WithSerializer<FixedPrefixIntSerializer>();
+            });
         });
 
         using var host = builder.Build();

@@ -41,21 +41,15 @@ public abstract class TusUploadLifecycleConformanceTestsBase<TStore>(ITusConform
         (await Store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().BeNull();
 
         // when, then - a deadline is recorded
-        (await Store.SetRetentionDeadlineAsync(fileId, _FarAhead, AbortToken))
-            .Should()
-            .BeTrue();
+        (await Store.SetRetentionDeadlineAsync(fileId, _FarAhead, AbortToken)).Should().BeTrue();
         (await Store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().Be(_FarAhead);
 
         // and replaced
-        (await Store.SetRetentionDeadlineAsync(fileId, _FarAhead.AddDays(1), AbortToken))
-            .Should()
-            .BeTrue();
+        (await Store.SetRetentionDeadlineAsync(fileId, _FarAhead.AddDays(1), AbortToken)).Should().BeTrue();
         (await Store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().Be(_FarAhead.AddDays(1));
 
         // and cleared, twice
-        (await Store.SetRetentionDeadlineAsync(fileId, expiresAt: null, AbortToken))
-            .Should()
-            .BeTrue();
+        (await Store.SetRetentionDeadlineAsync(fileId, expiresAt: null, AbortToken)).Should().BeTrue();
         (await Store.SetRetentionDeadlineAsync(fileId, expiresAt: null, AbortToken)).Should().BeTrue();
         (await Store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().BeNull();
     }
@@ -118,9 +112,7 @@ public abstract class TusUploadLifecycleConformanceTestsBase<TStore>(ITusConform
         existedWhenOffered.Should().BeTrue();
 
         // and only that one is gone
-        (await Store.FileExistAsync(due, AbortToken))
-            .Should()
-            .BeFalse();
+        (await Store.FileExistAsync(due, AbortToken)).Should().BeFalse();
 
         foreach (var fileId in (string[])[notDue, kept, plain])
         {
@@ -223,9 +215,7 @@ public abstract class TusUploadLifecycleConformanceTestsBase<TStore>(ITusConform
         (await ReadContentAsync(fileId)).Should().Equal(content);
 
         // and the deadline does not make tusdotnet answer the upload as expired
-        (await Store.GetExpirationAsync(fileId, AbortToken))
-            .Should()
-            .BeNull();
+        (await Store.GetExpirationAsync(fileId, AbortToken)).Should().BeNull();
     }
 
     private async Task _SetDeadlineAsync(string fileId, DateTimeOffset? expiresAt)

@@ -70,9 +70,7 @@ public sealed class TusFileSystemCapacityTests : TestBase
         _accessor.HttpContext = null;
 
         // when, then - its 600 owed bytes leave room for 300 more and no more
-        (await _ReserveAsync(store, new DefaultHttpContext(), 301))
-            .Should()
-            .NotBeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 301)).Should().NotBeNull();
 
         // when - 400 of its bytes arrive, which the volume reports as used
         await using (var body = new MemoryStream(new byte[400]))
@@ -83,9 +81,7 @@ public sealed class TusFileSystemCapacityTests : TestBase
         _free -= 400;
 
         // then - the upload owes 200, so the room is the same
-        (await _ReserveAsync(store, new DefaultHttpContext(), 301))
-            .Should()
-            .NotBeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 301)).Should().NotBeNull();
         (await _ReserveAsync(store, new DefaultHttpContext(), 300)).Should().BeNull();
     }
 
@@ -101,17 +97,13 @@ public sealed class TusFileSystemCapacityTests : TestBase
         _accessor.HttpContext = null;
 
         // when, then - the reservation outlives the request: 400 more is the most that fits
-        (await _ReserveAsync(store, new DefaultHttpContext(), 401))
-            .Should()
-            .NotBeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 401)).Should().NotBeNull();
 
         // when - the upload is removed
         await store.DeleteFileAsync(fileId, AbortToken);
 
         // then
-        (await _ReserveAsync(store, new DefaultHttpContext(), 900))
-            .Should()
-            .BeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 900)).Should().BeNull();
     }
 
     [Fact]
@@ -130,9 +122,7 @@ public sealed class TusFileSystemCapacityTests : TestBase
         }
 
         // then
-        (await _ReserveAsync(store, new DefaultHttpContext(), 900))
-            .Should()
-            .BeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 900)).Should().BeNull();
     }
 
     [Fact]

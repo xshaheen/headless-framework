@@ -465,14 +465,11 @@ internal sealed class RelationalSettingValueRecordRepository(
         var nameList = SqlColumnType.LookupText(_lengths.SettingValuesNameMaxLength, names);
         var sql = $"{_select} WHERE {_dialect.InList(_name, "Names", nameList)} AND {_byScope};";
 
-        return (
-            sql,
-            command =>
-            {
-                _dialect.AddListParameter(command, "Names", nameList, names);
-                _AddScope(command, providerName, providerKey);
-            }
-        );
+        return (sql, command =>
+        {
+            _dialect.AddListParameter(command, "Names", nameList, names);
+            _AddScope(command, providerName, providerKey);
+        });
     }
 
     private static void _ValidateScope(string? providerName, string? providerKey)

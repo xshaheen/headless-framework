@@ -202,8 +202,7 @@ internal sealed class ShellTemplate
 
         try
         {
-            build =
-                JsonSerializer.Deserialize(_ReadText(assets, BuildFileName), ShellJson.ShellBuildInfo)
+            build = JsonSerializer.Deserialize(_ReadText(assets, BuildFileName), ShellJson.ShellBuildInfo)
                 ?? throw _Invalid($"{BuildFileName} is empty.");
         }
         catch (JsonException e)

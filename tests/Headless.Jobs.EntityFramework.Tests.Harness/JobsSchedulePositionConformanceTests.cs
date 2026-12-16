@@ -38,74 +38,63 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
     [Fact]
     public virtual Task advance_from_the_observed_watermark_persists_the_new_position() =>
-        _RunWithCronAsync(
-            "advance-happy",
-            async (persistence, cronId, seeded, ct) =>
-            {
-                var newProjection = seeded.NextDueUtc.AddMinutes(1);
+        _RunWithCronAsync("advance-happy", async (persistence, cronId, seeded, ct) =>
+        {
+            var newProjection = seeded.NextDueUtc.AddMinutes(1);
 
-                var result = await persistence.AdvanceCronScheduleAsync(_Advance(cronId, seeded), ct);
+            var result = await persistence.AdvanceCronScheduleAsync(_Advance(cronId, seeded), ct);
 
-                result.Should().NotBeNull();
-                var advanced = result!;
+            result.Should().NotBeNull();
+            var advanced = result!;
 
-                // Bounded rather than exact: PostgreSQL materializes at microsecond granularity while SQL Server datetime2(7)
-                // keeps ticks, so a round-tripped instant is only ever equal to within the column's precision.
-                _AssertPositionCloseTo(advanced, seeded.NextDueUtc, newProjection);
-                _AssertPositionCloseTo(
-                    await fixture.ReadCronSchedulePositionAsync(cronId, ct),
-                    seeded.NextDueUtc,
-                    newProjection
-                );
+            // Bounded rather than exact: PostgreSQL materializes at microsecond granularity while SQL Server datetime2(7)
+            // keeps ticks, so a round-tripped instant is only ever equal to within the column's precision.
+            _AssertPositionCloseTo(advanced, seeded.NextDueUtc, newProjection);
+            _AssertPositionCloseTo(
+                await fixture.ReadCronSchedulePositionAsync(cronId, ct),
+                seeded.NextDueUtc,
+                newProjection
+            );
 
-                // The returned instant is the store's, so it must sit near real time — this is what recovery later compares
-                // the watermark against.
-                advanced.StoreUtcNow.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromMinutes(1));
-            }
-        );
+            // The returned instant is the store's, so it must sit near real time — this is what recovery later compares
+            // the watermark against.
+            advanced.StoreUtcNow.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromMinutes(1));
+        });
 
     [Fact]
     public virtual Task advance_with_a_stale_watermark_changes_nothing() =>
-        _RunWithCronAsync(
-            "advance-stale-watermark",
-            async (persistence, cronId, seeded, ct) =>
-            {
-                // A watermark the definition never held: this is the losing racer's view after someone else advanced.
-                var result = await persistence.AdvanceCronScheduleAsync(
-                    _Advance(cronId, seeded) with
-                    {
-                        ObservedReconciledThroughUtc = seeded.ReconciledThroughUtc.AddSeconds(-30),
-                    },
-                    ct
-                );
+        _RunWithCronAsync("advance-stale-watermark", async (persistence, cronId, seeded, ct) =>
+        {
+            // A watermark the definition never held: this is the losing racer's view after someone else advanced.
+            var result = await persistence.AdvanceCronScheduleAsync(
+                _Advance(cronId, seeded) with
+                {
+                    ObservedReconciledThroughUtc = seeded.ReconciledThroughUtc.AddSeconds(-30),
+                },
+                ct
+            );
 
-                result
-                    .Should()
-                    .BeNull("losing the watermark fence is reported by a null result, never by an exception");
-                await _AssertPositionUnchangedAsync(cronId, seeded, ct);
-            }
-        );
+            result.Should().BeNull("losing the watermark fence is reported by a null result, never by an exception");
+            await _AssertPositionUnchangedAsync(cronId, seeded, ct);
+        });
 
     [Fact]
     public virtual Task advance_with_a_stale_projection_changes_nothing() =>
-        _RunWithCronAsync(
-            "advance-stale-projection",
-            async (persistence, cronId, seeded, ct) =>
-            {
-                // Watermark and revision match; only the projection is one the row no longer holds, which is what a reader
-                // sees after a rebase that kept the watermark.
-                var result = await persistence.AdvanceCronScheduleAsync(
-                    _Advance(cronId, seeded) with
-                    {
-                        ObservedNextDueUtc = seeded.NextDueUtc.AddMinutes(-30),
-                    },
-                    ct
-                );
+        _RunWithCronAsync("advance-stale-projection", async (persistence, cronId, seeded, ct) =>
+        {
+            // Watermark and revision match; only the projection is one the row no longer holds, which is what a reader
+            // sees after a rebase that kept the watermark.
+            var result = await persistence.AdvanceCronScheduleAsync(
+                _Advance(cronId, seeded) with
+                {
+                    ObservedNextDueUtc = seeded.NextDueUtc.AddMinutes(-30),
+                },
+                ct
+            );
 
-                result.Should().BeNull("an advance derived from a replaced projection must not commit");
-                await _AssertPositionUnchangedAsync(cronId, seeded, ct);
-            }
-        );
+            result.Should().BeNull("an advance derived from a replaced projection must not commit");
+            await _AssertPositionUnchangedAsync(cronId, seeded, ct);
+        });
 
     [Fact]
     public virtual Task dispatch_that_read_before_a_rebase_loses_the_fence_after_it() =>
@@ -208,31 +197,28 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
     [Fact]
     public virtual Task concurrent_advances_from_the_same_watermark_produce_exactly_one_winner() =>
-        _RunWithCronAsync(
-            "advance-race",
-            async (persistence, cronId, seeded, ct) =>
-            {
-                // Every racer submits the SAME observed watermark and the SAME target, exactly as N scheduler nodes waking
-                // together would. Racing them concurrently is the point — sequential calls would prove nothing about the fence.
-                const int racers = 8;
-                var advance = _Advance(cronId, seeded);
+        _RunWithCronAsync("advance-race", async (persistence, cronId, seeded, ct) =>
+        {
+            // Every racer submits the SAME observed watermark and the SAME target, exactly as N scheduler nodes waking
+            // together would. Racing them concurrently is the point — sequential calls would prove nothing about the fence.
+            const int racers = 8;
+            var advance = _Advance(cronId, seeded);
 
-                var results = await Task.WhenAll(
-                    Enumerable
-                        .Range(0, racers)
-                        .Select(async _ =>
-                        {
-                            await Task.Yield();
-                            return await persistence.AdvanceCronScheduleAsync(advance, ct);
-                        })
-                );
+            var results = await Task.WhenAll(
+                Enumerable
+                    .Range(0, racers)
+                    .Select(async _ =>
+                    {
+                        await Task.Yield();
+                        return await persistence.AdvanceCronScheduleAsync(advance, ct);
+                    })
+            );
 
-                results
-                    .Count(result => result is not null)
-                    .Should()
-                    .Be(1, "the watermark compare-and-advance must serialize concurrent nodes down to a single winner");
-            }
-        );
+            results
+                .Count(result => result is not null)
+                .Should()
+                .Be(1, "the watermark compare-and-advance must serialize concurrent nodes down to a single winner");
+        });
 
     [Fact]
     public virtual async Task advancing_one_definition_leaves_a_sibling_untouched()

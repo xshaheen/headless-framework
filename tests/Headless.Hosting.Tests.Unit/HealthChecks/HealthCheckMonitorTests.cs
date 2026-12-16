@@ -87,15 +87,12 @@ public sealed class HealthCheckMonitorTests : TestBase
             checks =>
             {
                 checks.AddCheck("kept", static () => HealthCheckResult.Healthy());
-                checks.AddCheck(
-                    "removed",
-                    () =>
-                    {
-                        Interlocked.Increment(ref removedRuns);
+                checks.AddCheck("removed", () =>
+                {
+                    Interlocked.Increment(ref removedRuns);
 
-                        return HealthCheckResult.Healthy();
-                    }
-                );
+                    return HealthCheckResult.Healthy();
+                });
             },
             configure: static services =>
                 services.RemoveHealthChecks(static registration =>

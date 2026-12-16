@@ -143,10 +143,8 @@ public sealed class AuthorizationPolicyDocumentTests : TestBase
                 // The middleware authenticates the document request under the fallback policy even with AllowAnonymous.
                 builder
                     .Services.AddAuthentication()
-                    .AddScheme<AuthenticationSchemeOptions, SecuritySchemeDiscoveryTests.PlainHandler>(
-                        "ApiKey",
-                        _ => { }
-                    );
+                    .AddScheme<AuthenticationSchemeOptions, SecuritySchemeDiscoveryTests.PlainHandler>("ApiKey", _ =>
+                    { });
                 builder
                     .Services.AddControllers()
                     .ConfigureApplicationPartManager(manager =>
@@ -203,9 +201,8 @@ public sealed class AuthorizationPolicyDocumentTests : TestBase
                 builder
                     .Services.AddAuthorizationBuilder()
                     .AddPolicy("first", policy => policy.AddAuthenticationSchemes("ApiKey").RequireAuthenticatedUser())
-                    .AddPolicy(
-                        "second",
-                        policy => policy.AddAuthenticationSchemes("Bearer").RequireAuthenticatedUser()
+                    .AddPolicy("second", policy =>
+                        policy.AddAuthenticationSchemes("Bearer").RequireAuthenticatedUser()
                     );
                 builder.Services.AddHeadlessOpenApi();
                 builder.Services.ConfigureHeadlessOpenApi(options =>

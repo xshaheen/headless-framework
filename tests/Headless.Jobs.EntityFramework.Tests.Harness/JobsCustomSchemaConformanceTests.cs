@@ -60,9 +60,7 @@ public abstract class JobsCustomSchemaConformanceTests<TFixture>(TFixture fixtur
 
             // Existence alone would also pass if the runtime wrote nowhere, so assert the rows landed in the moved
             // tables: two enqueues, one of which reserved its key.
-            (await fixture.CountRowsAsync(_Schema, _TimeJobsTable, ct))
-                .Should()
-                .Be(2);
+            (await fixture.CountRowsAsync(_Schema, _TimeJobsTable, ct)).Should().Be(2);
             (await fixture.CountRowsAsync(_Schema, _ReservationsTable, ct)).Should().Be(1);
         }
         finally

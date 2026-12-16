@@ -193,15 +193,12 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
     {
         // given: the builder overwrites the wire value and runs before the raw envelope is completed
         var queueUrl = _QueueUrl(_RawName);
-        await using var client = await _SubscribeQueueAsync(
-            _RawName,
-            queueUrl,
-            options =>
-                options.CustomHeadersBuilder = (message, _) =>
-                    [
-                        new(Headers.MessageId, "producer-" + message.MessageId),
-                        new(Headers.TransportAddress, "chosen-by-builder"),
-                    ]
+        await using var client = await _SubscribeQueueAsync(_RawName, queueUrl, options =>
+            options.CustomHeadersBuilder = (message, _) =>
+                [
+                    new(Headers.MessageId, "producer-" + message.MessageId),
+                    new(Headers.TransportAddress, "chosen-by-builder"),
+                ]
         );
 
         // when
@@ -218,10 +215,8 @@ public sealed class AmazonSqsRawPayloadTests : TestBase
     {
         // given: a builder whose lookup is briefly down must not cost the message
         var queueUrl = _QueueUrl(_RawName);
-        await using var client = await _SubscribeQueueAsync(
-            _RawName,
-            queueUrl,
-            options => options.CustomHeadersBuilder = (_, _) => throw new TimeoutException("lookup timed out")
+        await using var client = await _SubscribeQueueAsync(_RawName, queueUrl, options =>
+            options.CustomHeadersBuilder = (_, _) => throw new TimeoutException("lookup timed out")
         );
 
         // when

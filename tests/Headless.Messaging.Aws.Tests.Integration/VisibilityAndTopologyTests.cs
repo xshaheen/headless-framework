@@ -59,9 +59,7 @@ public sealed class VisibilityAndTopologyTests(LocalStackTestFixture fixture) : 
         var loop = consumer.ListeningAsync(TimeSpan.FromMilliseconds(100), listening.Token).AsTask();
 
         // when
-        (await producer.SendAsync(_Message(destination), AbortToken))
-            .Succeeded.Should()
-            .BeTrue();
+        (await producer.SendAsync(_Message(destination), AbortToken)).Succeeded.Should().BeTrue();
         await settled.Task.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
         // then: one delivery, and the delete with the original receipt removed the message

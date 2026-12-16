@@ -114,8 +114,7 @@ public static class TusEndpointRouteBuilderExtensions
 
     private static IEndpointConventionBuilder _Map(IEndpointRouteBuilder endpoints, string pattern, string name)
     {
-        var registry =
-            endpoints.ServiceProvider.GetService<TusEndpointRegistry>()
+        var registry = endpoints.ServiceProvider.GetService<TusEndpointRegistry>()
             ?? throw new InvalidOperationException(
                 "Headless TUS is not registered. Call services.AddHeadlessTus(tus => …) before mapping an upload "
                     + "endpoint."

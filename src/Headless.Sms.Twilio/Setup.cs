@@ -186,21 +186,18 @@ public static class SetupTwilio
 
         services.AddKeyedSingleton<ITwilioRestClient>(name, (sp, _) => _CreateTwilioClient(sp, httpClientName, name));
 
-        services.AddKeyedSingleton<ITwilioWebhookValidator>(
-            name,
-            (sp, _) => new TwilioWebhookValidator(sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(), name)
+        services.AddKeyedSingleton<ITwilioWebhookValidator>(name, (sp, _) =>
+            new TwilioWebhookValidator(sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(), name)
         );
 
-        services.AddKeyedSingleton<ISmsSender>(
-            name,
-            (sp, _) =>
-                new TwilioSmsSender(
-                    sp.GetRequiredKeyedService<ITwilioRestClient>(name),
-                    sp.GetRequiredKeyedService<TwilioResponseStatusCapture>(name),
-                    sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(),
-                    name,
-                    sp.GetRequiredService<ILogger<TwilioSmsSender>>()
-                )
+        services.AddKeyedSingleton<ISmsSender>(name, (sp, _) =>
+            new TwilioSmsSender(
+                sp.GetRequiredKeyedService<ITwilioRestClient>(name),
+                sp.GetRequiredKeyedService<TwilioResponseStatusCapture>(name),
+                sp.GetRequiredService<IOptionsMonitor<TwilioSmsOptions>>(),
+                name,
+                sp.GetRequiredService<ILogger<TwilioSmsSender>>()
+            )
         );
     }
 

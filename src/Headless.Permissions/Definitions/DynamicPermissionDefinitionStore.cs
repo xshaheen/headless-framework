@@ -161,18 +161,17 @@ public sealed class DynamicPermissionDefinitionStore(
             return cachedStamp.Value;
         }
 
-        await using var commonLockHandle =
-            await distributedLockProvider
-                .TryAcquireAsync(
-                    resource: _options.CrossApplicationsCommonLockKey,
-                    new DistributedLockAcquireOptions
-                    {
-                        TimeUntilExpires = _options.CrossApplicationsCommonLockExpiration,
-                        AcquireTimeout = _options.CrossApplicationsCommonLockAcquireTimeout,
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
+        await using var commonLockHandle = await distributedLockProvider
+            .TryAcquireAsync(
+                resource: _options.CrossApplicationsCommonLockKey,
+                new DistributedLockAcquireOptions
+                {
+                    TimeUntilExpires = _options.CrossApplicationsCommonLockExpiration,
+                    AcquireTimeout = _options.CrossApplicationsCommonLockAcquireTimeout,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false)
             ?? throw new InvalidOperationException(
                 "Could not acquire distributed lock for permission definition common stamp check!"
             ); // This request will fail
@@ -338,18 +337,17 @@ public sealed class DynamicPermissionDefinitionStore(
             return; // No changes
         }
 
-        await using var commonLockHandle =
-            await distributedLockProvider
-                .TryAcquireAsync(
-                    resource: _options.CrossApplicationsCommonLockKey,
-                    new DistributedLockAcquireOptions
-                    {
-                        TimeUntilExpires = _options.CrossApplicationsCommonLockExpiration,
-                        AcquireTimeout = _options.CrossApplicationsCommonLockAcquireTimeout,
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
+        await using var commonLockHandle = await distributedLockProvider
+            .TryAcquireAsync(
+                resource: _options.CrossApplicationsCommonLockKey,
+                new DistributedLockAcquireOptions
+                {
+                    TimeUntilExpires = _options.CrossApplicationsCommonLockExpiration,
+                    AcquireTimeout = _options.CrossApplicationsCommonLockAcquireTimeout,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false)
             ?? throw new InvalidOperationException("Could not acquire distributed lock for saving static permissions!"); // It will re-try
 
         var (newGroups, changedGroups, deletedGroups) = await _DiffPermissionGroupsAsync(

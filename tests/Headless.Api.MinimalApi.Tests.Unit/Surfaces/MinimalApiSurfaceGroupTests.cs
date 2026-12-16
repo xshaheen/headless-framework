@@ -19,27 +19,21 @@ public sealed class MinimalApiSurfaceGroupTests : TestBase
         var services = new ServiceCollection();
         services.AddHeadlessApiSurfaces(options =>
         {
-            options.Add(
-                "Portal",
-                s =>
-                {
-                    s.RoutePrefix = "api/portal";
-                    s.DefaultAuthorizationPolicy = "PortalAdmin";
-                    s.DefaultTenancyMode = ApiSurfaceTenancyMode.RequireTenant;
-                }
-            );
+            options.Add("Portal", s =>
+            {
+                s.RoutePrefix = "api/portal";
+                s.DefaultAuthorizationPolicy = "PortalAdmin";
+                s.DefaultTenancyMode = ApiSurfaceTenancyMode.RequireTenant;
+            });
         });
 
         using var sp = services.BuildServiceProvider();
         var app = new DefaultEndpointRouteBuilder(sp);
 
-        var group = app.MapApiSurface(
-            "Portal",
-            portalGroup =>
-            {
-                portalGroup.MapGet("/users", () => "users");
-            }
-        );
+        var group = app.MapApiSurface("Portal", portalGroup =>
+        {
+            portalGroup.MapGet("/users", () => "users");
+        });
 
         var dataSource = app.DataSources.Single();
         var endpoint = dataSource.Endpoints.Single();

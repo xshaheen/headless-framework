@@ -78,8 +78,8 @@ internal sealed partial class CompatibleJobsClaimStrategy<TDbContext, TTimeJob, 
 {
     private readonly Lock _compatibilityLock = new();
 
-    private readonly ILogger _logger =
-        logger ?? NullLogger<CompatibleJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>>.Instance;
+    private readonly ILogger _logger = logger
+        ?? NullLogger<CompatibleJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>>.Instance;
 
     private IJobsClaimStrategy<TTimeJob, TCronJob>? _selectedStrategy;
 

@@ -35,9 +35,8 @@ public static class SetupMessagingClaimCheck
         public MessagingSetupBuilder UseClaimCheck(IConfiguration configuration)
         {
             Argument.IsNotNull(configuration);
-            return _AddClaimCheckCore(
-                setup,
-                services => services.AddOptions<ClaimCheckOptions, ClaimCheckOptionsValidator>().Bind(configuration)
+            return _AddClaimCheckCore(setup, services =>
+                services.AddOptions<ClaimCheckOptions, ClaimCheckOptionsValidator>().Bind(configuration)
             );
         }
 
@@ -50,9 +49,8 @@ public static class SetupMessagingClaimCheck
         public MessagingSetupBuilder UseClaimCheck(Action<ClaimCheckOptions> configure)
         {
             Argument.IsNotNull(configure);
-            return _AddClaimCheckCore(
-                setup,
-                services => services.Configure<ClaimCheckOptions, ClaimCheckOptionsValidator>(configure)
+            return _AddClaimCheckCore(setup, services =>
+                services.Configure<ClaimCheckOptions, ClaimCheckOptionsValidator>(configure)
             );
         }
 
@@ -66,9 +64,8 @@ public static class SetupMessagingClaimCheck
         public MessagingSetupBuilder UseClaimCheck(Action<ClaimCheckOptions, IServiceProvider> configure)
         {
             Argument.IsNotNull(configure);
-            return _AddClaimCheckCore(
-                setup,
-                services => services.Configure<ClaimCheckOptions, ClaimCheckOptionsValidator>(configure)
+            return _AddClaimCheckCore(setup, services =>
+                services.Configure<ClaimCheckOptions, ClaimCheckOptionsValidator>(configure)
             );
         }
     }

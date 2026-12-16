@@ -92,8 +92,7 @@ public sealed class PermissionDefinition : ICanAddChildPermission, IHasExtraProp
     /// <exception cref="InvalidOperationException">No child with the given <paramref name="name"/> exists under this permission.</exception>
     public void RemoveChild(string name)
     {
-        var childToRemove =
-            _children.Find(c => string.Equals(c.Name, name, StringComparison.Ordinal))
+        var childToRemove = _children.Find(c => string.Equals(c.Name, name, StringComparison.Ordinal))
             ?? throw new InvalidOperationException(
                 $"Could not find a permission named '{name}' in the Children of this permission '{Name}'."
             );

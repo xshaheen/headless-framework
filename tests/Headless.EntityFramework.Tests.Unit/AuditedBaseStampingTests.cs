@@ -335,9 +335,7 @@ public sealed class AuditedBaseStampingTests : TestBase
         await db.SaveChangesAsync(AbortToken);
 
         // then
-        (await harness.ReloadAsync(imported))
-            .CreatedById.Should()
-            .BeNull();
+        (await harness.ReloadAsync(imported)).CreatedById.Should().BeNull();
         (await harness.ReloadAsync(authored)).CreatedById.Should().Be(_currentUser.UserId);
     }
 
@@ -361,9 +359,7 @@ public sealed class AuditedBaseStampingTests : TestBase
         }
 
         // then
-        (await harness.ReloadAsync(a))
-            .CreatedById.Should()
-            .BeNull();
+        (await harness.ReloadAsync(a)).CreatedById.Should().BeNull();
         (await harness.ReloadAsync(b)).CreatedById.Should().BeNull();
     }
 
@@ -384,9 +380,7 @@ public sealed class AuditedBaseStampingTests : TestBase
         }
 
         // then
-        (await harness.ReloadAsync(entity))
-            .CreatedById.Should()
-            .Be((UserId)"importer-of-record");
+        (await harness.ReloadAsync(entity)).CreatedById.Should().Be((UserId)"importer-of-record");
     }
 
     [Fact]
@@ -405,9 +399,7 @@ public sealed class AuditedBaseStampingTests : TestBase
         }
 
         // then
-        (await harness.ReloadAsync(entity))
-            .CreatedById.Should()
-            .Be(_ServiceUserId);
+        (await harness.ReloadAsync(entity)).CreatedById.Should().Be(_ServiceUserId);
     }
 
     [Fact]
@@ -427,9 +419,7 @@ public sealed class AuditedBaseStampingTests : TestBase
         await db.SaveChangesAsync(AbortToken);
 
         // then
-        (await harness.ReloadAsync(entity))
-            .CreatedById.Should()
-            .Be(_currentUser.UserId);
+        (await harness.ReloadAsync(entity)).CreatedById.Should().Be(_currentUser.UserId);
     }
 
     [Theory]

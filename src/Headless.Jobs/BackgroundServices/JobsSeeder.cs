@@ -239,8 +239,8 @@ internal sealed class JobsSeeder(
         for (var i = 0; i < declarations.Count; i++)
         {
             var declaration = declarations[i];
-            var descriptor =
-                declaration.TryResolve(functionRegistry, out var error) ?? throw new InvalidOperationException(error);
+            var descriptor = declaration.TryResolve(functionRegistry, out var error)
+                ?? throw new InvalidOperationException(error);
             var function = descriptor.FunctionName;
             var (onMissedRun, graceSeconds, onOverlap) = _ResolveCreationPolicies(
                 function,
@@ -253,8 +253,7 @@ internal sealed class JobsSeeder(
             // The seed compares this hash with the stored payload's to decide whether the arguments drifted. Hashing
             // the canonical form, not the bytes, keeps hosts that serialize the same arguments differently, or compress
             // them, from rewriting each other's row on every seed.
-            var requestHash =
-                JobsHelper.TryComputeCanonicalRequestHash(request ?? [])
+            var requestHash = JobsHelper.TryComputeCanonicalRequestHash(request ?? [])
                 ?? throw new InvalidOperationException(
                     $"The arguments of the recurring job declaration '{declaration.Key}' did not serialize to valid JSON."
                 );

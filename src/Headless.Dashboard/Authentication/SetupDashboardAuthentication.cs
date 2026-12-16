@@ -295,13 +295,11 @@ public static class SetupDashboardAuthentication
     private static IServiceCollection _AddDashboardAuthenticationCore(IServiceCollection services, string name)
     {
         // TryAdd keeps a consumer's own IAuthService registered under the same key ahead of this default.
-        services.TryAddKeyedScoped<IAuthService>(
-            name,
-            static (serviceProvider, key) =>
-                new AuthService(
-                    serviceProvider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get((string)key!),
-                    serviceProvider.GetRequiredService<ILogger<AuthService>>()
-                )
+        services.TryAddKeyedScoped<IAuthService>(name, static (serviceProvider, key) =>
+            new AuthService(
+                serviceProvider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get((string)key!),
+                serviceProvider.GetRequiredService<ILogger<AuthService>>()
+            )
         );
 
         DashboardEndpointAccess.AddDashboardScheme(services, name);

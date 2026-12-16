@@ -51,24 +51,19 @@ internal static class DashboardServing
     public static void MapServingEndpoints(RouteGroupBuilder group)
     {
         group
-            .MapMethods(
-                "/assets/{**path}",
-                _ReadMethods,
-                static (HttpContext context, string? path) =>
-                    EmbeddedAssetEndpoints.ServeAsync(
-                        context,
-                        context.RequestServices.GetRequiredService<DashboardAssetCatalog>().Shell,
-                        ShellTemplate.AssetsFolder + path
-                    )
+            .MapMethods("/assets/{**path}", _ReadMethods, static (HttpContext context, string? path) =>
+                EmbeddedAssetEndpoints.ServeAsync(
+                    context,
+                    context.RequestServices.GetRequiredService<DashboardAssetCatalog>().Shell,
+                    ShellTemplate.AssetsFolder + path
+                )
             )
             .AllowAnonymous()
             .ExcludeFromDescription();
 
         group
-            .MapMethods(
-                "/m/{id}/{**path}",
-                _ReadMethods,
-                static (HttpContext context, string id, string? path) => _ServeModuleAsync(context, id, path)
+            .MapMethods("/m/{id}/{**path}", _ReadMethods, static (HttpContext context, string id, string? path) =>
+                _ServeModuleAsync(context, id, path)
             )
             .AllowAnonymous()
             .ExcludeFromDescription();
@@ -77,10 +72,8 @@ internal static class DashboardServing
         group.Map("/api/{**path}", static () => Results.NotFound()).AllowAnonymous().ExcludeFromDescription();
 
         group
-            .MapMethods(
-                "/{**path}",
-                _ReadMethods,
-                static context => context.RequestServices.GetRequiredService<ShellDocument>().WriteAsync(context)
+            .MapMethods("/{**path}", _ReadMethods, static context =>
+                context.RequestServices.GetRequiredService<ShellDocument>().WriteAsync(context)
             )
             .AllowAnonymous()
             .ExcludeFromDescription();

@@ -97,9 +97,7 @@ public sealed class SettingManagerUserScopeTests : TestBase
         await _sut.SetAsync(_Setting, "dark", SettingValueProviderNames.User, _UserId, cancellationToken: AbortToken);
 
         // then it is stored: under acme the user would otherwise inherit acme's "light"
-        (await _user.GetOrDefaultAsync(_definition, _UserId, AbortToken))
-            .Should()
-            .Be("dark");
+        (await _user.GetOrDefaultAsync(_definition, _UserId, AbortToken)).Should().Be("dark");
     }
 
     [Fact]
@@ -112,9 +110,7 @@ public sealed class SettingManagerUserScopeTests : TestBase
         await _sut.SetAsync(_Setting, "light", SettingValueProviderNames.User, _UserId, cancellationToken: AbortToken);
 
         // then the user keeps inheriting it
-        (await _user.GetOrDefaultAsync(_definition, _UserId, AbortToken))
-            .Should()
-            .BeNull();
+        (await _user.GetOrDefaultAsync(_definition, _UserId, AbortToken)).Should().BeNull();
     }
 
     [Fact]
@@ -130,9 +126,7 @@ public sealed class SettingManagerUserScopeTests : TestBase
         );
 
         // then the comparison runs as before and nothing is pinned
-        (await _user.GetOrDefaultAsync(_definition, providerKey: null, AbortToken))
-            .Should()
-            .BeNull();
+        (await _user.GetOrDefaultAsync(_definition, providerKey: null, AbortToken)).Should().BeNull();
     }
 
     [Fact]
@@ -269,9 +263,7 @@ public sealed class SettingManagerUserScopeTests : TestBase
         );
 
         // then the user keeps inheriting it, as the same write inside acme would
-        (await _user.GetOrDefaultAsync(_definition, _UserId, AbortToken))
-            .Should()
-            .BeNull();
+        (await _user.GetOrDefaultAsync(_definition, _UserId, AbortToken)).Should().BeNull();
     }
 
     [Fact]
@@ -287,8 +279,6 @@ public sealed class SettingManagerUserScopeTests : TestBase
         );
 
         // then it is stored
-        (await _user.GetOrDefaultAsync(_definition, _UserId, AbortToken))
-            .Should()
-            .Be("dark");
+        (await _user.GetOrDefaultAsync(_definition, _UserId, AbortToken)).Should().Be("dark");
     }
 }

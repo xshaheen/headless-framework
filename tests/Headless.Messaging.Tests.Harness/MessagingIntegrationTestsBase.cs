@@ -135,12 +135,10 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
 
             // One backlog delivery at a time, so a closed gate holds every later one behind the delivery in flight.
             setup.Tune(MessagingIntegrationTestsModule.BacklogConsumerIdentity, consumer => consumer.Concurrency(1));
-            setup.Tune(
-                MessagingIntegrationTestsModule.TerminalFailureConsumerIdentity,
-                consumer =>
-                    consumer.FailurePolicy(policy =>
-                        policy.Immediate(1).Delayed(1, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1))
-                    )
+            setup.Tune(MessagingIntegrationTestsModule.TerminalFailureConsumerIdentity, consumer =>
+                consumer.FailurePolicy(policy =>
+                    policy.Immediate(1).Delayed(1, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1))
+                )
             );
             ConfigureMessaging(setup);
             configure?.Invoke(setup);
@@ -901,9 +899,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         await PublishOnLaneAsync(sentinel, "test-message", deliveryMode: DeliveryMode.Durable);
 
         // then
-        (await subscriber.WaitForMessageAsync(_DeliveryTimeout, AbortToken))
-            .Should()
-            .BeTrue();
+        (await subscriber.WaitForMessageAsync(_DeliveryTimeout, AbortToken)).Should().BeTrue();
         (await subscriber.WaitForCountAsync(2, _NoDuplicateWindow, AbortToken)).Should().BeFalse();
         subscriber.ReceivedMessages.Should().ContainSingle().Which.Id.Should().Be(sentinel.Id);
         receipt.StorageId.Should().NotBeNull();
@@ -936,10 +932,8 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
             .BeTrue("the handler is retried until its policy is spent");
         // A failed attempt with retries left is also Failed, with its next retry scheduled; the terminal write is
         // the one that clears it.
-        var terminal = await _WaitForReceivedRowAsync(
-            "terminal-failure",
-            messageId,
-            row => row is { StatusName: StatusName.Failed, NextRetryAt: null }
+        var terminal = await _WaitForReceivedRowAsync("terminal-failure", messageId, row =>
+            row is { StatusName: StatusName.Failed, NextRetryAt: null }
         );
         terminal.Should().NotBeNull("a spent policy leaves the received row Failed with no retry scheduled");
         terminal!.ExpiresAt.Should().NotBeNull("a terminal row is kept only for its retention");
@@ -972,9 +966,7 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         await _PublishDirectAsync(sentinel, $"sentinel-{sentinel.Id}");
 
         // then
-        (await subscriber.WaitForCountAsync(2, _DeliveryTimeout, AbortToken))
-            .Should()
-            .BeTrue();
+        (await subscriber.WaitForCountAsync(2, _DeliveryTimeout, AbortToken)).Should().BeTrue();
         (await subscriber.WaitForCountAsync(3, _NoDuplicateWindow, AbortToken))
             .Should()
             .BeFalse("the inbox admits one of the two deliveries");

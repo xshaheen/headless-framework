@@ -110,9 +110,8 @@ internal sealed class ConfigurationTenantStoreOptionsValidator : AbstractValidat
 
     private static bool _HaveUniqueNormalizedIdentifiers(IList<ConfigurationTenantSeed> tenants)
     {
-        return TenantSeedUniquenessValidator.HaveUniqueValues(
-            tenants,
-            static tenant => tenant.Identifier.Trim().ToLowerInvariant()
+        return TenantSeedUniquenessValidator.HaveUniqueValues(tenants, static tenant =>
+            tenant.Identifier.Trim().ToLowerInvariant()
         );
     }
 

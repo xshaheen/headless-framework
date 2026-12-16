@@ -120,16 +120,14 @@ public sealed class TwilioWebhookValidatorTests : TestBase
                 options.From = "DefaultApp";
                 options.StatusCallbackUrl = "https://hooks.example.test/default";
             });
-            setup.AddNamed(
-                "otp",
-                instance =>
-                    instance.UseTwilio(options =>
-                    {
-                        options.Sid = _AccountSid;
-                        options.AuthToken = "otp-token";
-                        options.From = "OtpApp";
-                        options.StatusCallbackUrl = "https://hooks.example.test/otp";
-                    })
+            setup.AddNamed("otp", instance =>
+                instance.UseTwilio(options =>
+                {
+                    options.Sid = _AccountSid;
+                    options.AuthToken = "otp-token";
+                    options.From = "OtpApp";
+                    options.StatusCallbackUrl = "https://hooks.example.test/otp";
+                })
             );
         });
 

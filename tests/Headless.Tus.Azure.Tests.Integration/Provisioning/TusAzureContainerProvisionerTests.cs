@@ -44,9 +44,7 @@ public sealed class TusAzureContainerProvisionerTests(TusAzureFixture fixture) :
         await provisioner.ProvisionAsync(AbortToken);
 
         // then
-        (await _Container.ExistsAsync(AbortToken))
-            .Value.Should()
-            .BeTrue();
+        (await _Container.ExistsAsync(AbortToken)).Value.Should().BeTrue();
         var properties = await _Container.GetPropertiesAsync(cancellationToken: AbortToken);
         properties.Value.PublicAccess.Should().Be(PublicAccessType.Blob);
     }
@@ -110,9 +108,7 @@ public sealed class TusAzureContainerProvisionerTests(TusAzureFixture fixture) :
         await provisioner.PurgeAsync(AbortToken);
 
         // then
-        (await _Container.ExistsAsync(AbortToken))
-            .Value.Should()
-            .BeTrue();
+        (await _Container.ExistsAsync(AbortToken)).Value.Should().BeTrue();
         (await _BlobNamesAsync()).Should().Equal("other/kept");
     }
 
@@ -131,9 +127,7 @@ public sealed class TusAzureContainerProvisionerTests(TusAzureFixture fixture) :
         var status = await provisioner.GetStatusAsync(AbortToken);
 
         // then
-        (await _BlobNamesAsync())
-            .Should()
-            .Equal("uploads-other/kept");
+        (await _BlobNamesAsync()).Should().Equal("uploads-other/kept");
         status.Should().Contain(new KeyValuePair<string, string>("prefix", "uploads/"));
     }
 
@@ -150,9 +144,7 @@ public sealed class TusAzureContainerProvisionerTests(TusAzureFixture fixture) :
         await provisioner.DeleteAsync(AbortToken);
 
         // then
-        (await _Container.ExistsAsync(AbortToken))
-            .Value.Should()
-            .BeFalse();
+        (await _Container.ExistsAsync(AbortToken)).Value.Should().BeFalse();
     }
 
     [Fact]
@@ -168,9 +160,7 @@ public sealed class TusAzureContainerProvisionerTests(TusAzureFixture fixture) :
         await provisioner.DeleteAsync(AbortToken);
 
         // then
-        (await _Container.ExistsAsync(AbortToken))
-            .Value.Should()
-            .BeTrue();
+        (await _Container.ExistsAsync(AbortToken)).Value.Should().BeTrue();
         (await _BlobNamesAsync()).Should().Equal("other/kept");
     }
 
@@ -194,9 +184,7 @@ public sealed class TusAzureContainerProvisionerTests(TusAzureFixture fixture) :
         await provider.ProvisionResourcesAsync(AbortToken);
 
         // then
-        (await _Container.ExistsAsync(AbortToken))
-            .Value.Should()
-            .BeTrue();
+        (await _Container.ExistsAsync(AbortToken)).Value.Should().BeTrue();
     }
 
     private async Task _UploadAsync(string blobName)

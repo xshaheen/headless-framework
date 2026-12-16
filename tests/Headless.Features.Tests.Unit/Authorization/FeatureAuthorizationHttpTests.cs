@@ -468,9 +468,8 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
         {
             builder.Services.AddAuthorization(authorization =>
             {
-                authorization.AddPolicy(
-                    _ReportsView,
-                    policy => policy.AddRequirements(new PermissionRequirement(_ReportsView))
+                authorization.AddPolicy(_ReportsView, policy =>
+                    policy.AddRequirements(new PermissionRequirement(_ReportsView))
                 );
 
                 if (options.RequireUserByDefault)

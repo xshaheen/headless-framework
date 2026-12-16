@@ -61,15 +61,13 @@ public sealed class PrimitiveGenerator : IIncrementalGenerator
 
         var allData = primitivesToGenerate.Collect().Combine(assemblyNames).Combine(globalOptions);
 
-        context.RegisterSourceOutput(
-            allData,
-            static (context, pair) =>
-                Emitter.Execute(
-                    context: in context,
-                    typesToGenerate: in pair.Left.Left,
-                    assemblyName: in pair.Left.Right,
-                    globalOptions: in pair.Right
-                )
+        context.RegisterSourceOutput(allData, static (context, pair) =>
+            Emitter.Execute(
+                context: in context,
+                typesToGenerate: in pair.Left.Left,
+                assemblyName: in pair.Left.Right,
+                globalOptions: in pair.Right
+            )
         );
 
         context.RegisterDiagnosticsOutput(

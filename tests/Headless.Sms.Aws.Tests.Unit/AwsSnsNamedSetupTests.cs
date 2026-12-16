@@ -74,13 +74,11 @@ public sealed class AwsSnsNamedSetupTests
         using var provider = _BuildProvider(static setup =>
         {
             setup.UseAwsSns(_Config("DEFAULT-SENDER"), _AwsOptions());
-            setup.AddNamed(
-                "east",
-                static i => i.UseAwsSns(_Config("EAST-SENDER"), _AwsOptions(RegionEndpoint.USEast1))
+            setup.AddNamed("east", static i =>
+                i.UseAwsSns(_Config("EAST-SENDER"), _AwsOptions(RegionEndpoint.USEast1))
             );
-            setup.AddNamed(
-                "west",
-                static i => i.UseAwsSns(_Config("WEST-SENDER"), _AwsOptions(RegionEndpoint.EUWest1))
+            setup.AddNamed("west", static i =>
+                i.UseAwsSns(_Config("WEST-SENDER"), _AwsOptions(RegionEndpoint.EUWest1))
             );
         });
 
@@ -101,20 +99,17 @@ public sealed class AwsSnsNamedSetupTests
             setup =>
             {
                 setup.UseAwsSns(_Config("DEFAULT-SENDER"), _AwsOptions());
-                setup.AddNamed(
-                    "otp",
-                    i =>
+                setup.AddNamed("otp", i =>
+                {
+                    if (explicitOverride)
                     {
-                        if (explicitOverride)
-                        {
-                            i.UseAwsSns(_Config("OTP-SENDER"), _AwsOptions(RegionEndpoint.EUWest1));
-                        }
-                        else
-                        {
-                            i.UseAwsSns(_Config("OTP-SENDER"));
-                        }
+                        i.UseAwsSns(_Config("OTP-SENDER"), _AwsOptions(RegionEndpoint.EUWest1));
                     }
-                );
+                    else
+                    {
+                        i.UseAwsSns(_Config("OTP-SENDER"));
+                    }
+                });
             },
             ambientRegion: ambient
         );

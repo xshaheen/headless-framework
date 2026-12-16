@@ -21,14 +21,11 @@ public sealed class VaryByAcceptLanguageAttributeTests : TestBase
         var nextCalled = false;
 
         // when
-        await attribute.OnResultExecutionAsync(
-            context,
-            () =>
-            {
-                nextCalled = true;
-                return Task.FromResult<ResultExecutedContext>(null!);
-            }
-        );
+        await attribute.OnResultExecutionAsync(context, () =>
+        {
+            nextCalled = true;
+            return Task.FromResult<ResultExecutedContext>(null!);
+        });
 
         // then
         nextCalled.Should().BeTrue();

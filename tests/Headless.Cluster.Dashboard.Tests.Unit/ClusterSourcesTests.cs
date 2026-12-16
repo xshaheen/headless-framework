@@ -177,9 +177,8 @@ public sealed class ClusterSourcesTests : TestBase
     public async Task should_answer_no_node_keys_without_coordination_and_no_check_keys_without_health_checks()
     {
         // given
-        await using var healthOnly = await ClusterDashboardHost.StartAsync(
-            AbortToken,
-            before: services => _blobs.AddTo(services.AddHealthChecks(), "blobs")
+        await using var healthOnly = await ClusterDashboardHost.StartAsync(AbortToken, before: services =>
+            _blobs.AddTo(services.AddHealthChecks(), "blobs")
         );
         await using var coordinationOnly = await ClusterDashboardHost.StartAsync(AbortToken, membership: _membership);
 
@@ -292,18 +291,13 @@ public sealed class ClusterSourcesTests : TestBase
     }
 
     private Task<WebApplication> _StartAsync() =>
-        ClusterDashboardHost.StartAsync(
-            AbortToken,
-            time: _time,
-            membership: _membership,
-            before: services =>
-            {
-                var checks = services.AddHealthChecks();
-                _jobs.AddTo(checks, "jobs");
-                _dependency.AddTo(checks, "sandbox-dependency");
-                _blobs.AddTo(checks, "blobs");
-            }
-        );
+        ClusterDashboardHost.StartAsync(AbortToken, time: _time, membership: _membership, before: services =>
+        {
+            var checks = services.AddHealthChecks();
+            _jobs.AddTo(checks, "jobs");
+            _dependency.AddTo(checks, "sandbox-dependency");
+            _blobs.AddTo(checks, "blobs");
+        });
 
     private static JsonElement _Module(JsonElement answer) =>
         answer

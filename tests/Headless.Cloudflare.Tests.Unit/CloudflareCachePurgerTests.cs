@@ -231,9 +231,7 @@ public sealed class CloudflareCachePurgerTests : CloudflareTestBase
         };
 
         // then
-        (await act.Should().ThrowExactlyAsync<ArgumentException>())
-            .Which.Message.Should()
-            .Contain("index 1");
+        (await act.Should().ThrowExactlyAsync<ArgumentException>()).Which.Message.Should().Contain("index 1");
         handler.CallCount.Should().Be(0);
     }
 
@@ -330,9 +328,7 @@ public sealed class CloudflareCachePurgerTests : CloudflareTestBase
         var act = () => purger.PurgeFilesAsync([new CloudflarePurgeFile { Url = "not a url" }], AbortToken);
 
         // then
-        (await act.Should().ThrowExactlyAsync<ArgumentException>())
-            .Which.ParamName.Should()
-            .Be("files");
+        (await act.Should().ThrowExactlyAsync<ArgumentException>()).Which.ParamName.Should().Be("files");
         handler.CallCount.Should().Be(0);
     }
 
@@ -428,14 +424,11 @@ public sealed class CloudflareCachePurgerTests : CloudflareTestBase
             setup =>
                 setup
                     .AddNamedZone("storefront", DefaultZone)
-                    .AddNamedZone(
-                        "media",
-                        o =>
-                        {
-                            o.ZoneId = otherZone;
-                            o.ApiToken = "media-token";
-                        }
-                    ),
+                    .AddNamedZone("media", o =>
+                    {
+                        o.ZoneId = otherZone;
+                        o.ApiToken = "media-token";
+                    }),
             handler
         );
         var zones = services.GetRequiredService<ICloudflareCachePurgerProvider>();
@@ -465,9 +458,8 @@ public sealed class CloudflareCachePurgerTests : CloudflareTestBase
         var services = BuildProvider(
             setup => setup.UseCachePurge(DefaultZone),
             configureServices: s =>
-                s.AddKeyedSingleton<ICloudflareCachePurger>(
-                    "foreign",
-                    (sp, _) => sp.GetRequiredService<ICloudflareCachePurger>()
+                s.AddKeyedSingleton<ICloudflareCachePurger>("foreign", (sp, _) =>
+                    sp.GetRequiredService<ICloudflareCachePurger>()
                 )
         );
         var zones = services.GetRequiredService<ICloudflareCachePurgerProvider>();

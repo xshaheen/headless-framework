@@ -144,10 +144,8 @@ public sealed class ProblemDetailsTests : TestBase
     [InlineData(true, "{}")]
     public async Task minimal_api_unbindable_body(bool throwOnBadRequest, string body)
     {
-        await using var factory = new CustomWebApplicationFactory(
-            LoggerProvider,
-            configureServices: (_, services) =>
-                services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = throwOnBadRequest)
+        await using var factory = new CustomWebApplicationFactory(LoggerProvider, configureServices: (_, services) =>
+            services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = throwOnBadRequest)
         );
         using var client = factory.CreateClient();
         using var content = new StringContent(body, Encoding.UTF8, ContentTypes.Applications.Json);

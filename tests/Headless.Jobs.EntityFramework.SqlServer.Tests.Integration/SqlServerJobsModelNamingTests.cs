@@ -16,9 +16,8 @@ namespace Tests;
 public sealed class SqlServerJobsModelNamingTests : TestBase
 {
     // Building the model never opens a connection, so no container is needed.
-    private static readonly IModel _Model = JobsModelNaming.BuildDesignTimeModel(
-        SqlServerDialect.Instance,
-        db => db.UseSqlServer("Server=localhost;Database=model_only")
+    private static readonly IModel _Model = JobsModelNaming.BuildDesignTimeModel(SqlServerDialect.Instance, db =>
+        db.UseSqlServer("Server=localhost;Database=model_only")
     );
 
     [Fact]

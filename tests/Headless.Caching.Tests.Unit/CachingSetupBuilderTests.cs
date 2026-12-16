@@ -180,17 +180,11 @@ public sealed class CachingSetupBuilderTests
         var services = new ServiceCollection();
 
         // when
-        var action = () =>
-            services.AddHeadlessCaching(setup =>
-                setup.AddNamed(
-                    "orders",
-                    instance =>
-                    {
-                        instance.RegisterProvider(static _ => { });
-                        instance.RegisterProvider(static _ => { });
-                    }
-                )
-            );
+        var action = () => services.AddHeadlessCaching(setup => setup.AddNamed("orders", instance =>
+                {
+                    instance.RegisterProvider(static _ => { });
+                    instance.RegisterProvider(static _ => { });
+                }));
 
         // then
         action.Should().Throw<InvalidOperationException>().WithMessage("*Multiple providers*'orders'*");
@@ -273,14 +267,11 @@ public sealed class CachingSetupBuilderTests
         services.AddHeadlessCaching(setup =>
         {
             setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
-            setup.AddNamed(
-                "orders",
-                instance =>
-                {
-                    var name = instance.Name;
-                    instance.RegisterProvider(svc => svc.AddKeyedSingleton(name, namedCache));
-                }
-            );
+            setup.AddNamed("orders", instance =>
+            {
+                var name = instance.Name;
+                instance.RegisterProvider(svc => svc.AddKeyedSingleton(name, namedCache));
+            });
         });
         await using var provider = services.BuildServiceProvider();
 

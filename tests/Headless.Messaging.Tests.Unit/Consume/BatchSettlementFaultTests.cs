@@ -249,9 +249,7 @@ public sealed class BatchSettlementFaultTests : TestBase
         await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
 
         // then: no row was charged yet
-        (await _RowsAsync(host))
-            .Should()
-            .OnlyContain(static row => row.Retries == 0);
+        (await _RowsAsync(host)).Should().OnlyContain(static row => row.Retries == 0);
         rows.Should().OnlyContain(static row => row.PreEntryFailures == 2);
 
         // when: the fault is still there on the third pass
@@ -356,16 +354,13 @@ public sealed class BatchSettlementFaultTests : TestBase
                 setup.AddModule<BatchExecutionModule>();
                 PipelineHosts.QuietRetryPickup(setup);
                 setup.Options.RetryPolicy.OnTerminal = _probe.RecordTerminalAsync;
-                setup.Tune(
-                    BatchExecutionConsumer.Identity,
-                    consumer =>
-                    {
-                        consumer
-                            .Batch(10, TimeSpan.FromSeconds(2))
-                            .FailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay));
-                        tune?.Invoke(consumer);
-                    }
-                );
+                setup.Tune(BatchExecutionConsumer.Identity, consumer =>
+                {
+                    consumer
+                        .Batch(10, TimeSpan.FromSeconds(2))
+                        .FailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay));
+                    tune?.Invoke(consumer);
+                });
             },
             services =>
             {

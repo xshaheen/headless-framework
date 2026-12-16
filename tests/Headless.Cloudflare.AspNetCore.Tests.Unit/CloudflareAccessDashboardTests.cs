@@ -125,26 +125,22 @@ public sealed class CloudflareAccessDashboardTests : TestBase
             });
         builder
             .Services.AddAuthorizationBuilder()
-            .AddPolicy(
-                _ViewPolicy,
-                policy =>
-                    policy
-                        .AddAuthenticationSchemes(CloudflareAccessDefaults.AuthenticationScheme)
-                        .RequireClaim(
-                            CloudflareAccessDefaults.IdentityTypeClaimType,
-                            CloudflareAccessDefaults.UserIdentityType
-                        )
+            .AddPolicy(_ViewPolicy, policy =>
+                policy
+                    .AddAuthenticationSchemes(CloudflareAccessDefaults.AuthenticationScheme)
+                    .RequireClaim(
+                        CloudflareAccessDefaults.IdentityTypeClaimType,
+                        CloudflareAccessDefaults.UserIdentityType
+                    )
             )
-            .AddPolicy(
-                _OperatePolicy,
-                policy =>
-                    policy
-                        .AddAuthenticationSchemes(CloudflareAccessDefaults.AuthenticationScheme)
-                        .RequireClaim(
-                            CloudflareAccessDefaults.IdentityTypeClaimType,
-                            CloudflareAccessDefaults.UserIdentityType
-                        )
-                        .RequireClaim(ClaimTypes.Email, "ops@example.com")
+            .AddPolicy(_OperatePolicy, policy =>
+                policy
+                    .AddAuthenticationSchemes(CloudflareAccessDefaults.AuthenticationScheme)
+                    .RequireClaim(
+                        CloudflareAccessDefaults.IdentityTypeClaimType,
+                        CloudflareAccessDefaults.UserIdentityType
+                    )
+                    .RequireClaim(ClaimTypes.Email, "ops@example.com")
             );
         builder.Services.AddHeadlessDashboard(dashboard =>
             dashboard.WithHostAuthentication(host =>

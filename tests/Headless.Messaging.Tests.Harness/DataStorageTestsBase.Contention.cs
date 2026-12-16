@@ -108,9 +108,7 @@ public abstract partial class DataStorageTestsBase
             .Subject;
 
         // then: the old owner can neither renew its lease nor record the outcome of its attempt
-        (await _RenewAsync(storage, published, attempt, TimeSpan.FromMinutes(1)))
-            .Should()
-            .BeFalse();
+        (await _RenewAsync(storage, published, attempt, TimeSpan.FromMinutes(1))).Should().BeFalse();
         (await _WriteSucceededAsync(storage, published, attempt))
             .Should()
             .BeFalse("an attempt whose lease another node took must not write the row");

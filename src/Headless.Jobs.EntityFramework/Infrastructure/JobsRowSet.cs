@@ -34,11 +34,9 @@ internal sealed class JobsRowSet
 
     private JobsRowSet(DbContext context, Type entityType)
     {
-        _entity =
-            context.Model.FindEntityType(entityType)
+        _entity = context.Model.FindEntityType(entityType)
             ?? throw new InvalidOperationException($"{entityType.Name} is not mapped by the Jobs DbContext.");
-        var tableName =
-            _entity.GetTableName()
+        var tableName = _entity.GetTableName()
             ?? throw new InvalidOperationException($"{entityType.Name} is not mapped to a relational table.");
         _store = StoreObjectIdentifier.Table(tableName, _entity.GetSchema());
         _sql = context.GetService<ISqlGenerationHelper>();
@@ -240,8 +238,7 @@ internal sealed class JobsRowSet
 
     private RelationalTypeMapping _LeaseProperty(string propertyName)
     {
-        var property =
-            _entity.FindComplexProperty(nameof(TimeJobEntity.Lease))?.ComplexType.FindProperty(propertyName)
+        var property = _entity.FindComplexProperty(nameof(TimeJobEntity.Lease))?.ComplexType.FindProperty(propertyName)
             ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.Lease.{propertyName} is not mapped.");
 
         return property.GetRelationalTypeMapping()
@@ -250,14 +247,11 @@ internal sealed class JobsRowSet
 
     private (string Column, RelationalTypeMapping Mapping, string ColumnType) _Property(string propertyName)
     {
-        var property =
-            _entity.FindProperty(propertyName)
+        var property = _entity.FindProperty(propertyName)
             ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.{propertyName} is not mapped.");
-        var column =
-            property.GetColumnName(_store)
+        var column = property.GetColumnName(_store)
             ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.{propertyName} has no column mapping.");
-        var mapping =
-            property.GetRelationalTypeMapping()
+        var mapping = property.GetRelationalTypeMapping()
             ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.{propertyName} has no type mapping.");
 
         return (column, mapping, property.GetColumnType(_store) ?? mapping.StoreType);

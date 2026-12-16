@@ -85,12 +85,10 @@ public class Startup
         services
             .AddAuthorization(options =>
             {
-                options.AddPolicy(
-                    myDashboardAuthenticationPolicy,
-                    policy =>
-                        policy
-                            .AddAuthenticationSchemes(MyDashboardAuthenticationSchemeDefaults.Scheme)
-                            .RequireAuthenticatedUser()
+                options.AddPolicy(myDashboardAuthenticationPolicy, policy =>
+                    policy
+                        .AddAuthenticationSchemes(MyDashboardAuthenticationSchemeDefaults.Scheme)
+                        .RequireAuthenticatedUser()
                 );
             })
             .AddAuthentication()
@@ -117,15 +115,13 @@ public class Startup
         services
             .AddAuthorization(options =>
             {
-                options.AddPolicy(
-                    dashboardAuthorizationPolicy,
-                    policy =>
-                        policy
-                            .AddAuthenticationSchemes(
-                                OpenIdConnectDefaults.AuthenticationScheme,
-                                MyDashboardAuthenticationSchemeDefaults.Scheme
-                            )
-                            .RequireAuthenticatedUser()
+                options.AddPolicy(dashboardAuthorizationPolicy, policy =>
+                    policy
+                        .AddAuthenticationSchemes(
+                            OpenIdConnectDefaults.AuthenticationScheme,
+                            MyDashboardAuthenticationSchemeDefaults.Scheme
+                        )
+                        .RequireAuthenticatedUser()
                 );
             })
             .AddAuthentication(opt => opt.DefaultScheme = CookieAuthenticationDefaults.AuthenticationScheme)

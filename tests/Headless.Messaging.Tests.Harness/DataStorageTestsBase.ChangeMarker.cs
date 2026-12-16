@@ -91,9 +91,7 @@ public abstract partial class DataStorageTestsBase
         (await _RenewAsync(storage, published, claimed, TimeSpan.FromMinutes(1))).Should().BeTrue();
 
         // then: no change read after the row's marker returns it
-        (await _ReadChangeAsync(storage, kind, message.StorageId, due!.ChangedAt))
-            .Should()
-            .BeNull();
+        (await _ReadChangeAsync(storage, kind, message.StorageId, due!.ChangedAt)).Should().BeNull();
 
         // and: the state write that ends the attempt moves the marker
         (await _ChangeStateAsync(storage, published, claimed, StatusName.Succeeded, retryDelay: null))

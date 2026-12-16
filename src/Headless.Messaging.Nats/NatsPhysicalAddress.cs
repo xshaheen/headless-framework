@@ -18,9 +18,8 @@ internal static class NatsPhysicalAddress
 
     // nats-server rejects durable names longer than JSMaxNameLen (255 bytes) and names containing whitespace, '.', '*',
     // '>', '/', or '\' (isValidAssetName): they become subject tokens and file names.
-    private static readonly BusNameRules _BusDurableRules = new(
-        maxLength: 255,
-        isAllowed: static c => c is not ('.' or '*' or '>' or '/' or '\\')
+    private static readonly BusNameRules _BusDurableRules = new(maxLength: 255, isAllowed: static c =>
+        c is not ('.' or '*' or '>' or '/' or '\\')
     );
 
     public static string Subject(string hostPrefix, MessageLane lane, string logicalSubject) =>

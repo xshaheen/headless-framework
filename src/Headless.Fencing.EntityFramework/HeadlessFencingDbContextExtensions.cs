@@ -129,8 +129,7 @@ public static class HeadlessFencingDbContextExtensions
     )
         where TKey : notnull
     {
-        var entityType =
-            model.FindEntityType(entity)
+        var entityType = model.FindEntityType(entity)
             ?? throw new InvalidOperationException($"The entity type '{entity.Name}' is not in the context's model.");
 
         var mappings = entityType.GetTableMappings().ToList();
@@ -191,8 +190,7 @@ public static class HeadlessFencingDbContextExtensions
     private static FencedRowKey<TKey> _PrimaryKey<TKey>(IEntityType entityType, StoreObjectIdentifier store)
         where TKey : notnull
     {
-        var primaryKey =
-            entityType.FindPrimaryKey()
+        var primaryKey = entityType.FindPrimaryKey()
             ?? throw new InvalidOperationException(
                 $"The entity type '{entityType.ClrType.Name}' has no primary key. Pass the key mapping explicitly."
             );
@@ -213,8 +211,7 @@ public static class HeadlessFencingDbContextExtensions
             );
         }
 
-        var name =
-            property.GetColumnName(store)
+        var name = property.GetColumnName(store)
             ?? throw new InvalidOperationException(
                 $"The primary key of '{entityType.ClrType.Name}' maps no column in its table."
             );

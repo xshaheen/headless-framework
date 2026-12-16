@@ -501,15 +501,11 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
 
         // Both completions claim as "node-a@5" at generation 1: the foreign row fails the generation arm, the
         // terminal row the lease-state arm (the sweep ended its lease).
-        (await persistence.UpdateTimeJobAsync(_CompletionState(foreignId, "foreign", "node-a@5"), ct))
-            .Should()
-            .Be(0);
+        (await persistence.UpdateTimeJobAsync(_CompletionState(foreignId, "foreign", "node-a@5"), ct)).Should().Be(0);
         (await persistence.UpdateTimeJobAsync(_CompletionState(terminalId, "terminal", "node-a@5"), ct)).Should().Be(0);
 
         // Neither row was mutated by the fenced completion.
-        (await fixture.ReadTimeJobAsync(foreignId, ct))
-            .Should()
-            .Be(((int)JobStatus.InProgress, "other-node@9"));
+        (await fixture.ReadTimeJobAsync(foreignId, ct)).Should().Be(((int)JobStatus.InProgress, "other-node@9"));
         var (terminalStatus, terminalLease, _, _) = await fixture.ReadTimeJobDetailAsync(terminalId, ct);
         terminalStatus.Should().Be((int)JobStatus.Failed);
         terminalLease.Holder.Should().Be("node-a@5");
@@ -1012,9 +1008,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         skipSkippedReason.Should().Be("Lease lapsed while running!");
 
         // Healthy renewing job (future lease) is untouched; second pass is idempotent.
-        (await fixture.ReadTimeJobAsync(healthyId, ct))
-            .Should()
-            .Be(((int)JobStatus.InProgress, owner));
+        (await fixture.ReadTimeJobAsync(healthyId, ct)).Should().Be(((int)JobStatus.InProgress, owner));
         (await host.Persistence.ReclaimStalledTimeJobsAsync(ct)).Total.Should().Be(0);
     }
 
@@ -1329,9 +1323,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         await fixture.SeedTimeJobAsync(idleId, "Idle", (int)JobStatus.Idle, dead, ct, lockedUntil: future);
 
         // Only the Idle row is reclaimed now; the valid-lease InProgress row is left to the lease.
-        (await host.Persistence.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct))
-            .Total.Should()
-            .Be(1);
+        (await host.Persistence.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(1);
 
         (await fixture.ReadTimeJobAsync(validId, ct)).Should().Be(((int)JobStatus.InProgress, dead));
         (await fixture.ReadTimeJobAsync(idleId, ct)).Should().Be(((int)JobStatus.Idle, null));
@@ -1643,17 +1635,11 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         DateTime? editAnchor = null;
         resumed.Expression = "0 */10 * * * *";
         var edited = await persistence.UpdateCronJobsAtomicallyAsync(
-            [
-                new CronJobAtomicUpdate<CronJobEntity>(
-                    resumed,
-                    resumed.ScheduleRevision,
-                    anchor =>
-                    {
-                        editAnchor = anchor;
-                        return _CronOccurrence(definition.Id, JobStatus.Idle, anchor.AddMinutes(10));
-                    }
-                ),
-            ],
+            [new CronJobAtomicUpdate<CronJobEntity>(resumed, resumed.ScheduleRevision, anchor =>
+                {
+                    editAnchor = anchor;
+                    return _CronOccurrence(definition.Id, JobStatus.Idle, anchor.AddMinutes(10));
+                })],
             TimeProvider.System.GetUtcNow().AddHours(12),
             ct
         );

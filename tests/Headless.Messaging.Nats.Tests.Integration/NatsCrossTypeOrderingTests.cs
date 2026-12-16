@@ -79,9 +79,7 @@ public sealed class NatsCrossTypeOrderingTests(NatsFixture fixture) : TestBase
         await using (var listener = await _ListenAsync(options, identity, names))
         {
             // then - every message the legacy durables had not settled arrives once, in stream order
-            (await listener.TakeAsync(3))
-                .Should()
-                .Equal("pending-1", "pending-2", "pending-3");
+            (await listener.TakeAsync(3)).Should().Equal("pending-1", "pending-2", "pending-3");
             await listener.ExpectNothingMoreAsync(() => _PublishAsync(names[1], "sentinel"), "sentinel");
         }
 
@@ -121,9 +119,8 @@ public sealed class NatsCrossTypeOrderingTests(NatsFixture fixture) : TestBase
             Servers = fixture.ConnectionString,
             StreamOptions = config => config.Storage = StreamConfigStorage.Memory,
         };
-        natsOptions.Streams.Own(
-            streamName,
-            s => s.Subjects(NatsPhysicalAddress.Subject("", MessageLane.Bus, $"{key}.>"))
+        natsOptions.Streams.Own(streamName, s =>
+            s.Subjects(NatsPhysicalAddress.Subject("", MessageLane.Bus, $"{key}.>"))
         );
         var options = Options.Create(natsOptions);
         var stream = await _ProvisionAsync(options, names);
@@ -148,9 +145,7 @@ public sealed class NatsCrossTypeOrderingTests(NatsFixture fixture) : TestBase
         await _PublishAsync(names[0], "new");
 
         // then - only the message published after the switch
-        (await listener.TakeAsync(1))
-            .Should()
-            .Equal("new");
+        (await listener.TakeAsync(1)).Should().Equal("new");
         await listener.ExpectNothingMoreAsync(() => _PublishAsync(names[1], "sentinel"), "sentinel");
     }
 

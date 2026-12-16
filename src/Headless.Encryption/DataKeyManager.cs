@@ -57,8 +57,7 @@ internal sealed class DataKeyManager(
 
         // A concurrent rotation took the version first, or a shred on this host removed the new key; either way the
         // store now says what is active.
-        var active =
-            await store.GetActiveAsync(scope, kind, cancellationToken).ConfigureAwait(false)
+        var active = await store.GetActiveAsync(scope, kind, cancellationToken).ConfigureAwait(false)
             ?? throw new DataKeyScopeShreddedException(scope);
 
         return active.KeyId;

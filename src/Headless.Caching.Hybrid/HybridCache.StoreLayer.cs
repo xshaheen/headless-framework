@@ -77,10 +77,7 @@ public sealed partial class HybridCache
                     .ConfigureAwait(false);
 
                 // Tag the stamp at its source so a factory write derived from this snapshot CAS-guards L1.
-                l1Entry = l1Entry with
-                {
-                    ConcurrencyStamp = _TagStamp(_L1StampPrefix, l1Entry.ConcurrencyStamp),
-                };
+                l1Entry = l1Entry with { ConcurrencyStamp = _TagStamp(_L1StampPrefix, l1Entry.ConcurrencyStamp) };
 
                 if (l1Entry.IsFresh(now))
                 {
@@ -692,10 +689,7 @@ public sealed partial class HybridCache
 
         // Replace the tier-tagged composite with the untagged L2 stamp (null when the coordinator's snapshot came
         // from L1, since an L1 stamp means nothing to L2): the leaf store must never see the hybrid's tag.
-        var l2Entry = entry with
-        {
-            ExpectedConcurrencyStamp = expectedL2Stamp,
-        };
+        var l2Entry = entry with { ExpectedConcurrencyStamp = expectedL2Stamp };
 
         if (l2Cache is IFactoryCacheStore l2Store)
         {

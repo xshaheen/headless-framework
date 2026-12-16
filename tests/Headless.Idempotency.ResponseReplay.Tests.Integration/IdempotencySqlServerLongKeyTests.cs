@@ -22,17 +22,12 @@ public sealed class IdempotencySqlServerLongKeyTests(ResponseReplaySqlServerFixt
         var header = new string('k', 255);
         var path = "/" + new string('p', 499); // 500 characters total
 
-        await using var app = await IdempotencyTestApp.CreateAsync(
-            fixture.ConfigureStore,
-            mapAdditionalEndpoints: a =>
-                a.MapPost(
-                    path,
-                    async ctx =>
-                    {
-                        ctx.Response.StatusCode = StatusCodes.Status201Created;
-                        await ctx.Response.WriteAsync("ok");
-                    }
-                )
+        await using var app = await IdempotencyTestApp.CreateAsync(fixture.ConfigureStore, mapAdditionalEndpoints: a =>
+            a.MapPost(path, async ctx =>
+            {
+                ctx.Response.StatusCode = StatusCodes.Status201Created;
+                await ctx.Response.WriteAsync("ok");
+            })
         );
         using var client = IdempotencyTestApp.CreateClient(app);
 

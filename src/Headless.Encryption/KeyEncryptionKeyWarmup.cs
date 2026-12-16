@@ -15,9 +15,8 @@ internal sealed class KeyEncryptionKeyWarmup(DataKeyRing ring) : IWarmup
 
     public async Task WarmUpAsync(CancellationToken cancellationToken)
     {
-        using var key =
-            await ring.TryGetActiveAsync(FieldContext.HostScope, DataKeyKind.Data, cancellationToken)
-                .ConfigureAwait(false)
+        using var key = await ring.TryGetActiveAsync(FieldContext.HostScope, DataKeyKind.Data, cancellationToken)
+            .ConfigureAwait(false)
             ?? throw new InvalidOperationException(
                 $"The host-scope data key is missing. Run 'resources provision -k {SetupEncryption.KeysResourceKind}' to create it."
             );

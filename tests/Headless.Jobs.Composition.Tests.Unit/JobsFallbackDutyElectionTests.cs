@@ -110,9 +110,7 @@ public sealed class JobsFallbackDutyElectionTests : TestBase
         try
         {
             // when the sweep throws
-            (await clock.WaitForTimerAsync(AbortToken))
-                .Should()
-                .Be(_period);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
 
             // then
             duties.Progress("host-a").Should().NotContain(JobsFallbackBackgroundService.StallReclaimDuty);

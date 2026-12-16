@@ -72,9 +72,8 @@ internal sealed class SignedUrlTestApp : IAsyncDisposable
         builder.Services.AddHeadlessBlobs(setup =>
         {
             setup.UseFileSystem(options => options.BaseDirectoryPath = Path.Combine(root, "default"));
-            setup.AddNamed(
-                NamedStore,
-                instance => instance.UseFileSystem(options => options.BaseDirectoryPath = Path.Combine(root, "named"))
+            setup.AddNamed(NamedStore, instance =>
+                instance.UseFileSystem(options => options.BaseDirectoryPath = Path.Combine(root, "named"))
             );
             setup.UseSignedUrlEndpoint(options => options.BaseUrl = new Uri("http://localhost"));
         });

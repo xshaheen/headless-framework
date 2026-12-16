@@ -16,10 +16,11 @@ public sealed class RegexPatternsTests
 
     private static Regex _Unbounded(Regex pattern)
     {
-        return _UnboundedPatterns.GetOrAdd(
-            pattern,
-            static p => new Regex(p.ToString(), p.Options & ~RegexOptions.Compiled, Regex.InfiniteMatchTimeout)
-        );
+        return _UnboundedPatterns.GetOrAdd(pattern, static p => new Regex(
+            p.ToString(),
+            p.Options & ~RegexOptions.Compiled,
+            Regex.InfiniteMatchTimeout
+        ));
     }
 
     public static TheoryData<string> AllPatternNames =>

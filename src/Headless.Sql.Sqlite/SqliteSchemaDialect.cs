@@ -62,33 +62,31 @@ public sealed class SqliteSchemaDialect : ISchemaDialect
     /// Takes the row when it is free, expired, or already this connection's, then reports whether this connection
     /// holds it. Each statement commits on its own, so the poll holds no transaction between attempts.
     /// </remarks>
-    public string TryAcquireLockSql =>
-        $"""
-            CREATE TEMP TABLE IF NOT EXISTS headless_schema_lock_owner (token BLOB NOT NULL);
-            INSERT INTO {_OwnerTable} (token)
-            SELECT randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM {_OwnerTable});
-            CREATE TABLE IF NOT EXISTS main."{LockTableName}" (
-                resource TEXT NOT NULL PRIMARY KEY,
-                owner BLOB NOT NULL,
-                expires_at TEXT NOT NULL
-            );
-            INSERT INTO main."{LockTableName}" (resource, owner, expires_at)
-            VALUES (@LockResource, (SELECT token FROM {_OwnerTable}), strftime('%Y-%m-%d %H:%M:%f', 'now', {_LeaseModifier}))
-            ON CONFLICT (resource) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at
-            WHERE "{LockTableName}".expires_at < {_Now} OR "{LockTableName}".owner = excluded.owner;
-            SELECT EXISTS (
-                SELECT 1 FROM main."{LockTableName}"
-                WHERE resource = @LockResource AND owner = (SELECT token FROM {_OwnerTable})
-            );
-            """;
+    public string TryAcquireLockSql => $"""
+        CREATE TEMP TABLE IF NOT EXISTS headless_schema_lock_owner (token BLOB NOT NULL);
+        INSERT INTO {_OwnerTable} (token)
+        SELECT randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM {_OwnerTable});
+        CREATE TABLE IF NOT EXISTS main."{LockTableName}" (
+            resource TEXT NOT NULL PRIMARY KEY,
+            owner BLOB NOT NULL,
+            expires_at TEXT NOT NULL
+        );
+        INSERT INTO main."{LockTableName}" (resource, owner, expires_at)
+        VALUES (@LockResource, (SELECT token FROM {_OwnerTable}), strftime('%Y-%m-%d %H:%M:%f', 'now', {_LeaseModifier}))
+        ON CONFLICT (resource) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at
+        WHERE "{LockTableName}".expires_at < {_Now} OR "{LockTableName}".owner = excluded.owner;
+        SELECT EXISTS (
+            SELECT 1 FROM main."{LockTableName}"
+            WHERE resource = @LockResource AND owner = (SELECT token FROM {_OwnerTable})
+        );
+        """;
 
     /// <inheritdoc />
     /// <remarks>Deletes the row only while this connection holds it, so an expired lease another runner took survives.</remarks>
-    public string ReleaseLockSql =>
-        $"""
-            DELETE FROM main."{LockTableName}"
-            WHERE resource = @LockResource AND owner = (SELECT token FROM {_OwnerTable});
-            """;
+    public string ReleaseLockSql => $"""
+        DELETE FROM main."{LockTableName}"
+        WHERE resource = @LockResource AND owner = (SELECT token FROM {_OwnerTable});
+        """;
 
     /// <inheritdoc />
     /// <remarks>

@@ -26,208 +26,208 @@ public sealed class ProblemDetailsTransformerTests : TestBase
                 "post",
                 "400",
                 $$"""
-                    {
-                      "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
-                      "title": "bad-request",
-                      "status": 400,
-                      "detail": "The request could not be read. Its body is empty or malformed.",
-                      "instance": "/public/some-endpoint",
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+                  "title": "bad-request",
+                  "status": 400,
+                  "detail": "The request could not be read. Its body is empty or malformed.",
+                  "instance": "/public/some-endpoint",
+                  {{_Diagnostics}}
+                }
+                """
             },
             {
                 "/orders/{id}",
                 "get",
                 "401",
                 $$"""
-                    {
-                      "type": "https://tools.ietf.org/html/rfc9110#section-15.5.2",
-                      "title": "unauthorized",
-                      "status": 401,
-                      "detail": "You must be authenticated to access this resource.",
-                      "instance": "/public/some-endpoint",
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.2",
+                  "title": "unauthorized",
+                  "status": 401,
+                  "detail": "You must be authenticated to access this resource.",
+                  "instance": "/public/some-endpoint",
+                  {{_Diagnostics}}
+                }
+                """
             },
             {
                 "/orders/{id}",
                 "get",
                 "403",
                 $$"""
-                    {
-                      "type": "https://tools.ietf.org/html/rfc9110#section-15.5.4",
-                      "title": "forbidden",
-                      "status": 403,
-                      "detail": "You do not have permission to access this resource.",
-                      "instance": "/public/some-endpoint",
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.4",
+                  "title": "forbidden",
+                  "status": 403,
+                  "detail": "You do not have permission to access this resource.",
+                  "instance": "/public/some-endpoint",
+                  {{_Diagnostics}}
+                }
+                """
             },
             {
                 "/api/products/{id}",
                 "get",
                 "404",
                 $$"""
-                    {
-                      "type": "https://tools.ietf.org/html/rfc9110#section-15.5.5",
-                      "title": "entity-not-found",
-                      "status": 404,
-                      "detail": "The requested resource was not found.",
-                      "instance": "/public/some-endpoint",
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.5",
+                  "title": "entity-not-found",
+                  "status": 404,
+                  "detail": "The requested resource was not found.",
+                  "instance": "/public/some-endpoint",
+                  {{_Diagnostics}}
+                }
+                """
             },
             {
                 "/orders",
                 "post",
                 "409",
                 $$"""
-                    {
-                      "type": "https://tools.ietf.org/html/rfc9110#section-15.5.10",
-                      "title": "conflict-request",
-                      "status": 409,
-                      "detail": "The request violates one or more business rules.",
-                      "instance": "/public/some-endpoint",
-                      "errors": [{ "code": "business_error", "description": "Some business rule failed." }],
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.10",
+                  "title": "conflict-request",
+                  "status": 409,
+                  "detail": "The request violates one or more business rules.",
+                  "instance": "/public/some-endpoint",
+                  "errors": [{ "code": "business_error", "description": "Some business rule failed." }],
+                  {{_Diagnostics}}
+                }
+                """
             },
             {
                 "/orders",
                 "post",
                 "422",
                 $$"""
-                    {
-                      "type": "https://tools.ietf.org/html/rfc4918#section-11.2",
-                      "title": "validation-problem",
-                      "status": 422,
-                      "detail": "One or more validation errors occurred.",
-                      "instance": "/public/some-endpoint",
-                      "errors": {
-                        "email": [
-                          { "code": "auth:invalid_email_format", "description": "The email address format is invalid." },
-                          { "code": "auth:email_already_exists", "description": "The specified email address is already in use." }
-                        ],
-                        "username": [
-                          { "code": "auth:username_too_short", "description": "The username must be at least 6 characters long." }
-                        ]
-                      },
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://tools.ietf.org/html/rfc4918#section-11.2",
+                  "title": "validation-problem",
+                  "status": 422,
+                  "detail": "One or more validation errors occurred.",
+                  "instance": "/public/some-endpoint",
+                  "errors": {
+                    "email": [
+                      { "code": "auth:invalid_email_format", "description": "The email address format is invalid." },
+                      { "code": "auth:email_already_exists", "description": "The specified email address is already in use." }
+                    ],
+                    "username": [
+                      { "code": "auth:username_too_short", "description": "The username must be at least 6 characters long." }
+                    ]
+                  },
+                  {{_Diagnostics}}
+                }
+                """
             },
             {
                 "/orders/{id}",
                 "put",
                 "428",
                 $$"""
-                    {
-                      "type": "https://datatracker.ietf.org/doc/html/rfc6585#section-3",
-                      "title": "precondition-required",
-                      "status": 428,
-                      "detail": "A strong If-Match entity tag is required.",
-                      "instance": "/public/some-endpoint",
-                      "error": { "code": "g:if_match_required", "description": "A strong If-Match entity tag is required." },
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://datatracker.ietf.org/doc/html/rfc6585#section-3",
+                  "title": "precondition-required",
+                  "status": 428,
+                  "detail": "A strong If-Match entity tag is required.",
+                  "instance": "/public/some-endpoint",
+                  "error": { "code": "g:if_match_required", "description": "A strong If-Match entity tag is required." },
+                  {{_Diagnostics}}
+                }
+                """
             },
             {
                 "/orders",
                 "post",
                 "429",
                 $$"""
-                    {
-                      "type": "https://datatracker.ietf.org/doc/html/rfc6585#section-4",
-                      "title": "too-many-requests",
-                      "status": 429,
-                      "detail": "Too many requests. Try again later.",
-                      "instance": "/public/some-endpoint",
-                      "retryAfter": 60,
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://datatracker.ietf.org/doc/html/rfc6585#section-4",
+                  "title": "too-many-requests",
+                  "status": 429,
+                  "detail": "Too many requests. Try again later.",
+                  "instance": "/public/some-endpoint",
+                  "retryAfter": 60,
+                  {{_Diagnostics}}
+                }
+                """
             },
             {
                 "/errors",
                 "get",
                 "408",
                 $$"""
-                    {
-                      "type": "https://tools.ietf.org/html/rfc9110#section-15.5.9",
-                      "title": "request-timeout",
-                      "status": 408,
-                      "detail": "The request timed out.",
-                      "instance": "/public/some-endpoint",
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.9",
+                  "title": "request-timeout",
+                  "status": 408,
+                  "detail": "The request timed out.",
+                  "instance": "/public/some-endpoint",
+                  {{_Diagnostics}}
+                }
+                """
             },
             {
                 "/errors",
                 "get",
                 "413",
                 $$"""
-                    {
-                      "type": "https://tools.ietf.org/html/rfc9110#section-15.5.14",
-                      "title": "payload-too-large",
-                      "status": 413,
-                      "detail": "The request payload is too large to process.",
-                      "instance": "/public/some-endpoint",
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.14",
+                  "title": "payload-too-large",
+                  "status": 413,
+                  "detail": "The request payload is too large to process.",
+                  "instance": "/public/some-endpoint",
+                  {{_Diagnostics}}
+                }
+                """
             },
             {
                 "/errors",
                 "get",
                 "500",
                 $$"""
-                    {
-                      "type": "https://tools.ietf.org/html/rfc9110#section-15.6.1",
-                      "title": "unhandled-exception",
-                      "status": 500,
-                      "detail": "An error occurred while processing your request.",
-                      "instance": "/public/some-endpoint",
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.6.1",
+                  "title": "unhandled-exception",
+                  "status": 500,
+                  "detail": "An error occurred while processing your request.",
+                  "instance": "/public/some-endpoint",
+                  {{_Diagnostics}}
+                }
+                """
             },
             {
                 "/errors",
                 "get",
                 "501",
                 $$"""
-                    {
-                      "type": "https://tools.ietf.org/html/rfc9110#section-15.6.2",
-                      "title": "not-implemented",
-                      "status": 501,
-                      "detail": "This functionality is not implemented.",
-                      "instance": "/public/some-endpoint",
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.6.2",
+                  "title": "not-implemented",
+                  "status": 501,
+                  "detail": "This functionality is not implemented.",
+                  "instance": "/public/some-endpoint",
+                  {{_Diagnostics}}
+                }
+                """
             },
             {
                 "/errors",
                 "get",
                 "503",
                 $$"""
-                    {
-                      "type": "https://tools.ietf.org/html/rfc9110#section-15.6.4",
-                      "title": "service-unavailable",
-                      "status": 503,
-                      "detail": "The service is temporarily unavailable. Try again later.",
-                      "instance": "/public/some-endpoint",
-                      "retryAfter": 30,
-                      {{_Diagnostics}}
-                    }
-                    """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.6.4",
+                  "title": "service-unavailable",
+                  "status": 503,
+                  "detail": "The service is temporarily unavailable. Try again later.",
+                  "instance": "/public/some-endpoint",
+                  "retryAfter": 30,
+                  {{_Diagnostics}}
+                }
+                """
             },
         };
 

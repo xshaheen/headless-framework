@@ -62,16 +62,12 @@ internal static class RedisNativeGenerationKey
                         continue;
                     }
 
-                    tags[slot] = string.Create(
-                        3,
-                        (first, second, third),
-                        static (span, characters) =>
-                        {
-                            span[0] = characters.first;
-                            span[1] = characters.second;
-                            span[2] = characters.third;
-                        }
-                    );
+                    tags[slot] = string.Create(3, (first, second, third), static (span, characters) =>
+                    {
+                        span[0] = characters.first;
+                        span[1] = characters.second;
+                        span[2] = characters.third;
+                    });
 
                     if (--remaining == 0)
                     {

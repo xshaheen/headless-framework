@@ -598,14 +598,11 @@ public sealed class CloudflareAccessAuthenticationTests : TestBase
                         options.TeamDomain = CloudflareAccessTestHost.TeamDomain;
                         options.AllowedAudiences = [CloudflareAccessTestHost.Audience];
                     })
-                    .AddCloudflareAccess(
-                        "Partner",
-                        options =>
-                        {
-                            options.TeamDomain = "partner.cloudflareaccess.com";
-                            options.AllowedAudiences = ["partner-application"];
-                        }
-                    ),
+                    .AddCloudflareAccess("Partner", options =>
+                    {
+                        options.TeamDomain = "partner.cloudflareaccess.com";
+                        options.AllowedAudiences = ["partner-application"];
+                    }),
             cancellationToken: AbortToken
         );
         await using var scope = app.Services.CreateAsyncScope();

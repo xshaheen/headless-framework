@@ -154,8 +154,7 @@ internal sealed class CacheIdempotencyOptionsExtension(
     {
         if (options.CacheName is { } name)
         {
-            var named =
-                provider.GetKeyedService<ICache>(name)
+            var named = provider.GetKeyedService<ICache>(name)
                 ?? throw new InvalidOperationException(
                     $"No cache is registered under the name '{name}' that CacheIdempotencyOptions.CacheName names. "
                         + "Register it through AddHeadlessCaching(setup => setup.AddNamed(...))."

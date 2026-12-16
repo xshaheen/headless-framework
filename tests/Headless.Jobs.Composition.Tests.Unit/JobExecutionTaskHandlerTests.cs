@@ -239,40 +239,24 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         var deferredStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var parentCompleted = false;
         var deferredObservedParentCompletion = false;
-        var parent = _Job(
-            "Parent",
-            RunCondition.InProgress,
-            async (_, _, _) =>
+        var parent = _Job("Parent", RunCondition.InProgress, async (_, _, _) =>
+        {
+            parentStarted.TrySetResult();
+            await inProgressStarted.Task.ConfigureAwait(false);
+            parentCompleted = true;
+        });
+        parent.TimeJobChildren.Add(_Job("Concurrent", RunCondition.InProgress, async (_, _, _) =>
             {
-                parentStarted.TrySetResult();
-                await inProgressStarted.Task.ConfigureAwait(false);
-                parentCompleted = true;
-            }
-        );
-        parent.TimeJobChildren.Add(
-            _Job(
-                "Concurrent",
-                RunCondition.InProgress,
-                async (_, _, _) =>
-                {
-                    await parentStarted.Task.ConfigureAwait(false);
-                    inProgressStarted.TrySetResult();
-                    await releaseInProgress.Task.WaitAsync(AbortToken).ConfigureAwait(false);
-                }
-            )
-        );
-        parent.TimeJobChildren.Add(
-            _Job(
-                "Deferred",
-                RunCondition.OnSuccess,
-                (_, _, _) =>
-                {
-                    deferredObservedParentCompletion = parentCompleted;
-                    deferredStarted.TrySetResult();
-                    return Task.CompletedTask;
-                }
-            )
-        );
+                await parentStarted.Task.ConfigureAwait(false);
+                inProgressStarted.TrySetResult();
+                await releaseInProgress.Task.WaitAsync(AbortToken).ConfigureAwait(false);
+            }));
+        parent.TimeJobChildren.Add(_Job("Deferred", RunCondition.OnSuccess, (_, _, _) =>
+            {
+                deferredObservedParentCompletion = parentCompleted;
+                deferredStarted.TrySetResult();
+                return Task.CompletedTask;
+            }));
 
         var execution = h.ExecuteAsync(parent);
         try
@@ -316,15 +300,11 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
     {
         await using var h = new HandlerHarness(configureServices: s => s.AddScoped<DisposeTimeCausalProbe>());
         DisposeTimeCausalProbe? probe = null;
-        var job = _Job(
-            "flushes-on-dispose",
-            RunCondition.OnSuccess,
-            (provider, _, _) =>
-            {
-                probe = provider.GetRequiredService<DisposeTimeCausalProbe>();
-                return Task.CompletedTask;
-            }
-        );
+        var job = _Job("flushes-on-dispose", RunCondition.OnSuccess, (provider, _, _) =>
+        {
+            probe = provider.GetRequiredService<DisposeTimeCausalProbe>();
+            return Task.CompletedTask;
+        });
         job.CorrelationId = "order-7";
 
         await h.ExecuteAsync(job);
@@ -420,15 +400,11 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         var childRan = false;
         var root = scenario switch
         {
-            "terminate-fenced" => _Job(
-                "root",
-                RunCondition.OnSuccess,
-                (_, _, _) => throw new TerminateExecutionException("terminate mid-run")
+            "terminate-fenced" => _Job("root", RunCondition.OnSuccess, (_, _, _) =>
+                throw new TerminateExecutionException("terminate mid-run")
             ),
-            "durable-cancel-fenced" => _Job(
-                "root",
-                RunCondition.OnSuccess,
-                async (_, _, token) => await Task.Delay(Timeout.Infinite, token)
+            "durable-cancel-fenced" => _Job("root", RunCondition.OnSuccess, async (_, _, token) =>
+                await Task.Delay(Timeout.Infinite, token)
             ),
             _ => _Node("root", () => { }),
         };
@@ -607,16 +583,11 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         string functionName,
         Action onRun,
         RunCondition runCondition = RunCondition.OnSuccess
-    ) =>
-        _Job(
-            functionName,
-            runCondition,
-            (_, _, _) =>
-            {
-                onRun();
-                return Task.CompletedTask;
-            }
-        );
+    ) => _Job(functionName, runCondition, (_, _, _) =>
+        {
+            onRun();
+            return Task.CompletedTask;
+        });
 
     private static JobExecutionState _Job(
         string functionName,

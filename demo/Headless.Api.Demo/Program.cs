@@ -37,14 +37,11 @@ builder
 
 builder
     .Services.AddAuthorizationBuilder()
-    .AddPolicy(
-        "NamePolicy",
-        policy =>
-        {
-            policy.RequireAuthenticatedUser();
-            policy.RequireClaim(UserClaimTypes.Name, allowedValues: "admin");
-        }
-    );
+    .AddPolicy("NamePolicy", policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.RequireClaim(UserClaimTypes.Name, allowedValues: "admin");
+    });
 
 var app = builder.Build();
 

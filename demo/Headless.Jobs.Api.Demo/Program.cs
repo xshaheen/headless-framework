@@ -51,26 +51,23 @@ await using (var scope = app.Services.CreateAsyncScope())
 }
 
 // Minimal endpoint to schedule the typed sample job by its argument type.
-app.MapPost(
-    "/schedule-sample",
-    async (IJobScheduler scheduler, CancellationToken cancellationToken) =>
+app.MapPost("/schedule-sample", async (IJobScheduler scheduler, CancellationToken cancellationToken) =>
+{
+    try
     {
-        try
-        {
-            var jobId = await scheduler.EnqueueAsync(
-                new WebApiHelloRequest("Hello from the API demo"),
-                new JobOptions { Description = "Sample API demo job" },
-                cancellationToken
-            );
+        var jobId = await scheduler.EnqueueAsync(
+            new WebApiHelloRequest("Hello from the API demo"),
+            new JobOptions { Description = "Sample API demo job" },
+            cancellationToken
+        );
 
-            return Results.Ok(new { Id = jobId });
-        }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            return Results.Problem(e.Message);
-        }
+        return Results.Ok(new { Id = jobId });
     }
-);
+    catch (Exception e) when (e is not OperationCanceledException)
+    {
+        return Results.Problem(e.Message);
+    }
+});
 app.MapHeadlessDashboard();
 
 await app.RunAsync();

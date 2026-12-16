@@ -32,8 +32,8 @@ internal sealed class ConsumeOutcomes(
     // The terminal callback's timeout cuts off a hung callback, which must happen in real time even on a frozen app clock.
     private readonly TimeProvider _backoffClock = BackoffClock.Resolve(provider);
 
-    private readonly InboxMetricPolicy _inboxMetricPolicy =
-        provider.GetService<InboxMetricPolicy>() ?? new InboxMetricPolicy(TenantTagName: null);
+    private readonly InboxMetricPolicy _inboxMetricPolicy = provider.GetService<InboxMetricPolicy>()
+        ?? new InboxMetricPolicy(TenantTagName: null);
 
     private readonly IMessagingCapabilityModel? _capabilityModel = provider.GetService<IMessagingCapabilityModel>();
 

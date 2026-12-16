@@ -206,8 +206,8 @@ public sealed class TransportConsumerConformanceSession(
     /// </summary>
     public async Task<bool> WaitForListeningToEndAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
     {
-        var listening =
-            _listeningTask ?? throw new InvalidOperationException("The conformance session has not started.");
+        var listening = _listeningTask
+            ?? throw new InvalidOperationException("The conformance session has not started.");
 
         try
         {

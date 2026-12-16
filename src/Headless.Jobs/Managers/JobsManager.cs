@@ -1435,8 +1435,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         // inherits the received message through the shared causal scope.
         var parent = JobCausalContext.Current;
         var ambient = parent is null ? CausalScope.Current : null;
-        entity.CorrelationId ??=
-            parent?.CorrelationId
+        entity.CorrelationId ??= parent?.CorrelationId
             ?? parent?.Id.ToString("D")
             ?? ambient?.CorrelationId
             ?? (entity is CronJobEntity ? null : entity.Id.ToString("D"));

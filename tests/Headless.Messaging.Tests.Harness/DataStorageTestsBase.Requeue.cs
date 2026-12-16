@@ -80,9 +80,7 @@ public abstract partial class DataStorageTestsBase
         claimed.Select(message => message.StorageId).Should().Equal(failed.StorageId);
 
         // and: requeuing it again while it waits for its pickup changes nothing
-        (await storage.RequeuePublishedMessagesAsync([failed.StorageId], AbortToken))
-            .Should()
-            .BeEmpty();
+        (await storage.RequeuePublishedMessagesAsync([failed.StorageId], AbortToken)).Should().BeEmpty();
     }
 
     private static async Task<MediumMessage> _StorePublishedAsync(IDataStorage storage, string name)

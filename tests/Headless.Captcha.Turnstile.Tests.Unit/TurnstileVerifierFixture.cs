@@ -15,15 +15,13 @@ public sealed class TurnstileVerifierFixture : ICaptchaVerifierFixture, IDisposa
 {
     private readonly List<ServiceProvider> _providers = [];
 
-    public string SuccessResponseBody =>
-        """
-            {"success":true,"challenge_ts":"2026-06-21T10:00:00Z","hostname":"example.com","action":"login","cdata":"session-123","error-codes":[]}
-            """;
+    public string SuccessResponseBody => """
+        {"success":true,"challenge_ts":"2026-06-21T10:00:00Z","hostname":"example.com","action":"login","cdata":"session-123","error-codes":[]}
+        """;
 
-    public string RejectedResponseBody =>
-        """
-            {"success":false,"error-codes":["invalid-input-response"]}
-            """;
+    public string RejectedResponseBody => """
+        {"success":false,"error-codes":["invalid-input-response"]}
+        """;
 
     public ICaptchaVerifier CreateVerifier(StubSiteVerifyHandler handler)
     {

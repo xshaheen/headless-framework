@@ -118,14 +118,11 @@ public sealed class EffectResilienceTests : TestBase, IDisposable
         // can replace the derived ShouldHandle and re-enable retry for POST.
         _StubTransient("/unsafe-opt-in");
         await using var provider = _BuildProvider(o =>
-            o.AddEffectResilienceHandler(
-                OutboundEffect.Unsafe,
-                configureResilience: options =>
-                {
-                    _MakeRetryFast(options);
-                    options.Retry.ShouldHandle = static _ => PredicateResult.True();
-                }
-            )
+            o.AddEffectResilienceHandler(OutboundEffect.Unsafe, configureResilience: options =>
+            {
+                _MakeRetryFast(options);
+                options.Retry.ShouldHandle = static _ => PredicateResult.True();
+            })
         );
 
         // when

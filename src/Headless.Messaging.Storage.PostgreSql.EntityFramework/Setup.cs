@@ -70,13 +70,11 @@ public static class SetupMessagingPostgreSqlEntityFramework
         public MessagingSetupBuilder UsePostgreSqlEntityFramework<TContext>()
             where TContext : DbContext
         {
-            var setup = SetupMessagingPostgreSql.AddPostgreSqlOutboxCore(
-                outbox,
-                options =>
-                    options.Configure<IServiceScopeFactory>(
-                        (storageOptions, scopeFactory) =>
-                            new ConfigurePostgreSqlOptions<TContext>(scopeFactory).Configure(storageOptions)
-                    )
+            var setup = SetupMessagingPostgreSql.AddPostgreSqlOutboxCore(outbox, options =>
+                options.Configure<IServiceScopeFactory>(
+                    (storageOptions, scopeFactory) =>
+                        new ConfigurePostgreSqlOptions<TContext>(scopeFactory).Configure(storageOptions)
+                )
             );
 
             // The outbox exists to be joined by units begun on this context.

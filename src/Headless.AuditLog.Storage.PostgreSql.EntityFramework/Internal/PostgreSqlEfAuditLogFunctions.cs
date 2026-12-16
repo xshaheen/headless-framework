@@ -19,8 +19,7 @@ internal static class PostgreSqlEfAuditLogFunctions
         CancellationToken cancellationToken
     )
     {
-        var entity =
-            context.Model.FindEntityType(typeof(AuditLogEntry))
+        var entity = context.Model.FindEntityType(typeof(AuditLogEntry))
             ?? throw new InvalidOperationException(
                 $"The DbContext `{context.GetType().FullName}` does not map `{nameof(AuditLogEntry)}`. Call `modelBuilder.ConfigureHeadlessAuditLog(this)` in `OnModelCreating`."
             );

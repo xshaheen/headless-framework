@@ -291,8 +291,7 @@ internal sealed class MessagePublisher(
                         return;
                     }
 
-                    var writer =
-                        outboxWriterResolver()
+                    var writer = outboxWriterResolver()
                         ?? throw new InvalidOperationException(
                             "Durable delivery requires a configured messaging storage provider."
                         );

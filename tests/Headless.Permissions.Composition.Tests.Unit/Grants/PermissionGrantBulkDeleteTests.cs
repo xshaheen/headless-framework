@@ -505,15 +505,12 @@ public sealed class PermissionGrantBulkDeleteTests : TestBase
                 )
             );
 
-        return (
-            unit,
-            async () =>
+        return (unit, async () =>
+        {
+            foreach (var callback in afterCommit)
             {
-                foreach (var callback in afterCommit)
-                {
-                    await callback().ConfigureAwait(false);
-                }
+                await callback().ConfigureAwait(false);
             }
-        );
+        });
     }
 }

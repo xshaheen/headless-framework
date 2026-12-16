@@ -334,37 +334,32 @@ public static class BlobStorageHelpers
         };
 
         await Parallel
-            .ForAsync(
-                0,
-                list.Count,
-                options,
-                async (i, ct) =>
-                {
-                    var item = list[i];
-                    var path = pathSelector(item);
+            .ForAsync(0, list.Count, options, async (i, ct) =>
+            {
+                var item = list[i];
+                var path = pathSelector(item);
 
-                    try
-                    {
-                        // Build the location (validates) inside the body so an unaddressable key (traversal sequence
-                        // or reserved sidecar suffix) fails that one item only, never the whole batch.
-                        var location = new BlobLocation(container, path);
-                        var value = await body(location, item, ct).ConfigureAwait(false);
-                        results[i] = new BlobBulkResult(location, Result<bool, Exception>.Ok(value));
-                    }
-                    catch (OperationCanceledException oce)
-                        when (oce.CancellationToken == cancellationToken || oce.CancellationToken == ct)
-                    {
-                        // Only the caller's cancellation aborts the batch (ct is the loop token linked to it). A
-                        // backend-internal timeout also surfaces as an OCE (for example HttpClient's
-                        // TaskCanceledException) but carries a foreign/default token — that is the item's failure, not a batch abort.
-                        throw;
-                    }
-                    catch (Exception e)
-                    {
-                        results[i] = new BlobBulkResult(container, path, Result<bool, Exception>.Fail(e));
-                    }
+                try
+                {
+                    // Build the location (validates) inside the body so an unaddressable key (traversal sequence
+                    // or reserved sidecar suffix) fails that one item only, never the whole batch.
+                    var location = new BlobLocation(container, path);
+                    var value = await body(location, item, ct).ConfigureAwait(false);
+                    results[i] = new BlobBulkResult(location, Result<bool, Exception>.Ok(value));
                 }
-            )
+                catch (OperationCanceledException oce)
+                    when (oce.CancellationToken == cancellationToken || oce.CancellationToken == ct)
+                {
+                    // Only the caller's cancellation aborts the batch (ct is the loop token linked to it). A
+                    // backend-internal timeout also surfaces as an OCE (for example HttpClient's
+                    // TaskCanceledException) but carries a foreign/default token — that is the item's failure, not a batch abort.
+                    throw;
+                }
+                catch (Exception e)
+                {
+                    results[i] = new BlobBulkResult(container, path, Result<bool, Exception>.Fail(e));
+                }
+            })
             .ConfigureAwait(false);
 
         return results;

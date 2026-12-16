@@ -25,8 +25,9 @@ internal static class ServiceBuilder
         {
             if (configurationType == ConfigurationType.UseModelCustomizer)
             {
-                var originalDescriptor =
-                    services.FirstOrDefault(descriptor => descriptor.ServiceType == typeof(DbContextOptions<TContext>))
+                var originalDescriptor = services.FirstOrDefault(descriptor =>
+                    descriptor.ServiceType == typeof(DbContextOptions<TContext>)
+                )
                     ?? throw new InvalidOperationException(
                         $"Job: Cannot use UseModelCustomizer with empty {typeof(TContext).Name} configurations"
                     );
@@ -183,9 +184,11 @@ internal static class ServiceBuilder
         }
 
         var claimStrategyServiceType = typeof(IJobsClaimStrategy<TTimeJob, TCronJob>);
-        var claimStrategyImplementationType =
-            builder.ClaimStrategyTypeDefinition?.MakeGenericType(typeof(TContext), typeof(TTimeJob), typeof(TCronJob))
-            ?? typeof(EfCoreCasJobsClaimStrategy<TContext, TTimeJob, TCronJob>);
+        var claimStrategyImplementationType = builder.ClaimStrategyTypeDefinition?.MakeGenericType(
+            typeof(TContext),
+            typeof(TTimeJob),
+            typeof(TCronJob)
+        ) ?? typeof(EfCoreCasJobsClaimStrategy<TContext, TTimeJob, TCronJob>);
 
         if (!claimStrategyServiceType.IsAssignableFrom(claimStrategyImplementationType))
         {
@@ -200,47 +203,37 @@ internal static class ServiceBuilder
             && claimStrategyImplementationType.GetGenericTypeDefinition() == typeof(EfCoreCasJobsClaimStrategy<,,>)
         )
         {
-            services.AddSingleton(
-                claimStrategyServiceType,
-                provider => ActivatorUtilities.CreateInstance(provider, claimStrategyImplementationType)
+            services.AddSingleton(claimStrategyServiceType, provider =>
+                ActivatorUtilities.CreateInstance(provider, claimStrategyImplementationType)
             );
         }
         else
         {
-            services.AddSingleton(
-                claimStrategyImplementationType,
-                provider => ActivatorUtilities.CreateInstance(provider, claimStrategyImplementationType)
+            services.AddSingleton(claimStrategyImplementationType, provider =>
+                ActivatorUtilities.CreateInstance(provider, claimStrategyImplementationType)
             );
-            services.AddSingleton(
-                claimStrategyServiceType,
-                provider =>
-                {
-                    var nativeStrategy = provider.GetRequiredService(claimStrategyImplementationType);
-                    var casStrategyType = typeof(EfCoreCasJobsClaimStrategy<,,>).MakeGenericType(
-                        typeof(TContext),
-                        typeof(TTimeJob),
-                        typeof(TCronJob)
-                    );
-                    // The CAS strategy is the fallback half of the compatible pair, so it writes into the same
-                    // backend as the native half and must key its rows the same way.
-                    var casStrategy = ActivatorUtilities.CreateInstance(
-                        provider,
-                        casStrategyType,
-                        resolveGuidGenerator(provider)
-                    );
-                    var compatibleStrategyType = typeof(CompatibleJobsClaimStrategy<,,>).MakeGenericType(
-                        typeof(TContext),
-                        typeof(TTimeJob),
-                        typeof(TCronJob)
-                    );
-                    return ActivatorUtilities.CreateInstance(
-                        provider,
-                        compatibleStrategyType,
-                        nativeStrategy,
-                        casStrategy
-                    );
-                }
-            );
+            services.AddSingleton(claimStrategyServiceType, provider =>
+            {
+                var nativeStrategy = provider.GetRequiredService(claimStrategyImplementationType);
+                var casStrategyType = typeof(EfCoreCasJobsClaimStrategy<,,>).MakeGenericType(
+                    typeof(TContext),
+                    typeof(TTimeJob),
+                    typeof(TCronJob)
+                );
+                // The CAS strategy is the fallback half of the compatible pair, so it writes into the same
+                // backend as the native half and must key its rows the same way.
+                var casStrategy = ActivatorUtilities.CreateInstance(
+                    provider,
+                    casStrategyType,
+                    resolveGuidGenerator(provider)
+                );
+                var compatibleStrategyType = typeof(CompatibleJobsClaimStrategy<,,>).MakeGenericType(
+                    typeof(TContext),
+                    typeof(TTimeJob),
+                    typeof(TCronJob)
+                );
+                return ActivatorUtilities.CreateInstance(provider, compatibleStrategyType, nativeStrategy, casStrategy);
+            });
         }
 
         // ICache is resolved with GetService (optional): cron-expression caching is enabled only when the host

@@ -217,9 +217,7 @@ public sealed class TransientRetryTests : TestBase
                 .AsTask();
 
         // then
-        (await act.Should().ThrowExactlyAsync<InvalidOperationException>())
-            .Which.Should()
-            .BeSameAs(original);
+        (await act.Should().ThrowExactlyAsync<InvalidOperationException>()).Which.Should().BeSameAs(original);
         attempts.Should().Be(1);
     }
 
@@ -399,9 +397,7 @@ public sealed class TransientRetryTests : TestBase
                 .AsTask();
 
         // then
-        (await act.Should().ThrowExactlyAsync<InvalidOperationException>())
-            .Which.Should()
-            .BeSameAs(original);
+        (await act.Should().ThrowExactlyAsync<InvalidOperationException>()).Which.Should().BeSameAs(original);
         attempts.Should().Be(1);
     }
 

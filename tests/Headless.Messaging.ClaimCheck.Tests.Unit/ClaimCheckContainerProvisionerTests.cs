@@ -29,9 +29,7 @@ public sealed class ClaimCheckContainerProvisionerTests : TestBase
         await provisioner.ProvisionAsync(AbortToken);
 
         // then
-        (await _kit.Storage.ContainerExistsAsync(ClaimCheckTestKit.Container, AbortToken))
-            .Should()
-            .BeTrue();
+        (await _kit.Storage.ContainerExistsAsync(ClaimCheckTestKit.Container, AbortToken)).Should().BeTrue();
         await provisioner.VerifyAsync(AbortToken);
         (await provisioner.GetStatusAsync(AbortToken)).Should().ContainSingle().Which.Value.Should().Be("exists");
     }
@@ -47,9 +45,7 @@ public sealed class ClaimCheckContainerProvisionerTests : TestBase
         await _Provisioner().ProvisionAsync(AbortToken);
 
         // then
-        (await _kit.Storage.ContainerExistsAsync(ClaimCheckTestKit.Container, AbortToken))
-            .Should()
-            .BeTrue();
+        (await _kit.Storage.ContainerExistsAsync(ClaimCheckTestKit.Container, AbortToken)).Should().BeTrue();
     }
 
     [Fact]

@@ -178,8 +178,7 @@ public sealed class SaveChangesFailureInterceptor<TEntity>(
         DbFaultPoint faultPoint
     )
     {
-        var filter =
-            entryFilter
+        var filter = entryFilter
             ?? (
                 faultPoint == DbFaultPoint.AfterExecution
                     ? static _ => true

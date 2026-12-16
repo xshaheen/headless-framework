@@ -98,10 +98,8 @@ public sealed class LeasesSourcesTests : TestBase
                     new LeaseCount(0, Capped: false)
                 )
             );
-        await using var app = await LeasesDashboardHost.StartAsync(
-            AbortToken,
-            _time,
-            before: services => services.AddSingleton(inspector)
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, _time, before: services =>
+            services.AddSingleton(inspector)
         );
 
         // when

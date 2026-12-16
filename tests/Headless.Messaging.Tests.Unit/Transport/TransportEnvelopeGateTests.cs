@@ -60,16 +60,11 @@ public sealed class TransportEnvelopeGateTests : TestBase
         var factsRead = 0;
 
         // when
-        _gate.Admit(
-            headers,
-            _Arrival(_RawName),
-            state: 0,
-            _ =>
-            {
-                factsRead++;
-                return new("other", "other", _StoredAt);
-            }
-        );
+        _gate.Admit(headers, _Arrival(_RawName), state: 0, _ =>
+        {
+            factsRead++;
+            return new("other", "other", _StoredAt);
+        });
 
         // then
         headers[Headers.MessageId].Should().Be("m-1");

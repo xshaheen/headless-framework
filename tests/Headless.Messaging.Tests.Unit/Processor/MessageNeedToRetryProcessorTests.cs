@@ -1834,12 +1834,10 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     {
         var callCount = 0;
         var h = _Harness(baseInterval: _FastInterval, useStorageLock: true, contendedLock: true, captureLogs: true);
-        h.WithLockOutcome(
-            direction,
-            _ =>
-                Interlocked.Increment(ref callCount) <= 3
-                    ? throw new InvalidOperationException("lock store down")
-                    : Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>())
+        h.WithLockOutcome(direction, _ =>
+            Interlocked.Increment(ref callCount) <= 3
+                ? throw new InvalidOperationException("lock store down")
+                : Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>())
         );
 
         await h.RunQuadrantAsync(direction);
@@ -1889,12 +1887,10 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
     {
         var publishLockCall = 0;
         var h = _Harness(baseInterval: _FastInterval, useStorageLock: true, contendedLock: true, captureLogs: true);
-        h.WithLockOutcome(
-            MessageType.Publish,
-            _ =>
-                Interlocked.Increment(ref publishLockCall) == 1
-                    ? Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>())
-                    : throw new InvalidOperationException("lock store down")
+        h.WithLockOutcome(MessageType.Publish, _ =>
+            Interlocked.Increment(ref publishLockCall) == 1
+                ? Task.FromResult<IDistributedLease?>(Substitute.For<IDistributedLease>())
+                : throw new InvalidOperationException("lock store down")
         );
         h.Storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, Arg.Any<CancellationToken>())
             .Returns(_ =>

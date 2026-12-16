@@ -96,9 +96,7 @@ public sealed class SetupTests : TestBase
         var options = provider.GetRequiredService<IOptions<SqlServerOptions>>().Value;
 
         // then
-        new SqlConnectionStringBuilder(options.ConnectionString)
-            .Password.Should()
-            .Be("secret");
+        new SqlConnectionStringBuilder(options.ConnectionString).Password.Should().Be("secret");
     }
 
     [Fact]

@@ -68,10 +68,8 @@ public sealed class OutboxRecoveryTests : TestBase
     {
         // given: a budget of one send in all, and a store that fails the first dispatch's lease-and-reserve write
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            static setup => _PublishPolicy(setup, persistedRetries: 0)
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            _PublishPolicy(setup, persistedRetries: 0)
         );
         host.Faults.FailStore(StorageOperation.LeasePublishAndReserveAttempt);
 
@@ -96,10 +94,8 @@ public sealed class OutboxRecoveryTests : TestBase
     {
         // given: two sends in all; the first fails, so the row waits for its one persisted retry
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            static setup => _PublishPolicy(setup, persistedRetries: 1)
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            _PublishPolicy(setup, persistedRetries: 1)
         );
         host.Faults.FailPublishes(1);
         await host.EnqueueAsync(_OrderId, AbortToken);
@@ -131,15 +127,11 @@ public sealed class OutboxRecoveryTests : TestBase
         // given: a consumer with no retry at all, and a store that fails the delivery's admission and each of its
         // in-process admission retries, so the delivery goes back to the broker
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            static setup =>
-            {
-                PipelineHosts.QuietRetryPickup(setup);
-                setup.DefaultFailurePolicy(static _ => { });
-            }
-        );
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+        {
+            PipelineHosts.QuietRetryPickup(setup);
+            setup.DefaultFailurePolicy(static _ => { });
+        });
         const int failedAdmissions = 4;
         for (var call = 1; call <= failedAdmissions; call++)
         {

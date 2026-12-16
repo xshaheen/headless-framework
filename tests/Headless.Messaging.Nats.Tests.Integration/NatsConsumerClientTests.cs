@@ -129,9 +129,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             await session.StartAsync(cancellationToken: AbortToken);
 
             // Positive control: the listening client holds exactly one plain subscription and no JetStream consumer.
-            (await fixture.CountSubscriptionsAsync(subject, AbortToken))
-                .Should()
-                .Be(1);
+            (await fixture.CountSubscriptionsAsync(subject, AbortToken)).Should().Be(1);
             (await _CountConsumersAsync(js, NatsPhysicalAddress.Stream("", MessageLane.Bus, streamName)))
                 .Should()
                 .Be(0);
@@ -143,9 +141,7 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         }
 
         // then
-        (await fixture.CountSubscriptionsAsync(subject, AbortToken))
-            .Should()
-            .Be(0);
+        (await fixture.CountSubscriptionsAsync(subject, AbortToken)).Should().Be(0);
         (await _CountConsumersAsync(js, NatsPhysicalAddress.Stream("", MessageLane.Bus, streamName))).Should().Be(0);
     }
 
@@ -157,16 +153,13 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         var identity = $"group-{Guid.NewGuid():N}"[..30];
         var dropped = 0;
         var burstDropped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var listener = _ListenToDroppedEveryInstanceDeliveries(
-            identity,
-            () =>
+        using var listener = _ListenToDroppedEveryInstanceDeliveries(identity, () =>
+        {
+            if (Interlocked.Increment(ref dropped) == 2)
             {
-                if (Interlocked.Increment(ref dropped) == 2)
-                {
-                    burstDropped.TrySetResult();
-                }
+                burstDropped.TrySetResult();
             }
-        );
+        });
         var clock = new TimerSignalingFakeTimeProvider();
         var options = Options.Create(
             new NatsMessagingOptions
@@ -1005,9 +998,8 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         var subject = $"{logicalName}.placed";
         var streamName = $"OWNED_{logicalName[6..]}";
         var natsOptions = new NatsMessagingOptions { Servers = fixture.ConnectionString };
-        natsOptions.Streams.Own(
-            streamName,
-            stream => stream.Subjects(NatsPhysicalAddress.Subject("", MessageLane.Queue, $"{logicalName}.>"))
+        natsOptions.Streams.Own(streamName, stream =>
+            stream.Subjects(NatsPhysicalAddress.Subject("", MessageLane.Queue, $"{logicalName}.>"))
         );
         var options = Options.Create(natsOptions);
         await _ProvisionAsync(options, MessageLane.Queue, subject);
@@ -1345,12 +1337,10 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             Servers = fixture.ConnectionString,
             StreamOptions = config => config.Storage = StreamConfigStorage.Memory,
         };
-        natsOptions.Streams.Own(
-            declaredStream,
-            stream =>
-                stream
-                    .Subjects(NatsPhysicalAddress.Subject("", MessageLane.Queue, $"{logicalName}.>"))
-                    .DuplicateWindow(TimeSpan.FromMinutes(10))
+        natsOptions.Streams.Own(declaredStream, stream =>
+            stream
+                .Subjects(NatsPhysicalAddress.Subject("", MessageLane.Queue, $"{logicalName}.>"))
+                .DuplicateWindow(TimeSpan.FromMinutes(10))
         );
         var options = Options.Create(natsOptions);
         var derivedName = $"derived-{Guid.NewGuid():N}"[..24];

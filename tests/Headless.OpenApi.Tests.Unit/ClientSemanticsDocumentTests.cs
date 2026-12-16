@@ -124,9 +124,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
 
         operation["x-headless-idempotency"].ShouldBeJson("""{ "header": "Idempotency-Key", "required": false }""");
         // A generator that ignores x- extensions still sees the header.
-        ((bool?)operation.Parameter("Idempotency-Key")["required"])
-            .Should()
-            .NotBe(true);
+        ((bool?)operation.Parameter("Idempotency-Key")["required"]).Should().NotBe(true);
     }
 
     [Fact]
@@ -181,10 +179,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
         // A string header keeps its format.
         operation.Parameter("X-Trace")["schema"].ShouldBeJson("""{ "type": "string", "format": "uuid" }""");
         // A query parameter keeps its own type.
-        operation.Parameter("limit")["schema"]!
-            .Types()
-            .Should()
-            .Contain("integer");
+        operation.Parameter("limit")["schema"]!.Types().Should().Contain("integer");
     }
 
     [Fact]
@@ -493,9 +488,8 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                     .MapGet("/{noteId:guid}/title", (Guid noteId) => TypedResults.Ok(new NoteView(noteId, "title")))
                     .WithName("getNoteTitle");
                 notes
-                    .MapPatch(
-                        "/{id:guid}/title",
-                        (Guid id, NoteBody body) => TypedResults.Ok(new NoteView(id, body.Text))
+                    .MapPatch("/{id:guid}/title", (Guid id, NoteBody body) =>
+                        TypedResults.Ok(new NoteView(id, body.Text))
                     )
                     .RequireIfMatch(allowCreateOnly: true);
                 notes
@@ -595,9 +589,9 @@ public sealed class ClientSemanticsDocumentTests : TestBase
     private static List<(int Status, string Code)> _Codes(JsonNode operation)
     {
         return operation["x-headless-problem-codes"]
-                ?.AsArray()
-                .Select(entry => ((int)entry!["status"]!, (string)entry["code"]!))
-                .ToList()
+            ?.AsArray()
+            .Select(entry => ((int)entry!["status"]!, (string)entry["code"]!))
+            .ToList()
             ?? [];
     }
 

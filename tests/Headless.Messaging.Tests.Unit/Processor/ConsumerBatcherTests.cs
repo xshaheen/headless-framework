@@ -541,17 +541,11 @@ public sealed class ConsumerBatcherTests : TestBase
 
         // when
         var results = claimed
-            .Select(message =>
-                sut.TryEnqueueClaimed(
-                    message,
-                    consumer,
-                    () =>
-                    {
-                        handedOver++;
-                        return true;
-                    }
-                )
-            )
+            .Select(message => sut.TryEnqueueClaimed(message, consumer, () =>
+                {
+                    handedOver++;
+                    return true;
+                }))
             .ToArray();
 
         // then: each claim moved to the batcher once, and the rows filled one batch
@@ -585,15 +579,11 @@ public sealed class ConsumerBatcherTests : TestBase
         var asked = false;
 
         // when
-        var result = sut.TryEnqueueClaimed(
-            _Claimed("c-1"),
-            consumer,
-            () =>
-            {
-                asked = true;
-                return true;
-            }
-        );
+        var result = sut.TryEnqueueClaimed(_Claimed("c-1"), consumer, () =>
+        {
+            asked = true;
+            return true;
+        });
 
         // then: declined without waiting for room, and the caller still owns the claim
         result.Should().Be(ClaimedHandOver.Declined);
@@ -634,15 +624,11 @@ public sealed class ConsumerBatcherTests : TestBase
         var asked = false;
 
         // when
-        var result = sut.TryEnqueueClaimed(
-            _Claimed("m-1"),
-            consumer,
-            () =>
-            {
-                asked = true;
-                return true;
-            }
-        );
+        var result = sut.TryEnqueueClaimed(_Claimed("m-1"), consumer, () =>
+        {
+            asked = true;
+            return true;
+        });
 
         // then
         result.Should().Be(ClaimedHandOver.Declined);

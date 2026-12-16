@@ -169,9 +169,7 @@ public sealed class SmsCaptureStoreTests : TestBase
         store.Add(_Draft("a"));
 
         // then
-        (await wait)
-            .Should()
-            .Be(1);
+        (await wait).Should().Be(1);
     }
 
     [Fact]
@@ -189,9 +187,7 @@ public sealed class SmsCaptureStoreTests : TestBase
         store.Clear();
 
         // then
-        (await deleteWait)
-            .Should()
-            .Be(3);
+        (await deleteWait).Should().Be(3);
         (await clearWait).Should().Be(4);
     }
 

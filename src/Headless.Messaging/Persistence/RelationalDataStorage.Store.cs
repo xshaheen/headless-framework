@@ -207,8 +207,9 @@ internal sealed partial class RelationalDataStorage
         StoreInterceptor?.BeforeStore(name, stored, transaction);
 
         await using var ownedConnection = transaction is null ? _CreateConnection() : null;
-        var connection =
-            transaction?.Connection ?? ownedConnection ?? throw new InvalidOperationException(_NoTransactionConnection);
+        var connection = transaction?.Connection
+            ?? ownedConnection
+            ?? throw new InvalidOperationException(_NoTransactionConnection);
 
         var (added, nextRetryAt) = await RelationalCommand
             .ExecuteReaderAsync(

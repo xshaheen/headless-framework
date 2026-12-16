@@ -33,9 +33,7 @@ public sealed class SaveChangesWriteVisibilityTests : TestBase
         await db.SaveChangesAsync(AbortToken);
 
         // then
-        (await harness.ReloadAsync(row.Id))
-            .Note.Should()
-            .Be("set while saving");
+        (await harness.ReloadAsync(row.Id)).Note.Should().Be("set while saving");
     }
 
     [Fact]
@@ -55,9 +53,7 @@ public sealed class SaveChangesWriteVisibilityTests : TestBase
         await db.SaveChangesAsync(AbortToken);
 
         // then
-        (await harness.ReloadAsync(row.Id))
-            .Note.Should()
-            .Be("set by interceptor");
+        (await harness.ReloadAsync(row.Id)).Note.Should().Be("set by interceptor");
     }
 
     [Fact]
@@ -78,9 +74,7 @@ public sealed class SaveChangesWriteVisibilityTests : TestBase
         await db.SaveChangesAsync(AbortToken);
 
         // then
-        (await harness.ReloadAsync(other.Id))
-            .Note.Should()
-            .Be("closed by board");
+        (await harness.ReloadAsync(other.Id)).Note.Should().Be("closed by board");
     }
 
     public sealed record TicketClosed(Guid TicketId);

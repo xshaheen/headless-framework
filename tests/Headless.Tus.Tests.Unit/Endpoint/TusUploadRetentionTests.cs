@@ -69,18 +69,13 @@ public sealed class TusUploadRetentionTests : TestBase
 
                 break;
             case "creation-with-upload":
-                using (
-                    var created = await host.CreateAsync(
-                        content.Length,
-                        configure: request =>
-                        {
-                            request.Content = new ByteArrayContent(content);
-                            request.Content.Headers.ContentType = new MediaTypeHeaderValue(
-                                "application/offset+octet-stream"
-                            );
-                        }
-                    )
-                )
+                using (var created = await host.CreateAsync(content.Length, configure: request =>
+                    {
+                        request.Content = new ByteArrayContent(content);
+                        request.Content.Headers.ContentType = new MediaTypeHeaderValue(
+                            "application/offset+octet-stream"
+                        );
+                    }))
                 {
                     created.StatusCode.Should().Be(HttpStatusCode.Created);
                     location = created.Headers.Location!.ToString();
@@ -129,9 +124,7 @@ public sealed class TusUploadRetentionTests : TestBase
         (await host.PatchAsync(location, content, offset: 0)).Dispose();
 
         // then
-        (await _FindAsync(host, location))!
-            .ExpiresAt.Should()
-            .BeNull();
+        (await _FindAsync(host, location))!.ExpiresAt.Should().BeNull();
     }
 
     [Fact]
@@ -148,9 +141,7 @@ public sealed class TusUploadRetentionTests : TestBase
         await upload!.KeepAsync(AbortToken);
 
         // then - the next lookup reports none, and keeping it again changes nothing
-        (await _FindAsync(host, location))!
-            .ExpiresAt.Should()
-            .BeNull();
+        (await _FindAsync(host, location))!.ExpiresAt.Should().BeNull();
         await upload.KeepAsync(AbortToken);
         (await _FindAsync(host, location))!.ExpiresAt.Should().BeNull();
     }

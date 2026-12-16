@@ -94,9 +94,7 @@ public sealed class SqliteMembershipCustomSchemaTests(SqliteMembershipFixture fi
         await fixture.ExecuteAsync(step.Sql, AbortToken);
 
         // then: the node is still live and its heartbeat still publishes duty ages
-        (await node.Membership.GetLiveNodesAsync(AbortToken))
-            .Should()
-            .Equal([identity]);
+        (await node.Membership.GetLiveNodesAsync(AbortToken)).Should().Equal([identity]);
         var store = node.Services.GetRequiredService<IMembershipStore>();
         var accepted = await store.HeartbeatAsync(
             new MembershipHeartbeatRequest

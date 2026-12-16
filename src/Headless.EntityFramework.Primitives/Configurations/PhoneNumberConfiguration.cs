@@ -20,21 +20,18 @@ public static class PhoneNumberConfiguration
             string phoneColumnName = "PhoneNumber"
         )
         {
-            builder.ComplexProperty(
-                propertyExpression,
-                b =>
-                {
-                    b.Property(x => x.CountryCode)
-                        .IsRequired(isRequired)
-                        .HasColumnName(codeColumnName)
-                        .HasMaxLength(PhoneNumberConstants.Codes.MaxLength);
+            builder.ComplexProperty(propertyExpression, b =>
+            {
+                b.Property(x => x.CountryCode)
+                    .IsRequired(isRequired)
+                    .HasColumnName(codeColumnName)
+                    .HasMaxLength(PhoneNumberConstants.Codes.MaxLength);
 
-                    b.Property(x => x.Number)
-                        .IsRequired(isRequired)
-                        .HasColumnName(phoneColumnName)
-                        .HasMaxLength(PhoneNumberConstants.Numbers.MaxLength);
-                }
-            );
+                b.Property(x => x.Number)
+                    .IsRequired(isRequired)
+                    .HasColumnName(phoneColumnName)
+                    .HasMaxLength(PhoneNumberConstants.Numbers.MaxLength);
+            });
         }
 
         public void HasComplexPhoneNumber(
@@ -44,21 +41,18 @@ public static class PhoneNumberConfiguration
             string phoneColumnName = "PhoneNumber"
         )
         {
-            builder.ComplexProperty(
-                propertyName,
-                b =>
-                {
-                    b.Property(nameof(PhoneNumber.CountryCode))
-                        .IsRequired(isRequired)
-                        .HasColumnName(codeColumnName)
-                        .HasMaxLength(PhoneNumberConstants.Codes.MaxLength);
+            builder.ComplexProperty(propertyName, b =>
+            {
+                b.Property(nameof(PhoneNumber.CountryCode))
+                    .IsRequired(isRequired)
+                    .HasColumnName(codeColumnName)
+                    .HasMaxLength(PhoneNumberConstants.Codes.MaxLength);
 
-                    b.Property(nameof(PhoneNumber.Number))
-                        .IsRequired(isRequired)
-                        .HasColumnName(phoneColumnName)
-                        .HasMaxLength(PhoneNumberConstants.Numbers.MaxLength);
-                }
-            );
+                b.Property(nameof(PhoneNumber.Number))
+                    .IsRequired(isRequired)
+                    .HasColumnName(phoneColumnName)
+                    .HasMaxLength(PhoneNumberConstants.Numbers.MaxLength);
+            });
         }
 
         public void OwnsPhoneNumber(
@@ -68,21 +62,18 @@ public static class PhoneNumberConfiguration
             string phoneColumnName = "PhoneNumber"
         )
         {
-            builder.OwnsOne(
-                propertyExpression,
-                b =>
-                {
-                    b.Property(x => x.CountryCode)
-                        .IsRequired(isRequired)
-                        .HasColumnName(codeColumnName)
-                        .HasMaxLength(PhoneNumberConstants.Codes.MaxLength);
+            builder.OwnsOne(propertyExpression, b =>
+            {
+                b.Property(x => x.CountryCode)
+                    .IsRequired(isRequired)
+                    .HasColumnName(codeColumnName)
+                    .HasMaxLength(PhoneNumberConstants.Codes.MaxLength);
 
-                    b.Property(x => x.Number)
-                        .IsRequired(isRequired)
-                        .HasColumnName(phoneColumnName)
-                        .HasMaxLength(PhoneNumberConstants.Numbers.MaxLength);
-                }
-            );
+                b.Property(x => x.Number)
+                    .IsRequired(isRequired)
+                    .HasColumnName(phoneColumnName)
+                    .HasMaxLength(PhoneNumberConstants.Numbers.MaxLength);
+            });
         }
     }
 
@@ -95,21 +86,17 @@ public static class PhoneNumberConfiguration
         string phoneColumnName = "PhoneNumber"
     )
     {
-        builder.OwnsOne(
-            entityType,
-            propertyName,
-            b =>
-            {
-                b.Property(nameof(PhoneNumber.CountryCode))
-                    .IsRequired(isRequired)
-                    .HasColumnName(codeColumnName)
-                    .HasMaxLength(PhoneNumberConstants.Codes.MaxLength);
+        builder.OwnsOne(entityType, propertyName, b =>
+        {
+            b.Property(nameof(PhoneNumber.CountryCode))
+                .IsRequired(isRequired)
+                .HasColumnName(codeColumnName)
+                .HasMaxLength(PhoneNumberConstants.Codes.MaxLength);
 
-                b.Property(nameof(PhoneNumber.Number))
-                    .IsRequired(isRequired)
-                    .HasColumnName(phoneColumnName)
-                    .HasMaxLength(PhoneNumberConstants.Numbers.MaxLength);
-            }
-        );
+            b.Property(nameof(PhoneNumber.Number))
+                .IsRequired(isRequired)
+                .HasColumnName(phoneColumnName)
+                .HasMaxLength(PhoneNumberConstants.Numbers.MaxLength);
+        });
     }
 }

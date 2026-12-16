@@ -39,9 +39,7 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
         }
 
         // Assert while the holding connection is still open so connection-close cannot be what drops the lock.
-        (await _CountAdvisoryLocksAsync(key))
-            .Should()
-            .Be(0);
+        (await _CountAdvisoryLocksAsync(key)).Should().Be(0);
     }
 
     [Fact]

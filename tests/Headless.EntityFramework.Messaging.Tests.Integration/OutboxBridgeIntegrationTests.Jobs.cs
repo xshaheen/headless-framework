@@ -55,9 +55,7 @@ public sealed partial class OutboxBridgeIntegrationTests
         }
 
         // A durable delay is a Messaging row the relay releases later, never a Jobs row.
-        (await _ReadDeadlineRowsAsync(provider, marker))
-            .Should()
-            .BeEmpty();
+        (await _ReadDeadlineRowsAsync(provider, marker)).Should().BeEmpty();
         (await _ReadPublishedAsync(provider, marker)).Should().ContainSingle();
     }
 

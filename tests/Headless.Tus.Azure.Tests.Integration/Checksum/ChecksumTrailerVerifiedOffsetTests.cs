@@ -128,9 +128,7 @@ public sealed class ChecksumTrailerVerifiedOffsetTests(TusAzureFixture fixture) 
         _BeginPlainRequest();
 
         // then - nothing counts: the upload is incomplete, still expires, and holds no readable bytes
-        (await _store.GetUploadOffsetAsync(fileId, AbortToken))
-            .Should()
-            .Be(0);
+        (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(0);
         (await _store.GetExpirationAsync(fileId, AbortToken)).Should().NotBeNull();
         (await _ReadContentAsync(fileId)).Should().BeEmpty();
     }

@@ -114,65 +114,56 @@ internal static class IdempotencyTestApp
         app.UseHeadlessHttpIdempotency();
 
         // Default endpoints used by most tests
-        app.MapPost(
-            "/echo",
-            async (HttpContext ctx, [FromServices] TestHandlerGate? gate) =>
+        app.MapPost("/echo", async (HttpContext ctx, [FromServices] TestHandlerGate? gate) =>
+        {
+            using var reader = new StreamReader(ctx.Request.Body, leaveOpen: true);
+            var body = await reader.ReadToEndAsync();
+
+            // When a gate is registered, count this invocation and wait for the test to
+            // release. Tests use this to hold the winner mid-handler so a concurrent
+            // request observes the InFlight state.
+            if (gate is not null)
             {
-                using var reader = new StreamReader(ctx.Request.Body, leaveOpen: true);
-                var body = await reader.ReadToEndAsync();
-
-                // When a gate is registered, count this invocation and wait for the test to
-                // release. Tests use this to hold the winner mid-handler so a concurrent
-                // request observes the InFlight state.
-                if (gate is not null)
-                {
-                    gate.OnHandlerEntered();
-                    await gate.WaitForReleaseAsync(ctx.RequestAborted).ConfigureAwait(false);
-                }
-
-                // Per-invocation GUID embedded in the body — replay returns the cached GUID,
-                // so byte-equality across two retries proves the handler ran exactly once.
-                var invocationId = Guid.NewGuid();
-                ctx.Response.StatusCode = StatusCodes.Status201Created;
-                ctx.Response.Headers.Location = "/echo/1";
-                ctx.Response.Headers.ContentType = "application/json";
-                ctx.Response.Headers.Append("Set-Cookie", "session=abc; HttpOnly");
-                ctx.Response.Headers.Append("traceparent", "00-deadbeef-1-00");
-                await ctx.Response.WriteAsync($"{{\"invocation\":\"{invocationId}\",\"echo\":\"{body}\"}}");
+                gate.OnHandlerEntered();
+                await gate.WaitForReleaseAsync(ctx.RequestAborted).ConfigureAwait(false);
             }
-        );
 
-        app.MapPost(
-            "/status",
-            (HttpContext ctx, [FromQuery] int code) =>
-            {
-                ctx.Response.StatusCode = code;
-                return Task.CompletedTask;
-            }
-        );
+            // Per-invocation GUID embedded in the body — replay returns the cached GUID,
+            // so byte-equality across two retries proves the handler ran exactly once.
+            var invocationId = Guid.NewGuid();
+            ctx.Response.StatusCode = StatusCodes.Status201Created;
+            ctx.Response.Headers.Location = "/echo/1";
+            ctx.Response.Headers.ContentType = "application/json";
+            ctx.Response.Headers.Append("Set-Cookie", "session=abc; HttpOnly");
+            ctx.Response.Headers.Append("traceparent", "00-deadbeef-1-00");
+            await ctx.Response.WriteAsync($"{{\"invocation\":\"{invocationId}\",\"echo\":\"{body}\"}}");
+        });
+
+        app.MapPost("/status", (HttpContext ctx, [FromQuery] int code) =>
+        {
+            ctx.Response.StatusCode = code;
+            return Task.CompletedTask;
+        });
 
         // Surfaces the admission a handler reaches through IHttpIdempotencyContext, so tests can assert on it.
-        app.MapPost(
-            "/context",
-            ctx =>
+        app.MapPost("/context", ctx =>
+        {
+            var idempotency = ctx.GetHttpIdempotencyContext();
+            if (idempotency is null)
             {
-                var idempotency = ctx.GetHttpIdempotencyContext();
-                if (idempotency is null)
-                {
-                    ctx.Response.StatusCode = StatusCodes.Status200OK;
-                    return Task.CompletedTask;
-                }
-
-                ctx.Response.Headers["X-Idempotency-Key"] = idempotency.Key;
-                ctx.Response.Headers["X-Idempotency-Admission-Key"] = idempotency.Admission.Key.Key;
-                ctx.Response.Headers["X-Idempotency-Generation"] = idempotency.Generation.ToString(
-                    CultureInfo.InvariantCulture
-                );
-                ctx.Response.Headers["X-Idempotency-Takeover"] = idempotency.IsTakeover.ToString();
-                ctx.Response.StatusCode = StatusCodes.Status201Created;
+                ctx.Response.StatusCode = StatusCodes.Status200OK;
                 return Task.CompletedTask;
             }
-        );
+
+            ctx.Response.Headers["X-Idempotency-Key"] = idempotency.Key;
+            ctx.Response.Headers["X-Idempotency-Admission-Key"] = idempotency.Admission.Key.Key;
+            ctx.Response.Headers["X-Idempotency-Generation"] = idempotency.Generation.ToString(
+                CultureInfo.InvariantCulture
+            );
+            ctx.Response.Headers["X-Idempotency-Takeover"] = idempotency.IsTakeover.ToString();
+            ctx.Response.StatusCode = StatusCodes.Status201Created;
+            return Task.CompletedTask;
+        });
 
         mapAdditionalEndpoints?.Invoke(app);
 

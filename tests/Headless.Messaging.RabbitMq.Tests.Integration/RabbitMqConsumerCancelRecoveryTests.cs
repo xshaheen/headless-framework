@@ -53,9 +53,7 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         await host.Services.ProvisionResourcesAsync(AbortToken);
 
         // then: nothing but the transport check restores the cancelled consumer, and the other one consumes meanwhile
-        (await _ConsumersOfAsync(host.CancelledQueue))
-            .Should()
-            .BeEmpty();
+        (await _ConsumersOfAsync(host.CancelledQueue)).Should().BeEmpty();
         await host.EnqueueSurvivorAsync("survivor-during", AbortToken);
         await host.Survivor.WaitForAsync("survivor-during", _Wait, AbortToken);
 
@@ -407,9 +405,8 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         }
 
         private TaskCompletionSource _Entry(string id) =>
-            _handled.GetOrAdd(
-                id,
-                static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            );
+            _handled.GetOrAdd(id, static _ => new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            ));
     }
 }

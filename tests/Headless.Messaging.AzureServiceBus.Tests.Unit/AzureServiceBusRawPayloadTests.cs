@@ -136,10 +136,8 @@ public sealed class AzureServiceBusRawPayloadTests : TestBase
     public async Task should_let_the_custom_headers_builder_overwrite_a_wire_header()
     {
         // given
-        await using var client = await _SubscribeAsync(
-            MessageLane.Bus,
-            [_RawName],
-            options => options.CustomHeadersBuilder = static (_, _) => [new(Headers.MessageId, "translated-id")]
+        await using var client = await _SubscribeAsync(MessageLane.Bus, [_RawName], options =>
+            options.CustomHeadersBuilder = static (_, _) => [new(Headers.MessageId, "translated-id")]
         );
         var message = _Message(_RawName, "producer-7", properties: _Props((Headers.MessageId, "foreign-id")));
 
@@ -155,10 +153,8 @@ public sealed class AzureServiceBusRawPayloadTests : TestBase
     public async Task should_abandon_for_redelivery_when_the_custom_headers_builder_throws_on_a_session_processor()
     {
         // given
-        await using var client = await _SubscribeAsync(
-            MessageLane.Bus,
-            [_RawName],
-            options => options.CustomHeadersBuilder = static (_, _) => throw new InvalidOperationException("bad")
+        await using var client = await _SubscribeAsync(MessageLane.Bus, [_RawName], options =>
+            options.CustomHeadersBuilder = static (_, _) => throw new InvalidOperationException("bad")
         );
         var message = _Message(_RawName, "producer-7");
         var receiver = Substitute.For<ServiceBusSessionReceiver>();

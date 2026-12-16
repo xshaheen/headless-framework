@@ -39,9 +39,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         await Task.Delay(TimeSpan.FromSeconds(1), AbortToken);
 
         // Polling armed a timer every few tens of milliseconds per worker.
-        (timeProvider.TimerCount - before)
-            .Should()
-            .Be(0);
+        (timeProvider.TimerCount - before).Should().Be(0);
     }
 
     [Fact]

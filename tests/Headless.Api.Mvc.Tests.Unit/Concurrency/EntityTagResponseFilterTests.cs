@@ -78,14 +78,11 @@ public sealed class EntityTagResponseFilterTests : TestBase
         var result = new OkObjectResult(new EntityTaggedResource(EntityTag.FromUInt32(0x01020304)));
         var context = _CreateContext(result);
 
-        await new EntityTagResponseFilter().OnResultExecutionAsync(
-            context,
-            () =>
-            {
-                context.HttpContext.Response.StatusCode = StatusCodes.Status406NotAcceptable;
-                return _Next(context);
-            }
-        );
+        await new EntityTagResponseFilter().OnResultExecutionAsync(context, () =>
+        {
+            context.HttpContext.Response.StatusCode = StatusCodes.Status406NotAcceptable;
+            return _Next(context);
+        });
         await _StartResponseAsync(context.HttpContext);
 
         context.HttpContext.Response.Headers.Should().NotContainKey("ETag");

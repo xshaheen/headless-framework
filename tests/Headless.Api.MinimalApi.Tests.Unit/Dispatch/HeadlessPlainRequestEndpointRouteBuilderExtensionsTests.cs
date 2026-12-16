@@ -139,9 +139,8 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         var cases = new (string Location, Action<IEndpointRouteBuilder> Map)[]
         {
             ("/items/a1", static e => e.MapPostRequest<CreateItem, ItemView>("/items", item => $"/items/{item.Id}")),
-            (
-                "/items/c1",
-                static e => e.MapPostCommand<MutateItemCommand, ItemView>("/items", item => $"/items/{item.Id}")
+            ("/items/c1", static e =>
+                e.MapPostCommand<MutateItemCommand, ItemView>("/items", item => $"/items/{item.Id}")
             ),
         };
 

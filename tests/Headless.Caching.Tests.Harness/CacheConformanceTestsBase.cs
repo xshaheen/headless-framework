@@ -1325,9 +1325,7 @@ public abstract class CacheConformanceTestsBase : TestBase
         await cache.ClearAsync(AbortToken);
 
         // Both tagged and untagged entries read as misses after a logical clear.
-        (await cache.GetAsync<string>(taggedKey, AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await cache.GetAsync<string>(taggedKey, AbortToken)).HasValue.Should().BeFalse();
         (await cache.GetAsync<string>(untaggedKey, AbortToken)).HasValue.Should().BeFalse();
 
         // ...but their fail-safe reserves are preserved: a failing factory still serves the stale value.

@@ -288,9 +288,7 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
         var act = async () => await repository.SaveAsync([added], [validUpdate, failingUpdate], [], AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<DbException>())
-            .Which.Should()
-            .BeAssignableTo(fixture.ProviderExceptionType);
+        (await act.Should().ThrowAsync<DbException>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
         var stored = await repository.GetListAsync("Tenant", "t1", AbortToken);
         stored
             .Select(x => (x.Name, x.Value))
@@ -465,23 +463,21 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
     {
         // given — a distinct length per option, so a column wired to the wrong option shows
         await fixture.DropSchemaAsync(_LengthsSchema, AbortToken);
-        using var host = fixture.CreateHost(
-            _LengthsSchema,
-            configureServices: services =>
-                services.Configure<FeaturesStorageOptions>(options =>
-                {
-                    options.FeatureValuesNameMaxLength = 201;
-                    options.FeatureValuesValueMaxLength = 202;
-                    options.FeatureValuesProviderNameMaxLength = 203;
-                    options.FeatureValuesProviderKeyMaxLength = 204;
-                    options.FeatureDefinitionsNameMaxLength = 205;
-                    options.FeatureDefinitionsDisplayNameMaxLength = 206;
-                    options.FeatureDefinitionsDescriptionMaxLength = 207;
-                    options.FeatureDefinitionsDefaultValueMaxLength = 208;
-                    options.FeatureDefinitionsProvidersMaxLength = 209;
-                    options.FeatureGroupDefinitionsNameMaxLength = 210;
-                    options.FeatureGroupDefinitionsDisplayNameMaxLength = 211;
-                })
+        using var host = fixture.CreateHost(_LengthsSchema, configureServices: services =>
+            services.Configure<FeaturesStorageOptions>(options =>
+            {
+                options.FeatureValuesNameMaxLength = 201;
+                options.FeatureValuesValueMaxLength = 202;
+                options.FeatureValuesProviderNameMaxLength = 203;
+                options.FeatureValuesProviderKeyMaxLength = 204;
+                options.FeatureDefinitionsNameMaxLength = 205;
+                options.FeatureDefinitionsDisplayNameMaxLength = 206;
+                options.FeatureDefinitionsDescriptionMaxLength = 207;
+                options.FeatureDefinitionsDefaultValueMaxLength = 208;
+                options.FeatureDefinitionsProvidersMaxLength = 209;
+                options.FeatureGroupDefinitionsNameMaxLength = 210;
+                options.FeatureGroupDefinitionsDisplayNameMaxLength = 211;
+            })
         );
 
         // when
@@ -516,10 +512,8 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
     {
         // given
         await fixture.DropSchemaAsync(_LengthsSchema, AbortToken);
-        using var host = fixture.CreateHost(
-            _LengthsSchema,
-            configureServices: services =>
-                services.Configure<FeaturesStorageOptions>(options => options.FeatureValuesProviderKeyMaxLength = 128)
+        using var host = fixture.CreateHost(_LengthsSchema, configureServices: services =>
+            services.Configure<FeaturesStorageOptions>(options => options.FeatureValuesProviderKeyMaxLength = 128)
         );
         await host.StartAsync(AbortToken);
         var repository = host.Services.GetRequiredService<IFeatureValueRecordRepository>();
@@ -554,9 +548,7 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
         var act = () => repository.InsertAsync(record, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<Exception>())
-            .Which.Should()
-            .BeAssignableTo(fixture.ProviderExceptionType);
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
     }
 
     [Fact]

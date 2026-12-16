@@ -93,9 +93,8 @@ public sealed class HeadlessHealthCheckTests : TestBase
         services.ConfigureHeadlessHealthCheck("external", static options => options.Enabled = false);
 
         // when
-        services.AddHeadlessHealthCheck(
-            "external",
-            static (builder, name, tags) => builder.AddCheck(name, static () => HealthCheckResult.Healthy(), tags)
+        services.AddHeadlessHealthCheck("external", static (builder, name, tags) =>
+            builder.AddCheck(name, static () => HealthCheckResult.Healthy(), tags)
         );
         using var provider = services.BuildServiceProvider();
 
@@ -308,14 +307,11 @@ public sealed class HeadlessHealthCheckTests : TestBase
         // given - code and configuration are registered before the package's default, which comes before the check
         var services = _CreateServices(("Headless:HealthChecks:db:Timeout", "00:00:05"));
         services.ConfigureHeadlessHealthCheck("db", static options => options.Tags.Add("from-code"));
-        services.ConfigureHeadlessHealthCheckDefault(
-            "db",
-            static options =>
-            {
-                options.FailureStatus = HealthStatus.Degraded;
-                options.Timeout = TimeSpan.FromSeconds(1);
-            }
-        );
+        services.ConfigureHeadlessHealthCheckDefault("db", static options =>
+        {
+            options.FailureStatus = HealthStatus.Degraded;
+            options.Timeout = TimeSpan.FromSeconds(1);
+        });
 
         // when
         services.AddHeadlessHealthCheck("db", (_, _) => Task.CompletedTask);
@@ -336,9 +332,8 @@ public sealed class HeadlessHealthCheckTests : TestBase
 
         // when
         services.AddHeadlessHealthCheck("db", (_, _) => Task.CompletedTask);
-        services.ConfigureHeadlessHealthCheckDefault(
-            "db",
-            static options => options.FailureStatus = HealthStatus.Degraded
+        services.ConfigureHeadlessHealthCheckDefault("db", static options =>
+            options.FailureStatus = HealthStatus.Degraded
         );
         using var provider = services.BuildServiceProvider();
 
@@ -354,14 +349,11 @@ public sealed class HeadlessHealthCheckTests : TestBase
         var calls = 0;
 
         // when
-        services.AddHeadlessHealthCheck(
-            "db",
-            (_, _) =>
-            {
-                calls++;
-                return Task.CompletedTask;
-            }
-        );
+        services.AddHeadlessHealthCheck("db", (_, _) =>
+        {
+            calls++;
+            return Task.CompletedTask;
+        });
         using var provider = services.BuildServiceProvider();
         _ = _Registrations(provider);
 
@@ -410,14 +402,11 @@ public sealed class HeadlessHealthCheckTests : TestBase
         var services = _CreateServices();
         services.AddScoped<ScopedMarker>();
         ScopedMarker? seen = null;
-        services.AddHeadlessHealthCheck(
-            "db",
-            (sp, _) =>
-            {
-                seen = sp.GetRequiredService<ScopedMarker>();
-                return Task.CompletedTask;
-            }
-        );
+        services.AddHeadlessHealthCheck("db", (sp, _) =>
+        {
+            seen = sp.GetRequiredService<ScopedMarker>();
+            return Task.CompletedTask;
+        });
         await using var provider = services.BuildServiceProvider(validateScopes: true);
 
         // when
@@ -449,15 +438,12 @@ public sealed class HeadlessHealthCheckTests : TestBase
     {
         // given - configured before the contribution, which must not matter
         var services = _CreateServices();
-        services.ConfigureHeadlessHealthCheck(
-            "db",
-            options =>
-            {
-                options.FailureStatus = HealthStatus.Degraded;
-                options.Timeout = TimeSpan.FromSeconds(3);
-                options.Tags.Add("critical");
-            }
-        );
+        services.ConfigureHeadlessHealthCheck("db", options =>
+        {
+            options.FailureStatus = HealthStatus.Degraded;
+            options.Timeout = TimeSpan.FromSeconds(3);
+            options.Tags.Add("critical");
+        });
         services.AddHeadlessHealthCheck("db", (_, _) => throw new InvalidOperationException("down"));
         await using var provider = services.BuildServiceProvider();
 
@@ -478,9 +464,8 @@ public sealed class HeadlessHealthCheckTests : TestBase
         // given
         var services = _CreateServices();
         services.ConfigureHeadlessHealthCheck("slow", options => options.Timeout = TimeSpan.FromMilliseconds(50));
-        services.AddHeadlessHealthCheck(
-            "slow",
-            static (_, cancellationToken) => Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken)
+        services.AddHeadlessHealthCheck("slow", static (_, cancellationToken) =>
+            Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken)
         );
         await using var provider = services.BuildServiceProvider();
 
@@ -515,26 +500,22 @@ public sealed class HeadlessHealthCheckTests : TestBase
         var services = _CreateServices();
         services.ConfigureHeadlessHealthCheck("leaky", options => options.FailureStatus = HealthStatus.Degraded);
         services.ConfigureHeadlessHealthCheck("broken", options => options.FailureStatus = HealthStatus.Degraded);
-        services.AddHeadlessHealthCheck(
-            "leaky",
-            static (builder, name, tags) =>
-                builder.AddCheck(
+        services.AddHeadlessHealthCheck("leaky", static (builder, name, tags) =>
+            builder.AddCheck(
+                name,
+                () => HealthCheckResult.Unhealthy("host=secret-db", new InvalidOperationException()),
+                tags
+            )
+        );
+        services.AddHeadlessHealthCheck("broken", static (builder, name, tags) =>
+            builder.Add(
+                new HealthCheckRegistration(
                     name,
-                    () => HealthCheckResult.Unhealthy("host=secret-db", new InvalidOperationException()),
+                    _ => throw new InvalidOperationException("host=secret-db"),
+                    failureStatus: null,
                     tags
                 )
-        );
-        services.AddHeadlessHealthCheck(
-            "broken",
-            static (builder, name, tags) =>
-                builder.Add(
-                    new HealthCheckRegistration(
-                        name,
-                        _ => throw new InvalidOperationException("host=secret-db"),
-                        failureStatus: null,
-                        tags
-                    )
-                )
+            )
         );
         await using var provider = services.BuildServiceProvider();
 
@@ -561,14 +542,11 @@ public sealed class HeadlessHealthCheckTests : TestBase
         // when
         for (var i = 0; i < 2; i++)
         {
-            services.AddHeadlessHealthCheck(
-                "db",
-                (builder, name, tags) =>
-                {
-                    calls++;
-                    builder.AddCheck(name, () => HealthCheckResult.Healthy(), tags);
-                }
-            );
+            services.AddHeadlessHealthCheck("db", (builder, name, tags) =>
+            {
+                calls++;
+                builder.AddCheck(name, () => HealthCheckResult.Healthy(), tags);
+            });
         }
 
         using var provider = services.BuildServiceProvider();

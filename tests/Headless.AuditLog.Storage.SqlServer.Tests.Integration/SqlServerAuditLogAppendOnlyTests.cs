@@ -34,9 +34,7 @@ public sealed class SqlServerAuditLogAppendOnlyTests(SqlServerAuditLogFixture fi
             );
 
         // then
-        (await act.Should().ThrowAsync<SqlException>())
-            .Which.Number.Should()
-            .Be(50000);
+        (await act.Should().ThrowAsync<SqlException>()).Which.Number.Should().Be(50000);
         (await SqlServerTestDatabase.CountRowsAsync(fixture.ConnectionString, _Schema, AbortToken)).Should().Be(1);
     }
 

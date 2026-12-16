@@ -67,9 +67,7 @@ public sealed class EntityFrameworkEnlistmentTests : TestBase
         }
 
         // then
-        (await _CountAsync())
-            .Should()
-            .Be(0);
+        (await _CountAsync()).Should().Be(0);
     }
 
     [Fact]

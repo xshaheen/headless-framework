@@ -126,10 +126,8 @@ public sealed class BaggageFilteringTests : TestBase
         var carrier = new Dictionary<string, string>(StringComparer.Ordinal) { ["baggage"] = $"{_key}=jane" };
 
         // when
-        var context = Propagators.DefaultTextMapPropagator.Extract(
-            default,
-            carrier,
-            static (headers, name) => headers.TryGetValue(name, out var value) ? [value] : []
+        var context = Propagators.DefaultTextMapPropagator.Extract(default, carrier, static (headers, name) =>
+            headers.TryGetValue(name, out var value) ? [value] : []
         );
 
         // then
@@ -161,10 +159,8 @@ public sealed class BaggageFilteringTests : TestBase
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         await using var app = builder.Build();
-        app.MapGet(
-            "/",
-            static (HttpRequest request) =>
-                $"traceparent={request.Headers.TraceParent};baggage={request.Headers.Baggage}"
+        app.MapGet("/", static (HttpRequest request) =>
+            $"traceparent={request.Headers.TraceParent};baggage={request.Headers.Baggage}"
         );
         await app.StartAsync(AbortToken);
 
@@ -274,10 +270,8 @@ public sealed class BaggageFilteringTests : TestBase
     private static Dictionary<string, string> _InjectRuntime(Activity activity)
     {
         var carrier = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        DistributedContextPropagator.Current.Inject(
-            activity,
-            carrier,
-            static (target, name, value) => ((Dictionary<string, string>)target!)[name] = value
+        DistributedContextPropagator.Current.Inject(activity, carrier, static (target, name, value) =>
+            ((Dictionary<string, string>)target!)[name] = value
         );
 
         return carrier;

@@ -120,9 +120,7 @@ public sealed class UnitOfWorkTransactionLocksTests : TestBase
         var locks = _unit.TransactionLocks;
 
         // when / then
-        (await locks.TryAcquireAsync("a", TimeSpan.FromMilliseconds(500), AbortToken))
-            .Should()
-            .BeNull();
+        (await locks.TryAcquireAsync("a", TimeSpan.FromMilliseconds(500), AbortToken)).Should().BeNull();
         (await locks.TryAcquireAllAsync(["a", "b"], TimeSpan.FromMilliseconds(500), AbortToken)).Should().BeNull();
         locks.TryAcquire("a", TimeSpan.FromMilliseconds(500)).Should().BeNull();
         locks.TryAcquireAll(["a", "b"], TimeSpan.FromMilliseconds(500)).Should().BeNull();
@@ -142,9 +140,7 @@ public sealed class UnitOfWorkTransactionLocksTests : TestBase
         var syncSet = () => locks.AcquireAll(["b", "a"], TimeSpan.Zero);
 
         // then
-        (await single.Should().ThrowAsync<LockAcquisitionTimeoutException>())
-            .Which.Resource.Should()
-            .Be("a");
+        (await single.Should().ThrowAsync<LockAcquisitionTimeoutException>()).Which.Resource.Should().Be("a");
         (await set.Should().ThrowAsync<LockAcquisitionTimeoutException>()).Which.Resource.Should().Be("a+b");
         syncSet
             .Should()

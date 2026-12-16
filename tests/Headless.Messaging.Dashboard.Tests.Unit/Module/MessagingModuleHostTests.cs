@@ -60,9 +60,7 @@ public sealed class MessagingModuleHostTests : TestBase
         var start = () => MessagingModuleTestHost.StartAsync(_time, AbortToken, addMessaging: false);
 
         // then
-        (await start.Should().ThrowAsync<Exception>())
-            .Which.Message.Should()
-            .Contain("AddHeadlessMessaging");
+        (await start.Should().ThrowAsync<Exception>()).Which.Message.Should().Contain("AddHeadlessMessaging");
     }
 
     [Theory]
@@ -75,38 +73,29 @@ public sealed class MessagingModuleHostTests : TestBase
     {
         // when: the shell keeps its 2-second window
         var start = () =>
-            MessagingModuleTestHost.StartAsync(
-                _time,
-                AbortToken,
-                configure: services =>
-                    services.PostConfigure<MessagingDashboardOptions>(options =>
-                        options.StoreTimeout = TimeSpan.FromSeconds(storeSeconds)
-                    )
+            MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+                services.PostConfigure<MessagingDashboardOptions>(options =>
+                    options.StoreTimeout = TimeSpan.FromSeconds(storeSeconds)
+                )
             );
 
         // then
-        (await start.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Message.Should()
-            .Contain(expected);
+        (await start.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain(expected);
     }
 
     [Fact]
     public async Task should_start_with_a_long_store_timeout_when_the_aggregation_timeout_is_raised_above_it()
     {
         // given
-        await using var app = await MessagingModuleTestHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: static services =>
-            {
-                services.PostConfigure<MessagingDashboardOptions>(static options =>
-                    options.StoreTimeout = TimeSpan.FromSeconds(3)
-                );
-                services.Configure<HeadlessDashboardOptions>(static options =>
-                    options.AggregationTimeout = TimeSpan.FromSeconds(4)
-                );
-            }
-        );
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: static services =>
+        {
+            services.PostConfigure<MessagingDashboardOptions>(static options =>
+                options.StoreTimeout = TimeSpan.FromSeconds(3)
+            );
+            services.Configure<HeadlessDashboardOptions>(static options =>
+                options.AggregationTimeout = TimeSpan.FromSeconds(4)
+            );
+        });
         using var client = app.GetTestClient();
 
         // when
@@ -342,13 +331,10 @@ public sealed class MessagingModuleHostTests : TestBase
         store
             .GetMessageChangeStartCursorAsync(Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("No change feed here."));
-        await using var app = await MessagingModuleTestHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services =>
-                services.AddSingleton(
-                    new MessagingStores("node-a", [new("primary", store, HoldsReceived: true)], TimeSpan.FromSeconds(5))
-                )
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddSingleton(
+                new MessagingStores("node-a", [new("primary", store, HoldsReceived: true)], TimeSpan.FromSeconds(5))
+            )
         );
         using var client = app.GetTestClient();
 

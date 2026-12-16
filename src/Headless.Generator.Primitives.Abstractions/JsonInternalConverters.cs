@@ -171,9 +171,10 @@ public static class JsonInternalConverters
 
         var type = instance.GetType();
 
-        var internalConverterProp =
-            type.GetProperty("IsInternalConverter", BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new JsonException("Cannot convert to value");
+        var internalConverterProp = type.GetProperty(
+            "IsInternalConverter",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        ) ?? throw new JsonException("Cannot convert to value");
 
         internalConverterProp.SetMethod!.Invoke(instance, [false]);
 

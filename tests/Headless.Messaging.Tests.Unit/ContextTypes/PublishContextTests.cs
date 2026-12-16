@@ -89,10 +89,7 @@ public sealed class PublishContextTests : TestBase
         );
 
         // when
-        context.Options = context.Options! with
-        {
-            TenantId = "tenant-1",
-        };
+        context.Options = context.Options! with { TenantId = "tenant-1" };
         context.DelayTime = TimeSpan.FromSeconds(5);
 
         // then

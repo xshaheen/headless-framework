@@ -491,13 +491,11 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         secondCandidates.Select(x => x.Id).Should().BeEquivalentTo(firstCandidates.Select(x => x.Id));
 
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var firstClaim = _AfterGateAsync(
-            gate.Task,
-            () => first.QueueTimeJobsAsync(firstCandidates, ct).ToArrayAsync(ct)
+        var firstClaim = _AfterGateAsync(gate.Task, () =>
+            first.QueueTimeJobsAsync(firstCandidates, ct).ToArrayAsync(ct)
         );
-        var secondClaim = _AfterGateAsync(
-            gate.Task,
-            () => second.QueueTimeJobsAsync(secondCandidates, ct).ToArrayAsync(ct)
+        var secondClaim = _AfterGateAsync(gate.Task, () =>
+            second.QueueTimeJobsAsync(secondCandidates, ct).ToArrayAsync(ct)
         );
         gate.SetResult();
         var claims = await Task.WhenAll(firstClaim, secondClaim);
@@ -560,13 +558,11 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         await _SeedIdleCronOccurrencesAsync(cronId, 101, DateTime.UtcNow.AddMinutes(-2), ct);
 
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var firstClaim = _AfterGateAsync(
-            gate.Task,
-            () => firstHost.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct)
+        var firstClaim = _AfterGateAsync(gate.Task, () =>
+            firstHost.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct)
         );
-        var secondClaim = _AfterGateAsync(
-            gate.Task,
-            () => secondHost.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct)
+        var secondClaim = _AfterGateAsync(gate.Task, () =>
+            secondHost.Persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct)
         );
         gate.SetResult();
         var claims = await Task.WhenAll(firstClaim, secondClaim);
@@ -1308,24 +1304,22 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         Task<CronJobOccurrenceEntity<CronJobEntity>[]> createAsync(
             IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence
         ) =>
-            _AfterGateAsync(
-                gate.Task,
-                () =>
-                    persistence
-                        .QueueCronJobOccurrencesAsync(
-                            (
-                                executionTime,
-                                [
-                                    new JobManagerDispatchContext(cronId)
-                                    {
-                                        FunctionName = "create",
-                                        Expression = "* * * * *",
-                                    },
-                                ]
-                            ),
-                            ct
-                        )
-                        .ToArrayAsync(ct)
+            _AfterGateAsync(gate.Task, () =>
+                persistence
+                    .QueueCronJobOccurrencesAsync(
+                        (
+                            executionTime,
+                            [
+                                new JobManagerDispatchContext(cronId)
+                                {
+                                    FunctionName = "create",
+                                    Expression = "* * * * *",
+                                },
+                            ]
+                        ),
+                        ct
+                    )
+                    .ToArrayAsync(ct)
             );
 
         var firstClaim = createAsync(firstHost.Persistence);

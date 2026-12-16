@@ -42,11 +42,7 @@ public sealed class StringBuilderExtensionsTests
         new StringBuilder().AppendInvariant(1234.5678d).ToString().Should().Be(_Invariant(1234.5678d));
 
         // decimal.MinValue/MaxValue are ~30 chars and exercise the larger stack buffer.
-        new StringBuilder()
-            .AppendInvariant(decimal.MinValue)
-            .ToString()
-            .Should()
-            .Be(_Invariant(decimal.MinValue));
+        new StringBuilder().AppendInvariant(decimal.MinValue).ToString().Should().Be(_Invariant(decimal.MinValue));
         new StringBuilder().AppendInvariant(decimal.MaxValue).ToString().Should().Be(_Invariant(decimal.MaxValue));
         new StringBuilder().AppendInvariant(1234.5m).ToString().Should().Be(_Invariant(1234.5m));
     }
@@ -93,22 +89,14 @@ public sealed class StringBuilderExtensionsTests
         var expected = guid.ToString(null, CultureInfo.InvariantCulture);
 
         // Guid is ISpanFormattable, so it takes the span fast path; output must equal the invariant ToString.
-        new StringBuilder()
-            .AppendInvariant(guid)
-            .ToString()
-            .Should()
-            .Be(expected);
+        new StringBuilder().AppendInvariant(guid).ToString().Should().Be(expected);
     }
 
     [Fact]
     public void should_fall_back_for_formattable_only_values_when_append_invariant_generic()
     {
         // PlainFormattable implements IFormattable but not ISpanFormattable, exercising the ToString fallback.
-        new StringBuilder()
-            .AppendInvariant(new PlainFormattable(7))
-            .ToString()
-            .Should()
-            .Be("PF(7)");
+        new StringBuilder().AppendInvariant(new PlainFormattable(7)).ToString().Should().Be("PF(7)");
     }
 
     [Fact]

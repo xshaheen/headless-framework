@@ -187,48 +187,41 @@ public static class SetupAzureBlob
         Func<IServiceProvider, BlobServiceClient>? clientFactory
     )
     {
-        services.AddKeyedSingleton<IBlobStorage>(
-            name,
-            (sp, _) =>
-            {
-                var mimeTypeProvider = sp.GetRequiredService<IMimeTypeProvider>();
-                var timeProvider = sp.GetRequiredService<TimeProvider>();
-                var options = Options.Create(sp.GetRequiredService<IOptionsMonitor<AzureStorageOptions>>().Get(name));
-                var logger = sp.GetService<ILogger<AzureBlobStorage>>() ?? NullLogger<AzureBlobStorage>.Instance;
-                var client = clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>();
+        services.AddKeyedSingleton<IBlobStorage>(name, (sp, _) =>
+        {
+            var mimeTypeProvider = sp.GetRequiredService<IMimeTypeProvider>();
+            var timeProvider = sp.GetRequiredService<TimeProvider>();
+            var options = Options.Create(sp.GetRequiredService<IOptionsMonitor<AzureStorageOptions>>().Get(name));
+            var logger = sp.GetService<ILogger<AzureBlobStorage>>() ?? NullLogger<AzureBlobStorage>.Instance;
+            var client = clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>();
 
-                return new AzureBlobStorage(
-                    client,
-                    mimeTypeProvider,
-                    timeProvider,
-                    options,
-                    new AzureBlobNamingNormalizer(),
-                    logger
-                );
-            }
-        );
+            return new AzureBlobStorage(
+                client,
+                mimeTypeProvider,
+                timeProvider,
+                options,
+                new AzureBlobNamingNormalizer(),
+                logger
+            );
+        });
 
-        services.AddKeyedSingleton<IPresignedUrlBlobStorage>(
-            name,
-            (sp, _) => (IPresignedUrlBlobStorage)sp.GetRequiredKeyedService<IBlobStorage>(name)
+        services.AddKeyedSingleton<IPresignedUrlBlobStorage>(name, (sp, _) =>
+            (IPresignedUrlBlobStorage)sp.GetRequiredKeyedService<IBlobStorage>(name)
         );
 
         // Keyed container-management capability for this named instance, registered as a separate service (not a
         // cast from the keyed storage) so it shares the per-instance BlobServiceClient and per-instance options.
-        services.AddKeyedSingleton<IBlobContainerManager>(
-            name,
-            (sp, _) =>
-            {
-                var options = sp.GetRequiredService<IOptionsMonitor<AzureStorageOptions>>().Get(name);
-                var client = clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>();
+        services.AddKeyedSingleton<IBlobContainerManager>(name, (sp, _) =>
+        {
+            var options = sp.GetRequiredService<IOptionsMonitor<AzureStorageOptions>>().Get(name);
+            var client = clientFactory is not null ? clientFactory(sp) : sp.GetRequiredService<BlobServiceClient>();
 
-                return new AzureBlobContainerManager(
-                    client,
-                    new AzureBlobNamingNormalizer(),
-                    options.ContainerPublicAccessType
-                );
-            }
-        );
+            return new AzureBlobContainerManager(
+                client,
+                new AzureBlobNamingNormalizer(),
+                options.ContainerPublicAccessType
+            );
+        });
 
         services.AddHeadlessHealthCheck(
             "blobs-azure-" + name,

@@ -92,23 +92,19 @@ public sealed class ConsumerGroupStartupTests : TestBase
         var bothEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         // when
-        await using var host = await LedgerHosts.StartAsync(
-            new PipelineProbe(),
-            AbortToken,
-            arrangeClients: factory =>
+        await using var host = await LedgerHosts.StartAsync(new PipelineProbe(), AbortToken, arrangeClients: factory =>
+        {
+            factory.OnCreateAsync = async (request, ct) =>
             {
-                factory.OnCreateAsync = async (request, ct) =>
+                enteredGroups.TryAdd(request.SubscriptionName, 0);
+                if (enteredGroups.Count >= 2)
                 {
-                    enteredGroups.TryAdd(request.SubscriptionName, 0);
-                    if (enteredGroups.Count >= 2)
-                    {
-                        bothEntered.TrySetResult();
-                    }
+                    bothEntered.TrySetResult();
+                }
 
-                    await bothEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-                };
-            }
-        );
+                await bothEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            };
+        });
 
         // then
         enteredGroups.Should().HaveCount(2);
@@ -122,19 +118,13 @@ public sealed class ConsumerGroupStartupTests : TestBase
         var probe = new PipelineProbe();
         var brokerDown = 1;
 
-        await using var host = await LedgerHosts.StartAsync(
-            probe,
-            AbortToken,
-            arrangeClients: factory =>
-            {
-                factory.OnCreateAsync = (_, _) =>
-                    Volatile.Read(ref brokerDown) == 1
-                        ? Task.FromException(
-                            new BrokerConnectionException(new InvalidOperationException("broker down"))
-                        )
-                        : Task.CompletedTask;
-            }
-        );
+        await using var host = await LedgerHosts.StartAsync(probe, AbortToken, arrangeClients: factory =>
+        {
+            factory.OnCreateAsync = (_, _) =>
+                Volatile.Read(ref brokerDown) == 1
+                    ? Task.FromException(new BrokerConnectionException(new InvalidOperationException("broker down")))
+                    : Task.CompletedTask;
+        });
 
         // then: the host started unhealthy and marked a full restart
         host.Register().IsHealthy().Should().BeFalse();
@@ -206,29 +196,19 @@ public sealed class ConsumerGroupStartupTests : TestBase
         // given: the order group's topology is missing while the refund group is provisioned
         var probe = new PipelineProbe();
 
-        await using var host = await LedgerHosts.StartAsync(
-            probe,
-            AbortToken,
-            arrangeClients: factory =>
-            {
-                factory.WrapClients(
-                    (_, inner) =>
-                        new RecordingConsumerClient(
-                            inner,
-                            onFetch: names =>
-                            {
-                                var materialized = names.ToArray();
-                                if (materialized.Contains(PipelineOrder.Name, StringComparer.Ordinal))
-                                {
-                                    throw new ResourceProvisioningException("Missing queue for order.");
-                                }
+        await using var host = await LedgerHosts.StartAsync(probe, AbortToken, arrangeClients: factory =>
+        {
+            factory.WrapClients((_, inner) => new RecordingConsumerClient(inner, onFetch: names =>
+                    {
+                        var materialized = names.ToArray();
+                        if (materialized.Contains(PipelineOrder.Name, StringComparer.Ordinal))
+                        {
+                            throw new ResourceProvisioningException("Missing queue for order.");
+                        }
 
-                                return materialized;
-                            }
-                        )
-                );
-            }
-        );
+                        return materialized;
+                    }));
+        });
 
         // then: EventId 4147 ConsumerTopologyMissing was logged, register is unhealthy, and refund still consumes
         host.Register().IsHealthy().Should().BeFalse();
@@ -248,34 +228,30 @@ public sealed class ConsumerGroupStartupTests : TestBase
         var events = new ConcurrentQueue<string>();
         bool? sawProvisionsTopology = null;
 
-        await using var host = await LedgerHosts.StartAsync(
-            new PipelineProbe(),
-            AbortToken,
-            arrangeClients: factory =>
-            {
-                factory.WrapClients(
-                    (request, inner) =>
+        await using var host = await LedgerHosts.StartAsync(new PipelineProbe(), AbortToken, arrangeClients: factory =>
+        {
+            factory.WrapClients(
+                (request, inner) =>
+                {
+                    if (!string.Equals(request.SubscriptionName, _RuntimeMessage, StringComparison.Ordinal))
                     {
-                        if (!string.Equals(request.SubscriptionName, _RuntimeMessage, StringComparison.Ordinal))
-                        {
-                            return inner;
-                        }
-
-                        Interlocked.Increment(ref createCount);
-                        sawProvisionsTopology = request.ProvisionsTopology;
-                        return new RecordingConsumerClient(
-                            inner,
-                            onFetch: names =>
-                            {
-                                events.Enqueue("fetch");
-                                return [.. names];
-                            },
-                            onSubscribe: _ => events.Enqueue("subscribe")
-                        );
+                        return inner;
                     }
-                );
-            }
-        );
+
+                    Interlocked.Increment(ref createCount);
+                    sawProvisionsTopology = request.ProvisionsTopology;
+                    return new RecordingConsumerClient(
+                        inner,
+                        onFetch: names =>
+                        {
+                            events.Enqueue("fetch");
+                            return [.. names];
+                        },
+                        onSubscribe: _ => events.Enqueue("subscribe")
+                    );
+                }
+            );
+        });
 
         // when: a runtime subscription is attached
         await using var handle = await host.GetRequiredService<IRuntimeSubscriber>()

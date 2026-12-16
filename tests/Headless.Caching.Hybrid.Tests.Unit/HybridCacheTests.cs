@@ -200,9 +200,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         await cache.GetOrAddAsync(key, _ => new ValueTask<int?>(Faker.Random.Int()), l2Expiration, AbortToken);
 
         // then
-        (await l1.GetExpirationAsync(key, AbortToken))
-            .Should()
-            .BeLessThanOrEqualTo(localExpiration);
+        (await l1.GetExpirationAsync(key, AbortToken)).Should().BeLessThanOrEqualTo(localExpiration);
         (await l2.GetExpirationAsync(key, AbortToken)).Should().BeLessThanOrEqualTo(l2Expiration);
     }
 
@@ -355,9 +353,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         await cache.FlushAsync(AbortToken);
 
         // then
-        (await l1.GetCountAsync(cancellationToken: AbortToken))
-            .Should()
-            .Be(0);
+        (await l1.GetCountAsync(cancellationToken: AbortToken)).Should().Be(0);
         (await l2.GetCountAsync(cancellationToken: AbortToken)).Should().Be(0);
         await publisher
             .Received(1)
@@ -389,9 +385,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         );
 
         // then
-        (await l1.GetAsync<int>(key, AbortToken))
-            .HasValue.Should()
-            .Be(expectL1Retained);
+        (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().Be(expectL1Retained);
         cache.InvalidateCacheCalls.Should().Be(expectedInvalidateCalls);
     }
 
@@ -410,9 +404,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         );
 
         // then
-        (await l1.GetCountAsync(cancellationToken: AbortToken))
-            .Should()
-            .Be(0);
+        (await l1.GetCountAsync(cancellationToken: AbortToken)).Should().Be(0);
     }
 
     [Fact]
@@ -432,9 +424,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         );
 
         // then
-        (await l1.GetAsync<int>($"{prefix}1", AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await l1.GetAsync<int>($"{prefix}1", AbortToken)).HasValue.Should().BeFalse();
         (await l1.GetAsync<int>($"{prefix}2", AbortToken)).HasValue.Should().BeFalse();
         (await l1.GetAsync<int>("other:1", AbortToken))
             .HasValue.Should()
@@ -457,9 +447,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         );
 
         // then
-        (await l1.GetAsync<int>("key1", AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await l1.GetAsync<int>("key1", AbortToken)).HasValue.Should().BeFalse();
         (await l1.GetAsync<int>("key2", AbortToken)).HasValue.Should().BeFalse();
         (await l1.GetAsync<int>("key3", AbortToken)).HasValue.Should().BeTrue("key3 was not in the invalidation list");
     }
@@ -954,9 +942,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         await cache.HandleInvalidationAsync(published.Single(), AbortToken);
 
         // then — the self-originated message is filtered and the freshly-written L1 entry survives
-        (await l1.GetAsync<int>(key, AbortToken))
-            .Value.Should()
-            .Be(value);
+        (await l1.GetAsync<int>(key, AbortToken)).Value.Should().Be(value);
         cache.InvalidateCacheCalls.Should().Be(0);
     }
 

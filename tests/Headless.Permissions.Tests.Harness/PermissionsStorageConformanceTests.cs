@@ -286,9 +286,8 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         // given
         await fixture.DropSchemaAsync(_Schema, AbortToken);
         var currentTenant = new TestCurrentTenant { Id = "tenant-a" };
-        using var host = fixture.CreateHost(
-            _Schema,
-            configureServices: services => services.AddSingleton<ICurrentTenant>(currentTenant)
+        using var host = fixture.CreateHost(_Schema, configureServices: services =>
+            services.AddSingleton<ICurrentTenant>(currentTenant)
         );
         await host.StartAsync(AbortToken);
         var grantRepository = host.Services.GetRequiredService<IPermissionGrantRepository>();
@@ -326,9 +325,8 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     {
         await fixture.DropSchemaAsync(_Schema, AbortToken);
         var tenant = new TestCurrentTenant { Id = "tenant-a" };
-        using var host = fixture.CreateHost(
-            _Schema,
-            configureServices: services => services.AddSingleton<ICurrentTenant>(tenant)
+        using var host = fixture.CreateHost(_Schema, configureServices: services =>
+            services.AddSingleton<ICurrentTenant>(tenant)
         );
         await host.StartAsync(AbortToken);
         var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
@@ -450,21 +448,18 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     {
         // given — a distinct length per option, so a column wired to the wrong option shows
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        using var host = fixture.CreateHost(
-            _Schema,
-            options =>
-            {
-                options.PermissionGrantsNameMaxLength = 201;
-                options.PermissionGrantsProviderNameMaxLength = 202;
-                options.PermissionGrantsProviderKeyMaxLength = 203;
-                options.PermissionGrantsTenantIdMaxLength = 204;
-                options.PermissionDefinitionsNameMaxLength = 205;
-                options.PermissionDefinitionsDisplayNameMaxLength = 206;
-                options.PermissionDefinitionsProvidersMaxLength = 207;
-                options.PermissionGroupDefinitionsNameMaxLength = 208;
-                options.PermissionGroupDefinitionsDisplayNameMaxLength = 209;
-            }
-        );
+        using var host = fixture.CreateHost(_Schema, options =>
+        {
+            options.PermissionGrantsNameMaxLength = 201;
+            options.PermissionGrantsProviderNameMaxLength = 202;
+            options.PermissionGrantsProviderKeyMaxLength = 203;
+            options.PermissionGrantsTenantIdMaxLength = 204;
+            options.PermissionDefinitionsNameMaxLength = 205;
+            options.PermissionDefinitionsDisplayNameMaxLength = 206;
+            options.PermissionDefinitionsProvidersMaxLength = 207;
+            options.PermissionGroupDefinitionsNameMaxLength = 208;
+            options.PermissionGroupDefinitionsDisplayNameMaxLength = 209;
+        });
 
         // when
         await host.StartAsync(AbortToken);
@@ -542,9 +537,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         var act = () => repository.InsertAsync(grant, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<Exception>())
-            .Which.Should()
-            .BeAssignableTo(fixture.ProviderExceptionType);
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
     }
 
     // Keys are lower-cased with underscores removed, so one expectation reads on either naming style.
@@ -642,9 +635,7 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         }
 
         // then a version read for one tenant never authorizes a save in another
-        new[] { admin.Version, editor.Version, otherTenant.Version }
-            .Should()
-            .OnlyHaveUniqueItems();
+        new[] { admin.Version, editor.Version, otherTenant.Version }.Should().OnlyHaveUniqueItems();
         var crossTenantSave = () =>
             store.SetVersionedAsync(_Grants(("Users.Create", true)), "Role", "admin", otherTenant.Version, AbortToken);
         await crossTenantSave.Should().ThrowExactlyAsync<DBConcurrencyException>();
@@ -721,9 +712,8 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
 
     private IHost _CreateTenantHost(TestCurrentTenant tenant)
     {
-        return fixture.CreateHost(
-            _Schema,
-            configureServices: services => services.AddSingleton<ICurrentTenant>(tenant)
+        return fixture.CreateHost(_Schema, configureServices: services =>
+            services.AddSingleton<ICurrentTenant>(tenant)
         );
     }
 

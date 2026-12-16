@@ -49,9 +49,7 @@ public sealed class SqlServerAuditLogMissingTransactionTests(SqlServerAuditLogFi
         }
 
         // then — only the first save's entity and audit row exist
-        (await _CountNotesAsync(host, id))
-            .Should()
-            .Be(1);
+        (await _CountNotesAsync(host, id)).Should().Be(1);
         (await _CountAuditRowsAsync("EntityId", id.ToString())).Should().Be(1);
     }
 
@@ -73,9 +71,7 @@ public sealed class SqlServerAuditLogMissingTransactionTests(SqlServerAuditLogFi
         }
 
         // then
-        (await _CountNotesAsync(host, id))
-            .Should()
-            .Be(0);
+        (await _CountNotesAsync(host, id)).Should().Be(0);
         (await _CountAuditRowsAsync("EntityId", id.ToString())).Should().Be(0);
     }
 
@@ -128,9 +124,7 @@ public sealed class SqlServerAuditLogMissingTransactionTests(SqlServerAuditLogFi
         }
 
         // then
-        (await _CountAuditRowsAsync("Action", action))
-            .Should()
-            .Be(expectedRows);
+        (await _CountAuditRowsAsync("Action", action)).Should().Be(expectedRows);
     }
 
     [Fact]
@@ -145,9 +139,7 @@ public sealed class SqlServerAuditLogMissingTransactionTests(SqlServerAuditLogFi
         await auditLog.LogAsync(new AuditLogWriteRequest { Action = "lenient.log_outside" }, AbortToken);
 
         // then
-        (await _CountAuditRowsAsync("Action", "lenient.log_outside"))
-            .Should()
-            .Be(1);
+        (await _CountAuditRowsAsync("Action", "lenient.log_outside")).Should().Be(1);
     }
 
     [Fact]
@@ -165,9 +157,7 @@ public sealed class SqlServerAuditLogMissingTransactionTests(SqlServerAuditLogFi
         await transaction.RollbackAsync(AbortToken);
 
         // then
-        (await _CountAuditRowsAsync("Action", "strict.writer"))
-            .Should()
-            .Be(1);
+        (await _CountAuditRowsAsync("Action", "strict.writer")).Should().Be(1);
     }
 
     [Fact]

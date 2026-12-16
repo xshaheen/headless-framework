@@ -59,13 +59,12 @@ internal sealed class NatsConnectionPool : INatsConnectionPool
 
         if (opts.ConnectionFactory is { } connectionFactory)
         {
-            var supplied =
-                connectionFactory(
-                    serviceProvider
-                        ?? throw new InvalidOperationException(
-                            "A service provider is required to resolve the connection supplied through UseConnection."
-                        )
-                ) ?? throw new InvalidOperationException("The UseConnection factory returned no NATS connection.");
+            var supplied = connectionFactory(
+                serviceProvider
+                    ?? throw new InvalidOperationException(
+                        "A service provider is required to resolve the connection supplied through UseConnection."
+                    )
+            ) ?? throw new InvalidOperationException("The UseConnection factory returned no NATS connection.");
 
             _connections = [supplied];
             _ownsConnections = false;

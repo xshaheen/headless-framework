@@ -66,9 +66,7 @@ public sealed class SignedUrlRedactionHostTests : TestBase
         var activity = await completed.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then
-        ((int)response.StatusCode)
-            .Should()
-            .Be(expectedStatus);
+        ((int)response.StatusCode).Should().Be(expectedStatus);
 
         activity.GetTagItem("url.path").Should().Be("/blobs/***");
         activity.TagObjects.Select(tag => tag.Value?.ToString()).Should().NotContain(v => v!.Contains(token));
@@ -83,9 +81,8 @@ public sealed class SignedUrlRedactionHostTests : TestBase
     {
         // given
         using var logs = new CapturingLoggerProvider();
-        await using var app = await SignedUrlTestApp.StartAsync(
-            AbortToken,
-            configureBuilder: builder => builder.Logging.ClearProviders().AddProvider(logs)
+        await using var app = await SignedUrlTestApp.StartAsync(AbortToken, configureBuilder: builder =>
+            builder.Logging.ClearProviders().AddProvider(logs)
         );
         await using var body = new MemoryStream("report-bytes"u8.ToArray());
         await app.DefaultStorage.UploadAsync(_Report, body, cancellationToken: AbortToken);

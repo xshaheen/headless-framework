@@ -89,9 +89,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         await _PatchExpectingOffsetAsync(location, content[1000..], 1000, content.Length);
 
         // then - one object written in one request, the record kept, and nothing left in the working set
-        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken))
-            .Should()
-            .Equal(content);
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
         (await _raw.GetFinishedObjectPartSizesAsync(fileId, AbortToken)).Should().Equal(content.Length);
         _client.Gate.Count(S3Operation.CreateMultipartUpload).Should().Be(0);
         (await _raw.ReadCompletedRecordAsync(fileId, AbortToken))!.UploadLength.Should().Be(content.Length);
@@ -120,9 +118,7 @@ public abstract class CompletionRecoveryTestsBase(IS3TestBackend backend) : Test
         }
 
         // then
-        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken))
-            .Should()
-            .Equal(content);
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
         (await _raw.GetFinishedObjectPartSizesAsync(fileId, AbortToken)).Should().Equal(5 * _MiB, 5 * _MiB, 2 * _MiB);
         (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
         (await _raw.ListSegmentKeysAsync(fileId, AbortToken)).Should().BeEmpty();

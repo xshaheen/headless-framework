@@ -50,12 +50,10 @@ public sealed class HybridCacheSetupTests : TestBase
     {
         using var l2Inner = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
         var remote = new InMemoryRemoteCacheAdapter(l2Inner);
-        var services = _CreateServices(
-            remote,
-            setup =>
-                setup.UseHybrid(
-                    (options, provider) => options.InstanceId = provider.GetRequiredService<SetupIdentity>().Value
-                )
+        var services = _CreateServices(remote, setup =>
+            setup.UseHybrid(
+                (options, provider) => options.InstanceId = provider.GetRequiredService<SetupIdentity>().Value
+            )
         );
         services.AddSingleton(new SetupIdentity("configured-node"));
 
@@ -99,14 +97,11 @@ public sealed class HybridCacheSetupTests : TestBase
         services.AddHeadlessCaching(setup =>
         {
             setup.AddMemoryTier();
-            setup.RegisterTierProvider(
-                CacheConstants.RemoteCacheProvider,
-                svc =>
-                {
-                    svc.AddSingleton(remote);
-                    svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
-                }
-            );
+            setup.RegisterTierProvider(CacheConstants.RemoteCacheProvider, svc =>
+            {
+                svc.AddSingleton(remote);
+                svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
+            });
             configureHybrid(setup);
             setup.UseSingleInstanceBackplane();
         });

@@ -102,14 +102,11 @@ public sealed class AuthorizationDenialAuditTests : TestBase
         // given
         var writer = new CapturingAuditLogWriter();
         var inner = new CountingResultHandler();
-        await using var app = await _CreateAppAsync(
-            writer,
-            configureServices: services =>
-            {
-                services.AddSingleton<IAuthorizationMiddlewareResultHandler>(inner);
-                services.AddHeadlessAuthorizationDenialAudit<object>();
-            }
-        );
+        await using var app = await _CreateAppAsync(writer, configureServices: services =>
+        {
+            services.AddSingleton<IAuthorizationMiddlewareResultHandler>(inner);
+            services.AddHeadlessAuthorizationDenialAudit<object>();
+        });
         using var client = HttpTenancyTestHarness.CreateClient(app);
 
         // when
@@ -128,9 +125,8 @@ public sealed class AuthorizationDenialAuditTests : TestBase
         // audit because the last IAuthorizationMiddlewareResultHandler registration wins.
         var writer = new CapturingAuditLogWriter();
         var inner = new CountingResultHandler();
-        await using var app = await _CreateAppAsync(
-            writer,
-            configureServicesAfter: services => services.AddSingleton<IAuthorizationMiddlewareResultHandler>(inner)
+        await using var app = await _CreateAppAsync(writer, configureServicesAfter: services =>
+            services.AddSingleton<IAuthorizationMiddlewareResultHandler>(inner)
         );
         using var client = HttpTenancyTestHarness.CreateClient(app);
 

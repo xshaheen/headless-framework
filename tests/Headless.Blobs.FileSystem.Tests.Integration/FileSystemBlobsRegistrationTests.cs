@@ -25,9 +25,8 @@ public sealed class FileSystemBlobsRegistrationTests : TestBase
         services.AddHeadlessBlobs(blobs =>
         {
             blobs.UseFileSystem(options => options.BaseDirectoryPath = defaultDir);
-            blobs.AddNamed(
-                "images",
-                instance => instance.UseFileSystem(options => options.BaseDirectoryPath = imagesDir)
+            blobs.AddNamed("images", instance =>
+                instance.UseFileSystem(options => options.BaseDirectoryPath = imagesDir)
             );
             blobs.AddNamed("docs", instance => instance.UseFileSystem(options => options.BaseDirectoryPath = docsDir));
         });
@@ -62,9 +61,8 @@ public sealed class FileSystemBlobsRegistrationTests : TestBase
         services.AddLogging();
         services.AddHeadlessBlobs(blobs =>
         {
-            blobs.AddNamed(
-                "images",
-                instance => instance.UseFileSystem(options => options.BaseDirectoryPath = imagesDir)
+            blobs.AddNamed("images", instance =>
+                instance.UseFileSystem(options => options.BaseDirectoryPath = imagesDir)
             );
             blobs.AddNamed("docs", instance => instance.UseFileSystem(options => options.BaseDirectoryPath = docsDir));
         });
@@ -80,9 +78,7 @@ public sealed class FileSystemBlobsRegistrationTests : TestBase
         await images.UploadContentAsync(location, "hello", AbortToken);
 
         // then — write to one named store is not visible in the other, and no default store exists
-        (await images.GetBlobContentAsync(location, AbortToken))
-            .Should()
-            .Be("hello");
+        (await images.GetBlobContentAsync(location, AbortToken)).Should().Be("hello");
         (await docs.GetBlobContentAsync(location, AbortToken)).Should().BeNull();
         serviceProvider.GetService<IBlobStorage>().Should().BeNull();
     }

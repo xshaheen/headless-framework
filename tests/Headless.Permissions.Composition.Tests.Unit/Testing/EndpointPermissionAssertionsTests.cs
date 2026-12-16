@@ -87,9 +87,8 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
 
         // when
         var act = () =>
-            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(
-                app.Services,
-                options => options.RequirePermissionName = true
+            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services, options =>
+                options.RequirePermissionName = true
             );
 
         // then
@@ -117,14 +116,11 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
 
         // when
         var act = () =>
-            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(
-                app.Services,
-                options =>
-                {
-                    options.RequirePermissionName = true;
-                    options.Exclude = endpoint => endpoint.Metadata.GetMetadata<AuthorizationPolicy>() is not null;
-                }
-            );
+            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services, options =>
+            {
+                options.RequirePermissionName = true;
+                options.Exclude = endpoint => endpoint.Metadata.GetMetadata<AuthorizationPolicy>() is not null;
+            });
 
         // then
         await act.Should().NotThrowAsync();
@@ -149,9 +145,8 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
 
         // when
         var act = () =>
-            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(
-                app.Services,
-                options => options.RequirePermissionName = true
+            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services, options =>
+                options.RequirePermissionName = true
             );
 
         // then
@@ -363,9 +358,7 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         var act = () => EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services);
 
         // then
-        (await act.Should().ThrowAsync<Exception>())
-            .Which.Message.Should()
-            .Contain("lists none");
+        (await act.Should().ThrowAsync<Exception>()).Which.Message.Should().Contain("lists none");
     }
 
     private static async Task<WebApplication> _StartAsync(

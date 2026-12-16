@@ -24,9 +24,7 @@ public sealed class CacheSourceSyncExtensionsTests : TestBase
         await _cache.SyncWithSourceAsync(["a"], _Source(new() { ["a"] = "fresh" }), _Expiration, AbortToken);
 
         // then
-        (await _cache.GetAsync("a", AbortToken))
-            .Value!.Value.Should()
-            .Be("fresh");
+        (await _cache.GetAsync("a", AbortToken)).Value!.Value.Should().Be("fresh");
     }
 
     [Fact]
@@ -39,9 +37,7 @@ public sealed class CacheSourceSyncExtensionsTests : TestBase
         await _cache.SyncWithSourceAsync(["a"], _Source(new() { ["a"] = "fresh" }), _Expiration, AbortToken);
 
         // then
-        (await _cache.GetAsync("a", AbortToken))
-            .Value!.Value.Should()
-            .Be("fresh");
+        (await _cache.GetAsync("a", AbortToken)).Value!.Value.Should().Be("fresh");
     }
 
     [Fact]
@@ -117,9 +113,7 @@ public sealed class CacheSourceSyncExtensionsTests : TestBase
         await _cache.SyncWithSourceAsync(["a"], _Source([]), _Expiration, AbortToken);
 
         // then
-        (await _cache.GetAsync("a", AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await _cache.GetAsync("a", AbortToken)).HasValue.Should().BeFalse();
     }
 
     [Fact]

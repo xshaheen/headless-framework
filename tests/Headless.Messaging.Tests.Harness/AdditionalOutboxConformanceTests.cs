@@ -121,9 +121,7 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         var act = () => _PublishAsync<BillingOutboxDbContext>(services, marker, afterPublish: () => throw sentinel);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Should()
-            .BeSameAs(sentinel);
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
         (await ReadPublishedAsync(billing.ConnectionString)).Should().NotContain(row => row.Contains(marker));
         (await ReadPublishedAsync(orders.ConnectionString)).Should().NotContain(row => row.Contains(marker));
         await host.StopAsync(AbortToken);
@@ -155,10 +153,8 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
     {
         // given
         var (orders, billing) = await _CreateOrdersAndBillingAsync();
-        using var host = _BuildHost(
-            orders,
-            billing,
-            setup => UseOutboxStorage(setup.AddOutbox("billing-direct"), billing.ConnectionString)
+        using var host = _BuildHost(orders, billing, setup =>
+            UseOutboxStorage(setup.AddOutbox("billing-direct"), billing.ConnectionString)
         );
 
         // when
@@ -291,10 +287,8 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
     {
         // given — rows committed while the host is stopped, so none is relayed: one on the primary, two on billing
         var (orders, billing) = await _CreateOrdersAndBillingAsync();
-        using var host = _BuildHost(
-            orders,
-            billing,
-            setup => setup.Options.BacklogSamplingInterval = TimeSpan.FromMinutes(5)
+        using var host = _BuildHost(orders, billing, setup =>
+            setup.Options.BacklogSamplingInterval = TimeSpan.FromMinutes(5)
         );
         await _InitializeAllOutboxesAsync(host);
         await _PublishAsync<OrdersOutboxDbContext>(host.Services, $"orders-{Guid.NewGuid():N}");
@@ -518,10 +512,9 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             _Get(marker).Task.WaitAsync(timeout, cancellationToken);
 
         private TaskCompletionSource _Get(string marker) =>
-            _received.GetOrAdd(
-                marker,
-                static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            );
+            _received.GetOrAdd(marker, static _ => new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            ));
     }
 
     /// <summary>The primary storage's database.</summary>

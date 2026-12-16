@@ -40,8 +40,7 @@ public static class SandboxCluster
         CancellationToken cancellationToken
     )
     {
-        var store =
-            services.GetService<IMembershipStore>()
+        var store = services.GetService<IMembershipStore>()
             ?? throw new SandboxScenarioUnavailableException(
                 "The cluster-peers scenario needs STORE=postgres: the memory store runs no Coordination."
             );

@@ -88,9 +88,7 @@ public sealed class PermissionsCustomSchemaTests(PermissionsTestFixture fixture)
         await permissionManager.GrantToUserAsync(_PermissionName, userId, AbortToken);
 
         // then
-        (await _TableHasRowsAsync(_Schema, _GrantsTableName))
-            .Should()
-            .BeTrue();
+        (await _TableHasRowsAsync(_Schema, _GrantsTableName)).Should().BeTrue();
         (await _TableHasRowsAsync("headless", "permission_grants")).Should().BeFalse();
     }
 

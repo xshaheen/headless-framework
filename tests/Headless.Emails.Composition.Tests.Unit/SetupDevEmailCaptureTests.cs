@@ -38,9 +38,8 @@ public sealed class SetupDevEmailCaptureTests : TestBase
         using var provider = _BuildProvider(static setup =>
         {
             setup.UseDevelopment(static options => options.CaptureCapacity = 20);
-            setup.AddNamed(
-                "audit",
-                static instance => instance.UseDevelopment(static (options, _) => options.CaptureCapacity = 50)
+            setup.AddNamed("audit", static instance =>
+                instance.UseDevelopment(static (options, _) => options.CaptureCapacity = 50)
             );
         });
 

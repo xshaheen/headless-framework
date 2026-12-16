@@ -112,14 +112,11 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
 
         // when — delayed rows come due across the spread while one host after another restarts
         var lead = TimeSpan.FromSeconds(5);
-        await _ForEachBoundedAsync(
-            size.Rows,
-            async index =>
-            {
-                var delay = lead + (size.Spread * index / size.Rows);
-                await run.PublishWorkAsync(live[index % live.Length], run.Key(index), delay, AbortToken);
-            }
-        );
+        await _ForEachBoundedAsync(size.Rows, async index =>
+        {
+            var delay = lead + (size.Spread * index / size.Rows);
+            await run.PublishWorkAsync(live[index % live.Length], run.Key(index), delay, AbortToken);
+        });
 
         var restarts = 0;
         bool sent;

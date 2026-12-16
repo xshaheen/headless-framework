@@ -54,9 +54,7 @@ public sealed class InMemoryCachePerformanceTests : TestBase
         afterThreshold.LogicalExpiresAt.Should().Be(rearmAt.Add(sliding));
 
         // ...and an immediate follow-up read is throttled again (its move is back within the tolerance).
-        (await cache.GetAsync<string>(key, AbortToken))
-            .Value.Should()
-            .Be("value");
+        (await cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("value");
         var afterSecond = await store.TryGetEntryAsync<string>(key, cancellationToken: AbortToken);
         afterSecond.LogicalExpiresAt.Should().Be(rearmAt.Add(sliding));
     }

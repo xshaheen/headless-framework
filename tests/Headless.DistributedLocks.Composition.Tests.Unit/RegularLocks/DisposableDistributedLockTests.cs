@@ -156,16 +156,12 @@ public sealed class DisposableDistributedLockTests : TestBase
         var resource = Faker.Random.AlphaNumeric(10);
         var leaseId = Faker.Random.Guid().ToString();
         var deregisterCount = 0;
-        await using var sut = _CreateLock(
-            resource,
-            leaseId,
-            deregisterMonitor: (actualResource, actualLockId) =>
-            {
-                actualResource.Should().Be(resource);
-                actualLockId.Should().Be(leaseId);
-                Interlocked.Increment(ref deregisterCount);
-            }
-        );
+        await using var sut = _CreateLock(resource, leaseId, deregisterMonitor: (actualResource, actualLockId) =>
+        {
+            actualResource.Should().Be(resource);
+            actualLockId.Should().Be(leaseId);
+            Interlocked.Increment(ref deregisterCount);
+        });
         await using var monitor = new LeaseMonitor(
             sut,
             _timeProvider,

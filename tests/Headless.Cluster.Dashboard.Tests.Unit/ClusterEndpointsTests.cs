@@ -234,10 +234,8 @@ public sealed class ClusterEndpointsTests : TestBase
     public async Task should_report_no_coordination_and_a_registered_monitor_on_a_health_only_host()
     {
         // given a host that registers its health checks before the module, with no Coordination
-        await using var app = await ClusterDashboardHost.StartAsync(
-            AbortToken,
-            before: static services =>
-                services.AddHealthChecks().AddCheck("db", static () => HealthCheckResult.Healthy())
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, before: static services =>
+            services.AddHealthChecks().AddCheck("db", static () => HealthCheckResult.Healthy())
         );
         using var client = ClusterDashboardHost.Client(app);
         var cookie = await ClusterDashboardHost.SignInAsync(client, "ops", AbortToken);
@@ -259,10 +257,8 @@ public sealed class ClusterEndpointsTests : TestBase
     public async Task should_report_a_registered_health_half_with_a_monitor_when_checks_come_after_the_module()
     {
         // given
-        await using var app = await ClusterDashboardHost.StartAsync(
-            AbortToken,
-            after: static services =>
-                services.AddHealthChecks().AddCheck("db", static () => HealthCheckResult.Healthy())
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, after: static services =>
+            services.AddHealthChecks().AddCheck("db", static () => HealthCheckResult.Healthy())
         );
 
         // when

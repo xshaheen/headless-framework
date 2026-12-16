@@ -54,14 +54,11 @@ public static class SetupHeadlessOpenApi
         Argument.IsNotNullOrWhiteSpace(documentName);
 
         _AddOptions(services);
-        services.AddOpenApi(
-            documentName,
-            options =>
-            {
-                options.AddHeadlessTransformers();
-                configure?.Invoke(options);
-            }
-        );
+        services.AddOpenApi(documentName, options =>
+        {
+            options.AddHeadlessTransformers();
+            configure?.Invoke(options);
+        });
 
         return services;
     }

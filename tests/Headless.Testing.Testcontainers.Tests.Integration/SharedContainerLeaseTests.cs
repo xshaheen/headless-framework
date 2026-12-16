@@ -64,8 +64,7 @@ public sealed class SharedContainerLeaseTests(RabbitMqCustomImageFixture fixture
 
     private static async Task<IReadOnlyList<VolumeResponse>> _LeasesOfAsync(string name)
     {
-        var endpoint =
-            TestcontainersSettings.OS.DockerEndpointAuthConfig
+        var endpoint = TestcontainersSettings.OS.DockerEndpointAuthConfig
             ?? throw new InvalidOperationException("No Docker endpoint was found.");
         using var client = endpoint.GetDockerClientBuilder().Build();
 

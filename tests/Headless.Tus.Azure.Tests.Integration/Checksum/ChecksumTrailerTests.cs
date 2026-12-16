@@ -267,9 +267,7 @@ public sealed class ChecksumTrailerTests : TestBase
             .And.Contain("300");
 
         // and - the blob is left untouched (no partial/incorrect rollback committed)
-        (await _store.GetUploadOffsetAsync(fileId, AbortToken))
-            .Should()
-            .Be(content.Length);
+        (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
     }
 
     /// <summary>

@@ -69,24 +69,21 @@ public sealed class ObjectToInferredTypesJsonConverter : JsonConverter<object?>
 
     private static JsonSerializerOptions _WithoutInferredTypes(JsonSerializerOptions options)
     {
-        return _NativeObjectOptions.GetValue(
-            options,
-            static source =>
+        return _NativeObjectOptions.GetValue(options, static source =>
+        {
+            var native = new JsonSerializerOptions(source);
+
+            for (var i = native.Converters.Count - 1; i >= 0; i--)
             {
-                var native = new JsonSerializerOptions(source);
-
-                for (var i = native.Converters.Count - 1; i >= 0; i--)
+                if (native.Converters[i] is ObjectToInferredTypesJsonConverter)
                 {
-                    if (native.Converters[i] is ObjectToInferredTypesJsonConverter)
-                    {
-                        native.Converters.RemoveAt(i);
-                    }
+                    native.Converters.RemoveAt(i);
                 }
-
-                native.MakeReadOnly(populateMissingResolver: true);
-
-                return native;
             }
-        );
+
+            native.MakeReadOnly(populateMissingResolver: true);
+
+            return native;
+        });
     }
 }

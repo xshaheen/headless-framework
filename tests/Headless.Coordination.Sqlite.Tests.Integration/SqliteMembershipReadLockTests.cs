@@ -35,9 +35,7 @@ public sealed class SqliteMembershipReadLockTests(SqliteMembershipFixture fixtur
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
         // The first snapshot runs the throttled retention prune, a write; the reads below then run alone.
-        (await store.ReadLivenessAsync(AbortToken))
-            .Should()
-            .ContainSingle();
+        (await store.ReadLivenessAsync(AbortToken)).Should().ContainSingle();
 
         await using var writer = new SqliteConnection(fixture.ConnectionString);
         await writer.OpenAsync(AbortToken);

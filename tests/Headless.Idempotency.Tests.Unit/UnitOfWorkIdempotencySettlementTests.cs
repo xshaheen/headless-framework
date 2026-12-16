@@ -246,8 +246,6 @@ public sealed class UnitOfWorkIdempotencySettlementTests : TestBase
         var act = async () => await context.Feature.FenceAsync(unit, Admitted(), AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<StaleAdmissionException>())
-            .Which.Reason.Should()
-            .Be(reason);
+        (await act.Should().ThrowAsync<StaleAdmissionException>()).Which.Reason.Should().Be(reason);
     }
 }

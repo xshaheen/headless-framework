@@ -86,10 +86,9 @@ internal sealed class StandardProblemResponseTransformer : IOpenApiOperationTran
         // endpoint metadata would let a convention override an action. The action descriptor holds only the controller's
         // and the action's attributes, in that order, so it is read first; for a Minimal API endpoint it already holds the
         // whole endpoint metadata, groups before the endpoint.
-        var marker =
-            context
-                .Description.ActionDescriptor.EndpointMetadata.OfType<StandardProblemResponsesAttribute>()
-                .LastOrDefault()
+        var marker = context
+            .Description.ActionDescriptor.EndpointMetadata.OfType<StandardProblemResponsesAttribute>()
+            .LastOrDefault()
             ?? metadata.OfType<StandardProblemResponsesAttribute>().LastOrDefault();
 
         if (marker is not null)

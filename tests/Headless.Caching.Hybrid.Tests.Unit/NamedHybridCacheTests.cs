@@ -42,15 +42,13 @@ public sealed class NamedHybridCacheTests : HybridCacheTestBase
         services.AddHeadlessCaching(setup =>
         {
             setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
-            setup.AddNamed(
-                "tenant",
-                instance =>
-                    instance.UseHybrid(options =>
-                    {
-                        options.LocalCacheName = "tenant-l1";
-                        options.RemoteCacheName = "tenant-l2";
-                        configureHybrid?.Invoke(options);
-                    })
+            setup.AddNamed("tenant", instance =>
+                instance.UseHybrid(options =>
+                {
+                    options.LocalCacheName = "tenant-l1";
+                    options.RemoteCacheName = "tenant-l2";
+                    configureHybrid?.Invoke(options);
+                })
             );
         });
 
@@ -163,9 +161,7 @@ public sealed class NamedHybridCacheTests : HybridCacheTestBase
         );
 
         // then
-        (await l1.GetAsync<string>("key", AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await l1.GetAsync<string>("key", AbortToken)).HasValue.Should().BeFalse();
     }
 
     [Fact]
@@ -297,18 +293,16 @@ public sealed class NamedHybridCacheTests : HybridCacheTestBase
         services.AddHeadlessCaching(setup =>
         {
             setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
-            setup.AddNamed(
-                "tenant",
-                instance =>
-                    instance.UseHybrid(
-                        (options, sp) =>
-                        {
-                            var names = sp.GetRequiredService<TierNames>();
-                            options.LocalCacheName = names.Local;
-                            options.RemoteCacheName = names.Remote;
-                            options.CacheName = "caller-override";
-                        }
-                    )
+            setup.AddNamed("tenant", instance =>
+                instance.UseHybrid(
+                    (options, sp) =>
+                    {
+                        var names = sp.GetRequiredService<TierNames>();
+                        options.LocalCacheName = names.Local;
+                        options.RemoteCacheName = names.Remote;
+                        options.CacheName = "caller-override";
+                    }
+                )
             );
         });
 

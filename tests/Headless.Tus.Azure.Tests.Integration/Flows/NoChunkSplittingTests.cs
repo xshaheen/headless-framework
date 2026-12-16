@@ -125,9 +125,7 @@ public sealed class NoChunkSplittingTests : TestBase
         }
 
         // then
-        (await _store.GetUploadOffsetAsync(fileId, AbortToken))
-            .Should()
-            .Be(chunk1.Length + chunk2.Length);
+        (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(chunk1.Length + chunk2.Length);
 
         var blobClient = _containerClient.GetBlobClient(_BlobPrefix + fileId);
         await using var downloaded = new MemoryStream();

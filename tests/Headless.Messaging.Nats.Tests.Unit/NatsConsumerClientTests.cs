@@ -155,13 +155,10 @@ public sealed class NatsConsumerClientTests : TestBase
     public void should_subscribe_every_instance_client_to_the_bus_subjects_of_its_message_names()
     {
         NatsEveryInstanceListener
-            .BuildEveryInstanceSubjects(
-                ["payments.captured", "orders"],
-                names => new HashSet<string>(
-                    names.Where(x => string.Equals(x, "orders", StringComparison.Ordinal)),
-                    StringComparer.Ordinal
-                )
-            )
+            .BuildEveryInstanceSubjects(["payments.captured", "orders"], names => new HashSet<string>(
+                names.Where(x => string.Equals(x, "orders", StringComparison.Ordinal)),
+                StringComparer.Ordinal
+            ))
             .Should()
             .Equal("headless.bus.payments.captured", "headless.bus.orders", "headless.bus.orders.>");
     }
@@ -871,17 +868,13 @@ public sealed class NatsConsumerClientTests : TestBase
         var consumer = _Consumer(
             (index, token) => index == 0 ? _Fail(protocolFailure) : _Deliver(token, idled: secondAttempt)
         );
-        await using var client = _CreateClient(
-            consumer: consumer,
-            timeProvider: timeProvider,
-            onLog: args =>
+        await using var client = _CreateClient(consumer: consumer, timeProvider: timeProvider, onLog: args =>
+        {
+            if (_MatchesLog(args, MqLogType.ExceptionReceived, "Request Timeout"))
             {
-                if (_MatchesLog(args, MqLogType.ExceptionReceived, "Request Timeout"))
-                {
-                    transientLogged.TrySetResult();
-                }
+                transientLogged.TrySetResult();
             }
-        );
+        });
 
         await using var listening = await _StartListeningAsync(client, ["orders"]);
         var firstOutcome = await Task.WhenAny(transientLogged.Task, listening.Task).WaitAsync(AbortToken).Bounded();

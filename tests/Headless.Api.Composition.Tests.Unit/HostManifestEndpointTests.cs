@@ -111,17 +111,11 @@ public sealed class HostManifestEndpointTests : TestBase
         const string secret = "Server=db.internal;Password=hunter2";
         await using var app = await _StartAppAsync(
             endpoints => endpoints.MapHeadlessHostManifest(_Pattern).AllowAnonymous(),
-            services =>
-                services.AddSingleton<IHostManifestSection>(
-                    new StubSection(
-                        "outbox",
-                        writer =>
-                        {
-                            writer.WriteStartObject();
-                            throw new InvalidOperationException(secret);
-                        }
-                    )
-                )
+            services => services.AddSingleton<IHostManifestSection>(new StubSection("outbox", writer =>
+                    {
+                        writer.WriteStartObject();
+                        throw new InvalidOperationException(secret);
+                    }))
         );
         using var client = _CreateClient(app);
 

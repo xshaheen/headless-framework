@@ -103,14 +103,11 @@ public sealed class KafkaConsumerClientBackpressureTests : TestBase
             {
                 // The core rejects record 5 while Consume is handing out a record 6 it fetched before the seek.
                 var staleServed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                log.ServeStale(
-                    _Record(6),
-                    whileServing: () =>
-                    {
-                        client.RejectAsync(sender, AbortToken).AsTask().GetAwaiter().GetResult();
-                        staleServed.TrySetResult();
-                    }
-                );
+                log.ServeStale(_Record(6), whileServing: () =>
+                {
+                    client.RejectAsync(sender, AbortToken).AsTask().GetAwaiter().GetResult();
+                    staleServed.TrySetResult();
+                });
                 await staleServed.Task.Bounded();
                 await log.PolledAsync(3).Bounded();
 

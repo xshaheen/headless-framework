@@ -170,9 +170,7 @@ public sealed class HeadlessDbContextPoolingTests : TestBase
         var context = scope.ServiceProvider.GetRequiredService<EagerServicesContext>();
 
         // then — the registration's binding replaces the fallback
-        ((IHeadlessDbContext)context)
-            .ServiceProvider.Should()
-            .BeSameAs(scope.ServiceProvider);
+        ((IHeadlessDbContext)context).ServiceProvider.Should().BeSameAs(scope.ServiceProvider);
     }
 
     private sealed class PooledTenantContext(DbContextOptions<PooledTenantContext> options) : HeadlessDbContext(options)

@@ -385,16 +385,15 @@ public sealed class IdempotencyLookupTests : TestBase
         inspector
             .InspectAsync(default!, AbortToken)
             .ReturnsForAnyArgs<ValueTask<IdempotencyRecordSnapshot?>>(_ =>
-                throw new ArgumentException($"The tenant 'acme' is refused for '{_Key}'.",
+                throw new ArgumentException(
+                    $"The tenant 'acme' is refused for '{_Key}'.",
 #pragma warning disable MA0015 // The store names the tenant argument tenantId; the module maps that name to its field.
                     "tenantId"
 #pragma warning restore MA0015
                 )
             );
-        await using var app = await IdempotencyHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services => services.AddSingleton(inspector)
+        await using var app = await IdempotencyHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddSingleton(inspector)
         );
 
         // when
@@ -414,16 +413,15 @@ public sealed class IdempotencyLookupTests : TestBase
         inspector
             .InspectAsync(default!, AbortToken)
             .ReturnsForAnyArgs<ValueTask<IdempotencyRecordSnapshot?>>(_ =>
-                throw new ArgumentException("The stored hash has the wrong length.",
+                throw new ArgumentException(
+                    "The stored hash has the wrong length.",
 #pragma warning disable MA0015 // False positive: the test fakes a provider failure on an argument the provider owns, not one of this lambda's.
                     "hash"
 #pragma warning restore MA0015
                 )
             );
-        await using var app = await IdempotencyHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services => services.AddSingleton(inspector)
+        await using var app = await IdempotencyHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddSingleton(inspector)
         );
 
         // when
@@ -455,15 +453,11 @@ public sealed class IdempotencyLookupTests : TestBase
                     ? throw new TimeoutException("The store timed out.")
                     : ValueTask.FromResult<IdempotencyRecordSnapshot?>(null);
             });
-        await using var app = await IdempotencyHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services =>
-            {
-                services.AddSingleton<ICurrentTenant>(tenant);
-                services.AddSingleton(inspector);
-            }
-        );
+        await using var app = await IdempotencyHost.StartAsync(_time, AbortToken, configure: services =>
+        {
+            services.AddSingleton<ICurrentTenant>(tenant);
+            services.AddSingleton(inspector);
+        });
 
         // when
         var (status, _, _) = await _LookUpAsync(app, new { key = _Key, tenantId = "acme" });

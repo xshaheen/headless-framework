@@ -37,12 +37,10 @@ public static class SetupCloudflareProxy
         /// <returns>The builder for chaining.</returns>
         /// <exception cref="InvalidOperationException">The proxy is already registered.</exception>
         public HeadlessCloudflareSetupBuilder UseCloudflareProxy() =>
-            _UseCloudflareProxy(
-                setup,
-                static services =>
-                    services.Configure<CloudflareProxyOptions, CloudflareProxyOptionsValidator>(
-                        (Action<CloudflareProxyOptions>?)null
-                    )
+            _UseCloudflareProxy(setup, static services =>
+                services.Configure<CloudflareProxyOptions, CloudflareProxyOptionsValidator>(
+                    (Action<CloudflareProxyOptions>?)null
+                )
             );
 
         /// <summary>Registers the Cloudflare proxy, binding <see cref="CloudflareProxyOptions"/> from configuration.</summary>
@@ -53,9 +51,8 @@ public static class SetupCloudflareProxy
         {
             Argument.IsNotNull(configuration);
 
-            return _UseCloudflareProxy(
-                setup,
-                services => services.Configure<CloudflareProxyOptions, CloudflareProxyOptionsValidator>(configuration)
+            return _UseCloudflareProxy(setup, services =>
+                services.Configure<CloudflareProxyOptions, CloudflareProxyOptionsValidator>(configuration)
             );
         }
 
@@ -67,9 +64,8 @@ public static class SetupCloudflareProxy
         {
             Argument.IsNotNull(setupAction);
 
-            return _UseCloudflareProxy(
-                setup,
-                services => services.Configure<CloudflareProxyOptions, CloudflareProxyOptionsValidator>(setupAction)
+            return _UseCloudflareProxy(setup, services =>
+                services.Configure<CloudflareProxyOptions, CloudflareProxyOptionsValidator>(setupAction)
             );
         }
 
@@ -86,9 +82,8 @@ public static class SetupCloudflareProxy
         {
             Argument.IsNotNull(setupAction);
 
-            return _UseCloudflareProxy(
-                setup,
-                services => services.Configure<CloudflareProxyOptions, CloudflareProxyOptionsValidator>(setupAction)
+            return _UseCloudflareProxy(setup, services =>
+                services.Configure<CloudflareProxyOptions, CloudflareProxyOptionsValidator>(setupAction)
             );
         }
     }
@@ -192,12 +187,10 @@ public static class SetupCloudflareGeolocation
         /// <c>AddHeadlessCloudflare</c> block.
         /// </exception>
         public HeadlessCloudflareSetupBuilder UseCloudflareGeolocation() =>
-            _UseCloudflareGeolocation(
-                setup,
-                static services =>
-                    services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(
-                        (Action<CloudflareGeolocationOptions>?)null
-                    )
+            _UseCloudflareGeolocation(setup, static services =>
+                services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(
+                    (Action<CloudflareGeolocationOptions>?)null
+                )
             );
 
         /// <summary>
@@ -214,12 +207,8 @@ public static class SetupCloudflareGeolocation
         {
             Argument.IsNotNull(configuration);
 
-            return _UseCloudflareGeolocation(
-                setup,
-                services =>
-                    services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(
-                        configuration
-                    )
+            return _UseCloudflareGeolocation(setup, services =>
+                services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(configuration)
             );
         }
 
@@ -237,10 +226,8 @@ public static class SetupCloudflareGeolocation
         {
             Argument.IsNotNull(setupAction);
 
-            return _UseCloudflareGeolocation(
-                setup,
-                services =>
-                    services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(setupAction)
+            return _UseCloudflareGeolocation(setup, services =>
+                services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(setupAction)
             );
         }
 
@@ -260,10 +247,8 @@ public static class SetupCloudflareGeolocation
         {
             Argument.IsNotNull(setupAction);
 
-            return _UseCloudflareGeolocation(
-                setup,
-                services =>
-                    services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(setupAction)
+            return _UseCloudflareGeolocation(setup, services =>
+                services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(setupAction)
             );
         }
     }

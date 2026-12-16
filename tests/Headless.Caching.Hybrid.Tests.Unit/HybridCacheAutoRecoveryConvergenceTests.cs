@@ -41,9 +41,7 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
         await a.Cache.RecoveryQueue.ProcessAsync(AbortToken);
 
         // then — A's older invalidation must not conflict-drop B's newer pending write or wipe B's L1
-        (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken))
-            .Value.Should()
-            .Be("v-a");
+        (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-a");
         b.Cache.RecoveryQueue.Count.Should().Be(1, "A's older invalidation must not conflict-drop B's newer write");
         (await b.L1.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-b");
 
@@ -124,9 +122,7 @@ public sealed class HybridCacheAutoRecoveryConvergenceTests : TestBase
         harness.Time.Advance(_Delay);
 
         // then — A lands in L2 while B keeps its newer pending write and L1 copy
-        (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken))
-            .Value.Should()
-            .Be("v-a");
+        (await harness.SharedL2Backend.GetAsync<string>(key, AbortToken)).Value.Should().Be("v-a");
         a.Cache.RecoveryQueue.Count.Should().Be(0);
         b.Cache.RecoveryQueue.Count.Should().Be(1);
         b.L2.SetEntryAttempts.Should().Be(2);

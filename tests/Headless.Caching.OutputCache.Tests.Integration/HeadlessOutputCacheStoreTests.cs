@@ -103,9 +103,7 @@ public sealed class HeadlessOutputCacheStoreTests(OutputCacheRedisFixture fixtur
         await store.EvictByTagAsync("a", AbortToken);
 
         // the entry tagged "a" is gone; the entry tagged only "b" survives
-        (await store.GetAsync(tagged, AbortToken))
-            .Should()
-            .BeNull();
+        (await store.GetAsync(tagged, AbortToken)).Should().BeNull();
         (await store.GetAsync(other, AbortToken)).Should().Equal([0xB]);
     }
 

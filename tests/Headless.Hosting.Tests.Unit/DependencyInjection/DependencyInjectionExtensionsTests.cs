@@ -14,15 +14,12 @@ public sealed class DependencyInjectionExtensionsTests
         var services = new ServiceCollection();
         var serviceDescriptor = new ServiceDescriptor(typeof(string), "Test Service");
 
-        services.AddIf(
-            condition,
-            s =>
-            {
-                s.Add(serviceDescriptor);
+        services.AddIf(condition, s =>
+        {
+            s.Add(serviceDescriptor);
 
-                return s;
-            }
-        );
+            return s;
+        });
 
         services.Contains(serviceDescriptor).Should().Be(condition);
     }
@@ -134,9 +131,8 @@ public sealed class DependencyInjectionExtensionsTests
         services.AddKeyedSingleton<IMyService>("b", static (_, _) => new MyService());
         services.AddSingleton<IMyService, MyService>();
 
-        var result = services.TryDecorateKeyedWith<IMyService>(
-            "a",
-            static (inner, _) => new FactoryDecoratedService(inner)
+        var result = services.TryDecorateKeyedWith<IMyService>("a", static (inner, _) =>
+            new FactoryDecoratedService(inner)
         );
         using var provider = services.BuildServiceProvider();
 
@@ -171,9 +167,8 @@ public sealed class DependencyInjectionExtensionsTests
         var services = new ServiceCollection();
         services.AddKeyedSingleton<IMyService, MyService>("a");
 
-        var result = services.TryDecorateKeyedWith<IMyService>(
-            "b",
-            static (inner, _) => new FactoryDecoratedService(inner)
+        var result = services.TryDecorateKeyedWith<IMyService>("b", static (inner, _) =>
+            new FactoryDecoratedService(inner)
         );
 
         result.Should().BeFalse();

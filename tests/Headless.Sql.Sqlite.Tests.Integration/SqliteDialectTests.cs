@@ -58,9 +58,8 @@ public sealed class SqliteDialectTests : TestBase
 
         foreach (var instant in instants)
         {
-            await _ExecuteAsync(
-                "INSERT INTO stamps (stamp) VALUES (@s)",
-                command => _Dialect.AddParameter(command, "s", SqlColumnType.Timestamp, instant)
+            await _ExecuteAsync("INSERT INTO stamps (stamp) VALUES (@s)", command =>
+                _Dialect.AddParameter(command, "s", SqlColumnType.Timestamp, instant)
             );
         }
 
@@ -181,14 +180,11 @@ public sealed class SqliteDialectTests : TestBase
 
     private Task<DateTimeOffset> _ShiftAsync(DateTimeOffset instant, TimeSpan duration, bool subtract)
     {
-        return _ScalarAsync<DateTimeOffset>(
-            $"SELECT {_Dialect.ShiftByDuration("@at", "by", subtract)}",
-            command =>
-            {
-                _Dialect.AddParameter(command, "at", SqlColumnType.Timestamp, instant);
-                _Dialect.AddDuration(command, "by", duration);
-            }
-        );
+        return _ScalarAsync<DateTimeOffset>($"SELECT {_Dialect.ShiftByDuration("@at", "by", subtract)}", command =>
+        {
+            _Dialect.AddParameter(command, "at", SqlColumnType.Timestamp, instant);
+            _Dialect.AddDuration(command, "by", duration);
+        });
     }
 
     private async Task<T> _ScalarAsync<T>(string sql, Action<SqliteCommand>? bind = null)

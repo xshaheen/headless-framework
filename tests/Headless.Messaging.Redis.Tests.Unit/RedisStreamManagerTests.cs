@@ -335,14 +335,11 @@ public sealed class RedisStreamManagerTests : TestBase
     [InlineData("stale")]
     public async Task should_end_the_read_naming_resources_provision_when_the_server_reports_no_group(string mode)
     {
-        var sut = _CreateSut(
-            new FakeTimeProvider(),
-            options =>
-            {
-                options.WakeConsumersOnPublish = false;
-                options.IdleConsumerDeleteAfter = TimeSpan.Zero;
-            }
-        );
+        var sut = _CreateSut(new FakeTimeProvider(), options =>
+        {
+            options.WakeConsumersOnPublish = false;
+            options.IdleConsumerDeleteAfter = TimeSpan.Zero;
+        });
         _GivenGroupReadsFailWith(_ServerException("NOGROUP No such key 'orders-stream' or consumer group 'group'"));
         var outcomes = new List<Exception?>();
 
@@ -385,9 +382,8 @@ public sealed class RedisStreamManagerTests : TestBase
     [Fact]
     public async Task should_trim_a_stream_no_consumer_group_reads_by_the_every_instance_age()
     {
-        var sut = _CreateSut(
-            new FakeTimeProvider(_FixedNow),
-            options => options.EveryInstanceStreamMaxAge = TimeSpan.FromMinutes(3)
+        var sut = _CreateSut(new FakeTimeProvider(_FixedNow), options =>
+            options.EveryInstanceStreamMaxAge = TimeSpan.FromMinutes(3)
         );
         _StreamHasGroups("cache-invalidation", 0);
         var sent = _CaptureAddOptions();
@@ -448,14 +444,11 @@ public sealed class RedisStreamManagerTests : TestBase
     public async Task should_recheck_a_stream_without_a_group_after_half_the_every_instance_age()
     {
         var timeProvider = new FakeTimeProvider(_FixedNow);
-        var sut = _CreateSut(
-            timeProvider,
-            options =>
-            {
-                options.EveryInstanceStreamMaxAge = TimeSpan.FromMinutes(4);
-                options.StreamMaxAge = TimeSpan.FromHours(1);
-            }
-        );
+        var sut = _CreateSut(timeProvider, options =>
+        {
+            options.EveryInstanceStreamMaxAge = TimeSpan.FromMinutes(4);
+            options.StreamMaxAge = TimeSpan.FromHours(1);
+        });
         _StreamHasGroups("orders-stream", 0);
         var sent = _CaptureAddOptions();
 

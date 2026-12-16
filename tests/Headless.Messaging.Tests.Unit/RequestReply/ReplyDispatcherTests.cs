@@ -44,9 +44,7 @@ public sealed class ReplyDispatcherTests : TestBase
         await _dispatcher.DispatchAsync(_Ok("request-1", """{"Price":12.5}"""), AbortToken);
 
         // then
-        (await call.Outcome)
-            .Message.Should()
-            .Be(new PriceQuote(12.5m));
+        (await call.Outcome).Message.Should().Be(new PriceQuote(12.5m));
         call.State.Should().Be(PendingRequestState.Replied);
     }
 
@@ -146,9 +144,7 @@ public sealed class ReplyDispatcherTests : TestBase
         await _dispatcher.DispatchAsync(_Ok("request-1", """{"Price":4}""", "tenant-a"), AbortToken);
 
         // then
-        (await call.Outcome)
-            .Message.Should()
-            .Be(new PriceQuote(4m));
+        (await call.Outcome).Message.Should().Be(new PriceQuote(4m));
     }
 
     [Fact]

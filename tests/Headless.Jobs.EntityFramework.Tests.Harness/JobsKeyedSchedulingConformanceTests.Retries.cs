@@ -50,17 +50,14 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     public virtual async Task keyed_retry_restores_candidate_and_custom_properties(bool replace)
     {
         var saves = new ArmedSaves();
-        var fault = _FailFirstArmedSave(
-            saves,
-            static context =>
-            {
-                var row = context.ChangeTracker.Entries<RetryTimeJob>().Single().Entity;
-                // Mutations after the first durable write must not contaminate the replacement attempt.
-                row.Request![0] = 99;
-                row.RetryIntervals![0] = 99;
-                row.CustomLabel = "failed-attempt";
-            }
-        );
+        var fault = _FailFirstArmedSave(saves, static context =>
+        {
+            var row = context.ChangeTracker.Entries<RetryTimeJob>().Single().Entity;
+            // Mutations after the first durable write must not contaminate the replacement attempt.
+            row.Request![0] = 99;
+            row.RetryIntervals![0] = 99;
+            row.CustomLabel = "failed-attempt";
+        });
         await using var host = await _CreateRetryHostAsync(fault);
         var store = _RetryStore(host);
         var key = new JobKey("retry-candidate");

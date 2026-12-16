@@ -55,9 +55,8 @@ public static class SetupMessagingAws
         {
             Argument.IsNotNull(config);
 
-            return _RegisterAws(
-                setup,
-                services => services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(config)
+            return _RegisterAws(setup, services =>
+                services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(config)
             );
         }
 
@@ -71,9 +70,8 @@ public static class SetupMessagingAws
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterAws(
-                setup,
-                services => services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(configure)
+            return _RegisterAws(setup, services =>
+                services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(configure)
             );
         }
 
@@ -91,9 +89,8 @@ public static class SetupMessagingAws
         {
             Argument.IsNotNull(configure);
 
-            return _RegisterAws(
-                setup,
-                services => services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(configure)
+            return _RegisterAws(setup, services =>
+                services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(configure)
             );
         }
     }

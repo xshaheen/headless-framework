@@ -60,10 +60,8 @@ public static class SetupDevEmail
             Argument.IsNotNull(config);
 
             setup.RegisterDefaultProvider(services =>
-                DevEmailRegistration.AddCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<DevEmailOptions, DevEmailOptionsValidator>(config, n)
+                DevEmailRegistration.AddCore(services, name: null, (s, n) =>
+                    s.Configure<DevEmailOptions, DevEmailOptionsValidator>(config, n)
                 )
             );
 
@@ -82,10 +80,8 @@ public static class SetupDevEmail
             Argument.IsNotNull(configure);
 
             setup.RegisterDefaultProvider(services =>
-                DevEmailRegistration.AddCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<DevEmailOptions, DevEmailOptionsValidator>(configure, n)
+                DevEmailRegistration.AddCore(services, name: null, (s, n) =>
+                    s.Configure<DevEmailOptions, DevEmailOptionsValidator>(configure, n)
                 )
             );
 
@@ -104,10 +100,8 @@ public static class SetupDevEmail
             Argument.IsNotNull(configure);
 
             setup.RegisterDefaultProvider(services =>
-                DevEmailRegistration.AddCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<DevEmailOptions, DevEmailOptionsValidator>(configure, n)
+                DevEmailRegistration.AddCore(services, name: null, (s, n) =>
+                    s.Configure<DevEmailOptions, DevEmailOptionsValidator>(configure, n)
                 )
             );
 
@@ -180,10 +174,8 @@ public static class SetupDevEmailNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                DevEmailRegistration.AddCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<DevEmailOptions, DevEmailOptionsValidator>(config, n)
+                DevEmailRegistration.AddCore(services, name, (s, n) =>
+                    s.Configure<DevEmailOptions, DevEmailOptionsValidator>(config, n)
                 )
             );
 
@@ -204,10 +196,8 @@ public static class SetupDevEmailNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                DevEmailRegistration.AddCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<DevEmailOptions, DevEmailOptionsValidator>(configure, n)
+                DevEmailRegistration.AddCore(services, name, (s, n) =>
+                    s.Configure<DevEmailOptions, DevEmailOptionsValidator>(configure, n)
                 )
             );
 
@@ -228,10 +218,8 @@ public static class SetupDevEmailNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                DevEmailRegistration.AddCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<DevEmailOptions, DevEmailOptionsValidator>(configure, n)
+                DevEmailRegistration.AddCore(services, name, (s, n) =>
+                    s.Configure<DevEmailOptions, DevEmailOptionsValidator>(configure, n)
                 )
             );
 

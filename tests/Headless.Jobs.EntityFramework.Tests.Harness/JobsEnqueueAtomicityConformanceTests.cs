@@ -51,9 +51,8 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
 
         await fixture.ResetDatabaseAsync(ct);
         await using var host = new StartedJobsHost(
-            fixture.BuildCoordinatedEnqueueHost<ObservableJobsDbContext>(
-                "node-a",
-                options => options.AddInterceptors(new SavePipelineInterceptor(observer))
+            fixture.BuildCoordinatedEnqueueHost<ObservableJobsDbContext>("node-a", options =>
+                options.AddInterceptors(new SavePipelineInterceptor(observer))
             ),
             started: false
         );
@@ -258,9 +257,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
 
         // The regression net: a stranded AsyncLocal capture would have direct-inserted (own connection, committed)
         // and left the row behind. Both writes must be gone.
-        (await fixture.CountTimeJobsAsync(ct))
-            .Should()
-            .Be(0);
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(0);
         (await fixture.CountProbeRowsAsync(ct)).Should().Be(0);
         sideEffectsProbe.RestartCount.Should().Be(0);
         sideEffectsProbe.NotificationIds.Should().BeEmpty();
@@ -317,9 +314,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
         await using var host = await fixture.StartCoordinatedEnqueueHostAsync("node-a", cancellationToken: ct);
 
         // No ambient coordinated scope: AddAsync takes the direct path and the row is immediately visible.
-        (await host.TimeJobs.AddAsync(_TimeJob(), ct))
-            .Should()
-            .NotBeNull();
+        (await host.TimeJobs.AddAsync(_TimeJob(), ct)).Should().NotBeNull();
         (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
     }
 

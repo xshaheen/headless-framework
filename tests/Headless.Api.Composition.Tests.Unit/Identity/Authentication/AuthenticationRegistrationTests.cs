@@ -19,16 +19,12 @@ public sealed class AuthenticationRegistrationTests
         // when
         services
             .AddAuthentication()
-            .AddApiKey<RegistrationUser, string, RegistrationApiKeyStore>(
-                "PartnerKey",
-                "Partner API key",
-                options =>
-                {
-                    options.ApiKeyHeaderName = "X-Partner-Key";
-                    options.AllowApiKeyInQueryString = true;
-                    options.ApiKeyParamName = "partner_key";
-                }
-            );
+            .AddApiKey<RegistrationUser, string, RegistrationApiKeyStore>("PartnerKey", "Partner API key", options =>
+            {
+                options.ApiKeyHeaderName = "X-Partner-Key";
+                options.AllowApiKeyInQueryString = true;
+                options.ApiKeyParamName = "partner_key";
+            });
         await using var provider = services.BuildServiceProvider();
 
         // then

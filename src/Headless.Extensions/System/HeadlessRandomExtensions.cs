@@ -418,20 +418,16 @@ public static class HeadlessRandomExtensions
             var length = minLength + random.Next(0, maxLength - minLength + 1); // length of the string
 
             // Fill the result span directly (one allocation, no StringBuilder buffer churn).
-            return string.Create(
-                length,
-                (random, chars),
-                static (span, state) =>
-                {
-                    var (rnd, pool) = state;
-                    var max = pool.Length; // number of available characters
+            return string.Create(length, (random, chars), static (span, state) =>
+            {
+                var (rnd, pool) = state;
+                var max = pool.Length; // number of available characters
 
-                    for (var i = 0; i < span.Length; i++)
-                    {
-                        span[i] = pool[rnd.Next(0, max)];
-                    }
+                for (var i = 0; i < span.Length; i++)
+                {
+                    span[i] = pool[rnd.Next(0, max)];
                 }
-            );
+            });
         }
 
         /// <summary>Returns a uniformly random element of <paramref name="objects"/>.</summary>

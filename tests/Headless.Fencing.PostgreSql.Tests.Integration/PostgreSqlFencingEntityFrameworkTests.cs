@@ -31,30 +31,7 @@ public sealed class PostgreSqlFencingEntityFrameworkTests(PostgreSqlFencingFixtu
 
         var failed = (await leases.GrantAsync("shipment", resource, TimeSpan.FromMinutes(5), AbortToken)).Lease!;
 
-        var failing = async () =>
-            await _RunAsync(
-                provider,
-                async (db, ct) =>
-                {
-                    var unit = db.UnitOfWork()!;
-                    await unit.Leases.FenceAsync(failed, ct);
-                    db.Shipments.Add(new ShipmentProbe { Resource = resource, Generation = failed.Generation });
-                    await db.SaveChangesAsync(ct);
-                    (await unit.Leases.SettleAsync(failed, ct)).Should().Be(LeaseSettlementStatus.Settled);
-
-                    throw new InvalidOperationException("business rule failed after settling");
-                }
-            );
-
-        await failing.Should().ThrowAsync<InvalidOperationException>().WithMessage("business rule failed*");
-        (await _CountShipmentsAsync(resource)).Should().Be(0);
-        (await fixture.ReadLeaseAsync(new LeaseKey("", "shipment", resource), AbortToken))!
-            .State.Should()
-            .Be(StoredLeaseState.Active, "the settlement rolled back with the block");
-
-        await _RunAsync(
-            provider,
-            async (db, ct) =>
+        var failing = async () => await _RunAsync(provider, async (db, ct) =>
             {
                 var unit = db.UnitOfWork()!;
                 await unit.Leases.FenceAsync(failed, ct);
@@ -62,9 +39,25 @@ public sealed class PostgreSqlFencingEntityFrameworkTests(PostgreSqlFencingFixtu
                 await db.SaveChangesAsync(ct);
                 (await unit.Leases.SettleAsync(failed, ct)).Should().Be(LeaseSettlementStatus.Settled);
 
-                unit.IsRetryPrevented.Should().BeFalse("the owned block replays by re-running the settlement");
-            }
-        );
+                throw new InvalidOperationException("business rule failed after settling");
+            });
+
+        await failing.Should().ThrowAsync<InvalidOperationException>().WithMessage("business rule failed*");
+        (await _CountShipmentsAsync(resource)).Should().Be(0);
+        (await fixture.ReadLeaseAsync(new LeaseKey("", "shipment", resource), AbortToken))!
+            .State.Should()
+            .Be(StoredLeaseState.Active, "the settlement rolled back with the block");
+
+        await _RunAsync(provider, async (db, ct) =>
+        {
+            var unit = db.UnitOfWork()!;
+            await unit.Leases.FenceAsync(failed, ct);
+            db.Shipments.Add(new ShipmentProbe { Resource = resource, Generation = failed.Generation });
+            await db.SaveChangesAsync(ct);
+            (await unit.Leases.SettleAsync(failed, ct)).Should().Be(LeaseSettlementStatus.Settled);
+
+            unit.IsRetryPrevented.Should().BeFalse("the owned block replays by re-running the settlement");
+        });
 
         (await _CountShipmentsAsync(resource)).Should().Be(1);
         (await fixture.ReadLeaseAsync(new LeaseKey("", "shipment", resource), AbortToken))!

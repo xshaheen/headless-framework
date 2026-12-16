@@ -57,8 +57,8 @@ internal static class ResourceStartupChecks
         CancellationToken cancellationToken
     )
     {
-        var options =
-            services.GetService<IOptions<ResourceProvisioningOptions>>()?.Value ?? new ResourceProvisioningOptions();
+        var options = services.GetService<IOptions<ResourceProvisioningOptions>>()?.Value
+            ?? new ResourceProvisioningOptions();
 
         var provisioners = await ResourceProvisioningRunner
             .GetProvisionersAsync(services, cancellationToken)

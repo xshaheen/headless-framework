@@ -59,11 +59,11 @@ internal sealed partial class ConsumerRegister(
     // advances would never allow, so they run on the back-off clock rather than the registered TimeProvider.
     private readonly TimeProvider _backoffClock = BackoffClock.Resolve(serviceProvider);
 
-    private readonly MessagingTelemetry _telemetry =
-        serviceProvider.GetService<MessagingTelemetry>() ?? MessagingTelemetry.Default;
+    private readonly MessagingTelemetry _telemetry = serviceProvider.GetService<MessagingTelemetry>()
+        ?? MessagingTelemetry.Default;
 
-    private readonly InboxMetricPolicy _inboxMetricPolicy =
-        serviceProvider.GetService<InboxMetricPolicy>() ?? new InboxMetricPolicy(TenantTagName: null);
+    private readonly InboxMetricPolicy _inboxMetricPolicy = serviceProvider.GetService<InboxMetricPolicy>()
+        ?? new InboxMetricPolicy(TenantTagName: null);
 
     private readonly IMessagingCapabilityModel _capabilityModel =
         serviceProvider.GetRequiredService<IMessagingCapabilityModel>();
@@ -1075,9 +1075,8 @@ internal sealed partial class ConsumerRegister(
                 .ConfigureAwait(false);
             // Before the handle exists, failures surface here, so events log and report connectivity without touching
             // any subscription's health. Once the handle is registered below, _RegisterMessageProcessor replaces these.
-            firstClient.AttachCallbacks(
-                onMessage: null,
-                onLog: log => _WriteLog(log, handle: null, client: null, connectivity)
+            firstClient.AttachCallbacks(onMessage: null, onLog: log =>
+                _WriteLog(log, handle: null, client: null, connectivity)
             );
             messageNames = await firstClient
                 .FetchMessageNamesAsync(requestedNames, cancellationToken)
@@ -1166,8 +1165,7 @@ internal sealed partial class ConsumerRegister(
                         try
                         {
                             var failureMark = connectivity.FailureMark;
-                            var innerClient =
-                                precreatedClient
+                            var innerClient = precreatedClient
                                 ?? await _CreateConsumerClientAsync(
                                         subscriptionKey,
                                         limit,

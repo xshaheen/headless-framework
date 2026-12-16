@@ -26,13 +26,11 @@ builder.Services.AddAuthentication();
 
 builder
     .Services.AddAuthorizationBuilder()
-    .AddPolicy(
-        "PermissionsManage",
-        policy =>
-            policy.RequireAssertion(context =>
-                context.User.Identity?.IsAuthenticated == true
-                && (context.User.IsInRole("Admin") || context.User.IsInRole("PermissionsAdmin"))
-            )
+    .AddPolicy("PermissionsManage", policy =>
+        policy.RequireAssertion(context =>
+            context.User.Identity?.IsAuthenticated == true
+            && (context.User.IsInRole("Admin") || context.User.IsInRole("PermissionsAdmin"))
+        )
     );
 
 // Nothing seeds on its own, so this demo seeds as it starts; a deployed app runs `dotnet <app>.dll seed` instead.
@@ -46,14 +44,11 @@ app.UseAuthorization();
 app.MapOpenApi("/openapi/{documentName}.json").AllowAnonymous();
 
 // List all permission definitions
-app.MapGet(
-        "/api/permissions",
-        async (IPermissionDefinitionManager definitionManager, CancellationToken ct) =>
-        {
-            var permissions = await definitionManager.GetPermissionsAsync(ct);
-            return Results.Ok(permissions);
-        }
-    )
+app.MapGet("/api/permissions", async (IPermissionDefinitionManager definitionManager, CancellationToken ct) =>
+    {
+        var permissions = await definitionManager.GetPermissionsAsync(ct);
+        return Results.Ok(permissions);
+    })
     .RequireAuthorization()
     .WithSummary("List all permission definitions")
     .WithDescription("Retrieves all registered permission definitions in the system")

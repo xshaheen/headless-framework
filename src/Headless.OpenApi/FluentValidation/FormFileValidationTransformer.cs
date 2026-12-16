@@ -193,8 +193,8 @@ internal sealed class FormFileValidationTransformer : IOpenApiOperationTransform
 
     private ILogger _GetLogger(IServiceProvider services)
     {
-        return _logger ??=
-            (ILogger?)services.GetService<ILoggerFactory>()?.CreateLogger<FormFileValidationTransformer>()
+        return _logger ??= (ILogger?)
+            services.GetService<ILoggerFactory>()?.CreateLogger<FormFileValidationTransformer>()
             ?? NullLogger.Instance;
     }
 

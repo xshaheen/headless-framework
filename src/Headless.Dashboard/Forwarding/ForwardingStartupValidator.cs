@@ -73,8 +73,7 @@ internal sealed class ForwardingStartupValidator(
             );
         }
 
-        var policy =
-            await policies.GetPolicyAsync(name).ConfigureAwait(false)
+        var policy = await policies.GetPolicyAsync(name).ConfigureAwait(false)
             ?? throw new InvalidOperationException(
                 $"Forwarding.Policy names the authorization policy '{name}', which the host does not register."
             );

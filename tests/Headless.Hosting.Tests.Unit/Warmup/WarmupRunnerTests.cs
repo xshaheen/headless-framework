@@ -78,9 +78,7 @@ public sealed class WarmupRunnerTests : TestBase
         await _Runner(host).WaitForInitializationAsync(AbortToken).WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then
-        (await _CheckAsync(host.Services))
-            .Status.Should()
-            .Be(HealthStatus.Healthy);
+        (await _CheckAsync(host.Services)).Status.Should().Be(HealthStatus.Healthy);
         await host.StopAsync(AbortToken);
     }
 

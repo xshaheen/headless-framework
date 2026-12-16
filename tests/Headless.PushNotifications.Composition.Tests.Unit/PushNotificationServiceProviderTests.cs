@@ -72,9 +72,7 @@ public sealed class PushNotificationServiceProviderTests
         var serviceProvider = provider.GetRequiredService<IPushNotificationServiceProvider>();
 
         // when / then
-        ((Action)(() => serviceProvider.GetService(null!)))
-            .Should()
-            .Throw<ArgumentException>();
+        ((Action)(() => serviceProvider.GetService(null!))).Should().Throw<ArgumentException>();
         ((Action)(() => serviceProvider.GetService(" "))).Should().Throw<ArgumentException>();
     }
 
@@ -86,9 +84,7 @@ public sealed class PushNotificationServiceProviderTests
         var serviceProvider = provider.GetRequiredService<IPushNotificationServiceProvider>();
 
         // when / then
-        ((Action)(() => serviceProvider.GetServiceOrNull(null!)))
-            .Should()
-            .Throw<ArgumentException>();
+        ((Action)(() => serviceProvider.GetServiceOrNull(null!))).Should().Throw<ArgumentException>();
         ((Action)(() => serviceProvider.GetServiceOrNull(" "))).Should().Throw<ArgumentException>();
     }
 

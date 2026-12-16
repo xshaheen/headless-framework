@@ -60,8 +60,7 @@ internal sealed class RedisHybridCacheBackplane : IHybridCacheBackplane, IAsyncD
         ILogger<RedisHybridCacheBackplane> logger
     )
     {
-        _connection =
-            redisOptions?.ConnectionMultiplexer
+        _connection = redisOptions?.ConnectionMultiplexer
             ?? services.GetService<IConnectionMultiplexer>()
             ?? throw new InvalidOperationException(
                 "UseRedisBackplane() needs a Redis connection: register an IConnectionMultiplexer, or set "

@@ -10,11 +10,8 @@ public sealed class RustFsDataProtectionKeyRingProvisioningTests(RustFsFixture f
 {
     protected override void UseBlobs(HeadlessBlobsSetupBuilder blobs)
     {
-        blobs.UseS3Compatible(
-            fixture.ConnectionString,
-            RustFsFixture.AccessKey,
-            RustFsFixture.SecretKey,
-            options => options.AllowInsecureHttp = true
+        blobs.UseS3Compatible(fixture.ConnectionString, RustFsFixture.AccessKey, RustFsFixture.SecretKey, options =>
+            options.AllowInsecureHttp = true
         );
     }
 }

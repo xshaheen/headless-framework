@@ -240,9 +240,8 @@ public static class TenantIsolationHttpAssertions
         }
         catch (JsonException)
         {
-            return paths.Aggregate(
-                answer.Body,
-                (text, path) => text.Replace(path, _PathPlaceholder, StringComparison.Ordinal)
+            return paths.Aggregate(answer.Body, (text, path) =>
+                text.Replace(path, _PathPlaceholder, StringComparison.Ordinal)
             );
         }
 

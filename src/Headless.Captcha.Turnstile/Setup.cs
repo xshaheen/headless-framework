@@ -30,17 +30,14 @@ public static class SetupTurnstile
         {
             Argument.IsNotNull(configuration);
 
-            setup.RegisterDefault(
-                CaptchaConstants.TurnstileProvider,
-                services =>
-                {
-                    services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
-                        configuration,
-                        CaptchaConstants.TurnstileProvider
-                    );
-                    AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
-                }
-            );
+            setup.RegisterDefault(CaptchaConstants.TurnstileProvider, services =>
+            {
+                services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
+                    configuration,
+                    CaptchaConstants.TurnstileProvider
+                );
+                AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
+            });
 
             return setup;
         }
@@ -55,17 +52,14 @@ public static class SetupTurnstile
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterDefault(
-                CaptchaConstants.TurnstileProvider,
-                services =>
-                {
-                    services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
-                        setupAction,
-                        CaptchaConstants.TurnstileProvider
-                    );
-                    AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
-                }
-            );
+            setup.RegisterDefault(CaptchaConstants.TurnstileProvider, services =>
+            {
+                services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
+                    setupAction,
+                    CaptchaConstants.TurnstileProvider
+                );
+                AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
+            });
 
             return setup;
         }
@@ -80,17 +74,14 @@ public static class SetupTurnstile
         {
             Argument.IsNotNull(setupAction);
 
-            setup.RegisterDefault(
-                CaptchaConstants.TurnstileProvider,
-                services =>
-                {
-                    services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
-                        setupAction,
-                        CaptchaConstants.TurnstileProvider
-                    );
-                    AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
-                }
-            );
+            setup.RegisterDefault(CaptchaConstants.TurnstileProvider, services =>
+            {
+                services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
+                    setupAction,
+                    CaptchaConstants.TurnstileProvider
+                );
+                AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
+            });
 
             return setup;
         }
@@ -101,32 +92,26 @@ public static class SetupTurnstile
         services.TryAddTransient<ICaptchaLanguageCodeProvider, CultureInfoCaptchaLanguageCodeProvider>();
 
         services
-            .AddHttpClient(
-                name,
-                (sp, client) =>
-                {
-                    var options = sp.GetRequiredService<IOptionsMonitor<TurnstileOptions>>().Get(name);
-                    client.BaseAddress = new Uri(options.VerifyBaseUrl);
-                }
-            )
+            .AddHttpClient(name, (sp, client) =>
+            {
+                var options = sp.GetRequiredService<IOptionsMonitor<TurnstileOptions>>().Get(name);
+                client.BaseAddress = new Uri(options.VerifyBaseUrl);
+            })
             // Turnstile tokens are single-use: a replayed siteverify POST is rejected as a duplicate. Declaring the
             // effect also removes a host-wide resilience handler, whose retry would otherwise wrap this one.
             .AddEffectResilienceHandler(OutboundEffect.Unsafe);
 
-        services.AddKeyedSingleton<ITurnstileVerifier>(
-            name,
-            (sp, key) =>
-                new TurnstileSiteVerify(
-                    (string)key,
-                    sp.GetRequiredService<IOptionsMonitor<TurnstileOptions>>(),
-                    sp.GetRequiredService<IHttpClientFactory>(),
-                    sp.GetService<ILogger<TurnstileSiteVerify>>(),
-                    sp.GetService<IHostEnvironment>()?.IsDevelopment() == true
-                )
+        services.AddKeyedSingleton<ITurnstileVerifier>(name, (sp, key) =>
+            new TurnstileSiteVerify(
+                (string)key,
+                sp.GetRequiredService<IOptionsMonitor<TurnstileOptions>>(),
+                sp.GetRequiredService<IHttpClientFactory>(),
+                sp.GetService<ILogger<TurnstileSiteVerify>>(),
+                sp.GetService<IHostEnvironment>()?.IsDevelopment() == true
+            )
         );
-        services.AddKeyedSingleton<ICaptchaVerifier>(
-            name,
-            (sp, key) => sp.GetRequiredKeyedService<ITurnstileVerifier>(key)
+        services.AddKeyedSingleton<ICaptchaVerifier>(name, (sp, key) =>
+            sp.GetRequiredKeyedService<ITurnstileVerifier>(key)
         );
 
         if (isDefault)

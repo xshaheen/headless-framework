@@ -295,9 +295,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
         call.FoundByTheApplication.Should().BeTrue();
 
         // and only that one is gone
-        (await uploads.FindUncheckedAsync(removed, AbortToken))
-            .Should()
-            .BeNull();
+        (await uploads.FindUncheckedAsync(removed, AbortToken)).Should().BeNull();
         (await uploads.FindUncheckedAsync(kept, AbortToken)).Should().NotBeNull();
     }
 
@@ -347,9 +345,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
         await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
         // then
-        (await uploads.FindUncheckedAsync(fileId, AbortToken))
-            .Should()
-            .NotBeNull();
+        (await uploads.FindUncheckedAsync(fileId, AbortToken)).Should().NotBeNull();
         log.Events.Should().Contain(3309);
 
         // when - the observer works again and the next pass runs
@@ -358,9 +354,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
         await log.Removed.WaitAsync(AbortToken);
 
         // then
-        (await uploads.FindUncheckedAsync(fileId, AbortToken))
-            .Should()
-            .BeNull();
+        (await uploads.FindUncheckedAsync(fileId, AbortToken)).Should().BeNull();
     }
 
     private static readonly TimeSpan _Retention = TimeSpan.FromHours(1);
@@ -645,9 +639,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
         await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
         // then
-        (await _Store(host).FileExistAsync(fileId, AbortToken))
-            .Should()
-            .BeFalse();
+        (await _Store(host).FileExistAsync(fileId, AbortToken)).Should().BeFalse();
     }
 
     [Theory]
@@ -683,9 +675,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
             await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
             // then - the upload is skipped
-            (await _Store(host).FileExistAsync(fileId, AbortToken))
-                .Should()
-                .BeTrue();
+            (await _Store(host).FileExistAsync(fileId, AbortToken)).Should().BeTrue();
         }
         finally
         {
@@ -717,9 +707,7 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
         await clock.WhenTimersCreated(1).WaitAsync(AbortToken);
 
         // then - the pass counted nothing and failed nothing
-        (await _Store(host).FileExistAsync(fileId, AbortToken))
-            .Should()
-            .BeFalse();
+        (await _Store(host).FileExistAsync(fileId, AbortToken)).Should().BeFalse();
         log.Removed.IsCompleted.Should().BeFalse();
         log.Failure.Should().BeNull();
     }

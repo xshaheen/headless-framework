@@ -76,9 +76,7 @@ public sealed class FeatureValueStoreConcurrentFillTests : TestBase
         await reader;
 
         // then the next read sees the write, not the reader's pre-write load
-        (await _sut.GetOrDefaultAsync(_Feature, _ProviderName, _ProviderKey, AbortToken))
-            .Should()
-            .Be("false");
+        (await _sut.GetOrDefaultAsync(_Feature, _ProviderName, _ProviderKey, AbortToken)).Should().Be("false");
     }
 
     [Fact]
@@ -107,9 +105,7 @@ public sealed class FeatureValueStoreConcurrentFillTests : TestBase
         await reader;
 
         // then the next read sees the delete
-        (await _sut.GetOrDefaultAsync(_Feature, _ProviderName, _ProviderKey, AbortToken))
-            .Should()
-            .BeNull();
+        (await _sut.GetOrDefaultAsync(_Feature, _ProviderName, _ProviderKey, AbortToken)).Should().BeNull();
     }
 
     [Fact]

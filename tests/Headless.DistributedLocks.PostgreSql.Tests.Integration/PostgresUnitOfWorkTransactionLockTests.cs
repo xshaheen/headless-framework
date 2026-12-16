@@ -64,9 +64,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         }
 
         // then
-        (await _CountAdvisoryLocksAsync(key))
-            .Should()
-            .Be(0);
+        (await _CountAdvisoryLocksAsync(key)).Should().Be(0);
         (await _TrySessionLockAsync(key)).Should().BeTrue();
     }
 
@@ -80,9 +78,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         await using var contender = await _BeginUnitAsync();
 
         // when / then
-        (await contender.Locks.TryAcquireAsync(resource, cancellationToken: AbortToken))
-            .Should()
-            .BeNull();
+        (await contender.Locks.TryAcquireAsync(resource, cancellationToken: AbortToken)).Should().BeNull();
 
         await holder.Unit.CompleteAsync(AbortToken);
 
@@ -114,9 +110,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
             .NotBeNull();
 
         // and the lock_timeout did not leak past the acquire: a later statement in the same unit is unbounded
-        (await _CurrentLockTimeoutAsync(contender))
-            .Should()
-            .Be("0");
+        (await _CurrentLockTimeoutAsync(contender)).Should().Be("0");
     }
 
     [Fact]
@@ -129,9 +123,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         await scope.Locks.AcquireAsync(_CreateResourceName(), TimeSpan.FromSeconds(5), AbortToken);
 
         // then — a later statement in the unit runs under the unit's own lock_timeout, not the acquire's
-        (await _CurrentLockTimeoutAsync(scope))
-            .Should()
-            .Be("0");
+        (await _CurrentLockTimeoutAsync(scope)).Should().Be("0");
     }
 
     [Fact]
@@ -221,9 +213,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         );
 
         // then
-        (await _CountAdvisoryLocksAsync(key))
-            .Should()
-            .Be(0);
+        (await _CountAdvisoryLocksAsync(key)).Should().Be(0);
     }
 
     [Fact]
@@ -312,9 +302,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         (await _CurrentLockTimeoutAsync(contender)).Should().Be("0");
 
         // and the unit's transaction is still usable
-        (await contender.Locks.TryAcquireAsync(free, cancellationToken: AbortToken))
-            .Should()
-            .NotBeNull();
+        (await contender.Locks.TryAcquireAsync(free, cancellationToken: AbortToken)).Should().NotBeNull();
         await contender.Unit.CompleteAsync(AbortToken);
     }
 
@@ -391,9 +379,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         await _WaitUntilWaitingOnAdvisoryLockAsync(contender.Connection);
 
         // then — while it waits on the first, it has not taken the second
-        (await _CountAdvisoryLocksAsync(_KeyFor(second)))
-            .Should()
-            .Be(0);
+        (await _CountAdvisoryLocksAsync(_KeyFor(second))).Should().Be(0);
 
         await holder.Unit.CompleteAsync(AbortToken);
         var handles = await acquire;

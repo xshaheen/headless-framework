@@ -130,14 +130,12 @@ public sealed class TenantPropagationE2ETests : TestBase
     public async Task should_propagate_ambient_tenant_through_publish_and_restore_on_consume()
     {
         var capture = new TenantCapture();
-        await using var harness = await _CreateHarnessAsync(
-            capture,
-            (services, setup) =>
-                services.ConfigureMessaging(messaging =>
-                {
-                    messaging.Message<TenantOrderEvent>("tenant-orders");
-                    messaging.AddModule<TenantCaptureModule>();
-                })
+        await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
+            services.ConfigureMessaging(messaging =>
+            {
+                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.AddModule<TenantCaptureModule>();
+            })
         );
         var currentTenant = harness.ServiceProvider.GetRequiredService<ICurrentTenant>();
 
@@ -166,14 +164,12 @@ public sealed class TenantPropagationE2ETests : TestBase
     public async Task should_treat_publish_without_ambient_tenant_as_system_message()
     {
         var capture = new TenantCapture();
-        await using var harness = await _CreateHarnessAsync(
-            capture,
-            (services, setup) =>
-                services.ConfigureMessaging(messaging =>
-                {
-                    messaging.Message<TenantOrderEvent>("tenant-orders");
-                    messaging.AddModule<TenantCaptureModule>();
-                })
+        await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
+            services.ConfigureMessaging(messaging =>
+            {
+                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.AddModule<TenantCaptureModule>();
+            })
         );
         // when — no ambient tenant; publish without explicit options
         await harness.Publisher.PublishAsync(new TenantOrderEvent("ORD-SYS"), cancellationToken: AbortToken);
@@ -193,14 +189,12 @@ public sealed class TenantPropagationE2ETests : TestBase
     public async Task should_preserve_explicit_caller_tenant_id_over_ambient()
     {
         var capture = new TenantCapture();
-        await using var harness = await _CreateHarnessAsync(
-            capture,
-            (services, setup) =>
-                services.ConfigureMessaging(messaging =>
-                {
-                    messaging.Message<TenantOrderEvent>("tenant-orders");
-                    messaging.AddModule<TenantCaptureModule>();
-                })
+        await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
+            services.ConfigureMessaging(messaging =>
+            {
+                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.AddModule<TenantCaptureModule>();
+            })
         );
         var currentTenant = harness.ServiceProvider.GetRequiredService<ICurrentTenant>();
 
@@ -231,14 +225,12 @@ public sealed class TenantPropagationE2ETests : TestBase
     {
         // given — the per-attempt invariant: each invocation sees the envelope tenant
         var capture = new TenantCapture();
-        await using var harness = await _CreateHarnessAsync(
-            capture,
-            (services, setup) =>
-                services.ConfigureMessaging(messaging =>
-                {
-                    messaging.Message<TenantOrderEvent>("tenant-orders");
-                    messaging.AddModule<FlakyTenantModule>();
-                })
+        await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
+            services.ConfigureMessaging(messaging =>
+            {
+                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.AddModule<FlakyTenantModule>();
+            })
         );
         var currentTenant = harness.ServiceProvider.GetRequiredService<ICurrentTenant>();
 
@@ -284,19 +276,16 @@ public sealed class TenantPropagationE2ETests : TestBase
     {
         // given — AsyncLocal isolation under parallel dispatch
         var capture = new TenantCapture();
-        await using var harness = await _CreateHarnessAsync(
-            capture,
-            (services, setup) =>
+        await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
+        {
+            services.ConfigureMessaging(messaging =>
             {
-                services.ConfigureMessaging(messaging =>
-                {
-                    messaging.Message<TenantOrderEvent>("tenant-orders");
-                    messaging.AddModule<TenantCaptureModule>();
-                });
-                // Allow parallel subscriber execution to actually exercise concurrent dispatch
-                setup.Options.EnableSubscriberParallelExecute = true;
-            }
-        );
+                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.AddModule<TenantCaptureModule>();
+            });
+            // Allow parallel subscriber execution to actually exercise concurrent dispatch
+            setup.Options.EnableSubscriberParallelExecute = true;
+        });
         var currentTenant = harness.ServiceProvider.GetRequiredService<ICurrentTenant>();
 
         // when — fan out N concurrent publishes, each under its own ambient tenant
@@ -351,22 +340,19 @@ public sealed class TenantPropagationE2ETests : TestBase
         // The chain proves that the consume middleware restored ICurrentTenant *before* user code
         // (and the inner publish filter), so the ambient tenant is stamped onto the second hop.
         var capture = new TenantCapture();
-        await using var harness = await _CreateHarnessAsync(
-            capture,
-            (services, setup) =>
+        await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
+        {
+            services.ConfigureMessaging(messaging =>
             {
-                services.ConfigureMessaging(messaging =>
-                {
-                    messaging.Message<TenantOrderUpstream>("upstream-orders");
-                    messaging.AddModule<TenantRepublishModule>();
-                });
-                services.ConfigureMessaging(messaging =>
-                {
-                    messaging.Message<TenantOrderEvent>("tenant-orders");
-                    messaging.AddModule<TenantCaptureModule>();
-                });
-            }
-        );
+                messaging.Message<TenantOrderUpstream>("upstream-orders");
+                messaging.AddModule<TenantRepublishModule>();
+            });
+            services.ConfigureMessaging(messaging =>
+            {
+                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.AddModule<TenantCaptureModule>();
+            });
+        });
         var currentTenant = harness.ServiceProvider.GetRequiredService<ICurrentTenant>();
 
         // when — kick off the chain under ambient "tenant-x"
@@ -396,14 +382,12 @@ public sealed class TenantPropagationE2ETests : TestBase
     {
         // given — durable IBus delivery routes through the same publish pipeline (and filter chain)
         var capture = new TenantCapture();
-        await using var harness = await _CreateHarnessAsync(
-            capture,
-            (services, setup) =>
-                services.ConfigureMessaging(messaging =>
-                {
-                    messaging.Message<TenantOrderEvent>("tenant-orders");
-                    messaging.AddModule<TenantCaptureModule>();
-                })
+        await using var harness = await _CreateHarnessAsync(capture, (services, setup) =>
+            services.ConfigureMessaging(messaging =>
+            {
+                messaging.Message<TenantOrderEvent>("tenant-orders");
+                messaging.AddModule<TenantCaptureModule>();
+            })
         );
         var currentTenant = harness.ServiceProvider.GetRequiredService<ICurrentTenant>();
         var bus = harness.GetRequiredService<IBus>();

@@ -41,24 +41,20 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         // given
         var log = new FakePartitionLog(_Record(5));
         var attempts = 0;
-        await using var client = _CreateClient(
-            log,
-            concurrency,
-            options =>
+        await using var client = _CreateClient(log, concurrency, options =>
+        {
+            options.MaxDeliveryCount = 3;
+            options.CustomHeadersBuilder = (_, _) =>
             {
-                options.MaxDeliveryCount = 3;
-                options.CustomHeadersBuilder = (_, _) =>
+                if (callbackThrows)
                 {
-                    if (callbackThrows)
-                    {
-                        return [];
-                    }
+                    return [];
+                }
 
-                    Interlocked.Increment(ref attempts);
-                    throw new TimeoutException("The header lookup timed out.");
-                };
-            }
-        );
+                Interlocked.Increment(ref attempts);
+                throw new TimeoutException("The header lookup timed out.");
+            };
+        });
         client.OnMessageCallback = (_, _) =>
         {
             Interlocked.Increment(ref attempts);
@@ -106,23 +102,21 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         var log = new FakePartitionLog(_Record(5), _Record(8, partition: 1));
         var builderCalls = 0;
         var redelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var client = _CreateClient(
-            log,
-            options =>
-                options.CustomHeadersBuilder = (record, _) =>
+        await using var client = _CreateClient(log, options =>
+            options.CustomHeadersBuilder = (record, _) =>
+            {
+                if (record.Partition == 0 && Interlocked.Increment(ref builderCalls) == 1)
                 {
-                    if (record.Partition == 0 && Interlocked.Increment(ref builderCalls) == 1)
-                    {
-                        throw new TimeoutException("The header lookup timed out.");
-                    }
-
-                    if (record.Partition == 0)
-                    {
-                        redelivered.TrySetResult();
-                    }
-
-                    return [];
+                    throw new TimeoutException("The header lookup timed out.");
                 }
+
+                if (record.Partition == 0)
+                {
+                    redelivered.TrySetResult();
+                }
+
+                return [];
+            }
         );
         client.OnMessageCallback = (_, sender) => client.CommitAsync(sender, AbortToken).AsTask();
         var hold = log.NextPauseAsync(_Partition);
@@ -179,14 +173,11 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
     {
         // given: a record whose builder always fails has failed twice on this consumer
         var log = new FakePartitionLog(_Record(5));
-        await using var client = _CreateClient(
-            log,
-            options =>
-            {
-                options.MaxDeliveryCount = 3;
-                options.CustomHeadersBuilder = (_, _) => throw new TimeoutException("The header lookup timed out.");
-            }
-        );
+        await using var client = _CreateClient(log, options =>
+        {
+            options.MaxDeliveryCount = 3;
+            options.CustomHeadersBuilder = (_, _) => throw new TimeoutException("The header lookup timed out.");
+        });
         client.OnMessageCallback = (_, _) => Task.CompletedTask;
         client.PartitionsAssigned([_Partition]);
         await using var listening = new Listening(client);
@@ -214,16 +205,12 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         var log = new FakePartitionLog(_Record(5), _Record(6));
         var exhausted = _LoggedAsync("reaching MaxDeliveryCount");
         var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var client = _CreateClient(
-            log,
-            concurrency: 2,
-            options =>
-            {
-                options.MaxDeliveryCount = 1;
-                options.CustomHeadersBuilder = (record, _) =>
-                    record.Offset == 6 ? throw new TimeoutException("The header lookup timed out.") : [];
-            }
-        );
+        await using var client = _CreateClient(log, concurrency: 2, options =>
+        {
+            options.MaxDeliveryCount = 1;
+            options.CustomHeadersBuilder = (record, _) =>
+                record.Offset == 6 ? throw new TimeoutException("The header lookup timed out.") : [];
+        });
         client.OnMessageCallback = async (_, sender) =>
         {
             await releaseFirst.Task.Bounded();
@@ -252,25 +239,22 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         var log = new FakePartitionLog(_Record(5), _Record(6));
         var callsForFive = 0;
         var retriedFive = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var client = _CreateClient(
-            log,
-            concurrency: 2,
-            options =>
-                options.CustomHeadersBuilder = (record, _) =>
+        await using var client = _CreateClient(log, concurrency: 2, options =>
+            options.CustomHeadersBuilder = (record, _) =>
+            {
+                if (record.Offset != 5)
                 {
-                    if (record.Offset != 5)
-                    {
-                        return [];
-                    }
-
-                    if (Interlocked.Increment(ref callsForFive) == 1)
-                    {
-                        throw new TimeoutException("The header lookup timed out.");
-                    }
-
-                    retriedFive.TrySetResult();
                     return [];
                 }
+
+                if (Interlocked.Increment(ref callsForFive) == 1)
+                {
+                    throw new TimeoutException("The header lookup timed out.");
+                }
+
+                retriedFive.TrySetResult();
+                return [];
+            }
         );
         client.OnMessageCallback = (_, sender) => client.CommitAsync(sender, AbortToken).AsTask();
         var hold = log.NextPauseAsync(_Partition);
@@ -294,13 +278,11 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         // given: record 5 failed once, then was handled and committed
         var log = new FakePartitionLog(_Record(5));
         var builderCalls = 0;
-        await using var client = _CreateClient(
-            log,
-            options =>
-                options.CustomHeadersBuilder = (_, _) =>
-                    Interlocked.Increment(ref builderCalls) is 1 or 3
-                        ? throw new TimeoutException("The header lookup timed out.")
-                        : []
+        await using var client = _CreateClient(log, options =>
+            options.CustomHeadersBuilder = (_, _) =>
+                Interlocked.Increment(ref builderCalls) is 1 or 3
+                    ? throw new TimeoutException("The header lookup timed out.")
+                    : []
         );
         client.OnMessageCallback = (_, sender) => client.CommitAsync(sender, AbortToken).AsTask();
         var hold = log.NextPauseAsync(_Partition);
@@ -327,18 +309,15 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         // given
         var log = new FakePartitionLog(_Record(5));
         var attempts = 0;
-        await using var client = _CreateClient(
-            log,
-            options =>
+        await using var client = _CreateClient(log, options =>
+        {
+            options.MaxDeliveryCount = null;
+            options.CustomHeadersBuilder = (_, _) =>
             {
-                options.MaxDeliveryCount = null;
-                options.CustomHeadersBuilder = (_, _) =>
-                {
-                    Interlocked.Increment(ref attempts);
-                    throw new TimeoutException("The header lookup timed out.");
-                };
-            }
-        );
+                Interlocked.Increment(ref attempts);
+                throw new TimeoutException("The header lookup timed out.");
+            };
+        });
         client.OnMessageCallback = (_, _) => Task.CompletedTask;
         await using var listening = new Listening(client);
 
@@ -459,19 +438,17 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         var builderCalls = 0;
         var redeliveredSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         redelivered = redeliveredSignal;
-        var client = _CreateClient(
-            log,
-            options =>
-                options.CustomHeadersBuilder = (_, _) =>
+        var client = _CreateClient(log, options =>
+            options.CustomHeadersBuilder = (_, _) =>
+            {
+                if (Interlocked.Increment(ref builderCalls) == 1)
                 {
-                    if (Interlocked.Increment(ref builderCalls) == 1)
-                    {
-                        throw new TimeoutException("The header lookup timed out.");
-                    }
-
-                    redeliveredSignal.TrySetResult();
-                    return [];
+                    throw new TimeoutException("The header lookup timed out.");
                 }
+
+                redeliveredSignal.TrySetResult();
+                return [];
+            }
         );
         client.OnMessageCallback = (_, _) => Task.CompletedTask;
 

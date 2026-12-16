@@ -123,9 +123,7 @@ public abstract class EntityFrameworkVersionedRepositoryConformanceTests<TContex
         }
 
         // then
-        (await GetListAsync())
-            .Should()
-            .BeEmpty();
+        (await GetListAsync()).Should().BeEmpty();
         AssertCacheUntouched();
     }
 

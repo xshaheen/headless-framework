@@ -43,9 +43,8 @@ internal sealed class IntegrationEventPublishInvokerCache
 
     public Func<UnitOfWorkOutbox, object, OutboxOptions, CancellationToken, Task> GetPublishInvoker(Type eventType)
     {
-        return _invokers.GetOrAdd(
-            eventType,
-            static type => _CreateInvoker<UnitOfWorkOutbox>(_GenericPublishAsync.MakeGenericMethod(type), type)
+        return _invokers.GetOrAdd(eventType, static type =>
+            _CreateInvoker<UnitOfWorkOutbox>(_GenericPublishAsync.MakeGenericMethod(type), type)
         );
     }
 
@@ -54,9 +53,8 @@ internal sealed class IntegrationEventPublishInvokerCache
         Type eventType
     )
     {
-        return _batchInvokers.GetOrAdd(
-            eventType,
-            static type => _CreateInvoker<IOutboxStoreBatch>(_GenericBatchPublishAsync.MakeGenericMethod(type), type)
+        return _batchInvokers.GetOrAdd(eventType, static type =>
+            _CreateInvoker<IOutboxStoreBatch>(_GenericBatchPublishAsync.MakeGenericMethod(type), type)
         );
     }
 

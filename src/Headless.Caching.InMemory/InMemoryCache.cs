@@ -464,38 +464,35 @@ public sealed class InMemoryCache
         long sizeDelta = 0;
 
         // Use atomic TryUpdate to avoid TOCTOU race condition
-        state.Entries.TryUpdate(
-            prefixedKey,
-            (_, existingEntry) =>
+        state.Entries.TryUpdate(prefixedKey, (_, existingEntry) =>
+        {
+            wasReplaced = false;
+            sizeDelta = 0;
+
+            // An entry no read would serve (logically expired, or invalidated by a clear or tag marker) is
+            // absent to the caller, so replacing it would revive a value every read already reports gone.
+            if (!_IsServableAt(state, existingEntry, now))
             {
-                wasReplaced = false;
-                sizeDelta = 0;
-
-                // An entry no read would serve (logically expired, or invalidated by a clear or tag marker) is
-                // absent to the caller, so replacing it would revive a value every read already reports gone.
-                if (!_IsServableAt(state, existingEntry, now))
-                {
-                    return existingEntry;
-                }
-
-                sizeDelta = entrySize - existingEntry.Size;
-                wasReplaced = true;
-
-                return new CacheEntry(
-                    value,
-                    logicalExpiresAt: expiresAt,
-                    physicalExpiresAt: expiresAt,
-                    slidingExpiration: null,
-                    _timeProvider,
-                    _shouldClone,
-                    _shouldThrowOnSerializationError,
-                    entrySize,
-                    // Direct write stamps a fresh birth time so a prior tag/clear marker does not invalidate it.
-                    createdAt: new DateTime(nowTicks, DateTimeKind.Utc),
-                    nowTicksOverride: nowTicks
-                );
+                return existingEntry;
             }
-        );
+
+            sizeDelta = entrySize - existingEntry.Size;
+            wasReplaced = true;
+
+            return new CacheEntry(
+                value,
+                logicalExpiresAt: expiresAt,
+                physicalExpiresAt: expiresAt,
+                slidingExpiration: null,
+                _timeProvider,
+                _shouldClone,
+                _shouldThrowOnSerializationError,
+                entrySize,
+                // Direct write stamps a fresh birth time so a prior tag/clear marker does not invalidate it.
+                createdAt: new DateTime(nowTicks, DateTimeKind.Utc),
+                nowTicksOverride: nowTicks
+            );
+        });
 
         if (wasReplaced)
         {
@@ -550,45 +547,42 @@ public sealed class InMemoryCache
         var wasExpectedValue = false;
         long sizeDelta = 0;
 
-        state.Entries.TryUpdate(
-            key,
-            (_, existingEntry) =>
+        state.Entries.TryUpdate(key, (_, existingEntry) =>
+        {
+            wasExpectedValue = false;
+            sizeDelta = 0;
+
+            // No read sees the expected value on an entry that is logically expired or invalidated by a clear
+            // or tag marker, so it must not match.
+            if (!_IsServableAt(state, existingEntry, now))
             {
-                wasExpectedValue = false;
-                sizeDelta = 0;
-
-                // No read sees the expected value on an entry that is logically expired or invalidated by a clear
-                // or tag marker, so it must not match.
-                if (!_IsServableAt(state, existingEntry, now))
-                {
-                    return existingEntry;
-                }
-
-                var currentValue = existingEntry.GetValue<T>(_tracksAccess);
-
-                if (!_EqualsExpected(currentValue, expected))
-                {
-                    return existingEntry;
-                }
-
-                sizeDelta = newSize - existingEntry.Size;
-                wasExpectedValue = true;
-
-                return new CacheEntry(
-                    value,
-                    logicalExpiresAt: expiresAt,
-                    physicalExpiresAt: expiresAt,
-                    slidingExpiration: null,
-                    _timeProvider,
-                    _shouldClone,
-                    _shouldThrowOnSerializationError,
-                    newSize,
-                    // Direct write stamps a fresh birth time so a prior tag/clear marker does not invalidate it.
-                    createdAt: new DateTime(nowTicks, DateTimeKind.Utc),
-                    nowTicksOverride: nowTicks
-                );
+                return existingEntry;
             }
-        );
+
+            var currentValue = existingEntry.GetValue<T>(_tracksAccess);
+
+            if (!_EqualsExpected(currentValue, expected))
+            {
+                return existingEntry;
+            }
+
+            sizeDelta = newSize - existingEntry.Size;
+            wasExpectedValue = true;
+
+            return new CacheEntry(
+                value,
+                logicalExpiresAt: expiresAt,
+                physicalExpiresAt: expiresAt,
+                slidingExpiration: null,
+                _timeProvider,
+                _shouldClone,
+                _shouldThrowOnSerializationError,
+                newSize,
+                // Direct write stamps a fresh birth time so a prior tag/clear marker does not invalidate it.
+                createdAt: new DateTime(nowTicks, DateTimeKind.Utc),
+                nowTicksOverride: nowTicks
+            );
+        });
 
         if (wasExpectedValue)
         {
@@ -1982,52 +1976,49 @@ public sealed class InMemoryCache
         long removed = 0;
         long sizeDelta = 0;
 
-        state.Entries.TryUpdate(
-            key,
-            (_, existingEntry) =>
+        state.Entries.TryUpdate(key, (_, existingEntry) =>
+        {
+            // A physically-expired entry that has not been reaped yet is a MISS: nothing is removed and the
+            // reported count stays 0, matching Redis, whose SREM/ZREM runs against an already-dropped key.
+            if (existingEntry.IsExpiredAt(utcNow))
             {
-                // A physically-expired entry that has not been reaped yet is a MISS: nothing is removed and the
-                // reported count stays 0, matching Redis, whose SREM/ZREM runs against an already-dropped key.
-                if (existingEntry.IsExpiredAt(utcNow))
-                {
-                    removed = 0;
-                    sizeDelta = 0;
-                    return existingEntry;
-                }
-
-                if (existingEntry.PeekValue() is not IDictionary<TKey, DateTime?> { Count: > 0 } dictionary)
-                {
-                    sizeDelta = 0;
-                    return existingEntry;
-                }
-
-                var updatedDict = new Dictionary<TKey, DateTime?>(dictionary, comparer);
-                long localRemoved = 0;
-
-                foreach (var v in valuesToRemove)
-                {
-                    if (updatedDict.Remove(v))
-                    {
-                        localRemoved++;
-                    }
-                }
-
-                removed = localRemoved;
-
-                var newExpiresAt = _ExpireAndGetMaxExpiration(updatedDict);
-                var newSize = _CalculateEntrySize(updatedDict);
-                sizeDelta = newSize - existingEntry.Size;
-
-                return new CacheEntry(
-                    updatedDict,
-                    newExpiresAt,
-                    _timeProvider,
-                    _shouldClone,
-                    _shouldThrowOnSerializationError,
-                    newSize
-                );
+                removed = 0;
+                sizeDelta = 0;
+                return existingEntry;
             }
-        );
+
+            if (existingEntry.PeekValue() is not IDictionary<TKey, DateTime?> { Count: > 0 } dictionary)
+            {
+                sizeDelta = 0;
+                return existingEntry;
+            }
+
+            var updatedDict = new Dictionary<TKey, DateTime?>(dictionary, comparer);
+            long localRemoved = 0;
+
+            foreach (var v in valuesToRemove)
+            {
+                if (updatedDict.Remove(v))
+                {
+                    localRemoved++;
+                }
+            }
+
+            removed = localRemoved;
+
+            var newExpiresAt = _ExpireAndGetMaxExpiration(updatedDict);
+            var newSize = _CalculateEntrySize(updatedDict);
+            sizeDelta = newSize - existingEntry.Size;
+
+            return new CacheEntry(
+                updatedDict,
+                newExpiresAt,
+                _timeProvider,
+                _shouldClone,
+                _shouldThrowOnSerializationError,
+                newSize
+            );
+        });
 
         if (sizeDelta != 0)
         {

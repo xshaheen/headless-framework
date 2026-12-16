@@ -20,8 +20,8 @@ internal sealed class LoggerInstrumentation(
     IOptions<TenantTelemetryOptions>? tenantTelemetryOptions = null
 ) : JobsBaseLoggerInstrumentation(logger, ownerIdentity), IJobsInstrumentation
 {
-    private readonly TenantTelemetryOptions _tenantTelemetry =
-        tenantTelemetryOptions?.Value ?? new TenantTelemetryOptions();
+    private readonly TenantTelemetryOptions _tenantTelemetry = tenantTelemetryOptions?.Value
+        ?? new TenantTelemetryOptions();
 
     public override Activity? StartJobActivity(string activityName, JobExecutionState context)
     {

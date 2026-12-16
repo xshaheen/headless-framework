@@ -532,9 +532,8 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     {
         var now = new DateTimeOffset(2026, 7, 26, 12, 0, 0, TimeSpan.Zero);
         var scheduledAt = now.AddHours(offsetHours);
-        await using var harness = _CreateHarness(
-            new FakeTimeProvider(now),
-            onScheduledStore: (_, publishAt, _, _) => publishAt.Should().Be(scheduledAt)
+        await using var harness = _CreateHarness(new FakeTimeProvider(now), onScheduledStore: (_, publishAt, _, _) =>
+            publishAt.Should().Be(scheduledAt)
         );
 
         await harness.PublishViaFacadeAsync(lane, "absolute", new FacadeFluentOptions { ScheduledAt = scheduledAt });
@@ -753,14 +752,11 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     )
     {
         using var caller = new CancellationTokenSource();
-        await using var harness = _CreateHarness(
-            defaultDeliveryMode: DeliveryMode.Durable,
-            onStore: (_, tx, ct) =>
-            {
-                tx.Should().BeNull();
-                ct.Should().Be(caller.Token);
-            }
-        );
+        await using var harness = _CreateHarness(defaultDeliveryMode: DeliveryMode.Durable, onStore: (_, tx, ct) =>
+        {
+            tx.Should().BeNull();
+            ct.Should().Be(caller.Token);
+        });
 
         await harness.PublishViaFacadeWithTokenAsync(lane, "durable-default", caller.Token, explicitOptions);
 
@@ -792,14 +788,11 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     public async Task should_schedule_a_default_mode_delay_at_the_single_resolved_timestamp()
     {
         var now = new DateTimeOffset(2026, 7, 26, 12, 0, 0, TimeSpan.Zero);
-        await using var harness = _CreateHarness(
-            new FakeTimeProvider(now),
-            onScheduledStore: (_, publishAt, tx, _) =>
-            {
-                publishAt.Should().Be(now.AddMinutes(5));
-                tx.Should().BeNull();
-            }
-        );
+        await using var harness = _CreateHarness(new FakeTimeProvider(now), onScheduledStore: (_, publishAt, tx, _) =>
+        {
+            publishAt.Should().Be(now.AddMinutes(5));
+            tx.Should().BeNull();
+        });
 
         await harness.PublishAsync(MessageLane.Bus, "delayed", new PublishOptions { Delay = TimeSpan.FromMinutes(5) });
 
@@ -1034,8 +1027,8 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         var transportMessages = new List<TransportMessage>();
         var transports = new Dictionary<MessageLane, ITransport>
         {
-            [MessageLane.Bus] =
-                busTransport ?? new RecordingTransport(MessageLane.Bus, transportLanes, transportMessages),
+            [MessageLane.Bus] = busTransport
+                ?? new RecordingTransport(MessageLane.Bus, transportLanes, transportMessages),
             [MessageLane.Queue] = new RecordingTransport(MessageLane.Queue, transportLanes, transportMessages),
         };
         var publisher = new MessagePublisher(

@@ -191,19 +191,15 @@ public sealed class JobsTwoNodeStreamTests : TestBase
 
         public IJobsDashboardReaderWriter Wrap(JobsDashboardBackend<TimeJobEntity, CronJobEntity> inner)
         {
-            return InterceptedJobsDashboardBackend.Wrap(
-                inner,
-                (method, _, proceed) =>
-                    method switch
-                    {
-                        nameof(IJobsDashboardReader.GetChangeStartCursorAsync) => _ObserveStartAsync(
-                            (Task<JobChangeCursor>)proceed()!
-                        ),
-                        nameof(IJobsDashboardReader.ReadChangesAsync) => _ObservePageAsync(
-                            (Task<JobChangePage>)proceed()!
-                        ),
-                        _ => proceed(),
-                    }
+            return InterceptedJobsDashboardBackend.Wrap(inner, (method, _, proceed) =>
+                method switch
+                {
+                    nameof(IJobsDashboardReader.GetChangeStartCursorAsync) => _ObserveStartAsync(
+                        (Task<JobChangeCursor>)proceed()!
+                    ),
+                    nameof(IJobsDashboardReader.ReadChangesAsync) => _ObservePageAsync((Task<JobChangePage>)proceed()!),
+                    _ => proceed(),
+                }
             );
         }
 

@@ -19,8 +19,8 @@ internal sealed class FluentValidationNestedRules(
     IServiceProvider services
 )
 {
-    private readonly ILogger _logger =
-        (ILogger?)services.GetService<ILoggerFactory>()?.CreateLogger<FluentValidationSchemaTransformer>()
+    private readonly ILogger _logger = (ILogger?)
+        services.GetService<ILoggerFactory>()?.CreateLogger<FluentValidationSchemaTransformer>()
         ?? NullLogger.Instance;
 
     private readonly bool _throwOnError =

@@ -90,9 +90,7 @@ public sealed class TusAzureTenancyTests(TusAzureFixture fixture) : TestBase
         using (_tenant.Change(_Globex))
         {
             // then - it reads as an upload that was never created, and deleting it removes nothing
-            (await _store.FileExistAsync(fileId, AbortToken))
-                .Should()
-                .BeFalse();
+            (await _store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
             (await _store.GetFileAsync(fileId, AbortToken)).Should().BeNull();
             (await _store.GetUploadLengthAsync(fileId, AbortToken)).Should().BeNull();
             (await _store.GetUploadMetadataAsync(fileId, AbortToken)).Should().BeNull();
@@ -109,9 +107,7 @@ public sealed class TusAzureTenancyTests(TusAzureFixture fixture) : TestBase
         }
 
         // then
-        (await _ListBlobNamesAsync())
-            .Should()
-            .BeEmpty();
+        (await _ListBlobNamesAsync()).Should().BeEmpty();
     }
 
     [Fact]
@@ -251,9 +247,7 @@ public sealed class TusAzureTenancyTests(TusAzureFixture fixture) : TestBase
         await provisioner.PurgeAsync(AbortToken);
 
         // then - only the other writer's blob is left
-        (await _ListBlobNamesAsync())
-            .Should()
-            .BeEmpty();
+        (await _ListBlobNamesAsync()).Should().BeEmpty();
         (await _Container.GetBlobClient(foreignBlob).ExistsAsync(AbortToken)).Value.Should().BeTrue();
     }
 
@@ -268,9 +262,7 @@ public sealed class TusAzureTenancyTests(TusAzureFixture fixture) : TestBase
         var fileId = await _AppendToNewAsync(store, 1_000, Faker.Random.Bytes(300));
 
         // then
-        (await _ListBlobNamesAsync())
-            .Should()
-            .Equal(_options.BlobPrefix + fileId);
+        (await _ListBlobNamesAsync()).Should().Equal(_options.BlobPrefix + fileId);
         (await store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(300);
     }
 

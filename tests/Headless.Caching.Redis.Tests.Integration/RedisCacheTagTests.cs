@@ -58,9 +58,7 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
         await cache.ClearAsync(AbortToken);
 
         // The markers live under the instance prefix, so the prefix scan sees them; they are not entries.
-        (await cache.GetCountAsync(cancellationToken: AbortToken))
-            .Should()
-            .Be(1);
+        (await cache.GetCountAsync(cancellationToken: AbortToken)).Should().Be(1);
     }
 
     [Fact]
@@ -118,9 +116,7 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
         (await cache.ExistsAsync(key, AbortToken)).Should().BeFalse();
 
         // The entry is still physically present (the marker invalidates logically, not by deletion).
-        (await Database.KeyExistsAsync($"{prefix}{key}"))
-            .Should()
-            .BeTrue();
+        (await Database.KeyExistsAsync($"{prefix}{key}")).Should().BeTrue();
     }
 
     [Fact]
@@ -209,9 +205,7 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
         await cache.RemoveByTagAsync(tag, AbortToken);
 
         // Direct read misses, but the physical reserve survives.
-        (await cache.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
         (await Database.KeyExistsAsync($"{prefix}{key}")).Should().BeTrue();
 
         // A failing fail-safe factory still serves the stale reserve.
@@ -241,9 +235,7 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
         await cache.ClearAsync(AbortToken);
 
         // Logical clear: direct read misses, but the key is physically retained (unlike FlushAsync).
-        (await cache.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
         (await Database.KeyExistsAsync($"{prefix}{key}")).Should().BeTrue();
     }
 
@@ -270,15 +262,11 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
 
         // Logical flush (FusionCache Clear(false)): no FLUSHDB — the entry key is physically retained and the
         // remove-generation marker is written under its reserved key.
-        (await Database.KeyExistsAsync($"{prefix}{key}"))
-            .Should()
-            .BeTrue();
+        (await Database.KeyExistsAsync($"{prefix}{key}")).Should().BeTrue();
         (await Database.KeyExistsAsync($"{prefix}{_RemoveMarkerSuffix}")).Should().BeTrue();
 
         // ...yet the entry reads as a hard miss.
-        (await cache.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
 
         // Unlike ClearAsync, FlushAsync drops the fail-safe reserve: a failing factory cannot serve the stale value.
         var act = async () =>
@@ -372,9 +360,7 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
         // _PruneMarkerCacheIfDue run while `tag` is stale. Raised invalidation markers are exempt from the
         // age-prune (they are the raise-only floor); before that exemption these prunes evicted the floor, and
         // with the durable marker also gone the next read of `key` resurrected the invalidated entry.
-        (await cache.GetAsync<string>(otherKey, AbortToken))
-            .HasValue.Should()
-            .BeTrue();
+        (await cache.GetAsync<string>(otherKey, AbortToken)).HasValue.Should().BeTrue();
         (await cache.GetAsync<string>(otherKey, AbortToken)).HasValue.Should().BeTrue();
 
         var cached = await cache.GetAsync<string>(key, AbortToken);
@@ -403,9 +389,7 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
         );
 
         // Reader caches the (absent) marker now.
-        (await reader.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .BeTrue();
+        (await reader.GetAsync<string>(key, AbortToken)).HasValue.Should().BeTrue();
 
         // Writer invalidates the tag (writes the L2 marker); the clock moves so the marker postdates the entry.
         clock.Advance(TimeSpan.FromMilliseconds(1));
@@ -413,9 +397,7 @@ public sealed class RedisCacheTagTests(RedisCacheFixture fixture) : RedisCacheTe
 
         // Inside the window the reader still serves its cached marker; past it, it re-resolves and sees the
         // invalidation. Both instances age their marker snapshots on the shared injected clock.
-        (await reader.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .BeTrue();
+        (await reader.GetAsync<string>(key, AbortToken)).HasValue.Should().BeTrue();
 
         clock.Advance(window);
 

@@ -81,15 +81,12 @@ public sealed class CdnCacheControlTests : TestBase
         await using var app = await _StartAsync(app =>
             app.MapGroup("/group")
                 .WithCdnCacheControl(_OneMinute)
-                .MapGet(
-                    "/secret",
-                    (HttpContext context) =>
-                    {
-                        context.AddNoCacheHeaders();
+                .MapGet("/secret", (HttpContext context) =>
+                {
+                    context.AddNoCacheHeaders();
 
-                        return "ok";
-                    }
-                )
+                    return "ok";
+                })
         );
 
         using var response = await app.GetTestClient().GetAsync("/group/secret", AbortToken);
@@ -104,15 +101,12 @@ public sealed class CdnCacheControlTests : TestBase
     public async Task should_answer_no_store_when_the_endpoint_forbids_shared_caching(string cacheControl)
     {
         await using var app = await _StartAsync(app =>
-            app.MapGet(
-                    "/cached",
-                    (HttpContext context) =>
-                    {
-                        context.Response.Headers.CacheControl = cacheControl;
+            app.MapGet("/cached", (HttpContext context) =>
+                {
+                    context.Response.Headers.CacheControl = cacheControl;
 
-                        return "ok";
-                    }
-                )
+                    return "ok";
+                })
                 .WithCdnCacheControl(_OneMinute)
         );
 
@@ -125,15 +119,12 @@ public sealed class CdnCacheControlTests : TestBase
     public async Task should_keep_the_lifetime_when_the_endpoint_cache_control_allows_sharing()
     {
         await using var app = await _StartAsync(app =>
-            app.MapGet(
-                    "/cached",
-                    (HttpContext context) =>
-                    {
-                        context.Response.Headers.CacheControl = "public, max-age=10, no-cache";
+            app.MapGet("/cached", (HttpContext context) =>
+                {
+                    context.Response.Headers.CacheControl = "public, max-age=10, no-cache";
 
-                        return "ok";
-                    }
-                )
+                    return "ok";
+                })
                 .WithCdnCacheControl(_OneMinute)
         );
 
@@ -146,19 +137,16 @@ public sealed class CdnCacheControlTests : TestBase
     public async Task should_answer_no_store_when_the_response_sets_a_cookie()
     {
         await using var app = await _StartAsync(app =>
-            app.MapGet(
-                    "/cached",
-                    (HttpContext context) =>
-                    {
-                        context.Response.Cookies.Append(
-                            "session",
-                            "value",
-                            new CookieOptions { Secure = true, HttpOnly = true }
-                        );
+            app.MapGet("/cached", (HttpContext context) =>
+                {
+                    context.Response.Cookies.Append(
+                        "session",
+                        "value",
+                        new CookieOptions { Secure = true, HttpOnly = true }
+                    );
 
-                        return "ok";
-                    }
-                )
+                    return "ok";
+                })
                 .WithCdnCacheControl(_OneMinute)
         );
 
@@ -234,24 +222,18 @@ public sealed class CdnCacheControlTests : TestBase
     {
         await using var app = await _StartAsync(app =>
         {
-            app.MapGet(
-                "/imperative",
-                (HttpContext context) =>
+            app.MapGet("/imperative", (HttpContext context) =>
+            {
+                context.SetCdnCacheControl(_FiveMinutes);
+
+                return "ok";
+            });
+            app.MapGet("/opted-out", (HttpContext context) =>
                 {
-                    context.SetCdnCacheControl(_FiveMinutes);
+                    context.SetNoCdnCache();
 
                     return "ok";
-                }
-            );
-            app.MapGet(
-                    "/opted-out",
-                    (HttpContext context) =>
-                    {
-                        context.SetNoCdnCache();
-
-                        return "ok";
-                    }
-                )
+                })
                 .WithCdnCacheControl(_OneMinute);
         });
         var client = app.GetTestClient();

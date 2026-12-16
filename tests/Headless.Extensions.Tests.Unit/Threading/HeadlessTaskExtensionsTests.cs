@@ -117,9 +117,7 @@ public sealed class HeadlessTaskExtensionsTests : TestBase
         tcs.SetResult(42);
 
         // then
-        (await wrapped)
-            .Should()
-            .Be(42);
+        (await wrapped).Should().Be(42);
     }
 
     [Fact]

@@ -141,14 +141,11 @@ public static class CloudflareAccessAuthenticationExtensions
         {
             services.AddSingleton<CloudflareAccessConfigurationCache>();
             services
-                .AddHttpClient(
-                    CloudflareAccessConfigurationCache.HttpClientName,
-                    static client =>
-                    {
-                        client.Timeout = Timeout.InfiniteTimeSpan;
-                        client.MaxResponseContentBufferSize = CloudflareDefaults.MaxResponseBytes;
-                    }
-                )
+                .AddHttpClient(CloudflareAccessConfigurationCache.HttpClientName, static client =>
+                {
+                    client.Timeout = Timeout.InfiniteTimeSpan;
+                    client.MaxResponseContentBufferSize = CloudflareDefaults.MaxResponseBytes;
+                })
                 // Reading the published keys has no side effect.
                 .AddEffectResilienceHandler(OutboundEffect.Safe);
         }

@@ -264,9 +264,7 @@ public sealed class RabbitMqPublishSafetyTests(RabbitMqFixture fixture) : TestBa
         await shutdown.WaitAsync(_Wait, AbortToken);
 
         // then — the ack reached the broker, so nothing returns to the queue for redelivery
-        (await _MessageCountAsync($"queue.{name}"))
-            .Should()
-            .Be(0);
+        (await _MessageCountAsync($"queue.{name}")).Should().Be(0);
     }
 
     [Fact]

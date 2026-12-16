@@ -80,19 +80,17 @@ public sealed class ConsumerRateLimit
         Argument.IsPositive(permitLimit);
         Argument.IsLeftOpenedBetween(window, TimeSpan.Zero, MaxPeriod);
 
-        return new ConsumerRateLimit(
-            LimiterAlgorithm.FixedWindow,
-            () =>
-                new FixedWindowRateLimiter(
-                    new FixedWindowRateLimiterOptions
-                    {
-                        PermitLimit = permitLimit,
-                        Window = window,
-                        QueueLimit = _QueueLimit,
-                        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-                        AutoReplenishment = true,
-                    }
-                )
+        return new ConsumerRateLimit(LimiterAlgorithm.FixedWindow, () =>
+            new FixedWindowRateLimiter(
+                new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = permitLimit,
+                    Window = window,
+                    QueueLimit = _QueueLimit,
+                    QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                    AutoReplenishment = true,
+                }
+            )
         )
         {
             PermitLimit = permitLimit,
@@ -121,20 +119,18 @@ public sealed class ConsumerRateLimit
         Argument.IsPositive(tokensPerPeriod);
         Argument.IsLeftOpenedBetween(replenishmentPeriod, TimeSpan.Zero, MaxPeriod);
 
-        return new ConsumerRateLimit(
-            LimiterAlgorithm.TokenBucket,
-            () =>
-                new TokenBucketRateLimiter(
-                    new TokenBucketRateLimiterOptions
-                    {
-                        TokenLimit = tokenLimit,
-                        TokensPerPeriod = tokensPerPeriod,
-                        ReplenishmentPeriod = replenishmentPeriod,
-                        QueueLimit = _QueueLimit,
-                        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-                        AutoReplenishment = true,
-                    }
-                )
+        return new ConsumerRateLimit(LimiterAlgorithm.TokenBucket, () =>
+            new TokenBucketRateLimiter(
+                new TokenBucketRateLimiterOptions
+                {
+                    TokenLimit = tokenLimit,
+                    TokensPerPeriod = tokensPerPeriod,
+                    ReplenishmentPeriod = replenishmentPeriod,
+                    QueueLimit = _QueueLimit,
+                    QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                    AutoReplenishment = true,
+                }
+            )
         )
         {
             TokenLimit = tokenLimit,

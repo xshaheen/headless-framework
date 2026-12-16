@@ -204,18 +204,15 @@ public sealed class SequencesDetailTests : TestBase
 
                 throw new OperationCanceledException(call.Arg<CancellationToken>());
             });
-        await using var host = await SequencesHost.StartAsync(
-            AbortToken,
-            inspector: inspector,
-            configureApp: app =>
-                app.Use(
-                    (HttpContext context, RequestDelegate next) =>
-                    {
-                        context.RequestAborted = aborted.Token;
+        await using var host = await SequencesHost.StartAsync(AbortToken, inspector: inspector, configureApp: app =>
+            app.Use(
+                (HttpContext context, RequestDelegate next) =>
+                {
+                    context.RequestAborted = aborted.Token;
 
-                        return next(context);
-                    }
-                )
+                    return next(context);
+                }
+            )
         );
         var cookie = await host.SignInAsync("viewer", AbortToken);
 

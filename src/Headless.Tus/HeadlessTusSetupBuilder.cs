@@ -139,13 +139,11 @@ public sealed class HeadlessTusSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
-        return _AddUploadEndpoint(
-            Options.DefaultName,
-            services =>
-                services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(
-                    configuration,
-                    Options.DefaultName
-                )
+        return _AddUploadEndpoint(Options.DefaultName, services =>
+            services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(
+                configuration,
+                Options.DefaultName
+            )
         );
     }
 
@@ -156,13 +154,11 @@ public sealed class HeadlessTusSetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        return _AddUploadEndpoint(
-            Options.DefaultName,
-            services =>
-                services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(
-                    configure,
-                    Options.DefaultName
-                )
+        return _AddUploadEndpoint(Options.DefaultName, services =>
+            services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(
+                configure,
+                Options.DefaultName
+            )
         );
     }
 
@@ -177,13 +173,11 @@ public sealed class HeadlessTusSetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        return _AddUploadEndpoint(
-            Options.DefaultName,
-            services =>
-                services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(
-                    configure,
-                    Options.DefaultName
-                )
+        return _AddUploadEndpoint(Options.DefaultName, services =>
+            services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(
+                configure,
+                Options.DefaultName
+            )
         );
     }
 
@@ -209,10 +203,8 @@ public sealed class HeadlessTusSetupBuilder
         Argument.IsNotNullOrWhiteSpace(name);
         Argument.IsNotNull(configuration);
 
-        return _AddUploadEndpoint(
-            name,
-            services =>
-                services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(configuration, name)
+        return _AddUploadEndpoint(name, services =>
+            services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(configuration, name)
         );
     }
 
@@ -226,9 +218,8 @@ public sealed class HeadlessTusSetupBuilder
         Argument.IsNotNullOrWhiteSpace(name);
         Argument.IsNotNull(configure);
 
-        return _AddUploadEndpoint(
-            name,
-            services => services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(configure, name)
+        return _AddUploadEndpoint(name, services =>
+            services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(configure, name)
         );
     }
 
@@ -247,9 +238,8 @@ public sealed class HeadlessTusSetupBuilder
         Argument.IsNotNullOrWhiteSpace(name);
         Argument.IsNotNull(configure);
 
-        return _AddUploadEndpoint(
-            name,
-            services => services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(configure, name)
+        return _AddUploadEndpoint(name, services =>
+            services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(configure, name)
         );
     }
 

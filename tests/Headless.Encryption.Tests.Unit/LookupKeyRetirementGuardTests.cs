@@ -392,19 +392,16 @@ public sealed class LookupKeyRetirementGuardTests : TestBase
     }
 
     private EncryptionTestHost _Host(Action<IServiceCollection>? configure = null, bool withGuards = true) =>
-        new(
-            _store,
-            configureServices: services =>
+        new(_store, configureServices: services =>
+        {
+            if (withGuards)
             {
-                if (withGuards)
-                {
-                    services.AddScoped<ILookupKeyRetirementGuard>(_ => _first);
-                    services.AddScoped<ILookupKeyRetirementGuard>(_ => _second);
-                }
-
-                configure?.Invoke(services);
+                services.AddScoped<ILookupKeyRetirementGuard>(_ => _first);
+                services.AddScoped<ILookupKeyRetirementGuard>(_ => _second);
             }
-        );
+
+            configure?.Invoke(services);
+        });
 
     private static void _UseEnvironment(IServiceCollection services, string name)
     {

@@ -335,9 +335,7 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
         }
 
         // when / then — each rerouted read degrades to its empty shape without throwing
-        (await cache.GetByPrefixAsync<int>(prefix, AbortToken))
-            .Should()
-            .BeEmpty();
+        (await cache.GetByPrefixAsync<int>(prefix, AbortToken)).Should().BeEmpty();
         (await cache.GetAllKeysByPrefixAsync(prefix, AbortToken)).Should().BeEmpty();
         (await cache.GetCountAsync(prefix, AbortToken)).Should().Be(0);
     }

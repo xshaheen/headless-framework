@@ -86,9 +86,7 @@ public sealed class RedisBlobStorageTests(RedisBlobStorageFixture fixture) : Blo
         deleted.Should().Be(2);
 
         // Deleting every field removes the backing hashes entirely, so the container is fully cleared.
-        (await database.KeyExistsAsync(blobsHash))
-            .Should()
-            .BeFalse();
+        (await database.KeyExistsAsync(blobsHash)).Should().BeFalse();
         (await database.KeyExistsAsync(infoHash)).Should().BeFalse();
     }
 

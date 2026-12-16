@@ -214,9 +214,7 @@ public sealed class FencingVerdictTests : TestBase
         var higher = store.TryWrite("w4", "r", new(6));
 
         // then
-        (first, equal, lower, higher)
-            .Should()
-            .Be((true, false, false, true));
+        (first, equal, lower, higher).Should().Be((true, false, false, true));
         store.HighWaterMark("r").Should().Be(6);
     }
 

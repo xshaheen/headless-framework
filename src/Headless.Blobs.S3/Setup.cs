@@ -252,15 +252,11 @@ public static class SetupS3Blob
 
         _AddContainerManager(services, storeKey: null);
 
-        _AddHealthCheck(
-            services,
-            _CheckName,
-            storeKey: null,
-            static serviceProvider =>
-                serviceProvider
-                    .GetRequiredService<IOptionsMonitor<S3CompatibleBlobStorageOptions>>()
-                    .Get(Options.DefaultName)
-                    .HealthCheckContainerName
+        _AddHealthCheck(services, _CheckName, storeKey: null, static serviceProvider =>
+            serviceProvider
+                .GetRequiredService<IOptionsMonitor<S3CompatibleBlobStorageOptions>>()
+                .Get(Options.DefaultName)
+                .HealthCheckContainerName
         );
 
         return services;
@@ -269,43 +265,33 @@ public static class SetupS3Blob
     internal static IServiceCollection AddS3CompatibleNamedCore(IServiceCollection services, string name)
     {
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddKeyedSingleton(
-            name,
-            (serviceProvider, _) =>
-                new S3BlobClient(
-                    S3ClientFactory.CreateS3Compatible(
-                        serviceProvider.GetRequiredService<IOptionsMonitor<S3CompatibleBlobStorageOptions>>().Get(name)
-                    ),
-                    _Normalizer
-                )
-        );
-        services.AddKeyedSingleton<IBlobStorage>(
-            name,
-            (serviceProvider, _) =>
-                _CreateS3CompatibleStorage(
-                    serviceProvider,
-                    serviceProvider.GetRequiredKeyedService<S3BlobClient>(name).Client,
+        services.TryAddKeyedSingleton(name, (serviceProvider, _) =>
+            new S3BlobClient(
+                S3ClientFactory.CreateS3Compatible(
                     serviceProvider.GetRequiredService<IOptionsMonitor<S3CompatibleBlobStorageOptions>>().Get(name)
-                )
+                ),
+                _Normalizer
+            )
+        );
+        services.AddKeyedSingleton<IBlobStorage>(name, (serviceProvider, _) =>
+            _CreateS3CompatibleStorage(
+                serviceProvider,
+                serviceProvider.GetRequiredKeyedService<S3BlobClient>(name).Client,
+                serviceProvider.GetRequiredService<IOptionsMonitor<S3CompatibleBlobStorageOptions>>().Get(name)
+            )
         );
 
-        services.AddKeyedSingleton<IPresignedUrlBlobStorage>(
-            name,
-            (serviceProvider, _) =>
-                (IPresignedUrlBlobStorage)serviceProvider.GetRequiredKeyedService<IBlobStorage>(name)
+        services.AddKeyedSingleton<IPresignedUrlBlobStorage>(name, (serviceProvider, _) =>
+            (IPresignedUrlBlobStorage)serviceProvider.GetRequiredKeyedService<IBlobStorage>(name)
         );
 
         _AddContainerManager(services, name);
 
-        _AddHealthCheck(
-            services,
-            _CheckName + "-" + name,
-            storeKey: name,
-            serviceProvider =>
-                serviceProvider
-                    .GetRequiredService<IOptionsMonitor<S3CompatibleBlobStorageOptions>>()
-                    .Get(name)
-                    .HealthCheckContainerName
+        _AddHealthCheck(services, _CheckName + "-" + name, storeKey: name, serviceProvider =>
+            serviceProvider
+                .GetRequiredService<IOptionsMonitor<S3CompatibleBlobStorageOptions>>()
+                .Get(name)
+                .HealthCheckContainerName
         );
 
         return services;
@@ -376,15 +362,11 @@ public static class SetupS3Blob
 
         _AddContainerManager(services, storeKey: null);
 
-        _AddHealthCheck(
-            services,
-            _CheckName,
-            storeKey: null,
-            static serviceProvider =>
-                serviceProvider
-                    .GetRequiredService<IOptionsMonitor<S3BlobStorageOptions>>()
-                    .Get(Options.DefaultName)
-                    .HealthCheckContainerName
+        _AddHealthCheck(services, _CheckName, storeKey: null, static serviceProvider =>
+            serviceProvider
+                .GetRequiredService<IOptionsMonitor<S3BlobStorageOptions>>()
+                .Get(Options.DefaultName)
+                .HealthCheckContainerName
         );
 
         return services;
@@ -397,50 +379,40 @@ public static class SetupS3Blob
     )
     {
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddKeyedSingleton(
-            name,
-            (_, _) => new S3BlobClient(S3ClientFactory.Create(awsOptions), _Normalizer)
+        services.TryAddKeyedSingleton(name, (_, _) =>
+            new S3BlobClient(S3ClientFactory.Create(awsOptions), _Normalizer)
         );
-        services.AddKeyedSingleton<IBlobStorage>(
-            name,
-            (serviceProvider, _) =>
-            {
-                var mimeTypeProvider = serviceProvider.GetRequiredService<IMimeTypeProvider>();
-                var timeProvider = serviceProvider.GetRequiredService<TimeProvider>();
-                var options = Options.Create(
-                    serviceProvider.GetRequiredService<IOptionsMonitor<S3BlobStorageOptions>>().Get(name)
-                );
-                var logger = serviceProvider.GetService<ILogger<S3BlobStorage>>() ?? NullLogger<S3BlobStorage>.Instance;
-                var s3Client = serviceProvider.GetRequiredKeyedService<S3BlobClient>(name).Client;
+        services.AddKeyedSingleton<IBlobStorage>(name, (serviceProvider, _) =>
+        {
+            var mimeTypeProvider = serviceProvider.GetRequiredService<IMimeTypeProvider>();
+            var timeProvider = serviceProvider.GetRequiredService<TimeProvider>();
+            var options = Options.Create(
+                serviceProvider.GetRequiredService<IOptionsMonitor<S3BlobStorageOptions>>().Get(name)
+            );
+            var logger = serviceProvider.GetService<ILogger<S3BlobStorage>>() ?? NullLogger<S3BlobStorage>.Instance;
+            var s3Client = serviceProvider.GetRequiredKeyedService<S3BlobClient>(name).Client;
 
-                return _CreateS3Storage(
-                    s3Client,
-                    mimeTypeProvider,
-                    timeProvider,
-                    options,
-                    new S3BlobNamingNormalizer(),
-                    logger
-                );
-            }
-        );
+            return _CreateS3Storage(
+                s3Client,
+                mimeTypeProvider,
+                timeProvider,
+                options,
+                new S3BlobNamingNormalizer(),
+                logger
+            );
+        });
 
-        services.AddKeyedSingleton<IPresignedUrlBlobStorage>(
-            name,
-            (serviceProvider, _) =>
-                (IPresignedUrlBlobStorage)serviceProvider.GetRequiredKeyedService<IBlobStorage>(name)
+        services.AddKeyedSingleton<IPresignedUrlBlobStorage>(name, (serviceProvider, _) =>
+            (IPresignedUrlBlobStorage)serviceProvider.GetRequiredKeyedService<IBlobStorage>(name)
         );
 
         _AddContainerManager(services, name);
 
-        _AddHealthCheck(
-            services,
-            _CheckName + "-" + name,
-            storeKey: name,
-            serviceProvider =>
-                serviceProvider
-                    .GetRequiredService<IOptionsMonitor<S3BlobStorageOptions>>()
-                    .Get(name)
-                    .HealthCheckContainerName
+        _AddHealthCheck(services, _CheckName + "-" + name, storeKey: name, serviceProvider =>
+            serviceProvider
+                .GetRequiredService<IOptionsMonitor<S3BlobStorageOptions>>()
+                .Get(name)
+                .HealthCheckContainerName
         );
 
         return services;
@@ -448,13 +420,11 @@ public static class SetupS3Blob
 
     private static void _AddContainerManager(IServiceCollection services, string? storeKey)
     {
-        services.AddKeyedSingleton<IBlobContainerManager>(
-            storeKey,
-            (provider, key) =>
-                new S3BlobContainerManager(provider.GetRequiredKeyedService<S3BlobClient>(key).Client, _Normalizer)
-                {
-                    OwnsClient = false,
-                }
+        services.AddKeyedSingleton<IBlobContainerManager>(storeKey, (provider, key) =>
+            new S3BlobContainerManager(provider.GetRequiredKeyedService<S3BlobClient>(key).Client, _Normalizer)
+            {
+                OwnsClient = false,
+            }
         );
     }
 

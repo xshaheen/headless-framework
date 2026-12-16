@@ -21,16 +21,11 @@ public sealed class RateLimitingCatalogueTests : TestBase
     public async Task should_list_the_declared_purposes_by_name_with_the_shortest_window()
     {
         // given
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            limiter: static options =>
-            {
-                options.Purposes["password-reset.request"] = new AttemptQuota(3, TimeSpan.FromHours(1));
-                options.Purposes["otp.verify"] = new AttemptQuota(3, TimeSpan.FromMinutes(10));
-            }
-        );
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, limiter: static options =>
+        {
+            options.Purposes["password-reset.request"] = new AttemptQuota(3, TimeSpan.FromHours(1));
+            options.Purposes["otp.verify"] = new AttemptQuota(3, TimeSpan.FromMinutes(10));
+        });
 
         // when
         var body = await _ReadAsync(app);
@@ -75,11 +70,8 @@ public sealed class RateLimitingCatalogueTests : TestBase
     public async Task should_name_the_remote_cache_when_one_is_registered()
     {
         // given
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: static services => services.AddSingleton(Substitute.For<IRemoteCache>())
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, configure: static services =>
+            services.AddSingleton(Substitute.For<IRemoteCache>())
         );
 
         // when
@@ -93,11 +85,8 @@ public sealed class RateLimitingCatalogueTests : TestBase
     public async Task should_omit_the_counter_store_under_a_custom_limiter()
     {
         // given
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: static services => services.AddSingleton(Substitute.For<IAttemptLimiter>())
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, configure: static services =>
+            services.AddSingleton(Substitute.For<IAttemptLimiter>())
         );
 
         // when
@@ -111,11 +100,8 @@ public sealed class RateLimitingCatalogueTests : TestBase
     public async Task should_count_the_declared_purposes_in_the_platform_sidebar()
     {
         // given
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            limiter: static options => options.Purposes["otp.verify"] = new AttemptQuota(3, TimeSpan.FromMinutes(10))
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, limiter: static options =>
+            options.Purposes["otp.verify"] = new AttemptQuota(3, TimeSpan.FromMinutes(10))
         );
         using var client = RateLimitingHost.Client(app);
         var cookie = await RateLimitingHost.SignInAsync(client, "viewer", AbortToken);
@@ -141,11 +127,8 @@ public sealed class RateLimitingCatalogueTests : TestBase
     public async Task should_list_no_purposes_and_count_zero_when_none_is_declared()
     {
         // given
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            limiter: static options => options.Purposes.Clear()
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, limiter: static options =>
+            options.Purposes.Clear()
         );
         using var client = RateLimitingHost.Client(app);
         var cookie = await RateLimitingHost.SignInAsync(client, "viewer", AbortToken);
@@ -176,11 +159,8 @@ public sealed class RateLimitingCatalogueTests : TestBase
     {
         // given
         var catalog = new MutablePurposeCatalog { [RateLimitingHost.Purpose] = RateLimitingHost.FivePerFifteenMinutes };
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services => services.AddSingleton<IAttemptPurposeCatalog>(catalog)
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddSingleton<IAttemptPurposeCatalog>(catalog)
         );
         using var client = RateLimitingHost.Client(app);
         var cookie = await RateLimitingHost.SignInAsync(client, "viewer", AbortToken);

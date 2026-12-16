@@ -72,14 +72,12 @@ public sealed class CloudflareR2BlobsRegistrationTests
         services.AddHeadlessBlobs(blobs =>
         {
             blobs.AddNamed("r2store", instance => instance.UseCloudflareR2(_ConfigureR2));
-            blobs.AddNamed(
-                "local",
-                instance =>
-                    instance.UseCloudflareR2(options =>
-                    {
-                        _ConfigureR2(options);
-                        options.EndpointUrl = "http://[::1]:9000";
-                    })
+            blobs.AddNamed("local", instance =>
+                instance.UseCloudflareR2(options =>
+                {
+                    _ConfigureR2(options);
+                    options.EndpointUrl = "http://[::1]:9000";
+                })
             );
             blobs.AddNamed("awsstore", instance => instance.UseS3(options => options.DisablePayloadSigning = false));
         });

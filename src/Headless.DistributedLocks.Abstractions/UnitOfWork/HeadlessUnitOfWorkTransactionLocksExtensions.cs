@@ -41,13 +41,11 @@ public static class HeadlessUnitOfWorkTransactionLocksExtensions
             {
                 Argument.IsNotNull(unitOfWork);
 
-                var feature =
-                    unitOfWork.GetFeature<IUnitOfWorkTransactionLocks>()
+                var feature = unitOfWork.GetFeature<IUnitOfWorkTransactionLocks>()
                     ?? throw new InvalidOperationException(_NotRegisteredMessage);
 
-                return unitOfWork.GetOrAdd(
-                    feature,
-                    static (unit, locks) => new UnitOfWorkTransactionLocks(locks, unit)
+                return unitOfWork.GetOrAdd(feature, static (unit, locks) =>
+                    new UnitOfWorkTransactionLocks(locks, unit)
                 );
             }
         }

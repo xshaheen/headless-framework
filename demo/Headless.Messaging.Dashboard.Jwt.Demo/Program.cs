@@ -76,38 +76,34 @@ app.UseRouting();
 
 app.MapGet("/", () => Results.LocalRedirect("/index.html", permanent: true));
 
-app.MapPost(
-    "/security/createToken",
-    [AllowAnonymous]
-    (User user) =>
+app.MapPost("/security/createToken", [AllowAnonymous] (User user) =>
+{
+    if (user is { UserName: "bob", Password: "bob" })
     {
-        if (user is { UserName: "bob", Password: "bob" })
+        var tokenDescriptor = new SecurityTokenDescriptor
         {
-            var tokenDescriptor = new SecurityTokenDescriptor
-            {
-                Subject = new ClaimsIdentity([
-                    new Claim("Id", Guid.NewGuid().ToString()),
-                    new Claim(JwtRegisteredClaimNames.Sub, user.UserName),
-                    new Claim(JwtRegisteredClaimNames.Email, user.UserName),
-                    new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
-                ]),
-                Expires = DateTime.UtcNow.AddMinutes(60),
-                Issuer = "Test",
-                Audience = "Test",
-                SigningCredentials = new SigningCredentials(
-                    new SymmetricSecurityKey(key),
-                    SecurityAlgorithms.HmacSha512Signature
-                ),
-            };
-            var tokenHandler = new JwtSecurityTokenHandler();
-            var token = tokenHandler.CreateToken(tokenDescriptor);
-            var stringToken = tokenHandler.WriteToken(token);
-            return Results.Ok(stringToken);
-        }
-
-        return Results.Unauthorized();
+            Subject = new ClaimsIdentity([
+                new Claim("Id", Guid.NewGuid().ToString()),
+                new Claim(JwtRegisteredClaimNames.Sub, user.UserName),
+                new Claim(JwtRegisteredClaimNames.Email, user.UserName),
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+            ]),
+            Expires = DateTime.UtcNow.AddMinutes(60),
+            Issuer = "Test",
+            Audience = "Test",
+            SigningCredentials = new SigningCredentials(
+                new SymmetricSecurityKey(key),
+                SecurityAlgorithms.HmacSha512Signature
+            ),
+        };
+        var tokenHandler = new JwtSecurityTokenHandler();
+        var token = tokenHandler.CreateToken(tokenDescriptor);
+        var stringToken = tokenHandler.WriteToken(token);
+        return Results.Ok(stringToken);
     }
-);
+
+    return Results.Unauthorized();
+});
 
 app.UseAuthentication();
 app.UseAuthorization();

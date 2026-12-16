@@ -207,10 +207,7 @@ internal sealed class MembershipService(
 
         // Renew only the lease this beat started from; a fail-stop, leave, or loss that landed while the beat was in
         // flight must not be undone by its late success.
-        var renewed = lease with
-        {
-            AnchorTimestamp = started,
-        };
+        var renewed = lease with { AnchorTimestamp = started };
 
         if (!_TryReplaceLease(lease, renewed))
         {

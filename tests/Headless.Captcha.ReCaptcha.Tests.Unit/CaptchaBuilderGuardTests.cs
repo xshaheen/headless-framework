@@ -75,12 +75,9 @@ public sealed class CaptchaBuilderGuardTests
 
         Action act = () =>
             services.AddHeadlessCaptcha(builder =>
-                builder.AddNamed(
-                    "empty",
-                    _ =>
-                    { /* intentionally selects no provider */
-                    }
-                )
+                builder.AddNamed("empty", _ =>
+                { /* intentionally selects no provider */
+                })
             );
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*exactly one provider*");

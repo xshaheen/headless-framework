@@ -72,9 +72,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             }
 
             // The pass that finds nothing left parks the loop for a full period.
-            (await clock.WaitForTimerAsync(AbortToken))
-                .Should()
-                .Be(_period);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
 
             await manager.Received(drainingPasses + 1).RunTimedOutTickers(Arg.Any<CancellationToken>());
             await manager.Received(1).ReclaimStalledResources(Arg.Any<CancellationToken>());
@@ -98,9 +96,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         try
         {
             // Pass 1 sweeps; pass 2, 10 ms later, does not.
-            (await clock.WaitForTimerAsync(AbortToken))
-                .Should()
-                .Be(_drainSpin);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
             clock.Advance(_drainSpin);
             (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
 

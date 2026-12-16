@@ -324,9 +324,8 @@ public sealed class DisposableSemaphoreSlotTests : TestBase
         // given
         var resource = Faker.Random.AlphaNumeric(10);
         var deregisterCount = 0;
-        var slot = await _AcquireSlotAsync(
-            resource,
-            deregisterMonitor: (_, _) => Interlocked.Increment(ref deregisterCount)
+        var slot = await _AcquireSlotAsync(resource, deregisterMonitor: (_, _) =>
+            Interlocked.Increment(ref deregisterCount)
         );
         await using var monitor = new LeaseMonitor(
             slot,
@@ -354,9 +353,8 @@ public sealed class DisposableSemaphoreSlotTests : TestBase
         // given
         var resource = Faker.Random.AlphaNumeric(10);
         var deregisterCount = 0;
-        var slot = await _AcquireSlotAsync(
-            resource,
-            deregisterMonitor: (_, _) => Interlocked.Increment(ref deregisterCount)
+        var slot = await _AcquireSlotAsync(resource, deregisterMonitor: (_, _) =>
+            Interlocked.Increment(ref deregisterCount)
         );
         await using var monitor = new LeaseMonitor(
             slot,

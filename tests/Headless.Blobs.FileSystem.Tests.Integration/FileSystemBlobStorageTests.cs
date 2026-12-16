@@ -320,9 +320,7 @@ public sealed class FileSystemBlobStorageTests : BlobStorageTestsBase
         }
 
         // then
-        (await storage.GetBlobContentAsync(destination, AbortToken))
-            .Should()
-            .Be("original");
+        (await storage.GetBlobContentAsync(destination, AbortToken)).Should().Be("original");
         (await storage.GetBlobInfoAsync(destination, AbortToken))!.Metadata.Should().Contain("version", "1");
         Directory
             .EnumerateFiles(containerDirectory)

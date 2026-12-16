@@ -39,8 +39,7 @@ public sealed class TusUploadsTests : TestBase
         return new TusEndpointTestHostSetup
         {
             ConfigureServices = configureServices,
-            ConfigureTus =
-                configureTus
+            ConfigureTus = configureTus
                 ?? (
                     static (tus, store) =>
                         tus.UseStore(store)
@@ -78,31 +77,26 @@ public sealed class TusUploadsTests : TestBase
             mapUploads: endpoints =>
             {
                 endpoints.MapHeadlessTus(_Route);
-                endpoints.MapPost(
-                    _Claims + "/{fileId}",
-                    async context =>
-                    {
-                        var uploads = context.RequestServices.GetRequiredService<ITusUploads>();
-                        using var disconnected = CancellationTokenSource.CreateLinkedTokenSource(
-                            context.RequestAborted
-                        );
-                        var consumed = await uploads.TryConsumeAsync(
-                            (string)context.Request.RouteValues["fileId"]!,
-                            async (_, content, token) =>
-                            {
-                                content.Position.Should().Be(0);
-                                content.Seek(-1, SeekOrigin.End);
-                                var last = new byte[1];
-                                await content.ReadExactlyAsync(last, token);
-                                last[0].Should().Be(bytes[^1]);
-                                await disconnected.CancelAsync();
-                            },
-                            new TusConsumeOptions { RequireSeekable = true },
-                            disconnected.Token
-                        );
-                        context.Response.StatusCode = consumed ? 422 : 404;
-                    }
-                );
+                endpoints.MapPost(_Claims + "/{fileId}", async context =>
+                {
+                    var uploads = context.RequestServices.GetRequiredService<ITusUploads>();
+                    using var disconnected = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+                    var consumed = await uploads.TryConsumeAsync(
+                        (string)context.Request.RouteValues["fileId"]!,
+                        async (_, content, token) =>
+                        {
+                            content.Position.Should().Be(0);
+                            content.Seek(-1, SeekOrigin.End);
+                            var last = new byte[1];
+                            await content.ReadExactlyAsync(last, token);
+                            last[0].Should().Be(bytes[^1]);
+                            await disconnected.CancelAsync();
+                        },
+                        new TusConsumeOptions { RequireSeekable = true },
+                        disconnected.Token
+                    );
+                    context.Response.StatusCode = consumed ? 422 : 404;
+                });
             }
         );
         await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
@@ -140,26 +134,23 @@ public sealed class TusUploadsTests : TestBase
         var setup = _Setup(mapUploads: endpoints =>
         {
             endpoints.MapHeadlessTus(_Route);
-            endpoints.MapPost(
-                _Claims + "/{fileId}",
-                async context =>
-                {
-                    var uploads = context.RequestServices.GetRequiredService<ITusUploads>();
-                    var consumed = await uploads.TryConsumeAsync(
-                        (string)context.Request.RouteValues["fileId"]!,
-                        async (_, _, token) =>
+            endpoints.MapPost(_Claims + "/{fileId}", async context =>
+            {
+                var uploads = context.RequestServices.GetRequiredService<ITusUploads>();
+                var consumed = await uploads.TryConsumeAsync(
+                    (string)context.Request.RouteValues["fileId"]!,
+                    async (_, _, token) =>
+                    {
+                        if (Interlocked.Increment(ref calls) == 1)
                         {
-                            if (Interlocked.Increment(ref calls) == 1)
-                            {
-                                entered.SetResult();
-                                await resume.Task.WaitAsync(token);
-                            }
-                        },
-                        context.RequestAborted
-                    );
-                    context.Response.StatusCode = consumed ? 204 : 404;
-                }
-            );
+                            entered.SetResult();
+                            await resume.Task.WaitAsync(token);
+                        }
+                    },
+                    context.RequestAborted
+                );
+                context.Response.StatusCode = consumed ? 204 : 404;
+            });
         });
         await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
         var first = await _UploadAsync(host, [1]);
@@ -279,18 +270,14 @@ public sealed class TusUploadsTests : TestBase
         var fileId = TusEndpointTestHost.FileIdOf(location);
 
         // when, then - neither lookup returns it
-        (await _ClaimAsync(host, location))
-            .Status.Should()
-            .Be(HttpStatusCode.NotFound);
+        (await _ClaimAsync(host, location)).Status.Should().Be(HttpStatusCode.NotFound);
         (await uploads.FindUncheckedAsync(fileId, AbortToken)).Should().BeNull();
 
         // when - the rest arrives
         (await host.PatchAsync(location, content[100..], offset: 100)).Dispose();
 
         // then - both do
-        (await _ClaimAsync(host, location))
-            .Content.Should()
-            .Equal(content);
+        (await _ClaimAsync(host, location)).Content.Should().Equal(content);
         (await uploads.FindUncheckedAsync(fileId, AbortToken)).Should().NotBeNull();
     }
 
@@ -461,9 +448,7 @@ public sealed class TusUploadsTests : TestBase
         try
         {
             // when, then - a lookup does not judge an upload a write may still change
-            (await _ClaimAsync(host, location))
-                .Status.Should()
-                .Be(HttpStatusCode.NotFound);
+            (await _ClaimAsync(host, location)).Status.Should().Be(HttpStatusCode.NotFound);
         }
         finally
         {
@@ -471,9 +456,7 @@ public sealed class TusUploadsTests : TestBase
         }
 
         // and once the lock is free the upload is found
-        (await _ClaimAsync(host, location))
-            .Content.Should()
-            .Equal(content);
+        (await _ClaimAsync(host, location)).Content.Should().Equal(content);
     }
 
     [Fact]
@@ -487,9 +470,7 @@ public sealed class TusUploadsTests : TestBase
         using var refused = await _PatchWithChecksumAsync(host, location, content[100..], 100, Faker.Random.Bytes(20));
 
         // then - the store took the bytes back, so the upload is not finished
-        ((int)refused.StatusCode)
-            .Should()
-            .Be(460);
+        ((int)refused.StatusCode).Should().Be(460);
         (await _ClaimAsync(host, location)).Status.Should().Be(HttpStatusCode.NotFound);
 
         // when - the same bytes arrive with their own checksum
@@ -651,18 +632,14 @@ public sealed class TusUploadsTests : TestBase
         locks.Held = true;
 
         // then - neither lookup returns it
-        (await _ClaimAsync(host, location))
-            .Status.Should()
-            .Be(HttpStatusCode.NotFound);
+        (await _ClaimAsync(host, location)).Status.Should().Be(HttpStatusCode.NotFound);
         (await uploads.FindUncheckedAsync(fileId, AbortToken)).Should().BeNull();
 
         // when - it is free again
         locks.Held = false;
 
         // then - both do
-        (await _ClaimAsync(host, location))
-            .Content.Should()
-            .Equal(content);
+        (await _ClaimAsync(host, location)).Content.Should().Equal(content);
         (await uploads.FindUncheckedAsync(fileId, AbortToken)).Should().NotBeNull();
     }
 
@@ -689,17 +666,13 @@ public sealed class TusUploadsTests : TestBase
         byte[] checksum
     )
     {
-        return host.SendAsync(
-            HttpMethod.Patch,
-            location,
-            request =>
-            {
-                request.Headers.Add("Upload-Offset", offset.ToString(CultureInfo.InvariantCulture));
-                request.Headers.Add("Upload-Checksum", $"sha1 {Convert.ToBase64String(checksum)}");
-                request.Content = new ByteArrayContent(body);
-                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
-            }
-        );
+        return host.SendAsync(HttpMethod.Patch, location, request =>
+        {
+            request.Headers.Add("Upload-Offset", offset.ToString(CultureInfo.InvariantCulture));
+            request.Headers.Add("Upload-Checksum", $"sha1 {Convert.ToBase64String(checksum)}");
+            request.Content = new ByteArrayContent(body);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
+        });
     }
 
     private static string _ClaimUri(string location, string? endpoint)

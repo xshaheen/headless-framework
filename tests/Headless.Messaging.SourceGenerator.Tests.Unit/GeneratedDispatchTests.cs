@@ -288,14 +288,11 @@ public sealed class GeneratedDispatchTests : TestBase
         var probe = new DispatchProbe();
         var consumerType = declarations[0].ConsumerType;
         var services = new ServiceCollection().AddSingleton(probe);
-        services.AddSingleton(
-            consumerType,
-            sp =>
-            {
-                probe.Calls.Add("resolved");
-                return ActivatorUtilities.CreateInstance(sp, consumerType);
-            }
-        );
+        services.AddSingleton(consumerType, sp =>
+        {
+            probe.Calls.Add("resolved");
+            return ActivatorUtilities.CreateInstance(sp, consumerType);
+        });
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -353,14 +350,11 @@ public sealed class GeneratedDispatchTests : TestBase
         var priceCache = declarations.Single(x => string.Equals(x.Identity, _PriceCache, StringComparison.Ordinal));
         var probe = new DispatchProbe();
         var services = new ServiceCollection().AddSingleton(probe);
-        services.AddSingleton(
-            priceCache.ConsumerType,
-            sp =>
-            {
-                probe.Calls.Add("resolved");
-                return ActivatorUtilities.CreateInstance(sp, priceCache.ConsumerType);
-            }
-        );
+        services.AddSingleton(priceCache.ConsumerType, sp =>
+        {
+            probe.Calls.Add("resolved");
+            return ActivatorUtilities.CreateInstance(sp, priceCache.ConsumerType);
+        });
         await using var provider = services.BuildServiceProvider();
 
         // when

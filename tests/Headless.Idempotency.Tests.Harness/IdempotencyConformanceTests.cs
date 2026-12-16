@@ -714,9 +714,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .BeEquivalentTo(releasedBefore, "a refused completion writes nothing");
 
         // Released twice: the second release reports success and writes nothing.
-        (await host.Operations.ReleaseAsync(released, AbortToken))
-            .Should()
-            .Be(IdempotentLeaseStatus.Released);
+        (await host.Operations.ReleaseAsync(released, AbortToken)).Should().Be(IdempotentLeaseStatus.Released);
         (await Fixture.ReadRecordAsync(HostKey(releasedKey), AbortToken))
             .Should()
             .BeEquivalentTo(releasedBefore, "a repeated release writes nothing");

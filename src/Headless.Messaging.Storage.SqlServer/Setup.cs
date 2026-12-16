@@ -59,13 +59,11 @@ public static class SetupMessagingSqlServer
         public MessagingSetupBuilder UseSqlServer(IConfiguration configuration)
         {
             Argument.IsNotNull(configuration);
-            return _AddSqlServerStorageCore(
-                setup,
-                services =>
-                    services
-                        .AddOptions<SqlServerOptions, SqlServerOptionsValidator>()
-                        .Bind(configuration)
-                        .Configure(options => options.Version = setup.Options.Version)
+            return _AddSqlServerStorageCore(setup, services =>
+                services
+                    .AddOptions<SqlServerOptions, SqlServerOptionsValidator>()
+                    .Bind(configuration)
+                    .Configure(options => options.Version = setup.Options.Version)
             );
         }
 
@@ -77,9 +75,8 @@ public static class SetupMessagingSqlServer
         {
             Argument.IsNotNull(configure);
             configure += options => options.Version = setup.Options.Version;
-            return _AddSqlServerStorageCore(
-                setup,
-                services => services.Configure<SqlServerOptions, SqlServerOptionsValidator>(configure)
+            return _AddSqlServerStorageCore(setup, services =>
+                services.Configure<SqlServerOptions, SqlServerOptionsValidator>(configure)
             );
         }
 
@@ -91,9 +88,8 @@ public static class SetupMessagingSqlServer
         {
             Argument.IsNotNull(configure);
             configure += (options, _) => options.Version = setup.Options.Version;
-            return _AddSqlServerStorageCore(
-                setup,
-                services => services.Configure<SqlServerOptions, SqlServerOptionsValidator>(configure)
+            return _AddSqlServerStorageCore(setup, services =>
+                services.Configure<SqlServerOptions, SqlServerOptionsValidator>(configure)
             );
         }
     }

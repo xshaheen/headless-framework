@@ -38,18 +38,14 @@ public static class BusNameBuilder
         var hash = identity.ToSha256()[..HashLength];
         var readableLength = Math.Min(identity.Length, rules.MaxLength - HashLength - 1);
 
-        var readable = string.Create(
-            readableLength,
-            (identity, rules),
-            static (span, state) =>
+        var readable = string.Create(readableLength, (identity, rules), static (span, state) =>
+        {
+            for (var i = 0; i < span.Length; i++)
             {
-                for (var i = 0; i < span.Length; i++)
-                {
-                    var c = state.identity[i];
-                    span[i] = state.rules.IsAllowed(c) ? c : _Replacement;
-                }
+                var c = state.identity[i];
+                span[i] = state.rules.IsAllowed(c) ? c : _Replacement;
             }
-        );
+        });
 
         readable = rules.AlphanumericBoundaries ? _TrimToAlphanumeric(readable) : readable.TrimEnd(_Replacement);
 

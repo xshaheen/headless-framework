@@ -81,15 +81,11 @@ public sealed class AzureServiceBusConsumerConcurrencyTests : TestBase
     public async Task should_spend_the_consumer_concurrency_on_sessions_one_message_each(MessageLane lane)
     {
         // given
-        await using var client = _CreateClient(
-            concurrency: 4,
-            lane,
-            options =>
-            {
-                options.EnableSessions = true;
-                options.PrefetchCount = 3;
-            }
-        );
+        await using var client = _CreateClient(concurrency: 4, lane, options =>
+        {
+            options.EnableSessions = true;
+            options.PrefetchCount = 3;
+        });
 
         // when
         await _OpenAsync(client, lane);

@@ -56,10 +56,8 @@ internal static class SampleApi
             .WithMetadata(new RequireIfMatchAttribute())
             .RequireAuthorization();
 
-        app.MapPut(
-                "/orders/{id:int}/bound",
-                (int id, [FromHeader(Name = "If-Match")] string? ifMatch) =>
-                    TypedResults.Ok(ifMatch ?? id.ToString(CultureInfo.InvariantCulture))
+        app.MapPut("/orders/{id:int}/bound", (int id, [FromHeader(Name = "If-Match")] string? ifMatch) =>
+                TypedResults.Ok(ifMatch ?? id.ToString(CultureInfo.InvariantCulture))
             )
             .WithMetadata(new RequireIfMatchAttribute());
 
@@ -133,9 +131,8 @@ internal static class SampleApi
         app.MapPost("/payments", (CreateOrderRequest request) => TypedResults.Ok(request.Name))
             .RequireIdempotencyKey()
             .AllowAnonymous();
-        app.MapPut(
-                "/payments/{id:int}",
-                (int id, [FromHeader(Name = "Idempotency-Key")] string? key) => TypedResults.NoContent()
+        app.MapPut("/payments/{id:int}", (int id, [FromHeader(Name = "Idempotency-Key")] string? key) =>
+                TypedResults.NoContent()
             )
             .WithIdempotency(options =>
             {
@@ -151,9 +148,8 @@ internal static class SampleApi
             .WithIdempotency(options => options.MismatchStatusCode = StatusCodes.Status409Conflict)
             .AllowAnonymous();
 
-        app.MapGet(
-                "/contract",
-                ([FromHeader(Name = "X-Request-Source")] string? source) => TypedResults.Ok(source ?? "")
+        app.MapGet("/contract", ([FromHeader(Name = "X-Request-Source")] string? source) =>
+                TypedResults.Ok(source ?? "")
             )
             .WithMetadata(
                 new HttpContractMetadata
@@ -177,25 +173,21 @@ internal static class SampleApi
             .AllowAnonymous();
 
         // The return type is declared because the compiler emits no nullable annotations for an inferred one.
-        app.MapGet(
-            "/envelopes/nullable",
-            Ok<DataEnvelope<string?>> () => TypedResults.Ok(new DataEnvelope<string?>(null))
+        app.MapGet("/envelopes/nullable", Ok<DataEnvelope<string?>> () =>
+            TypedResults.Ok(new DataEnvelope<string?>(null))
         );
         app.MapGet("/envelopes/plain", () => TypedResults.Ok(new DataEnvelope<string>("x")));
 
         // The framework envelopes, named in full because this file declares its own DataEnvelope<T>.
-        app.MapGet(
-            "/envelopes/tagged",
-            () => TypedResults.Ok(new Headless.Primitives.DataEnvelope<OrderView>(new OrderView()))
+        app.MapGet("/envelopes/tagged", () =>
+            TypedResults.Ok(new Headless.Primitives.DataEnvelope<OrderView>(new OrderView()))
         );
         app.MapGet("/envelopes/tagged-value", () => TypedResults.Ok(new ValueEnvelope<OrderView>(new OrderView())));
-        app.MapGet(
-            "/envelopes/tagged-operations",
-            () => TypedResults.Ok(new OperationsDataEnvelope<OrderView>(new OrderView()))
+        app.MapGet("/envelopes/tagged-operations", () =>
+            TypedResults.Ok(new OperationsDataEnvelope<OrderView>(new OrderView()))
         );
-        app.MapGet(
-            "/envelopes/untagged",
-            () => TypedResults.Ok(new Headless.Primitives.DataEnvelope<CreateOrderRequest>(new CreateOrderRequest()))
+        app.MapGet("/envelopes/untagged", () =>
+            TypedResults.Ok(new Headless.Primitives.DataEnvelope<CreateOrderRequest>(new CreateOrderRequest()))
         );
 
         app.MapPut("/orders/{id:int}/create-only", (int id) => TypedResults.NoContent())

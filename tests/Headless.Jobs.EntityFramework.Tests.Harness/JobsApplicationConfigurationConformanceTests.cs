@@ -154,9 +154,8 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
         await using var host = await _StartApplicationHostAsync<HeadlessApplicationContext>(
             "application-scope-per-write",
             services =>
-                services.AddHeadlessDbContext<HeadlessApplicationContext>(
-                    fixture.ConfigureStore,
-                    static options => options.AddSaveEntryProcessor<ScopeProbeProcessor>(ServiceLifetime.Scoped)
+                services.AddHeadlessDbContext<HeadlessApplicationContext>(fixture.ConfigureStore, static options =>
+                    options.AddSaveEntryProcessor<ScopeProbeProcessor>(ServiceLifetime.Scoped)
                 ),
             development: true,
             configureUnitOfWork: true,

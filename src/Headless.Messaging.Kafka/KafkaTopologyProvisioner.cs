@@ -26,8 +26,8 @@ internal sealed class KafkaTopologyProvisioner(
 {
     private readonly KafkaMessagingOptions _options = options.Value;
 
-    private readonly Func<AdminClientConfig, IAdminClient> _adminClientFactory =
-        adminClientFactory ?? KafkaTopics.BuildAdminClient;
+    private readonly Func<AdminClientConfig, IAdminClient> _adminClientFactory = adminClientFactory
+        ?? KafkaTopics.BuildAdminClient;
 
     private readonly KafkaTopics.Describer _describeTopics = describeTopics ?? KafkaTopics.DescribeSettlingAsync;
 

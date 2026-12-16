@@ -131,13 +131,8 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
                 );
             }
 
-            ChaosReport.Record(
-                fixture.Store,
-                _Scenario,
-                violations,
-                verdict.Describe(),
-                verdict.Evidence(),
-                line => output?.WriteLine(line)
+            ChaosReport.Record(fixture.Store, _Scenario, violations, verdict.Describe(), verdict.Evidence(), line =>
+                output?.WriteLine(line)
             );
 
             _AssertOracleCatchesSabotage(ids, ledger, finals);

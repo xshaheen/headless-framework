@@ -69,9 +69,7 @@ public sealed class PermissionsUnitOfWorkTests(PermissionsTestFixture fixture) :
         }
 
         // then
-        (await repository.GetListAsync("Role", "admin", AbortToken))
-            .Should()
-            .BeEmpty();
+        (await repository.GetListAsync("Role", "admin", AbortToken)).Should().BeEmpty();
     }
 
     [Fact]
@@ -96,9 +94,7 @@ public sealed class PermissionsUnitOfWorkTests(PermissionsTestFixture fixture) :
         }
 
         // then
-        (await repository.GetListAsync("Role", "admin", AbortToken))
-            .Should()
-            .BeEmpty();
+        (await repository.GetListAsync("Role", "admin", AbortToken)).Should().BeEmpty();
     }
 
     [Fact]

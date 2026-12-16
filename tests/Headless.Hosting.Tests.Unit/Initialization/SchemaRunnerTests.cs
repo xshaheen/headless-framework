@@ -158,9 +158,7 @@ public sealed class SchemaRunnerTests : TestBase
 
         runner.ExportScript(FakeDialect.Instance).Should().Contain("ALPHA 1;").And.Contain("INSERT s1 'Alpha' '1'");
         // The contribution's connection factory throws, so reaching its database would fail these calls.
-        (await runner.ApplyAsync(AbortToken))
-            .AppliedSteps.Should()
-            .BeEmpty();
+        (await runner.ApplyAsync(AbortToken)).AppliedSteps.Should().BeEmpty();
         (await runner.VerifyAsync(AbortToken)).Should().BeEmpty();
         (await runner.RunAsync(SchemaRunnerMode.Verify, AbortToken)).Should().BeEmpty();
     }

@@ -70,8 +70,8 @@ internal sealed class BatchSubscribeExecutor(
 
     private readonly IMessageClaimCheck? _claimCheck = provider.GetService<IMessageClaimCheck>();
 
-    private readonly IConsumeBatchMiddlewarePipeline _pipeline =
-        provider.GetService<IConsumeBatchMiddlewarePipeline>() ?? new ConsumeBatchMiddlewarePipeline(provider);
+    private readonly IConsumeBatchMiddlewarePipeline _pipeline = provider.GetService<IConsumeBatchMiddlewarePipeline>()
+        ?? new ConsumeBatchMiddlewarePipeline(provider);
 
     // The batch runs from the inbox, away from the transport that delivered its messages, so its messaging.system comes
     // from the transport registered for the consumer's lane, as for a single message.
@@ -208,8 +208,7 @@ internal sealed class BatchSubscribeExecutor(
         for (var i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
-            var recovery =
-                RetryHelper.DetectCrashRecoveredReservation(row.Retries, row.InlineAttempts, run.Budget)
+            var recovery = RetryHelper.DetectCrashRecoveredReservation(row.Retries, row.InlineAttempts, run.Budget)
                 ?? RetryHelper.DetectBudgetOverrun(row.Retries, run.Budget);
             if (recovery is not { Result.Exception: { } reason })
             {
@@ -407,8 +406,7 @@ internal sealed class BatchSubscribeExecutor(
         List<MediumMessage> rows
     )
     {
-        var messageType =
-            run.Descriptor.MessageType
+        var messageType = run.Descriptor.MessageType
             ?? throw new InvalidOperationException(
                 $"Batch consumer {run.Descriptor.ConsumerType.Name} of message '{run.Descriptor.MessageName}' declares "
                     + "no message type."
@@ -741,8 +739,7 @@ internal sealed class BatchSubscribeExecutor(
         cancellationToken.ThrowIfCancellationRequested();
 
         var descriptor = run.Descriptor;
-        var binding =
-            descriptor.MessageBinding
+        var binding = descriptor.MessageBinding
             ?? throw new InvalidOperationException(
                 $"Batch consumer {descriptor.ConsumerType.FullName ?? descriptor.ConsumerType.Name} of message "
                     + $"'{descriptor.MessageName}' declares no message type."

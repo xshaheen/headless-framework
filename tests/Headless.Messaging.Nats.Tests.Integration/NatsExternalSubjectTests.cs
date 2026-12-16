@@ -30,9 +30,8 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
     {
         // given
         var scope = TestScope.Create();
-        await using var host = await _StartHostAsync(
-            scope,
-            streams => streams.Own(scope.Stream, s => s.Subjects(scope.StreamSubjects))
+        await using var host = await _StartHostAsync(scope, streams =>
+            streams.Own(scope.Stream, s => s.Subjects(scope.StreamSubjects))
         );
         var subject = scope.Subject("t1", "r9");
 
@@ -115,9 +114,8 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         var before = (await js.GetStreamAsync(scope.Stream, cancellationToken: AbortToken)).Info.Config;
 
         // when: the host starts, a foreign producer publishes, and Headless publishes to the bound stream
-        await using var host = await _StartHostAsync(
-            scope,
-            streams => streams.Bind(scope.Stream, scope.StreamSubjects)
+        await using var host = await _StartHostAsync(scope, streams =>
+            streams.Bind(scope.Stream, scope.StreamSubjects)
         );
         await _PublishNativeAsync(scope.Subject("t1", "r1"), """{"value":"foreign"}""");
         await host
@@ -206,9 +204,8 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
 
         // when
         var act = () =>
-            _StartHostAsync(
-                scope,
-                streams => streams.Own(scope.Stream, s => s.Subjects($"{scope.Root}.t1.runs.*.result"))
+            _StartHostAsync(scope, streams =>
+                streams.Own(scope.Stream, s => s.Subjects($"{scope.Root}.t1.runs.*.result"))
             );
 
         // then: startup names the contract and the filter, and nothing was created on the broker
@@ -248,9 +245,8 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
                     queue
                         .RawPayload()
                         .UseNats(nats =>
-                            nats.ExternalSubject(
-                                scope.Filter,
-                                s => s.PublishTo(r => scope.Subject(r.Tenant, r.Run)).TenantFromSubjectToken(1)
+                            nats.ExternalSubject(scope.Filter, s =>
+                                s.PublishTo(r => scope.Subject(r.Tenant, r.Run)).TenantFromSubjectToken(1)
                             )
                         )
                 );

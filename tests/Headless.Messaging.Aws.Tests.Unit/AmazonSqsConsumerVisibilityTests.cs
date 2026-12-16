@@ -68,14 +68,11 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
                 polled.TrySetResult(call.Arg<ReceiveMessageRequest>());
                 return new ReceiveMessageResponse { Messages = [] };
             });
-        await using var client = _CreateClient(
-            concurrency: 1,
-            options =>
-            {
-                options.VisibilityTimeout = TimeSpan.FromMinutes(2);
-                options.ReceiveWaitTime = TimeSpan.FromSeconds(20);
-            }
-        );
+        await using var client = _CreateClient(concurrency: 1, options =>
+        {
+            options.VisibilityTimeout = TimeSpan.FromMinutes(2);
+            options.ReceiveWaitTime = TimeSpan.FromSeconds(20);
+        });
         using var cts = new CancellationTokenSource();
 
         // when
@@ -234,9 +231,7 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
         finishBeat.TrySetResult(new ChangeMessageVisibilityBatchResponse());
 
         // then: the short reject visibility is the last word
-        (await rejectSentAfterBeat.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken))
-            .Should()
-            .BeTrue();
+        (await rejectSentAfterBeat.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken)).Should().BeTrue();
         await cts.CancelAsync();
         await _IgnoreCancellationAsync(listening);
     }

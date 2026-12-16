@@ -125,8 +125,8 @@ internal sealed class CequensSmsSender(
         // At most two attempts: a 401 invalidates a stale cached token so the retry re-authenticates.
         for (var attempt = 0; ; attempt++)
         {
-            var jwtToken =
-                await _GetTokenRequestAsync(httpClient, cancellationToken).ConfigureAwait(false) ?? _options.Token;
+            var jwtToken = await _GetTokenRequestAsync(httpClient, cancellationToken).ConfigureAwait(false)
+                ?? _options.Token;
 
             if (string.IsNullOrEmpty(jwtToken))
             {

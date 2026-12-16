@@ -38,45 +38,39 @@ internal sealed class DevInboxEndpoints(DevInboxChannels channels)
         DevInboxNoStore.Apply(routes.MapGet("/channels", _Channels));
 
         DevInboxNoStore.Apply(
-            routes.MapGet(
-                "/emails",
-                (string? search, string? before, int? limit) =>
-                    _List(
-                        _channels.Email,
-                        EmailSetup,
-                        search,
-                        before,
-                        limit,
-                        DevInboxJsonContext.Default.DevInboxListDevInboxEmailRow
-                    )
+            routes.MapGet("/emails", (string? search, string? before, int? limit) =>
+                _List(
+                    _channels.Email,
+                    EmailSetup,
+                    search,
+                    before,
+                    limit,
+                    DevInboxJsonContext.Default.DevInboxListDevInboxEmailRow
+                )
             )
         );
         DevInboxNoStore.Apply(
-            routes.MapGet(
-                "/sms",
-                (string? search, string? before, int? limit) =>
-                    _List(
-                        _channels.Sms,
-                        _SmsSetup,
-                        search,
-                        before,
-                        limit,
-                        DevInboxJsonContext.Default.DevInboxListDevInboxSmsRow
-                    )
+            routes.MapGet("/sms", (string? search, string? before, int? limit) =>
+                _List(
+                    _channels.Sms,
+                    _SmsSetup,
+                    search,
+                    before,
+                    limit,
+                    DevInboxJsonContext.Default.DevInboxListDevInboxSmsRow
+                )
             )
         );
         DevInboxNoStore.Apply(
-            routes.MapGet(
-                "/push",
-                (string? search, string? before, int? limit) =>
-                    _List(
-                        _channels.Push,
-                        _PushSetup,
-                        search,
-                        before,
-                        limit,
-                        DevInboxJsonContext.Default.DevInboxListDevInboxPushRow
-                    )
+            routes.MapGet("/push", (string? search, string? before, int? limit) =>
+                _List(
+                    _channels.Push,
+                    _PushSetup,
+                    search,
+                    before,
+                    limit,
+                    DevInboxJsonContext.Default.DevInboxListDevInboxPushRow
+                )
             )
         );
 

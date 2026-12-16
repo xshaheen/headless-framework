@@ -84,9 +84,8 @@ public sealed class BatchConsumeTelemetryTests : TestBase
         using var listener = _StartActivityListener();
         var measurements = new ConcurrentBag<(string Instrument, KeyValuePair<string, object?>[] Tags)>();
         using var meterListener = _StartMeterListener(measurements);
-        await using var host = await _StartAsync(
-            maxSize: 3,
-            configureServices: static services => new MessagingBuilder(services).AddTenantPropagationServices()
+        await using var host = await _StartAsync(maxSize: 3, configureServices: static services =>
+            new MessagingBuilder(services).AddTenantPropagationServices()
         );
 
         // when
@@ -173,12 +172,10 @@ public sealed class BatchConsumeTelemetryTests : TestBase
                 setup.AddModule<BatchExecutionModule>();
                 setup.Options.RetryProcessor.AdaptivePolling = false;
                 setup.Options.RetryProcessor.BaseInterval = PipelineHosts.PollInterval;
-                setup.Tune(
-                    BatchExecutionConsumer.Identity,
-                    consumer =>
-                        consumer
-                            .Batch(maxSize, _MaxWait)
-                            .FailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay))
+                setup.Tune(BatchExecutionConsumer.Identity, consumer =>
+                    consumer
+                        .Batch(maxSize, _MaxWait)
+                        .FailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay))
                 );
             },
             services =>

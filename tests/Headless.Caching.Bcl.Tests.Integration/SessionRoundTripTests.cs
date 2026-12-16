@@ -108,25 +108,19 @@ public sealed class SessionRoundTripTests(BclRedisFixture fixture) : TestBase
                     app.UseSession();
                     app.UseEndpoints(endpoints =>
                     {
-                        endpoints.MapGet(
-                            "/write",
-                            async context =>
-                            {
-                                context.Session.SetString("k", "v1");
-                                await context.Session.CommitAsync(context.RequestAborted);
-                                await context.Response.WriteAsync("ok", context.RequestAborted);
-                            }
-                        );
-                        endpoints.MapGet(
-                            "/read",
-                            async context =>
-                            {
-                                await context.Response.WriteAsync(
-                                    context.Session.GetString("k") ?? "missing",
-                                    context.RequestAborted
-                                );
-                            }
-                        );
+                        endpoints.MapGet("/write", async context =>
+                        {
+                            context.Session.SetString("k", "v1");
+                            await context.Session.CommitAsync(context.RequestAborted);
+                            await context.Response.WriteAsync("ok", context.RequestAborted);
+                        });
+                        endpoints.MapGet("/read", async context =>
+                        {
+                            await context.Response.WriteAsync(
+                                context.Session.GetString("k") ?? "missing",
+                                context.RequestAborted
+                            );
+                        });
                     });
                 })
         );

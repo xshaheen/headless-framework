@@ -121,9 +121,7 @@ public sealed class HybridCacheConcurrencyStampTests : TestBase
 
         await cache.GetOrAddAsync(key, _ => new ValueTask<string?>("v1"), _FailSafeOptions, AbortToken);
         // The in-memory L2 write completes inline in the detached tail, so it has landed once GetOrAdd returns.
-        (await l2.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .BeTrue("the background L2 write landed");
+        (await l2.GetAsync<string>(key, AbortToken)).HasValue.Should().BeTrue("the background L2 write landed");
         _timeProvider.Advance(TimeSpan.FromMinutes(2));
 
         // when — a remove wins while the refresh factory is still running

@@ -16,9 +16,8 @@ namespace Tests;
 public sealed class PostgreSqlJobsModelNamingTests : TestBase
 {
     // Building the model never opens a connection, so no container is needed.
-    private static readonly IModel _Model = JobsModelNaming.BuildDesignTimeModel(
-        PostgreSqlDialect.Instance,
-        db => db.UseNpgsql("Host=localhost;Database=model_only")
+    private static readonly IModel _Model = JobsModelNaming.BuildDesignTimeModel(PostgreSqlDialect.Instance, db =>
+        db.UseNpgsql("Host=localhost;Database=model_only")
     );
 
     [Fact]

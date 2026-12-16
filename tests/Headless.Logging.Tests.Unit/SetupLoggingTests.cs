@@ -102,9 +102,8 @@ public sealed partial class SetupLoggingTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var host = _Build(
-            sink,
-            configure: builder => builder.Configuration["Logging:LogLevel:Default"] = "Warning"
+        using var host = _Build(sink, configure: builder =>
+            builder.Configuration["Logging:LogLevel:Default"] = "Warning"
         );
         var logger = _Logger(host);
         logger.LogInformation("filtered");
@@ -141,14 +140,12 @@ public sealed partial class SetupLoggingTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var host = _Build(
-            sink,
-            configure: builder =>
-                builder.Services.AddHeadlessRedaction(setup =>
-                    setup
-                        .ClassifyProperty("MachineName", HeadlessDataClassifications.Identifier)
-                        .ClassifyProperty("service.name", HeadlessDataClassifications.Private)
-                )
+        using var host = _Build(sink, configure: builder =>
+            builder.Services.AddHeadlessRedaction(setup =>
+                setup
+                    .ClassifyProperty("MachineName", HeadlessDataClassifications.Identifier)
+                    .ClassifyProperty("service.name", HeadlessDataClassifications.Private)
+            )
         );
 
         // when
@@ -166,16 +163,13 @@ public sealed partial class SetupLoggingTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var host = _Build(
-            sink,
-            configure: builder =>
-            {
-                builder.Services.AddLogEnricher<EmailEnricher>();
-                builder.Services.AddHeadlessRedaction(setup =>
-                    setup.ClassifyProperty("Email", HeadlessDataClassifications.Private)
-                );
-            }
-        );
+        using var host = _Build(sink, configure: builder =>
+        {
+            builder.Services.AddLogEnricher<EmailEnricher>();
+            builder.Services.AddHeadlessRedaction(setup =>
+                setup.ClassifyProperty("Email", HeadlessDataClassifications.Private)
+            );
+        });
 
         // when
         _Logger(host).LogInformation("hello");
@@ -189,14 +183,11 @@ public sealed partial class SetupLoggingTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var host = _Build(
-            sink,
-            configure: builder =>
-            {
-                builder.Logging.EnableEnrichment();
-                builder.Logging.EnableRedaction();
-            }
-        );
+        using var host = _Build(sink, configure: builder =>
+        {
+            builder.Logging.EnableEnrichment();
+            builder.Logging.EnableRedaction();
+        });
 
         // when
         LogSignup(_Logger(host), "jane@example.test");

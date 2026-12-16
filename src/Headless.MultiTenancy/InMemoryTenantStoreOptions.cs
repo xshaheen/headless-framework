@@ -40,9 +40,8 @@ internal sealed class InMemoryTenantStoreOptionsValidator : AbstractValidator<In
 
     private static bool _HaveUniqueNormalizedIdentifiers(IList<TenantInfo> tenants)
     {
-        return TenantSeedUniquenessValidator.HaveUniqueValues(
-            tenants,
-            static tenant => tenant.Identifier.Trim().ToLowerInvariant()
+        return TenantSeedUniquenessValidator.HaveUniqueValues(tenants, static tenant =>
+            tenant.Identifier.Trim().ToLowerInvariant()
         );
     }
 

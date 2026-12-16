@@ -484,9 +484,8 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     {
         // given
         using var sink = new RecordingLoggerProvider();
-        using var provider = _Build(
-            sink,
-            static setup => setup.ClassifyProperty("Rows", HeadlessDataClassifications.Private)
+        using var provider = _Build(sink, static setup =>
+            setup.ClassifyProperty("Rows", HeadlessDataClassifications.Private)
         );
 
         // when

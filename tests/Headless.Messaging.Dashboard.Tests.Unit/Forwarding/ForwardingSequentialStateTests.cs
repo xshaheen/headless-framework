@@ -394,10 +394,8 @@ public sealed class ForwardingSequentialStateTests : TestBase
 
         public static void Register(MessagingCatalogBuilder catalog)
         {
-            catalog.AddBusConsumer<LedgerConsumer, LedgerPosted>(
-                Sequential,
-                everyInstance: false,
-                static (_, _, _) => ValueTask.CompletedTask
+            catalog.AddBusConsumer<LedgerConsumer, LedgerPosted>(Sequential, everyInstance: false, static (_, _, _) =>
+                ValueTask.CompletedTask
             );
             catalog.AddBusConsumer<LedgerAuditConsumer, LedgerPosted>(
                 Concurrent,

@@ -86,14 +86,11 @@ public static class SetupCors
         /// </remarks>
         public IServiceCollection AddHeadlessAllowAnyCors(Action<HeadlessCorsOptions>? setupAction = null)
         {
-            return services.AddHeadlessCors(
-                HeadlessCorsConstants.AllowAnyCors,
-                options =>
-                {
-                    options.AllowAnyOrigin = true;
-                    setupAction?.Invoke(options);
-                }
-            );
+            return services.AddHeadlessCors(HeadlessCorsConstants.AllowAnyCors, options =>
+            {
+                options.AllowAnyOrigin = true;
+                setupAction?.Invoke(options);
+            });
         }
 
         /// <summary>

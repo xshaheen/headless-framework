@@ -56,37 +56,34 @@ public sealed class SetupAzureNamedEmailTests
         using var provider = _BuildProvider(setup =>
         {
             setup.UseNoop();
-            setup.AddNamed(
-                "acs",
-                instance =>
+            setup.AddNamed("acs", instance =>
+            {
+                _ = mode switch
                 {
-                    _ = mode switch
+                    "config" => instance.UseAzure(
+                        new ConfigurationBuilder()
+                            .AddInMemoryCollection(
+                                new Dictionary<string, string?>(StringComparer.Ordinal)
+                                {
+                                    ["ConnectionString"] = _ConnectionString1,
+                                }
+                            )
+                            .Build()
+                    ),
+                    "factory" => instance.UseAzure(static (o, _) => o.ConnectionString = _ConnectionString2),
+                    "access-key" => instance.UseAzure(static o =>
                     {
-                        "config" => instance.UseAzure(
-                            new ConfigurationBuilder()
-                                .AddInMemoryCollection(
-                                    new Dictionary<string, string?>(StringComparer.Ordinal)
-                                    {
-                                        ["ConnectionString"] = _ConnectionString1,
-                                    }
-                                )
-                                .Build()
-                        ),
-                        "factory" => instance.UseAzure(static (o, _) => o.ConnectionString = _ConnectionString2),
-                        "access-key" => instance.UseAzure(static o =>
-                        {
-                            o.Endpoint = new Uri("https://res.communication.azure.com/");
-                            o.AccessKey = Convert.ToBase64String("not-a-real-key"u8);
-                        }),
-                        "token-credential" => instance.UseAzure(static o =>
-                        {
-                            o.Endpoint = new Uri("https://res.communication.azure.com/");
-                            o.TokenCredential = Substitute.For<TokenCredential>();
-                        }),
-                        _ => throw new ArgumentOutOfRangeException(nameof(mode)),
-                    };
-                }
-            );
+                        o.Endpoint = new Uri("https://res.communication.azure.com/");
+                        o.AccessKey = Convert.ToBase64String("not-a-real-key"u8);
+                    }),
+                    "token-credential" => instance.UseAzure(static o =>
+                    {
+                        o.Endpoint = new Uri("https://res.communication.azure.com/");
+                        o.TokenCredential = Substitute.For<TokenCredential>();
+                    }),
+                    _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+                };
+            });
         });
 
         provider.GetRequiredKeyedService<IEmailSender>("acs").Should().BeOfType<AzureCommunicationEmailSender>();

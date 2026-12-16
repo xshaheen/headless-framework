@@ -265,16 +265,12 @@ public sealed class InMemoryStorageDeterministicTests : TestBase
             .BeTrue();
 
         // A null ttl must NOT promote a reader lease to infinite (zombie-reader hazard).
-        (await storage.TryExtendReadAsync(resource, "reader-1", ttl: null, AbortToken))
-            .Should()
-            .BeTrue();
+        (await storage.TryExtendReadAsync(resource, "reader-1", ttl: null, AbortToken)).Should().BeTrue();
 
         _timeProvider.Advance(TimeSpan.FromSeconds(6));
 
         // The reader stayed finite and is now expired.
-        (await storage.ValidateReadAsync(resource, "reader-1", AbortToken))
-            .Should()
-            .BeFalse();
+        (await storage.ValidateReadAsync(resource, "reader-1", AbortToken)).Should().BeFalse();
         (await storage.GetReaderCountAsync(resource, AbortToken)).Should().Be(0);
     }
 
@@ -299,9 +295,7 @@ public sealed class InMemoryStorageDeterministicTests : TestBase
             .BeTrue();
 
         // Writers may go infinite: a null ttl extends to a non-expiring lease.
-        (await storage.TryExtendWriteAsync(resource, writerId, ttl: null, AbortToken))
-            .Should()
-            .BeTrue();
+        (await storage.TryExtendWriteAsync(resource, writerId, ttl: null, AbortToken)).Should().BeTrue();
 
         _timeProvider.Advance(TimeSpan.FromSeconds(60));
 

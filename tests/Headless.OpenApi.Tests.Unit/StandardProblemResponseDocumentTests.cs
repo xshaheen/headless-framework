@@ -118,9 +118,8 @@ public sealed class StandardProblemResponseDocumentTests : TestBase
         // given an authenticated MVC action that binds a body and returns a plain value, and the same route on Minimal
         // API returning an ApiResult
         var document = await _GetDocumentAsync(app =>
-            app.MapPost(
-                    "/minimal/compare/{id:int}",
-                    (int id, ComparePayload payload) => ApiResult<int>.Ok(id + payload.Count).ToHttpResult()
+            app.MapPost("/minimal/compare/{id:int}", (int id, ComparePayload payload) =>
+                    ApiResult<int>.Ok(id + payload.Count).ToHttpResult()
                 )
                 .RequireAuthorization()
         );

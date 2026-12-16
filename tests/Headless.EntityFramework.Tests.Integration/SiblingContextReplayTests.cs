@@ -56,9 +56,7 @@ public abstract class SiblingContextReplayTests<TFixture>(TFixture fixture) : Te
             );
 
         // then
-        (await act.Should().ThrowAsync<DbUpdateConcurrencyException>())
-            .Which.Should()
-            .BeSameAs(conflict);
+        (await act.Should().ThrowAsync<DbUpdateConcurrencyException>()).Which.Should().BeSameAs(conflict);
         blockRuns.Should().Be(1, "a replay would save the failed attempt's row the sibling still tracks");
         (await session.CountRowsAsync()).Should().Be(0);
     }

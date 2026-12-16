@@ -257,15 +257,11 @@ public sealed class ClusterCommandsTests : TestBase
     public async Task should_disable_both_commands_and_refuse_a_run_when_the_monitor_is_missing()
     {
         // given a host whose health checks have no monitor registered
-        await using var app = await ClusterDashboardHost.StartAsync(
-            AbortToken,
-            log: _log,
-            after: services =>
-            {
-                _dependency.AddTo(services.AddHealthChecks(), "sandbox-dependency");
-                services.RemoveAll<IHealthCheckMonitor>();
-            }
-        );
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, log: _log, after: services =>
+        {
+            _dependency.AddTo(services.AddHealthChecks(), "sandbox-dependency");
+            services.RemoveAll<IHealthCheckMonitor>();
+        });
         using var client = ClusterDashboardHost.Client(app);
         var cookie = await ClusterDashboardHost.SignInAsync(client, "ops", AbortToken);
 

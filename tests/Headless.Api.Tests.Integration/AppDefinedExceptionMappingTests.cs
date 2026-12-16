@@ -161,28 +161,24 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         var app = builder.Build();
         app.UseExceptionHandler();
         app.MapControllers();
-        app.MapGet(
-            "/parity/throw/{kind}",
-            (string kind) =>
+        app.MapGet("/parity/throw/{kind}", (string kind) =>
+        {
+            throw kind switch
             {
-                throw kind switch
-                {
-                    "precondition_failed" => new PreconditionFailedException(),
-                    "too_many_requests" => new TooManyRequestsException(
-                        TimeSpan.FromSeconds(15),
-                        new ErrorDescriptor("app:rate_limit", "Slow down.")
-                    ),
-                    "service_unavailable" => new ServiceUnavailableException(
-                        "Store down.",
-                        new ErrorDescriptor("app:store_down", "Try later.")
-                    ),
-                    _ => new InvalidOperationException(kind),
-                };
-            }
-        );
-        app.MapGet(
-            "/parity/minimal/{kind}",
-            (string kind) => ApiResultParityController.BuildResult(kind).ToHttpResult()
+                "precondition_failed" => new PreconditionFailedException(),
+                "too_many_requests" => new TooManyRequestsException(
+                    TimeSpan.FromSeconds(15),
+                    new ErrorDescriptor("app:rate_limit", "Slow down.")
+                ),
+                "service_unavailable" => new ServiceUnavailableException(
+                    "Store down.",
+                    new ErrorDescriptor("app:store_down", "Try later.")
+                ),
+                _ => new InvalidOperationException(kind),
+            };
+        });
+        app.MapGet("/parity/minimal/{kind}", (string kind) =>
+            ApiResultParityController.BuildResult(kind).ToHttpResult()
         );
 
         await app.StartAsync(AbortToken);
@@ -219,14 +215,11 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         var app = builder.Build();
 
         app.UseExceptionHandler();
-        app.MapGet(
-            "/throw",
-            () =>
-            {
-                endpoint();
-                return Results.Ok();
-            }
-        );
+        app.MapGet("/throw", () =>
+        {
+            endpoint();
+            return Results.Ok();
+        });
 
         await app.StartAsync(AbortToken);
         return app;

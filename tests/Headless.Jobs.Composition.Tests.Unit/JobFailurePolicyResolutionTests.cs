@@ -196,12 +196,10 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
     {
         // given
         await using var provider = _Provider(options =>
-            options.Tune(
-                _Undeclared,
-                job =>
-                    job.FailurePolicy(policy =>
-                        policy.Delayed(2, TimeSpan.FromMilliseconds(1200), TimeSpan.FromSeconds(10))
-                    )
+            options.Tune(_Undeclared, job =>
+                job.FailurePolicy(policy =>
+                    policy.Delayed(2, TimeSpan.FromMilliseconds(1200), TimeSpan.FromSeconds(10))
+                )
             )
         );
         var scheduler = provider.GetRequiredService<IJobScheduler>();

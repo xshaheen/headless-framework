@@ -290,54 +290,53 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
         compilation.Emit(image, cancellationToken: AbortToken).Success.Should().BeTrue();
     }
 
-    private static string _InstantConsumer(string timeType) =>
-        $$"""
-            {{_Imports}}
-            public sealed record Request;
-            public static class InstantConsumer
+    private static string _InstantConsumer(string timeType) => $$"""
+        {{_Imports}}
+        public sealed record Request;
+        public static class InstantConsumer
+        {
+            public static void Run(IJobScheduler scheduler, Request request,
+                {{timeType}} executionTime, CancellationToken ct, Action<JobOptionsBuilder> configure)
             {
-                public static void Run(IJobScheduler scheduler, Request request,
-                    {{timeType}} executionTime, CancellationToken ct, Action<JobOptionsBuilder> configure)
-                {
-                    var node = JobChain.Start(request).Root;
-                    _ = JobChain.Start<CleanupJob>(options: null);
-                    _ = node.Then(request, options: null);
-                    _ = node.Catch<CleanupJob>();
-                    _ = scheduler.ScheduleAsync(request, executionTime, ct);
-                    _ = scheduler.ScheduleAsync(request, executionTime, new JobOptions(), ct);
-                    _ = scheduler.ScheduleKeyedAsync(new JobKey("key"), request, executionTime, ct);
-                    _ = scheduler.ScheduleKeyedAsync(new JobKey("key"), request, executionTime, new JobOptions(), ct);
-                    _ = scheduler.ReplaceKeyedAsync(new JobKey("key"), 1, request, executionTime, ct);
-                    _ = scheduler.ReplaceKeyedAsync(new JobKey("key"), 1, request, executionTime, new JobOptions(), ct);
-                    _ = scheduler.ScheduleAsync(request, executionTime, configure, ct);
-                    _ = JobChain.Start(request, executionTime);
-                    _ = JobChain.Start(request, executionTime: executionTime, options: new JobOptions());
-                    _ = node.Then(request, executionTime);
-                    _ = node.Then(request, executionTime: executionTime, options: new JobOptions());
-                    _ = node.Catch(request, executionTime);
-                    _ = node.Catch(request, executionTime: executionTime, options: new JobOptions());
-                    _ = scheduler.ScheduleAsync<CleanupJob>(executionTime, ct);
-                    _ = scheduler.ScheduleAsync<CleanupJob>(executionTime, new JobOptions(), ct);
-                    _ = scheduler.ScheduleKeyedAsync<CleanupJob>(new JobKey("key"), executionTime, ct);
-                    _ = scheduler.ScheduleKeyedAsync<CleanupJob>(new JobKey("key"), executionTime, new JobOptions(), ct);
-                    _ = scheduler.ReplaceKeyedAsync<CleanupJob>(new JobKey("key"), 1, executionTime, ct);
-                    _ = scheduler.ReplaceKeyedAsync<CleanupJob>(new JobKey("key"), 1, executionTime, new JobOptions(), ct);
-                    _ = scheduler.ScheduleAsync<CleanupJob>(executionTime, configure, ct);
-                    _ = JobChain.Start<CleanupJob>(executionTime);
-                    _ = JobChain.Start<CleanupJob>(executionTime: executionTime, options: new JobOptions());
-                    _ = node.Then<CleanupJob>(executionTime);
-                    _ = node.Then<CleanupJob>(executionTime: executionTime, options: new JobOptions());
-                    _ = node.Catch<CleanupJob>(executionTime);
-                    _ = node.Catch<CleanupJob>(executionTime: executionTime, options: new JobOptions());
-                }
+                var node = JobChain.Start(request).Root;
+                _ = JobChain.Start<CleanupJob>(options: null);
+                _ = node.Then(request, options: null);
+                _ = node.Catch<CleanupJob>();
+                _ = scheduler.ScheduleAsync(request, executionTime, ct);
+                _ = scheduler.ScheduleAsync(request, executionTime, new JobOptions(), ct);
+                _ = scheduler.ScheduleKeyedAsync(new JobKey("key"), request, executionTime, ct);
+                _ = scheduler.ScheduleKeyedAsync(new JobKey("key"), request, executionTime, new JobOptions(), ct);
+                _ = scheduler.ReplaceKeyedAsync(new JobKey("key"), 1, request, executionTime, ct);
+                _ = scheduler.ReplaceKeyedAsync(new JobKey("key"), 1, request, executionTime, new JobOptions(), ct);
+                _ = scheduler.ScheduleAsync(request, executionTime, configure, ct);
+                _ = JobChain.Start(request, executionTime);
+                _ = JobChain.Start(request, executionTime: executionTime, options: new JobOptions());
+                _ = node.Then(request, executionTime);
+                _ = node.Then(request, executionTime: executionTime, options: new JobOptions());
+                _ = node.Catch(request, executionTime);
+                _ = node.Catch(request, executionTime: executionTime, options: new JobOptions());
+                _ = scheduler.ScheduleAsync<CleanupJob>(executionTime, ct);
+                _ = scheduler.ScheduleAsync<CleanupJob>(executionTime, new JobOptions(), ct);
+                _ = scheduler.ScheduleKeyedAsync<CleanupJob>(new JobKey("key"), executionTime, ct);
+                _ = scheduler.ScheduleKeyedAsync<CleanupJob>(new JobKey("key"), executionTime, new JobOptions(), ct);
+                _ = scheduler.ReplaceKeyedAsync<CleanupJob>(new JobKey("key"), 1, executionTime, ct);
+                _ = scheduler.ReplaceKeyedAsync<CleanupJob>(new JobKey("key"), 1, executionTime, new JobOptions(), ct);
+                _ = scheduler.ScheduleAsync<CleanupJob>(executionTime, configure, ct);
+                _ = JobChain.Start<CleanupJob>(executionTime);
+                _ = JobChain.Start<CleanupJob>(executionTime: executionTime, options: new JobOptions());
+                _ = node.Then<CleanupJob>(executionTime);
+                _ = node.Then<CleanupJob>(executionTime: executionTime, options: new JobOptions());
+                _ = node.Catch<CleanupJob>(executionTime);
+                _ = node.Catch<CleanupJob>(executionTime: executionTime, options: new JobOptions());
             }
+        }
 
-            public sealed class CleanupJob : Headless.Jobs.IJob
-            {
-                public ValueTask ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
-                    ValueTask.CompletedTask;
-            }
-            """;
+        public sealed class CleanupJob : Headless.Jobs.IJob
+        {
+            public ValueTask ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+                ValueTask.CompletedTask;
+        }
+        """;
 
     /// <summary>
     /// The arguments before the options or callback. A job without arguments is named only by its type argument, so
@@ -389,41 +388,39 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
             _ => "Headless.Jobs.Abstractions",
         };
 
-    private static string _RuntimeSource(string statements, string options) =>
-        $$"""
-            {{_Imports}}
-            public sealed record Request;
-            public static class Consumer
+    private static string _RuntimeSource(string statements, string options) => $$"""
+        {{_Imports}}
+        public sealed record Request;
+        public static class Consumer
+        {
+            public static void Run(IBus bus, IQueue queue, IJobScheduler scheduler, Request request,
+                DateTimeOffset executionTime, TimeSpan delay,
+                CancellationToken ct, Action<{{options}}Builder> configure)
             {
-                public static void Run(IBus bus, IQueue queue, IJobScheduler scheduler, Request request,
-                    DateTimeOffset executionTime, TimeSpan delay,
-                    CancellationToken ct, Action<{{options}}Builder> configure)
-                {
-                    {{statements}}
-                }
+                {{statements}}
             }
+        }
 
-            public sealed class CleanupJob : Headless.Jobs.IJob
-            {
-                public ValueTask ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
-                    ValueTask.CompletedTask;
-            }
-            """;
+        public sealed class CleanupJob : Headless.Jobs.IJob
+        {
+            public ValueTask ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+                ValueTask.CompletedTask;
+        }
+        """;
 
-    private static string _ConfigurationSource(string statements) =>
-        $$"""
-            {{_Imports}}
-            using Headless.Jobs;
-            public sealed record Request;
-            public static class Consumer
+    private static string _ConfigurationSource(string statements) => $$"""
+        {{_Imports}}
+        using Headless.Jobs;
+        public sealed record Request;
+        public static class Consumer
+        {
+            public static void Run(JobsOptionsBuilder<TimeJobEntity, CronJobEntity> jobs,
+                JobFunctionDescriptor descriptor, Action<JobOptionsBuilder> configure)
             {
-                public static void Run(JobsOptionsBuilder<TimeJobEntity, CronJobEntity> jobs,
-                    JobFunctionDescriptor descriptor, Action<JobOptionsBuilder> configure)
-                {
-                    {{statements}}
-                }
+                {{statements}}
             }
-            """;
+        }
+        """;
 
     private static CSharpCompilation _Compile(string source, bool core = false)
     {

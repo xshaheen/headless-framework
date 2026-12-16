@@ -205,15 +205,11 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         // when
         var actionResult = ApiResult<string>
             .Fail(new NotFoundError { Entity = "Item", Key = "a1" })
-            .ToCreatedActionResult(
-                _CreateController(),
-                _CreateProblemDetailsCreator(),
-                id =>
-                {
-                    locationCalls++;
-                    return $"/items/{id}";
-                }
-            );
+            .ToCreatedActionResult(_CreateController(), _CreateProblemDetailsCreator(), id =>
+            {
+                locationCalls++;
+                return $"/items/{id}";
+            });
 
         // then
         locationCalls.Should().Be(0);

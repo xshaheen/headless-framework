@@ -106,49 +106,41 @@ public static class SetupSsh
 
         // Each named store gets its own pool bound to its named options. The pool is registered as a keyed
         // singleton so the DI container owns its lifecycle and calls Dispose when the provider is disposed.
-        services.AddKeyedSingleton<SftpClientPool>(
-            name,
-            (serviceProvider, _) =>
-            {
-                var monitor = serviceProvider.GetRequiredService<IOptionsMonitor<SshBlobStorageOptions>>();
-                var poolLogger =
-                    serviceProvider.GetService<ILogger<SftpClientPool>>() ?? NullLogger<SftpClientPool>.Instance;
+        services.AddKeyedSingleton<SftpClientPool>(name, (serviceProvider, _) =>
+        {
+            var monitor = serviceProvider.GetRequiredService<IOptionsMonitor<SshBlobStorageOptions>>();
+            var poolLogger = serviceProvider.GetService<ILogger<SftpClientPool>>()
+                ?? NullLogger<SftpClientPool>.Instance;
 
-                return new SftpClientPool(Options.Create(monitor.Get(name)), poolLogger);
-            }
-        );
+            return new SftpClientPool(Options.Create(monitor.Get(name)), poolLogger);
+        });
 
-        services.AddKeyedSingleton<IBlobStorage>(
-            name,
-            (serviceProvider, _) =>
-            {
-                var pool = serviceProvider.GetRequiredKeyedService<SftpClientPool>(name);
-                var monitor = serviceProvider.GetRequiredService<IOptionsMonitor<SshBlobStorageOptions>>();
-                // Wrap the named snapshot so the engine's .CurrentValue calls see this instance's options.
-                var namedMonitor = new OptionsMonitorWrapper<SshBlobStorageOptions>(monitor.Get(name));
+        services.AddKeyedSingleton<IBlobStorage>(name, (serviceProvider, _) =>
+        {
+            var pool = serviceProvider.GetRequiredKeyedService<SftpClientPool>(name);
+            var monitor = serviceProvider.GetRequiredService<IOptionsMonitor<SshBlobStorageOptions>>();
+            // Wrap the named snapshot so the engine's .CurrentValue calls see this instance's options.
+            var namedMonitor = new OptionsMonitorWrapper<SshBlobStorageOptions>(monitor.Get(name));
 
-                return new SshBlobStorage(
-                    pool,
-                    normalizer,
-                    serviceProvider.GetRequiredService<IJsonSerializer>(),
-                    namedMonitor,
-                    serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
-                    serviceProvider.GetService<ILogger<SshBlobStorage>>() ?? NullLogger<SshBlobStorage>.Instance
-                );
-            }
-        );
+            return new SshBlobStorage(
+                pool,
+                normalizer,
+                serviceProvider.GetRequiredService<IJsonSerializer>(),
+                namedMonitor,
+                serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
+                serviceProvider.GetService<ILogger<SshBlobStorage>>() ?? NullLogger<SshBlobStorage>.Instance
+            );
+        });
 
         // Keyed container-management capability for this named instance, sharing the keyed pool (per-instance
         // isolation). This is a separate registration, not a cast from the keyed storage.
-        services.AddKeyedSingleton<IBlobContainerManager>(
-            name,
-            (serviceProvider, _) =>
-                new SshBlobContainerManager(
-                    serviceProvider.GetRequiredKeyedService<SftpClientPool>(name),
-                    normalizer,
-                    serviceProvider.GetService<ILogger<SshBlobContainerManager>>()
-                        ?? NullLogger<SshBlobContainerManager>.Instance
-                )
+        services.AddKeyedSingleton<IBlobContainerManager>(name, (serviceProvider, _) =>
+            new SshBlobContainerManager(
+                serviceProvider.GetRequiredKeyedService<SftpClientPool>(name),
+                normalizer,
+                serviceProvider.GetService<ILogger<SshBlobContainerManager>>()
+                    ?? NullLogger<SshBlobContainerManager>.Instance
+            )
         );
 
         return services;

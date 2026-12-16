@@ -14,14 +14,12 @@ internal sealed class ConsumeBatchMiddlewarePipeline(IServiceProvider provider) 
         var descriptor = execution.Descriptor;
         var batch = execution.Batch;
         var services = execution.Services;
-        var binding =
-            descriptor.MessageBinding
+        var binding = descriptor.MessageBinding
             ?? throw new InvalidOperationException(
                 $"Batch consumer {descriptor.ConsumerType.FullName ?? descriptor.ConsumerType.Name} of message "
                     + $"'{descriptor.MessageName}' declares no message type."
             );
-        var dispatch =
-            descriptor.BatchDispatch
+        var dispatch = descriptor.BatchDispatch
             ?? throw new InvalidOperationException(
                 $"Consumer {descriptor.ConsumerType.FullName ?? descriptor.ConsumerType.Name} does not consume in batches."
             );

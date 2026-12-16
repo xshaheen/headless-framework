@@ -337,9 +337,8 @@ public sealed class TenantRouteLinkGenerationTests : TestBase
 
         // Minimal API origin inside the tenant group: generates links WITHOUT a tenant value
         // (ambient must carry it) and WITH an explicit different tenant.
-        tenantGroup.MapGet(
-            "/links",
-            (HttpContext context, LinkGenerator links) => Results.Json(_Report(context, links))
+        tenantGroup.MapGet("/links", (HttpContext context, LinkGenerator links) =>
+            Results.Json(_Report(context, links))
         );
 
         // Minimal API origin with no tenant segment at all: nothing ambient to promote.

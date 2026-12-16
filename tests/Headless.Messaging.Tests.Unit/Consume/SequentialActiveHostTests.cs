@@ -117,12 +117,8 @@ public sealed class SequentialActiveHostTests : TestBase
         var lockProvider = new LosableLock(locks.GetRequiredService<IDistributedLock>());
         var firstProbe = new PipelineProbe();
         var secondProbe = new PipelineProbe();
-        await using var first = await PipelineHosts.StartAsync(
-            firstProbe,
-            AbortToken,
-            _Sequential,
-            broker,
-            services => _UseLock(services, lockProvider)
+        await using var first = await PipelineHosts.StartAsync(firstProbe, AbortToken, _Sequential, broker, services =>
+            _UseLock(services, lockProvider)
         );
         await using var second = await PipelineHosts.StartBesideAsync(
             first,

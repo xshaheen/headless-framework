@@ -258,9 +258,7 @@ public sealed class TusS3PartWriterTests : TestBase
         var act = () => _AppendAsync(body);
 
         // then
-        (await act.Should().ThrowAsync<AmazonS3Exception>())
-            .Which.Should()
-            .BeSameAs(refusal);
+        (await act.Should().ThrowAsync<AmazonS3Exception>()).Which.Should().BeSameAs(refusal);
         var state = _ReadState();
         state.Parts.Select(p => p.Number).Should().Equal(1);
         state.Offset.Should().Be(_PartSize);

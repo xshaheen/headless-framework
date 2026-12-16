@@ -34,9 +34,8 @@ internal static class SqliteTransientFaults
             return false;
         }
 
-        var property = _ErrorCodeProperties.GetOrAdd(
-            type,
-            static t => t.GetProperty("SqliteErrorCode", BindingFlags.Public | BindingFlags.Instance)
+        var property = _ErrorCodeProperties.GetOrAdd(type, static t =>
+            t.GetProperty("SqliteErrorCode", BindingFlags.Public | BindingFlags.Instance)
         );
 
         return property?.GetValue(exception) is _Busy or _Locked;
