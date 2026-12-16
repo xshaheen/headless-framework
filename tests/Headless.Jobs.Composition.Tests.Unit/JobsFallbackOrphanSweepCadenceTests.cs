@@ -93,7 +93,6 @@ public sealed class JobsFallbackOrphanSweepCadenceTests : TestBase
         );
 
         return new FallbackServiceHarness(
-#pragma warning disable CA2000 // FallbackServiceHarness takes ownership of the service and disposes it with the scheduler and provider.
             new JobsFallbackBackgroundService(
                 manager,
                 schedulerOptions,
@@ -109,7 +108,6 @@ public sealed class JobsFallbackOrphanSweepCadenceTests : TestBase
                 withReclaimer ? new JobsDeadOwnerReclaimer(manager, schedulerOptions) : null,
                 coordination
             ),
-#pragma warning restore CA2000
             taskScheduler,
             serviceProvider
         );

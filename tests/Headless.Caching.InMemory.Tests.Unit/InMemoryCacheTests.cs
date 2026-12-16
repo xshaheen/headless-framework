@@ -45,15 +45,11 @@ public sealed class InMemoryCacheTests : TestBase
         foreach (var item in memory)
         {
             var type = item.GetType();
-#pragma warning disable REFL009 // Reflection targets runtime KeyValuePair entries from ConcurrentDictionary.
             var itemKey = (string)type.GetProperty("Key")!.GetValue(item)!;
-#pragma warning restore REFL009
 
             if (string.Equals(itemKey, key, StringComparison.Ordinal))
             {
-#pragma warning disable REFL009 // Reflection targets runtime KeyValuePair entries from ConcurrentDictionary.
                 var entry = type.GetProperty("Value")!.GetValue(item)!;
-#pragma warning restore REFL009
 
                 return new CacheEntryEnvelope(
                     _GetEntryProperty<DateTime?>(entry, "LogicalExpiresAt"),
@@ -129,9 +125,7 @@ public sealed class InMemoryCacheTests : TestBase
             -1L,
             0L,
         ]);
-#pragma warning disable REFL009 // ConcurrentDictionary indexer is reached through runtime reflection.
         memory.GetType().GetProperty("Item")!.SetValue(memory, entry, [key]);
-#pragma warning restore REFL009
     }
 
     // The first write starts the one background sweep a frozen test clock allows. That sweep resyncs the item counter
@@ -169,9 +163,7 @@ public sealed class InMemoryCacheTests : TestBase
         field.Should().NotBeNull();
 
         var state = field!.GetValue(cache)!;
-#pragma warning disable REFL009 // The backing state type is private.
         return state.GetType().GetProperty("Entries")!.GetValue(state)!;
-#pragma warning restore REFL009
     }
 
     private static async Task _StartMaintenanceAsync(InMemoryCache cache)

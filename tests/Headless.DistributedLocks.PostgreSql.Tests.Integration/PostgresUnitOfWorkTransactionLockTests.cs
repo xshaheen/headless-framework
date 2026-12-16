@@ -480,9 +480,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
 
     private async Task<UnitScope> _BeginUnitAsync()
     {
-#pragma warning disable CA2000 // Ownership transfers to UnitScope; catch disposes on failure.
         var connection = new NpgsqlConnection(_connectionString);
-#pragma warning restore CA2000
 
         try
         {

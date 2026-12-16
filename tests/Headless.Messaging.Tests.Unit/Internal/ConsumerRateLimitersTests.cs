@@ -66,9 +66,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
         var consumer = _Consumer("orders.audit", "orders.placed", ConsumerRateLimit.FixedWindow(1, _Hour));
         await sut.WaitAsync(consumer, AbortToken);
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-#pragma warning disable AsyncFixer04 // False positive: the task is started to observe it while it waits, and is awaited before the using scope ends.
         var waiting = sut.WaitAsync(consumer, shutdown.Token).AsTask();
-#pragma warning restore AsyncFixer04
 
         // when
         await shutdown.CancelAsync();
@@ -90,9 +88,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 
         // when
-#pragma warning disable AsyncFixer04 // False positive: the task is started to observe it while it waits, and is awaited before the using scope ends.
         var waiting = sut.WaitAsync(cancelled, shutdown.Token).AsTask();
-#pragma warning restore AsyncFixer04
 
         // then
         waiting.IsCompleted.Should().BeFalse();
@@ -146,9 +142,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
 
         // when
         var burst = Enumerable.Range(0, 3).Select(_ => sut.WaitAsync(consumer, AbortToken).AsTask()).ToArray();
-#pragma warning disable AsyncFixer04 // False positive: the task is started to observe it while it waits, and is awaited before the using scope ends.
         var waiting = sut.WaitAsync(consumer, shutdown.Token).AsTask();
-#pragma warning restore AsyncFixer04
 
         // then
         burst.Should().OnlyContain(wait => wait.IsCompletedSuccessfully);
@@ -194,9 +188,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
         var row = Guid.NewGuid();
         await sut.WaitAsync(consumer, Guid.NewGuid(), AbortToken);
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-#pragma warning disable AsyncFixer04 // False positive: the task is started to observe it while it waits, and is awaited before the using scope ends.
         var waiting = sut.WaitAsync(consumer, row, shutdown.Token).AsTask();
-#pragma warning restore AsyncFixer04
 
         // when
         await shutdown.CancelAsync();
@@ -255,9 +247,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 
         // when
-#pragma warning disable AsyncFixer04 // False positive: the task is started to observe it while it waits, and is awaited before the using scope ends.
         var batch = sut.WaitAsync(consumer, 100, stop.Token).AsTask();
-#pragma warning restore AsyncFixer04
 
         // then: the batch waits for the permits the window lacks; one acquisition of 100 permits would throw instead
         batch.IsCompleted.Should().BeFalse();

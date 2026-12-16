@@ -330,7 +330,6 @@ internal sealed class NatsConsumerClient(
 
                 var startupReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 startupTasks.Add(startupReady.Task);
-#pragma warning disable AsyncFixer04 // Every durable's task is joined below, including the startup-failure path.
                 tasks.Add(
                     _ConsumeDurableAsync(
                         streamName,
@@ -340,7 +339,6 @@ internal sealed class NatsConsumerClient(
                         listeningCts.Token
                     )
                 );
-#pragma warning restore AsyncFixer04
             }
         }
 

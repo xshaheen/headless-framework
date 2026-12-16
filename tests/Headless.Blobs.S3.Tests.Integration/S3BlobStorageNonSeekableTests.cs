@@ -92,15 +92,12 @@ public sealed class S3BlobStorageNonSeekableTests(S3BlobStorageFixture fixture) 
         var location = new BlobLocation(container, "video.bin");
 
         using var managerClient = _CreateClient();
-#pragma warning disable CA2000 // S3BlobContainerManager disposes the client it owns on its own Dispose.
         var manager = new S3BlobContainerManager(managerClient, new S3BlobNamingNormalizer());
-#pragma warning restore CA2000
         using (manager)
         {
             await manager.EnsureContainerAsync(container, AbortToken);
 
             using var client = _CreateClient();
-#pragma warning disable CA2000 // S3BlobStorage disposes the client it owns on its own DisposeAsync.
             await using var storage = new S3BlobStorage(
                 client,
                 new MimeTypeProvider(),
@@ -108,7 +105,6 @@ public sealed class S3BlobStorageNonSeekableTests(S3BlobStorageFixture fixture) 
                 new OptionsWrapper<S3BlobStorageOptions>(new S3BlobStorageOptions()),
                 new S3BlobNamingNormalizer()
             );
-#pragma warning restore CA2000
 
             await using (var memory = new MemoryStream(content, writable: false))
             await using (var source = new NonSeekableStream(memory))

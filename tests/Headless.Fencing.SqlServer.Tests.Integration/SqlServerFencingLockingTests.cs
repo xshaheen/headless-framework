@@ -127,9 +127,7 @@ public sealed class SqlServerFencingLockingTests(SqlServerFencingFixture fixture
 
     private async Task<XactAbortUnit> _BeginXactAbortAsync(LeasesHost host)
     {
-#pragma warning disable CA2000 // False positive: the returned XactAbortUnit owns the connection and disposes it; the catch disposes it on failure.
         var connection = new SqlConnection(fixture.LeaseConnectionString);
-#pragma warning restore CA2000
 
         try
         {

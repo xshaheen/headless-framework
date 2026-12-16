@@ -416,9 +416,7 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
         public IAdminClient Connect(AdminClientConfig config)
         {
             var broker = KafkaTopics.BuildAdminClient(config);
-#pragma warning disable CA2000 // False positive: ownership moves to _lifetimes, which DisposeAsync disposes once the creates it cancels have finished.
             var lifetime = new CancellationTokenSource();
-#pragma warning restore CA2000
             _lifetimes.Enqueue(lifetime);
             var admin = Substitute.For<IAdminClient>();
 

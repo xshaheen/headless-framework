@@ -77,7 +77,6 @@ public sealed class InMemoryBlobStorage : IBlobStorage, IBlobContainerManager
         CancellationToken cancellationToken = default
     )
     {
-#pragma warning disable CA2000 // False positive: the caller owns the returned download, as the contract says.
         return ValueTask.FromResult(
             _blobs.TryGetValue((location.Container, location.Path), out var blob)
                 ? new BlobDownloadResult(
@@ -87,7 +86,6 @@ public sealed class InMemoryBlobStorage : IBlobStorage, IBlobContainerManager
                 )
                 : null
         );
-#pragma warning restore CA2000
     }
 
     public ValueTask<bool> ExistsAsync(BlobLocation location, CancellationToken cancellationToken = default) =>

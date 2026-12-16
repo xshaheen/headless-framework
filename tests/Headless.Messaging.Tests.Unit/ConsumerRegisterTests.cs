@@ -2265,9 +2265,7 @@ public sealed class ConsumerRegisterTests : TestBase
         {
             var raw = Activator.CreateInstance(HandleType, nonPublic: true)!;
             _Logger.SetValue(raw, NullLogger<ConsumerRegister>.Instance);
-#pragma warning disable CA2000 // The SubscriptionHandle owns the source once it is assigned.
             _Cts.SetValue(raw, cts ?? new CancellationTokenSource());
-#pragma warning restore CA2000
             _SubscriptionName.SetValue(raw, subscriptionName);
             ConcurrentBag<Task> tasks = consumerTasks is null ? [] : [.. consumerTasks];
             _ConsumerTasks.SetValue(raw, tasks);

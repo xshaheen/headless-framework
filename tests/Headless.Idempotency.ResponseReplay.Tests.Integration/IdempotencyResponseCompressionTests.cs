@@ -84,13 +84,11 @@ public sealed class IdempotencyResponseCompressionTests : TestBase
 
     private static HttpClient _CreateDecompressingClient(WebApplication app)
     {
-#pragma warning disable CA2000 // HttpClient disposes the handler it owns.
         var handler = new HttpClientHandler
         {
             AutomaticDecompression = DecompressionMethods.All,
             CheckCertificateRevocationList = true,
         };
-#pragma warning restore CA2000
         return new HttpClient(handler, disposeHandler: true) { BaseAddress = new Uri(app.Urls.Single()) };
     }
 

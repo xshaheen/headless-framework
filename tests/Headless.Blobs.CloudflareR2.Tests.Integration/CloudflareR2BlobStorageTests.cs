@@ -35,9 +35,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
     {
         var (accountId, accessKey, secretKey) = _RequireR2Credentials();
 
-#pragma warning disable CA2000 // Disposed by S3BlobStorage on its own DisposeAsync.
         var client = _CreateR2Client(accountId, accessKey, secretKey);
-#pragma warning restore CA2000
 
         return _CreateR2Storage(client);
     }
@@ -56,9 +54,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
             AuthenticationRegion = "auto",
         };
 
-#pragma warning disable CA2000 // Disposed via the storage.
         var client = new AmazonS3Client(new BasicAWSCredentials("ak", "sk"), config);
-#pragma warning restore CA2000
 
         await using var storage = new S3BlobStorage(
             client,
@@ -83,9 +79,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
     {
         var (accountId, accessKey, secretKey) = _RequireR2Credentials();
 
-#pragma warning disable CA2000 // Disposed by the storage.
         var client = _CreateR2Client(accountId, accessKey, secretKey);
-#pragma warning restore CA2000
         await using var storage = _CreateR2Storage(client);
         var presigned = (IPresignedUrlBlobStorage)storage;
 
@@ -117,9 +111,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
     {
         var (accountId, accessKey, secretKey) = _RequireR2Credentials();
 
-#pragma warning disable CA2000 // Disposed by the storage.
         var client = _CreateR2Client(accountId, accessKey, secretKey);
-#pragma warning restore CA2000
         await using var storage = _CreateR2Storage(client);
         var presigned = (IPresignedUrlBlobStorage)storage;
         const string fileName = "تقرير مارس.pdf";
@@ -157,9 +149,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
     {
         var (accountId, accessKey, secretKey) = _RequireR2Credentials();
 
-#pragma warning disable CA2000 // Disposed by the storage.
         var client = _CreateR2Client(accountId, accessKey, secretKey);
-#pragma warning restore CA2000
         await using var storage = _CreateR2Storage(client);
         var presigned = (IPresignedUrlBlobStorage)storage;
 
@@ -197,9 +187,7 @@ public sealed class CloudflareR2BlobStorageTests : BlobStorageTestsBase
     {
         var (accountId, accessKey, secretKey) = _RequireR2Credentials();
 
-#pragma warning disable CA2000 // Disposed by the storage.
         var client = _CreateR2Client(accountId, accessKey, secretKey);
-#pragma warning restore CA2000
         await using var storage = _CreateR2Storage(client);
         var presigned = (IPresignedUrlBlobStorage)storage;
 

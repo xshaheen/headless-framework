@@ -145,7 +145,6 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
             };
         }
 
-#pragma warning disable CA2000 // Ownership transfers to the returned conformance session or the catch cleanup path.
         ITransport producer = lane switch
         {
             MessageLane.Bus => new AmazonSnsBusTransport(NullLogger<AmazonSnsBusTransport>.Instance, options),
@@ -169,7 +168,6 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
             provisionsTopology: true
         );
         var cleanupClient = AwsClientFactory.CreateSqsClient(options.Value);
-#pragma warning restore CA2000
 
         try
         {

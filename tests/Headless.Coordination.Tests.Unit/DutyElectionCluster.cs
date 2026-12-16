@@ -49,7 +49,6 @@ internal sealed class DutyElectionCluster : IDisposable
     {
         var appClock = new FakeTimeProvider(StoreClock.GetUtcNow() + appClockOffset);
         var registry = new ClusterDutyRegistry(appClock);
-#pragma warning disable CA2000 // The cluster owns every host's membership service and disposes it in Dispose.
         var membership = new MembershipService(
             Store,
             new StaticNodeIdProvider(new NodeId(nodeId)),
@@ -61,7 +60,6 @@ internal sealed class DutyElectionCluster : IDisposable
             NullLogger<MembershipService>.Instance,
             registry
         );
-#pragma warning restore CA2000
 
         var election = new MembershipClusterDutyElection(
             registry,

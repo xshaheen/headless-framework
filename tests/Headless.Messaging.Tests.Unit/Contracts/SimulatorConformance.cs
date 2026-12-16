@@ -47,10 +47,8 @@ internal sealed class SimulatorConformance : IAsyncDisposable
         byte concurrency = 1
     )
     {
-#pragma warning disable CA2000 // Ownership transfers to the returned conformance session.
         var producer = Broker.CreateTransport(endpoint.Lane);
         var consumer = Broker.CreateConsumerClient(endpoint.ToRequest(concurrency));
-#pragma warning restore CA2000
         await consumer.SubscribeAsync([endpoint.LogicalName], cancellationToken);
 
         return new TransportConsumerConformanceSession(

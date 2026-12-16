@@ -411,12 +411,10 @@ internal sealed class TwoNodeConvergenceHarness : IAsyncDisposable
         var options = new HybridCacheOptions { EnableAutoRecovery = true, InstanceId = instanceId };
         configure?.Invoke(options);
 
-#pragma warning disable CA2000 // Ownership transfers to ConvergenceNode and is disposed in TwoNodeConvergenceHarness.DisposeAsync.
         var l1 = new InMemoryCache(Time, new InMemoryCacheOptions { CloneValues = true });
         var l2 = new TogglableRemoteCache(SharedL2Backend);
         var logs = new RecordingLoggerProvider();
         var cache = new HybridCache(l1, l2, Bus, options, logs.CreateLogger<HybridCache>(), Time);
-#pragma warning restore CA2000
         return new ConvergenceNode(cache, l1, l2, logs);
     }
 

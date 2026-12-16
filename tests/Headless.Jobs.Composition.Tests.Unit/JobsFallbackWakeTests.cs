@@ -66,9 +66,7 @@ public sealed class JobsFallbackWakeTests : TestBase
         // given
         var wake = new JobsFallbackWake();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-#pragma warning disable AsyncFixer04 // False positive: the wait is awaited below, before the token source is disposed.
         var waiting = wake.WaitAsync(_Period, new FakeTimeProvider(), stop.Token);
-#pragma warning restore AsyncFixer04
 
         // when
         await stop.CancelAsync();

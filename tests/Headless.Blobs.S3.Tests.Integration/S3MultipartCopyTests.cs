@@ -55,9 +55,7 @@ public abstract class S3MultipartCopyTestsBase : TestBase
 
     private async Task<(S3BlobStorage Storage, AmazonS3Client Client, string Bucket)> _ArrangeAsync()
     {
-#pragma warning disable CA2000 // Disposed by the S3BlobStorage that owns it; the raw client below is the test's.
         var storage = _CreateStorage(CreateClient());
-#pragma warning restore CA2000
         var client = CreateClient();
         var bucket = $"mpc-{Guid.NewGuid():N}";
         await client.PutBucketAsync(bucket, AbortToken);
@@ -217,9 +215,7 @@ public sealed class RustFsMultipartCopyTests(RustFsFixture fixture) : S3Multipar
             AbortToken
         );
 
-#pragma warning disable CA2000 // Disposed by the S3BlobStorage that owns it.
         var overwriting = OverwriteBeforeFirstCopyPart.Wrap(CreateClient(), bucket, "source/large.bin");
-#pragma warning restore CA2000
         await using var storage = new S3BlobStorage(
             overwriting,
             new MimeTypeProvider(),

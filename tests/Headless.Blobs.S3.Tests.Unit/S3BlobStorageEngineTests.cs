@@ -37,7 +37,6 @@ public sealed class S3BlobStorageEngineTests : TestBase
             config.AuthenticationRegion = authenticationRegion;
         }
 
-#pragma warning disable CA2000 // False positive: S3BlobStorage takes ownership of the client and disposes it in DisposeAsync.
         return new S3BlobStorage(
             new AmazonS3Client(new BasicAWSCredentials("access", "secret"), config),
             new MimeTypeProvider(),
@@ -45,7 +44,6 @@ public sealed class S3BlobStorageEngineTests : TestBase
             new OptionsWrapper<S3BlobStorageOptions>(new S3BlobStorageOptions()),
             new S3BlobNamingNormalizer()
         );
-#pragma warning restore CA2000
     }
 
     private S3BlobStorage _CreateSut(S3BlobStorageOptions? options = null) =>

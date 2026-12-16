@@ -13,9 +13,7 @@ public sealed class NatsNetworkFaultTests(NatsFixture fixture) : NetworkFaultTes
         CancellationToken cancellationToken
     )
     {
-#pragma warning disable CA2000 // Ownership moves to the returned session, or the catch disposes it.
         var toxiproxy = new ToxiproxyServer();
-#pragma warning restore CA2000
 
         try
         {

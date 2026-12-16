@@ -345,7 +345,6 @@ internal sealed class HeadlessSaveChangesPipeline(
 
         try
         {
-#pragma warning disable AsyncFixer04 // Sync intentionally; _RunBlocking blocks on each unit-of-work verb before the using block ends.
             // Sync twin of _ExecuteWithNewTransactionAsync — same open-then-enlist-then-complete shape.
             using var transaction = state.Context.Database.BeginTransaction(IsolationLevel.ReadCommitted);
             using var unitOfWork = unitOfWorkFactory.Enlist(state.Context, transaction);
@@ -372,7 +371,6 @@ internal sealed class HeadlessSaveChangesPipeline(
             }
 
             return saved.Value;
-#pragma warning restore AsyncFixer04
         }
         catch (Exception exception) when (saved.HasValue)
         {

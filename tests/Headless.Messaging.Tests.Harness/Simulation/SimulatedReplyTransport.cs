@@ -23,9 +23,7 @@ internal sealed class SimulatedReplyTransport(SimulatedBroker broker, ILogger<Si
         Argument.IsNotNull(onReply);
         cancellationToken.ThrowIfCancellationRequested();
 
-#pragma warning disable CA2000 // False positive: the returned listener is owned and disposed by the caller.
         return ValueTask.FromResult<IReplyListener>(new SimulatedReplyListener(broker, onReply, logger));
-#pragma warning restore CA2000
     }
 
     public ValueTask SendAsync(string address, TransportMessage reply, CancellationToken cancellationToken = default)

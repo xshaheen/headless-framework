@@ -104,13 +104,11 @@ public sealed class JobsManagerRemovalNotificationTests : TestBase
         var persistence = Substitute.For<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var notification = Substitute.For<IJobsNotificationHubSender>();
         var logger = new CapturingLogger<JobsManager<TimeJobEntity, CronJobEntity>>();
-#pragma warning disable CA2000 // False positive: _signals owns it and DisposeAsyncCore disposes it.
         var signals = new JobsPostCommitSignalService(
             TestActivationBarrier.Opened(),
             TimeProvider.System,
             NullLogger<JobsPostCommitSignalService>.Instance
         );
-#pragma warning restore CA2000
         _signals.Add(signals);
         var manager = new JobsManager<TimeJobEntity, CronJobEntity>(
             persistence,

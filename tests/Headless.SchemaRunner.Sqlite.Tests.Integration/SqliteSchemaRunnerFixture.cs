@@ -141,9 +141,7 @@ public sealed class SqliteSchemaRunnerFixture
 
     public async Task<IForeignCreator> BeginForeignCreatorAsync(string schema, CancellationToken cancellationToken)
     {
-#pragma warning disable CA2000 // False positive: the returned ForeignCreator owns and disposes the connection.
         var connection = new SqliteConnection(ConnectionString);
-#pragma warning restore CA2000
         await connection.OpenAsync(cancellationToken);
         var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
 

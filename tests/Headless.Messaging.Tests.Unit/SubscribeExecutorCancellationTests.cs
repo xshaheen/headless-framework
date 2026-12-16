@@ -505,9 +505,7 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 
         // when — ExecuteAsync parks synchronously on the rate limiter before leasing, so IsWaiting is set immediately
-#pragma warning disable AsyncFixer04 // False positive: the task is started to observe it while it waits, and is awaited before the using scope ends.
         var throttled = executor.ExecuteAsync(throttledMessage, _EmptyScope, descriptor, shutdown.Token);
-#pragma warning restore AsyncFixer04
         var stillWaiting = !throttled.IsCompleted && rateLimiters.IsWaiting(throttledMessage.StorageId);
         await shutdown.CancelAsync();
         var act = () => throttled.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);

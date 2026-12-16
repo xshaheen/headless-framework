@@ -326,9 +326,7 @@ public static class TransportRequestReplyConformance
         );
 
         var timeout = _ImpatientOptions(driver, impatientTimeout, _InProcessLateReplyTimeout);
-#pragma warning disable AsyncFixer04 // False positive: the call is started so the responder can hold it, and is awaited before the using scope ends.
         var call = caller.RequestAsync(new ConformanceHeldRequest("sku-1"), timeout, cancellationToken);
-#pragma warning restore AsyncFixer04
 
         await RequestReplyConformanceWait.ForAsync(
             responder.Probe.HeldStarted.Task,

@@ -167,8 +167,6 @@ public sealed class InMemoryCachePerformanceTests : TestBase
         field.Should().NotBeNull();
 
         var state = field!.GetValue(cache)!;
-#pragma warning disable REFL009 // The backing state type is private.
         return ((ICollection)state.GetType().GetProperty("Entries")!.GetValue(state)!).Count;
-#pragma warning restore REFL009
     }
 }

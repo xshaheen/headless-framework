@@ -117,7 +117,6 @@ internal static class LoggedEntry
 
             try
             {
-#pragma warning disable REFL031 // False positive: the guard above returns unless TState implements the constrained list.
                 return typeof(LoggedEntry)
                     .GetMethod(
                         nameof(_HasKey),
@@ -125,7 +124,6 @@ internal static class LoggedEntry
                     )!
                     .MakeGenericMethod(typeof(TState))
                     .CreateDelegate<KeyReader>();
-#pragma warning restore REFL031
             }
             catch (NotSupportedException)
             {

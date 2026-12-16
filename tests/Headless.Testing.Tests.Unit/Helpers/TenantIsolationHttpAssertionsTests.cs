@@ -236,12 +236,10 @@ public sealed class TenantIsolationHttpAssertionsTests : TestBase
 
     private static HttpClient _Client(Func<HttpResponseMessage> cross, Func<HttpResponseMessage> missing)
     {
-#pragma warning disable CA2000 // False positive: the returned client owns and disposes the handler.
         return new HttpClient(new _StubHandler(cross, missing), disposeHandler: true)
         {
             BaseAddress = new Uri("http://localhost"),
         };
-#pragma warning restore CA2000
     }
 
     private static HttpResponseMessage _NotFound(

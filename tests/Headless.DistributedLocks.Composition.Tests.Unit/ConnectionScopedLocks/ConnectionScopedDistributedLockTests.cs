@@ -457,7 +457,6 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
 
             _localLeaseIds[resource] = leaseId;
 
-#pragma warning disable CA2000 // Ownership transfers to the caller through the returned handle.
             var handle = new ConnectionScopedLockHandle(
                 resource,
                 leaseId,
@@ -467,7 +466,6 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
             {
                 FencingToken = GrantFencingToken,
             };
-#pragma warning restore CA2000
 
             return ValueTask.FromResult<ConnectionScopedLockHandle?>(handle);
         }

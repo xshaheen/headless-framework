@@ -967,9 +967,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     {
         timeProvider ??= TimeProvider.System;
         var storage = Substitute.For<IDataStorage, ICoordinatedMessageStore>();
-#pragma warning disable CA2000 // MessagePublisherHarness owns the dispatcher and disposes it after all publisher assertions complete.
         var dispatcher = new RecordingCommittedDispatcher();
-#pragma warning restore CA2000
 
         var options = Options.Create(new MessagingOptions());
         var registry = new ConsumerRegistry();

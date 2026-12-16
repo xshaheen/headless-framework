@@ -143,7 +143,6 @@ public sealed class TypedCacheDefaultEntryExtensionsTests : TestBase
     {
         // given — a real typed cache whose instance default is a 5-minute duration
         var timeProvider = new FakeTimeProvider();
-#pragma warning disable CA2000 // underlying cache is owned by Cache<T> for this test
         var inner = new InMemoryCache(
             timeProvider,
             new InMemoryCacheOptions
@@ -151,7 +150,6 @@ public sealed class TypedCacheDefaultEntryExtensionsTests : TestBase
                 DefaultEntryOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) },
             }
         );
-#pragma warning restore CA2000
         ICache<string> typed = new Cache<string>(inner);
         var key = Faker.Random.AlphaNumeric(10);
         var factoryCalls = 0;

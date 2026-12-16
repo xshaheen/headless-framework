@@ -2,7 +2,6 @@ using System.Reflection;
 using Headless.Jobs;
 using Microsoft.Extensions.DependencyInjection;
 
-#pragma warning disable REFL017 // Don't use name of wrong member
 namespace Tests;
 
 public sealed class JobsOptionsBuilderTests

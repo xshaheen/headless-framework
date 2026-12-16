@@ -132,12 +132,10 @@ public sealed class AuthorizationFailureReasonTests : TestBase
         // A second wrap is invisible in the response, because the first rejection set wins, so the shape is read
         // directly: the decorator must wrap the default evaluator, not another copy of itself.
         // The type is internal and named as a string so this file also compiles against a base without it.
-#pragma warning disable REFL003 // False positive: the analyzer reads the static IPolicyEvaluator type, the runtime type is the decorator that declares _inner.
         return evaluator
             .GetType()
             .GetField("_inner", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .GetValue(evaluator);
-#pragma warning restore REFL003
     }
 
     private sealed class LockedRequirement : IAuthorizationRequirement;

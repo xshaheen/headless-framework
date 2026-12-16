@@ -40,9 +40,7 @@ public sealed class IsInEnumTests
         Argument.IsInEnum(validEnumValue).Should().Be(validEnumValue);
         Argument.IsInEnum<SampleEnum>(validIntValue).Should().Be(validIntValue);
         Argument.IsInEnum(composite).Should().Be(composite);
-#pragma warning disable RCS1257 // Use enum field explicitly
         Argument.IsInEnum(Permissions.Read | Permissions.Write | Permissions.Execute).Should().Be((Permissions)7);
-#pragma warning restore RCS1257
         Argument.IsInEnum<Permissions>(3).Should().Be(3);
         Argument.IsInEnum(ByteFlags.A | ByteFlags.B).Should().Be(ByteFlags.A | ByteFlags.B);
     }

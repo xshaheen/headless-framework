@@ -22,7 +22,7 @@ public partial class SqlServerStorageTests
             new CommandDefinition(sql, new { Id = storageId }, cancellationToken: cancellationToken)
         );
 
-        return rows.Select(static row => (PersistedFailure?)row).SingleOrDefault();
+        return rows.Cast<PersistedFailure?>().SingleOrDefault();
     }
 
     protected override async Task<IReadOnlyList<PersistedFailure>> ReadReceivedFailuresAsync(

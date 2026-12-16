@@ -110,7 +110,6 @@ public sealed class SimulationWaitClockTests : TestBase
     private static async Task<Simulation> _StartAsync()
     {
         var broker = new SimulatedBroker(new SimulationClock());
-#pragma warning disable CA2000 // False positive: ownership transfers to the returned simulation, which disposes both.
         var clock = new SimulationWaitClock(broker);
         var destination = $"wait-clock-{Guid.NewGuid():N}";
         var consumer = broker.CreateConsumerClient(new ConsumerClientRequest(destination, 1, MessageLane.Queue));
@@ -123,7 +122,6 @@ public sealed class SimulationWaitClockTests : TestBase
             TimeSpan.FromSeconds(1),
             timeProvider: clock
         );
-#pragma warning restore CA2000
         await session.StartAsync(cancellationToken: AbortToken);
 
         return new Simulation(session, broker, clock, broker.Clock.GetUtcNow());

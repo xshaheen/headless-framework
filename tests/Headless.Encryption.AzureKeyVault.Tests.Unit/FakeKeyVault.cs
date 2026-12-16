@@ -39,7 +39,6 @@ public sealed class FakeKeyVault : IDisposable
     /// <summary>Gets or sets the status every following call fails with, such as 429 or 403; 0 answers normally.</summary>
     public int FailWith { get; set; }
 
-#pragma warning disable CA2000 // False positive: the vault owns each key it adds and disposes it in Dispose.
     /// <summary>Adds a new version of an AES-256 key named <paramref name="name" /> and returns its version.</summary>
     public string AddAesKey(string name)
     {
@@ -51,7 +50,6 @@ public sealed class FakeKeyVault : IDisposable
 
     /// <summary>Adds a new version of an RSA-2048 key named <paramref name="name" /> and returns its version.</summary>
     public string AddRsaKey(string name) => _AddVersion(name, new Key(null, RSA.Create(2048)));
-#pragma warning restore CA2000
 
     /// <summary>Gets the versioned key identifier, as Key Vault returns it in a wrap result.</summary>
     public string KeyId(string name, string version) => new Uri(VaultUri, $"keys/{name}/{version}").ToString();
