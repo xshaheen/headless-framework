@@ -86,12 +86,15 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     public async Task should_use_consumer_prefetch_config_for_basic_qos()
     {
         await using var client = _CreateClient(consumerConfig: new RabbitMqConsumerConfig(20));
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
 
-        await client.ListeningAsync(TimeSpan.Zero, cts.Token);
-
-        await _channel.Received(1).BasicQosAsync(0, 20, false, Arg.Any<CancellationToken>());
-        await _channel.ReceivedWithAnyArgs(1).BasicQosAsync(0u, 0, false, AbortToken);
+        await _WhileListeningAsync(
+            client,
+            async () =>
+            {
+                await _channel.Received(1).BasicQosAsync(0, 20, false, Arg.Any<CancellationToken>());
+                await _channel.ReceivedWithAnyArgs(1).BasicQosAsync(0u, 0, false, AbortToken);
+            }
+        );
     }
 
     [Theory]
@@ -105,11 +108,11 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     )
     {
         await using var client = _CreateClient(concurrency: concurrency);
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
 
-        await client.ListeningAsync(TimeSpan.Zero, cts.Token);
-
-        await _channel.Received(1).BasicQosAsync(0, expectedPrefetch, false, Arg.Any<CancellationToken>());
+        await _WhileListeningAsync(
+            client,
+            () => _channel.Received(1).BasicQosAsync(0, expectedPrefetch, false, Arg.Any<CancellationToken>())
+        );
     }
 
     [Fact]
