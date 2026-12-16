@@ -203,14 +203,11 @@ public sealed class JobsDurableRetryTests : TestBase
         var probe = new RetryProbe(failures: int.MaxValue);
         var exhausted = 0;
         var exhaustedOnce = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var host = _BuildHost(
-            probe,
-            onExhausted: () =>
-            {
-                Interlocked.Increment(ref exhausted);
-                exhaustedOnce.TrySetResult();
-            }
-        );
+        using var host = _BuildHost(probe, onExhausted: () =>
+        {
+            Interlocked.Increment(ref exhausted);
+            exhaustedOnce.TrySetResult();
+        });
         await host.StartAsync(AbortToken);
         try
         {

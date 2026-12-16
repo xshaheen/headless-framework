@@ -163,18 +163,17 @@ public sealed class DynamicFeatureDefinitionStore(
             return cachedStamp.Value;
         }
 
-        await using var distributedLock =
-            await distributedLockProvider
-                .TryAcquireAsync(
-                    resource: _options.CrossApplicationsCommonLockKey,
-                    new DistributedLockAcquireOptions
-                    {
-                        TimeUntilExpires = _options.CrossApplicationsCommonLockExpiration,
-                        AcquireTimeout = _options.CrossApplicationsCommonLockAcquireTimeout,
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
+        await using var distributedLock = await distributedLockProvider
+            .TryAcquireAsync(
+                resource: _options.CrossApplicationsCommonLockKey,
+                new DistributedLockAcquireOptions
+                {
+                    TimeUntilExpires = _options.CrossApplicationsCommonLockExpiration,
+                    AcquireTimeout = _options.CrossApplicationsCommonLockAcquireTimeout,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false)
             ?? throw new InvalidOperationException(
                 "Could not acquire distributed lock for feature definition common stamp check!"
             ); // This request will fail
@@ -348,18 +347,17 @@ public sealed class DynamicFeatureDefinitionStore(
             return; // No changes
         }
 
-        await using var commonDistributedLock =
-            await distributedLockProvider
-                .TryAcquireAsync(
-                    resource: _options.CrossApplicationsCommonLockKey,
-                    new DistributedLockAcquireOptions
-                    {
-                        TimeUntilExpires = _options.CrossApplicationsCommonLockExpiration,
-                        AcquireTimeout = _options.CrossApplicationsCommonLockAcquireTimeout,
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
+        await using var commonDistributedLock = await distributedLockProvider
+            .TryAcquireAsync(
+                resource: _options.CrossApplicationsCommonLockKey,
+                new DistributedLockAcquireOptions
+                {
+                    TimeUntilExpires = _options.CrossApplicationsCommonLockExpiration,
+                    AcquireTimeout = _options.CrossApplicationsCommonLockAcquireTimeout,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false)
             ?? throw new InvalidOperationException("Could not acquire distributed lock for saving static features!"); // It will re-try
 
         var (newGroups, changedGroups, deletedGroups) = await _DiffFeatureGroupsAsync(

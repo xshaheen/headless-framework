@@ -94,25 +94,18 @@ public sealed class AzureKeyVaultAesKeyLiveTests : TestBase
         }
 
         await using (
-            var migrating = _Host(
-                live,
-                store,
-                setup =>
-                    setup
-                        .UseAzureKeyVaultAesKey(o => o.KeyName = live.AesKeyName)
-                        .KeepPreviousKeyEncryptionKey(previous =>
-                            previous.UseAzureKeyVault(o => o.KeyName = rsaKey.Name)
-                        )
+            var migrating = _Host(live, store, setup =>
+                setup
+                    .UseAzureKeyVaultAesKey(o => o.KeyName = live.AesKeyName)
+                    .KeepPreviousKeyEncryptionKey(previous => previous.UseAzureKeyVault(o => o.KeyName = rsaKey.Name))
             )
         )
         {
             (await migrating.GetRequiredService<IDataKeyManager>().RewrapAsync(AbortToken)).Should().Be(1);
         }
 
-        await using var migrated = _Host(
-            live,
-            store,
-            setup => setup.UseAzureKeyVaultAesKey(o => o.KeyName = live.AesKeyName)
+        await using var migrated = _Host(live, store, setup =>
+            setup.UseAzureKeyVaultAesKey(o => o.KeyName = live.AesKeyName)
         );
         store.Snapshot().Should().OnlyContain(k => k.KekProvider == "AzureKeyVaultAes");
         (await migrated.GetRequiredService<IFieldEncryptor>().DecryptStringAsync(before, context, AbortToken))

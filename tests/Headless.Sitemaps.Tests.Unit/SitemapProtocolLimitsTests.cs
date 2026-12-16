@@ -45,9 +45,7 @@ public sealed class SitemapProtocolLimitsTests : SitemapTestBase
         shards.Sum(shard => shard.Count).Should().Be(urlCount);
 
         // The first shard is full: one more entry would have passed the cap, so the cut is not premature.
-        (shards[0].Bytes + oneEntryBytes)
-            .Should()
-            .BeGreaterThan(_ProtocolMaxBytes);
+        (shards[0].Bytes + oneEntryBytes).Should().BeGreaterThan(_ProtocolMaxBytes);
     }
 
     [Fact]
@@ -83,10 +81,9 @@ public sealed class SitemapProtocolLimitsTests : SitemapTestBase
     [Fact]
     public async Task should_reject_an_index_of_more_than_50000_references_without_writing()
     {
-        var references = _CreateReferences(
-            _ProtocolMaxEntries + 1,
-            index => new Uri($"https://example.com/s{index}.xml")
-        );
+        var references = _CreateReferences(_ProtocolMaxEntries + 1, index => new Uri(
+            $"https://example.com/s{index}.xml"
+        ));
         await using var output = new MemoryStream();
 
         var act = async () => await references.WriteToAsync(output, AbortToken);

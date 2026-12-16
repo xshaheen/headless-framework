@@ -140,8 +140,7 @@ internal sealed record ApnsRequestHeaders(
         // Apple tells senders to use expiration 0 for push-to-talk and VoIP pushes: a call or speaker update that
         // APNs stores and delivers later is worse than none. Keyed on the push type, so an alert sent through a VoIP
         // instance gets the default too.
-        var requested =
-            notification.Expiration
+        var requested = notification.Expiration
             ?? (pushType is ApnsPushTypes.PushToTalk or ApnsPushTypes.Voip ? ApnsExpiration.DeliverOnce : null);
 
         var expiration = requested switch

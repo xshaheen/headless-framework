@@ -87,10 +87,8 @@ public sealed class TenantOutputCacheTests : TestBase
         app.UseOutputCache();
 
         // The per-invocation id shows whether the body came from the cache or a fresh run of the handler.
-        app.MapGet(
-                "/branding",
-                (ICurrentTenant currentTenant) =>
-                    Results.Text($"{currentTenant.Id ?? "host"}:{Guid.NewGuid():N}", "text/plain")
+        app.MapGet("/branding", (ICurrentTenant currentTenant) =>
+                Results.Text($"{currentTenant.Id ?? "host"}:{Guid.NewGuid():N}", "text/plain")
             )
             .CacheOutput();
 

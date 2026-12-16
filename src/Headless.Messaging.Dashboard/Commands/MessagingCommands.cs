@@ -241,9 +241,8 @@ internal sealed class MessagingCommands(
             static (monitor, key, token) => monitor.ForceOpenAsync(key, token),
             AlreadyOpen
         ),
-        [ResetBackpressureId] = new(
-            NeedsOperator: false,
-            static (self, _, _, id, token) => self._ApplyToNodeAsync(id, token)
+        [ResetBackpressureId] = new(NeedsOperator: false, static (self, _, _, id, token) =>
+            self._ApplyToNodeAsync(id, token)
         ),
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
@@ -1161,10 +1160,8 @@ internal sealed class MessagingCommands(
             ValueTask<ScheduledDeliveryOperationResult>
         > writeAsync
     ) =>
-        new(
-            NeedsOperator: true,
-            (self, request, authorization, id, token) =>
-                self._ApplyToScheduledAsync(request, authorization!, id, rule, writeAsync, token)
+        new(NeedsOperator: true, (self, request, authorization, id, token) =>
+            self._ApplyToScheduledAsync(request, authorization!, id, rule, writeAsync, token)
         );
 
     private static CommandHandler _Circuit(
@@ -1172,9 +1169,8 @@ internal sealed class MessagingCommands(
         Func<ICircuitBreakerMonitor, string, CancellationToken, ValueTask<bool>> changeAsync,
         string unchanged
     ) =>
-        new(
-            NeedsOperator: false,
-            (self, _, _, id, token) => self._ApplyToCircuitAsync(id, rule, changeAsync, unchanged, token)
+        new(NeedsOperator: false, (self, _, _, id, token) =>
+            self._ApplyToCircuitAsync(id, rule, changeAsync, unchanged, token)
         );
 
     /// <summary>
@@ -1221,8 +1217,7 @@ internal sealed class MessagingCommands(
 
         try
         {
-            scope =
-                filter.Deserialize(MessagingDashboardJsonContext.Default.MessagingListScope)
+            scope = filter.Deserialize(MessagingDashboardJsonContext.Default.MessagingListScope)
                 ?? new MessagingListScope();
         }
         catch (JsonException exception)
@@ -1271,8 +1266,7 @@ internal sealed class MessagingCommands(
             throw new ArgumentException($"The filter names an unknown lane '{lane}'.", nameof(filter));
         }
 
-        var store =
-            (string.IsNullOrEmpty(scope.Store) ? _stores.Primary : _stores.Find(scope.Store))
+        var store = (string.IsNullOrEmpty(scope.Store) ? _stores.Primary : _stores.Find(scope.Store))
             ?? throw new ArgumentException($"The filter names an unknown store '{scope.Store}'.", nameof(filter));
 
         // Received rows live in the main store only, so a received-row Operation over an additional outbox has nothing

@@ -322,9 +322,7 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
         await host.StartAsync(AbortToken);
 
         // then: one history read answers both features, not one per feature
-        (_db.ConnectionsOpened - before)
-            .Should()
-            .Be(1);
+        (_db.ConnectionsOpened - before).Should().Be(1);
         await host.StopAsync(AbortToken);
     }
 

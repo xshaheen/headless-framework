@@ -56,14 +56,12 @@ public sealed class ConsumerTuningDurableSettingsTests : TestBase
     {
         // given
         using var provider = _BuildProvider(setup =>
-            setup.Tune(
-                _Ledger,
-                consumer =>
-                    consumer.CircuitBreaker(options =>
-                    {
-                        options.FailureThreshold = 3;
-                        options.OpenDuration = TimeSpan.FromSeconds(45);
-                    })
+            setup.Tune(_Ledger, consumer =>
+                consumer.CircuitBreaker(options =>
+                {
+                    options.FailureThreshold = 3;
+                    options.OpenDuration = TimeSpan.FromSeconds(45);
+                })
             )
         );
 

@@ -289,8 +289,8 @@ internal sealed class ProblemDetailsCreator(
 
         if (!problemDetails.Extensions.ContainsKey("traceId"))
         {
-            problemDetails.Extensions["traceId"] =
-                Activity.Current?.Id ?? httpContextAccessor.HttpContext?.TraceIdentifier;
+            problemDetails.Extensions["traceId"] = Activity.Current?.Id
+                ?? httpContextAccessor.HttpContext?.TraceIdentifier;
         }
 
         if (!problemDetails.Extensions.ContainsKey("buildNumber"))

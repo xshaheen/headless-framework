@@ -36,13 +36,11 @@ public static class HeadlessUnitOfWorkIdempotencyExtensions
             {
                 Argument.IsNotNull(unitOfWork);
 
-                var feature =
-                    unitOfWork.GetFeature<IUnitOfWorkIdempotency>()
+                var feature = unitOfWork.GetFeature<IUnitOfWorkIdempotency>()
                     ?? throw new InvalidOperationException(_NotRegisteredMessage);
 
-                return unitOfWork.GetOrAdd(
-                    feature,
-                    static (unit, idempotency) => new UnitOfWorkIdempotency(idempotency, unit)
+                return unitOfWork.GetOrAdd(feature, static (unit, idempotency) =>
+                    new UnitOfWorkIdempotency(idempotency, unit)
                 );
             }
         }

@@ -30,9 +30,7 @@ public sealed class PostgreSqlAuditLogPartitioningTests(PostgreSqlAuditLogFixtur
         var partitions = host.Services.GetRequiredService<IAuditLogPartitions<object>>();
 
         // then — initial partitioned table holds current month and months ahead
-        (await _RelationKindAsync(_Table))
-            .Should()
-            .Be('p');
+        (await _RelationKindAsync(_Table)).Should().Be('p');
         (await _PartitionsAsync())
             .Should()
             .Equal("audit_log_entries_2031_05", "audit_log_entries_2031_06", "audit_log_entries_2031_07");
@@ -73,9 +71,7 @@ public sealed class PostgreSqlAuditLogPartitioningTests(PostgreSqlAuditLogFixtur
         );
 
         // then
-        (await _ActionsInAsync("audit_log_entries_2031_05"))
-            .Should()
-            .Equal("may");
+        (await _ActionsInAsync("audit_log_entries_2031_05")).Should().Equal("may");
         (await _ActionsInAsync("audit_log_entries_2031_06")).Should().Equal("june.first.instant", "june.last.second");
     }
 
@@ -138,9 +134,7 @@ public sealed class PostgreSqlAuditLogPartitioningTests(PostgreSqlAuditLogFixtur
         var healthChecks = host.Services.GetRequiredService<HealthCheckService>();
 
         // 1. All 3 partitions (May, June, July) exist -> Healthy.
-        (await healthChecks.CheckHealthAsync(AbortToken))
-            .Status.Should()
-            .Be(HealthStatus.Healthy);
+        (await healthChecks.CheckHealthAsync(AbortToken)).Status.Should().Be(HealthStatus.Healthy);
 
         // 2. Advance clock to June 10 (needs June, July, August; August is missing) -> Degraded.
         clock.SetUtcNow(new DateTimeOffset(2031, 6, 10, 12, 0, 0, TimeSpan.Zero));
@@ -362,9 +356,7 @@ public sealed class PostgreSqlAuditLogPartitioningTests(PostgreSqlAuditLogFixtur
         var drop = () => partitions.DropExpiredAsync(TimeSpan.FromDays(1), AbortToken);
 
         // then
-        (await _PartitionProvisionersAsync(host))
-            .Should()
-            .BeEmpty();
+        (await _PartitionProvisionersAsync(host)).Should().BeEmpty();
         (await _RelationKindAsync(_Table)).Should().Be('r');
         await ensure.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Partitioning*");
         await drop.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Partitioning*");

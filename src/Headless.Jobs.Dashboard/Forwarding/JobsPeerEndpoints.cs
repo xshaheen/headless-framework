@@ -21,24 +21,21 @@ internal static class JobsPeerEndpoints
     {
         var peer = routes.MapGroup("/peer");
 
-        peer.MapGet(
-            "/scheduler",
-            IResult (HttpContext context) =>
+        peer.MapGet("/scheduler", IResult (HttpContext context) =>
+        {
+            if (
+                !DashboardPeerAdmission.IsAdmitted(context, JobsDashboardOptions.ModuleId)
+                || !JobsForwarding.IsForwarded(context.User)
+            )
             {
-                if (
-                    !DashboardPeerAdmission.IsAdmitted(context, JobsDashboardOptions.ModuleId)
-                    || !JobsForwarding.IsForwarded(context.User)
-                )
-                {
-                    return Results.NotFound();
-                }
-
-                return TypedResults.Json(
-                    new JobsPeerSchedulerState(scheduler.IsRunning, JobsForwarding.RunsScheduler(scheduler)),
-                    JobsDashboardJsonContext.Default.JobsPeerSchedulerState
-                );
+                return Results.NotFound();
             }
-        );
+
+            return TypedResults.Json(
+                new JobsPeerSchedulerState(scheduler.IsRunning, JobsForwarding.RunsScheduler(scheduler)),
+                JobsDashboardJsonContext.Default.JobsPeerSchedulerState
+            );
+        });
 
         peer.ExcludeFromDescription();
     }

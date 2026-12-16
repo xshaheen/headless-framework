@@ -38,9 +38,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
         await Store.SetExpirationAsync(activeFileId, DateTimeOffset.UtcNow.AddHours(1), AbortToken);
 
         // verify all files exist before cleanup
-        (await Store.FileExistAsync(expiredFileId1, AbortToken))
-            .Should()
-            .BeTrue();
+        (await Store.FileExistAsync(expiredFileId1, AbortToken)).Should().BeTrue();
         (await Store.FileExistAsync(expiredFileId2, AbortToken)).Should().BeTrue();
         (await Store.FileExistAsync(activeFileId, AbortToken)).Should().BeTrue();
 
@@ -54,9 +52,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
         (await Store.FileExistAsync(expiredFileId2, AbortToken)).Should().BeFalse();
 
         // and active file should still exist
-        (await Store.FileExistAsync(activeFileId, AbortToken))
-            .Should()
-            .BeTrue();
+        (await Store.FileExistAsync(activeFileId, AbortToken)).Should().BeTrue();
     }
 
     /* Test: Completed uploads survive expiration cleanup */
@@ -80,9 +76,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
         (await Store.FileExistAsync(completedFileId, AbortToken)).Should().BeTrue();
 
         // and its content is intact
-        (await ReadContentAsync(completedFileId))
-            .Should()
-            .BeEquivalentTo(content);
+        (await ReadContentAsync(completedFileId)).Should().BeEquivalentTo(content);
     }
 
     /* Test: Defer-length uploads (no declared length) count as incomplete */
@@ -149,20 +143,14 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
         foreach (var (fileId, content) in activeFiles)
         {
             // File should still exist
-            (await Store.FileExistAsync(fileId, AbortToken))
-                .Should()
-                .BeTrue();
+            (await Store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
 
             // Content should be preserved
-            (await ReadContentAsync(fileId))
-                .Should()
-                .BeEquivalentTo(content);
+            (await ReadContentAsync(fileId)).Should().BeEquivalentTo(content);
         }
 
         // and file without expiration should still exist
-        (await Store.FileExistAsync(noExpirationFileId, AbortToken))
-            .Should()
-            .BeTrue();
+        (await Store.FileExistAsync(noExpirationFileId, AbortToken)).Should().BeTrue();
 
         (await ReadContentAsync(noExpirationFileId)).Should().BeEquivalentTo(noExpirationContent);
     }
@@ -190,9 +178,7 @@ public abstract class TusExpirationConformanceTestsBase<TStore>(ITusConformanceB
         await Store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddMinutes(-10), AbortToken);
 
         // Verify file exists and is incomplete
-        (await Store.FileExistAsync(fileId, AbortToken))
-            .Should()
-            .BeTrue();
+        (await Store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
         var offset = await Store.GetUploadOffsetAsync(fileId, AbortToken);
         var length = await Store.GetUploadLengthAsync(fileId, AbortToken);
         length.Should().NotBeNull();

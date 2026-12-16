@@ -53,9 +53,7 @@ public sealed class RateLimitingSetupTests : TestBase
         var start = () => RateLimitingHost.StartAsync(_time, _log, AbortToken, addLimiter: false);
 
         // then
-        (await start.Should().ThrowAsync<Exception>())
-            .Which.Message.Should()
-            .Contain("AddAttemptLimiter");
+        (await start.Should().ThrowAsync<Exception>()).Which.Message.Should().Contain("AddAttemptLimiter");
     }
 
     [Fact]
@@ -63,18 +61,12 @@ public sealed class RateLimitingSetupTests : TestBase
     {
         // given: a custom limiter without AddAttemptLimiter, so no fingerprinter is registered
         var start = () =>
-            RateLimitingHost.StartAsync(
-                _time,
-                _log,
-                AbortToken,
-                addLimiter: false,
-                configure: static services => services.AddSingleton(Substitute.For<IAttemptLimiter>())
+            RateLimitingHost.StartAsync(_time, _log, AbortToken, addLimiter: false, configure: static services =>
+                services.AddSingleton(Substitute.For<IAttemptLimiter>())
             );
 
         // then
-        (await start.Should().ThrowAsync<Exception>())
-            .Which.Message.Should()
-            .Contain("AddAttemptLimiter");
+        (await start.Should().ThrowAsync<Exception>()).Which.Message.Should().Contain("AddAttemptLimiter");
     }
 
     [Theory]
@@ -84,22 +76,18 @@ public sealed class RateLimitingSetupTests : TestBase
     {
         // given
         var start = () =>
-            RateLimitingHost.StartAsync(
-                _time,
-                _log,
-                AbortToken,
-                addModule: dashboard =>
-                    dashboard.AddRateLimiting(options =>
+            RateLimitingHost.StartAsync(_time, _log, AbortToken, addModule: dashboard =>
+                dashboard.AddRateLimiting(options =>
+                {
+                    if (string.Equals(policy, "view", StringComparison.Ordinal))
                     {
-                        if (string.Equals(policy, "view", StringComparison.Ordinal))
-                        {
-                            options.ViewPolicy = "  ";
-                        }
-                        else
-                        {
-                            options.OperatePolicy = "  ";
-                        }
-                    })
+                        options.ViewPolicy = "  ";
+                    }
+                    else
+                    {
+                        options.OperatePolicy = "  ";
+                    }
+                })
             );
 
         // then

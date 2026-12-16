@@ -53,9 +53,7 @@ public sealed class HeadlessRedisScriptsLoaderRecoveryTests : TestBase
         var result = await sut.EvaluateAsync(db, SampleScriptDefinition.Instance, SampleParameters, AbortToken);
 
         // then
-        ((int)result)
-            .Should()
-            .Be(1);
+        ((int)result).Should().Be(1);
 
         // Recovery does NOT reload the script — it falls straight back to EVAL, so the script is
         // loaded only once (the initial preload) and the EVALSHA path is attempted only once.

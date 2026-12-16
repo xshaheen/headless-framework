@@ -349,25 +349,21 @@ public sealed class TwilioSmsSenderTests : TestBase
         services.AddLogging();
         services.AddHeadlessSms(setup =>
         {
-            setup.AddNamed(
-                "otp",
-                instance =>
-                    instance.UseTwilio(options =>
-                    {
-                        options.Sid = _AccountSid;
-                        options.AuthToken = "token-1";
-                        options.From = "MyOtp";
-                    })
+            setup.AddNamed("otp", instance =>
+                instance.UseTwilio(options =>
+                {
+                    options.Sid = _AccountSid;
+                    options.AuthToken = "token-1";
+                    options.From = "MyOtp";
+                })
             );
-            setup.AddNamed(
-                "alerts",
-                instance =>
-                    instance.UseTwilio(options =>
-                    {
-                        options.Sid = _AccountSid;
-                        options.AuthToken = "token-2";
-                        options.From = "MyAlerts";
-                    })
+            setup.AddNamed("alerts", instance =>
+                instance.UseTwilio(options =>
+                {
+                    options.Sid = _AccountSid;
+                    options.AuthToken = "token-2";
+                    options.From = "MyAlerts";
+                })
             );
         });
         services.AddHttpClient("Headless:TwilioSms:otp").ConfigurePrimaryHttpMessageHandler(() => otpHandler);

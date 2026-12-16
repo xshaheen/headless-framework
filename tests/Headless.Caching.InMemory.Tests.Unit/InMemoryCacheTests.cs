@@ -261,9 +261,7 @@ public sealed class InMemoryCacheTests : TestBase
         _timeProvider.Advance(TimeSpan.FromMilliseconds(1300));
 
         // metadata reads must not re-arm the sliding envelope
-        (await cache.ExistsAsync(key, AbortToken))
-            .Should()
-            .BeTrue();
+        (await cache.ExistsAsync(key, AbortToken)).Should().BeTrue();
         (await cache.GetExpirationAsync(key, AbortToken))
             .Should()
             .BeCloseTo(TimeSpan.FromMilliseconds(700), TimeSpan.FromMilliseconds(1));
@@ -330,9 +328,7 @@ public sealed class InMemoryCacheTests : TestBase
         await _StartMaintenanceAsync(cache);
 
         // then
-        (await cache.GetCountAsync(cancellationToken: AbortToken))
-            .Should()
-            .Be(0);
+        (await cache.GetCountAsync(cancellationToken: AbortToken)).Should().Be(0);
     }
 
     [Fact]
@@ -883,9 +879,7 @@ public sealed class InMemoryCacheTests : TestBase
         using var cache = _CreateCache();
 
         // when / then
-        (await cache.SetRemoveAsync(_RandomKey(), [1], null, AbortToken))
-            .Should()
-            .Be(0);
+        (await cache.SetRemoveAsync(_RandomKey(), [1], null, AbortToken)).Should().Be(0);
         (await cache.SetRemoveAsync(_RandomKey(), ["missing"], null, AbortToken)).Should().Be(0);
     }
 
@@ -949,9 +943,7 @@ public sealed class InMemoryCacheTests : TestBase
         }
 
         // when / then
-        (await cache.ExistsAsync(key, AbortToken))
-            .Should()
-            .Be(expected);
+        (await cache.ExistsAsync(key, AbortToken)).Should().Be(expected);
     }
 
     [Fact]
@@ -965,9 +957,7 @@ public sealed class InMemoryCacheTests : TestBase
         await cache.UpsertAsync("other:key3", "value3", _DefaultExpiration, AbortToken);
 
         // when / then
-        (await cache.GetCountAsync($"{prefix}:", AbortToken))
-            .Should()
-            .Be(2);
+        (await cache.GetCountAsync($"{prefix}:", AbortToken)).Should().Be(2);
     }
 
     [Fact]
@@ -980,9 +970,7 @@ public sealed class InMemoryCacheTests : TestBase
         _timeProvider.Advance(TimeSpan.FromSeconds(2));
 
         // when / then
-        (await cache.GetCountAsync(cancellationToken: AbortToken))
-            .Should()
-            .Be(1);
+        (await cache.GetCountAsync(cancellationToken: AbortToken)).Should().Be(1);
     }
 
     [Theory]
@@ -1352,9 +1340,7 @@ public sealed class InMemoryCacheTests : TestBase
         await cache.UpsertAsync("key4", "value4", _DefaultExpiration, AbortToken);
 
         // then
-        (await cache.ExistsAsync("key1", AbortToken))
-            .Should()
-            .BeTrue();
+        (await cache.ExistsAsync("key1", AbortToken)).Should().BeTrue();
         (await cache.ExistsAsync("key2", AbortToken)).Should().BeFalse();
     }
 
@@ -1453,9 +1439,7 @@ public sealed class InMemoryCacheTests : TestBase
         await cache.UpsertAsync("overflow", 0, TimeSpan.FromMinutes(5), AbortToken);
 
         // then
-        (await cache.GetCountAsync(cancellationToken: AbortToken))
-            .Should()
-            .Be(maxItems);
+        (await cache.GetCountAsync(cancellationToken: AbortToken)).Should().Be(maxItems);
         (await cache.ExistsAsync("overflow", AbortToken)).Should().BeTrue();
     }
 
@@ -1729,9 +1713,7 @@ public sealed class InMemoryCacheTests : TestBase
         original.Value = 2;
 
         // then - cached value is isolated when cloning is enabled, shared when disabled
-        (await cache.GetAsync<TestClass>(key, AbortToken))
-            .Value!.Value.Should()
-            .Be(expectedCachedValue);
+        (await cache.GetAsync<TestClass>(key, AbortToken)).Value!.Value.Should().Be(expectedCachedValue);
     }
 
     [Fact]
@@ -2051,9 +2033,7 @@ public sealed class InMemoryCacheTests : TestBase
         await cache.UpsertAsync<object>(complexKey, new TestClass { Value = 1234 }, _DefaultExpiration, AbortToken);
 
         // then
-        (await cache.GetAsync<long>(longKey, AbortToken))
-            .Value.Should()
-            .Be(9_000_000_000L);
+        (await cache.GetAsync<long>(longKey, AbortToken)).Value.Should().Be(9_000_000_000L);
         (await cache.GetAsync<bool>(boolKey, AbortToken)).Value.Should().BeTrue();
         (await cache.GetAsync<string>(stringKey, AbortToken)).Value.Should().Be("boxed-string");
         var complex = await cache.GetAsync<TestClass>(complexKey, AbortToken);
@@ -2373,9 +2353,7 @@ public sealed class InMemoryCacheTests : TestBase
         await cache.UpsertAsync("TEST", "uppercase", _DefaultExpiration, AbortToken);
 
         // then
-        (await cache.GetAsync<string>("test", AbortToken))
-            .Value.Should()
-            .Be("lowercase");
+        (await cache.GetAsync<string>("test", AbortToken)).Value.Should().Be("lowercase");
         (await cache.GetAsync<string>("Test", AbortToken)).Value.Should().Be("capitalized");
         (await cache.GetAsync<string>("TEST", AbortToken)).Value.Should().Be("uppercase");
     }

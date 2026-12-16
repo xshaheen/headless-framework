@@ -109,15 +109,13 @@ internal static class CatalogModelBuilder
             var groupStem = entry.Key.Stem;
             var groupFiles = entry.Value;
 
-            var neutralCultureSetting =
-                groupFiles
-                    .Select(f => f.Input.NeutralCulture)
-                    .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))
-                    ?.Trim()
+            var neutralCultureSetting = groupFiles
+                .Select(f => f.Input.NeutralCulture)
+                .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))
+                ?.Trim()
                 ?? globalOptions.NeutralCulture;
 
-            var neutralFile =
-                groupFiles.Find(f => f.Culture.Length == 0)
+            var neutralFile = groupFiles.Find(f => f.Culture.Length == 0)
                 ?? groupFiles.Find(f =>
                     string.Equals(f.Culture, neutralCultureSetting, StringComparison.OrdinalIgnoreCase)
                 );
@@ -1005,10 +1003,7 @@ internal static class CatalogModelBuilder
                         if (existing.IsPluralCount && p.IsParam)
                         {
                             // Upgrade countParam to IsParam=true if referenced with {@count} in a form.
-                            var updated = existing with
-                            {
-                                IsParam = true,
-                            };
+                            var updated = existing with { IsParam = true };
                             paramList[0] = updated;
                             paramMap[p.Name] = updated;
                         }

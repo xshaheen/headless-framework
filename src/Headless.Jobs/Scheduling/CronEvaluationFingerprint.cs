@@ -40,8 +40,8 @@ internal static class CronEvaluationFingerprint
 {
     // The cron library's own version stands in for its parsing and traversal semantics: an upgrade that changes how a
     // field is interpreted ships as a new version, and nothing finer-grained is observable from outside the library.
-    private static readonly string _CronLibraryVersion =
-        typeof(CrontabSchedule).Assembly.GetName().Version?.ToString() ?? "unknown";
+    private static readonly string _CronLibraryVersion = typeof(CrontabSchedule).Assembly.GetName().Version?.ToString()
+        ?? "unknown";
 
     /// <summary>
     /// The version of the framework's gap and overlap mapping in <c>CronScheduleCache</c>. Bump it whenever that rule

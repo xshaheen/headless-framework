@@ -199,10 +199,8 @@ public sealed class BlobStorageDataProtectionIntegrationTests(AzuriteFixture fix
             .ToList();
 
         // when - concurrent store operations
-        Parallel.ForEach(
-            keys,
-            new ParallelOptions { MaxDegreeOfParallelism = 5 },
-            key => repository.StoreElement(key, $"concurrent-key-{key.Attribute("id")!.Value}")
+        Parallel.ForEach(keys, new ParallelOptions { MaxDegreeOfParallelism = 5 }, key =>
+            repository.StoreElement(key, $"concurrent-key-{key.Attribute("id")!.Value}")
         );
 
         var retrievedElements = repository.GetAllElements();

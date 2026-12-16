@@ -50,18 +50,15 @@ public sealed class ConsumerHostControlTests : TestBase
     {
         // given
         var factory = new RecordingConsumerClientFactory();
-        await using var provider = _BuildTransportProvider(
-            factory,
-            services =>
+        await using var provider = _BuildTransportProvider(factory, services =>
+        {
+            services.ConfigureMessaging(messaging =>
             {
-                services.ConfigureMessaging(messaging =>
-                {
-                    messaging.AddModule<Fixture.MessagingModule>();
-                    messaging.Message<Fixture.LedgerEntryPosted>("fixture.ledger-entry-posted");
-                    messaging.Message<Fixture.LedgerEntryReversed>("fixture.ledger-entry-reversed");
-                });
-            }
-        );
+                messaging.AddModule<Fixture.MessagingModule>();
+                messaging.Message<Fixture.LedgerEntryPosted>("fixture.ledger-entry-posted");
+                messaging.Message<Fixture.LedgerEntryReversed>("fixture.ledger-entry-reversed");
+            });
+        });
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var bus = provider.GetRequiredService<IBus>();
 

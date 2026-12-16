@@ -35,8 +35,7 @@ internal sealed class SecurityRequirementTransformer : IOpenApiOperationTransfor
 
         var options = context.ApplicationServices.GetRequiredService<IOptions<HeadlessOpenApiOptions>>().Value;
         var catalog = await SecuritySchemeCatalog.GetAsync(context.ApplicationServices).ConfigureAwait(false);
-        var accepted =
-            options.SecuritySchemeSelector?.Invoke(_WithPolicy(description, policy))
+        var accepted = options.SecuritySchemeSelector?.Invoke(_WithPolicy(description, policy))
             ?? catalog.GetNames(policy.AuthenticationSchemes);
         var roles = EndpointAuthorization.GetRoles(description);
         var document = context.Document;

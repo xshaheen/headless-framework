@@ -93,17 +93,14 @@ public sealed class OutputCacheMiddlewareTests(OutputCacheRedisFixture fixture) 
                     app.UseOutputCache();
                     app.UseEndpoints(endpoints =>
                         endpoints
-                            .MapGet(
-                                "/counter",
-                                async context =>
-                                {
-                                    var n = Interlocked.Increment(ref counter);
-                                    await context.Response.WriteAsync(
-                                        n.ToString(CultureInfo.InvariantCulture),
-                                        context.RequestAborted
-                                    );
-                                }
-                            )
+                            .MapGet("/counter", async context =>
+                            {
+                                var n = Interlocked.Increment(ref counter);
+                                await context.Response.WriteAsync(
+                                    n.ToString(CultureInfo.InvariantCulture),
+                                    context.RequestAborted
+                                );
+                            })
                             .CacheOutput(policy => policy.Tag("products").Expire(TimeSpan.FromMinutes(5)))
                     );
                 })

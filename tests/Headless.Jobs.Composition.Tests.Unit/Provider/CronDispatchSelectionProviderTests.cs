@@ -149,10 +149,8 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
 
         var results = await provider.UpdateCronJobsAtomicallyAsync(
             [
-                new CronJobAtomicUpdate<FakeCronJob>(
-                    edited,
-                    definition.ScheduleRevision,
-                    _ => _Occurrence(definition.Id, replacementInstant)
+                new CronJobAtomicUpdate<FakeCronJob>(edited, definition.ScheduleRevision, _ =>
+                    _Occurrence(definition.Id, replacementInstant)
                 ),
             ],
             _Now,
@@ -211,9 +209,7 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
         paused.NextDueUtc.Should().Be(definition.NextDueUtc);
 
         // Pause is enforced by exclusion from selection, not by moving the position.
-        (await provider.GetEarliestCronDispatchCandidatesAsync(limit: 64, after: null, AbortToken))
-            .Should()
-            .BeNull();
+        (await provider.GetEarliestCronDispatchCandidatesAsync(limit: 64, after: null, AbortToken)).Should().BeNull();
     }
 
     [Fact]

@@ -34,15 +34,11 @@ public sealed class EventDeliveryTests : TestBase
 
         // then: the fast subscriber still receives the new event despite the slow subscriber being full
         // (proving Publish is non-blocking and drops for the lagging subscriber only).
-        (await fast.MoveNextAsync())
-            .Should()
-            .BeTrue();
+        (await fast.MoveNextAsync()).Should().BeTrue();
         fast.Current.Should().BeOfType<NodeSuspected>().Which.Identity.Should().Be(identity);
 
         // The slow subscriber only ever observed the first event; the overflow was dropped, not blocked.
-        (await slow.MoveNextAsync())
-            .Should()
-            .BeTrue();
+        (await slow.MoveNextAsync()).Should().BeTrue();
         slow.Current.Should().BeOfType<NodeJoined>();
     }
 
@@ -59,9 +55,7 @@ public sealed class EventDeliveryTests : TestBase
         source.Publish(new NodeLeft(identity));
 
         // then
-        (await first.MoveNextAsync())
-            .Should()
-            .BeTrue();
+        (await first.MoveNextAsync()).Should().BeTrue();
         first.Current.Should().BeOfType<NodeLeft>().Which.Identity.Should().Be(identity);
         (await second.MoveNextAsync()).Should().BeTrue();
         second.Current.Should().BeOfType<NodeLeft>().Which.Identity.Should().Be(identity);
@@ -86,8 +80,6 @@ public sealed class EventDeliveryTests : TestBase
         source.Publish(new NodeJoined(identity));
 
         // then
-        ((ImmutableArray<Channel<NodeMembershipEvent>>)field.GetValue(source)!)
-            .Should()
-            .BeEmpty();
+        ((ImmutableArray<Channel<NodeMembershipEvent>>)field.GetValue(source)!).Should().BeEmpty();
     }
 }

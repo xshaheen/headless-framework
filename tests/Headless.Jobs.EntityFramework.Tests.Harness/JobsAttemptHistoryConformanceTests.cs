@@ -22,219 +22,189 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
 
     [Fact]
     public virtual Task retry_writes_and_the_success_write_close_three_attempts_in_order() =>
-        _RunAsync(
-            "attempts-retries",
-            async (store, owner, ct) =>
+        _RunAsync("attempts-retries", async (store, owner, ct) =>
+        {
+            var job = Guid.NewGuid();
+            await _SeedRunningTimeJobAsync(job, owner, lapsed: false, NodeDeathPolicy.Retry, ct);
+
+            for (var retry = 1; retry <= 2; retry++)
             {
-                var job = Guid.NewGuid();
-                await _SeedRunningTimeJobAsync(job, owner, lapsed: false, NodeDeathPolicy.Retry, ct);
-
-                for (var retry = 1; retry <= 2; retry++)
-                {
-                    await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
-                    var retryWrite = _State(job, owner)
-                        .SetProperty(x => x.RetryCount, retry)
-                        .SetProperty(x => x.FailureFingerprint, _Fingerprint)
-                        .SetProperty(x => x.AttemptEnd, _End(JobAttemptOutcome.Failed, $"boom {retry}", _Fingerprint));
-                    (await store.UpdateTimeJobAsync(retryWrite, ct)).Should().Be(1);
-                }
-
                 await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
-                var success = _State(job, owner)
-                    .SetProperty(x => x.Status, JobStatus.Succeeded)
-                    .SetProperty(x => x.AttemptEnd, _End(JobAttemptOutcome.Succeeded));
-                (await store.UpdateTimeJobAsync(success, ct)).Should().Be(1);
-
-                var attempts = await store.GetTimeJobAttemptsAsync(job, ct);
-                attempts.Select(x => x.Number).Should().Equal(1, 2, 3);
-                attempts
-                    .Select(x => x.Outcome)
-                    .Should()
-                    .Equal(JobAttemptOutcome.Failed, JobAttemptOutcome.Failed, JobAttemptOutcome.Succeeded);
-                attempts
-                    .Should()
-                    .AllSatisfy(attempt =>
-                    {
-                        attempt.RunId.Should().Be(job);
-                        attempt.OwnerId.Should().Be(owner);
-                        attempt.StartedAt.Should().Be(_StartedAt);
-                        attempt.EndedAt.Should().Be(_EndedAt);
-                    });
-                attempts[0].ExceptionMessage.Should().Be("boom 1");
-                attempts[1].ExceptionMessage.Should().Be("boom 2");
-                attempts[0].FailureFingerprint.Should().Be(_Fingerprint);
-                attempts[2].ExceptionMessage.Should().BeNull();
-                attempts[2].FailureFingerprint.Should().BeNull();
+                var retryWrite = _State(job, owner)
+                    .SetProperty(x => x.RetryCount, retry)
+                    .SetProperty(x => x.FailureFingerprint, _Fingerprint)
+                    .SetProperty(x => x.AttemptEnd, _End(JobAttemptOutcome.Failed, $"boom {retry}", _Fingerprint));
+                (await store.UpdateTimeJobAsync(retryWrite, ct)).Should().Be(1);
             }
-        );
+
+            await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
+            var success = _State(job, owner)
+                .SetProperty(x => x.Status, JobStatus.Succeeded)
+                .SetProperty(x => x.AttemptEnd, _End(JobAttemptOutcome.Succeeded));
+            (await store.UpdateTimeJobAsync(success, ct)).Should().Be(1);
+
+            var attempts = await store.GetTimeJobAttemptsAsync(job, ct);
+            attempts.Select(x => x.Number).Should().Equal(1, 2, 3);
+            attempts
+                .Select(x => x.Outcome)
+                .Should()
+                .Equal(JobAttemptOutcome.Failed, JobAttemptOutcome.Failed, JobAttemptOutcome.Succeeded);
+            attempts
+                .Should()
+                .AllSatisfy(attempt =>
+                {
+                    attempt.RunId.Should().Be(job);
+                    attempt.OwnerId.Should().Be(owner);
+                    attempt.StartedAt.Should().Be(_StartedAt);
+                    attempt.EndedAt.Should().Be(_EndedAt);
+                });
+            attempts[0].ExceptionMessage.Should().Be("boom 1");
+            attempts[1].ExceptionMessage.Should().Be("boom 2");
+            attempts[0].FailureFingerprint.Should().Be(_Fingerprint);
+            attempts[2].ExceptionMessage.Should().BeNull();
+            attempts[2].FailureFingerprint.Should().BeNull();
+        });
 
     [Fact]
     public virtual Task store_failing_a_run_of_a_dead_node_leaves_no_open_attempt() =>
-        _RunAsync(
-            "attempts-dead-failed",
-            async (store, _, ct) =>
-            {
-                const string dead = "attempts-dead@1";
-                var job = Guid.NewGuid();
-                await _SeedRunningTimeJobAsync(job, dead, lapsed: true, NodeDeathPolicy.MarkFailed, ct);
-                var occurrence = await _SeedRunningOccurrenceAsync(dead, NodeDeathPolicy.MarkFailed, lapsed: true, ct);
-                await _OpenTimeAttemptAsync(store, job, dead, cancellationToken: ct);
-                await _OpenOccurrenceAttemptAsync(store, occurrence, dead, ct);
+        _RunAsync("attempts-dead-failed", async (store, _, ct) =>
+        {
+            const string dead = "attempts-dead@1";
+            var job = Guid.NewGuid();
+            await _SeedRunningTimeJobAsync(job, dead, lapsed: true, NodeDeathPolicy.MarkFailed, ct);
+            var occurrence = await _SeedRunningOccurrenceAsync(dead, NodeDeathPolicy.MarkFailed, lapsed: true, ct);
+            await _OpenTimeAttemptAsync(store, job, dead, cancellationToken: ct);
+            await _OpenOccurrenceAttemptAsync(store, occurrence, dead, ct);
 
-                (await store.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(1);
-                (await store.ReleaseDeadNodeOccurrenceResourcesAsync(dead, ct)).Total.Should().Be(1);
+            (await store.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(1);
+            (await store.ReleaseDeadNodeOccurrenceResourcesAsync(dead, ct)).Total.Should().Be(1);
 
-                var attempt = await _OnlyClosedAttemptAsync(store, job, ct);
-                attempt.StartedAt.Should().Be(_StartedAt);
-                attempt.OwnerId.Should().Be(dead);
-                attempt.Outcome.Should().Be(JobAttemptOutcome.Failed);
-                attempt.FailureFingerprint.Should().Be(JobFailureFingerprints.NodeNotAlive);
-                attempt.ExceptionMessage.Should().Be("Node is not alive!");
+            var attempt = await _OnlyClosedAttemptAsync(store, job, ct);
+            attempt.StartedAt.Should().Be(_StartedAt);
+            attempt.OwnerId.Should().Be(dead);
+            attempt.Outcome.Should().Be(JobAttemptOutcome.Failed);
+            attempt.FailureFingerprint.Should().Be(JobFailureFingerprints.NodeNotAlive);
+            attempt.ExceptionMessage.Should().Be("Node is not alive!");
 
-                var occurrenceAttempt = (await store.GetCronJobOccurrenceAttemptsAsync(occurrence, ct))
-                    .Should()
-                    .ContainSingle()
-                    .Subject;
-                occurrenceAttempt.EndedAt.Should().NotBeNull();
-                occurrenceAttempt.Outcome.Should().Be(JobAttemptOutcome.Failed);
-                occurrenceAttempt.FailureFingerprint.Should().Be(JobFailureFingerprints.NodeNotAlive);
-            }
-        );
+            var occurrenceAttempt = (await store.GetCronJobOccurrenceAttemptsAsync(occurrence, ct))
+                .Should()
+                .ContainSingle()
+                .Subject;
+            occurrenceAttempt.EndedAt.Should().NotBeNull();
+            occurrenceAttempt.Outcome.Should().Be(JobAttemptOutcome.Failed);
+            occurrenceAttempt.FailureFingerprint.Should().Be(JobFailureFingerprints.NodeNotAlive);
+        });
 
     [Fact]
     public virtual Task node_death_reclaim_to_idle_closes_the_attempt_as_lost_and_the_next_claim_opens_another() =>
-        _RunAsync(
-            "attempts-dead-idle",
-            async (store, owner, ct) =>
-            {
-                const string dead = "attempts-dead-idle@1";
-                var job = Guid.NewGuid();
-                await _SeedRunningTimeJobAsync(job, dead, lapsed: true, NodeDeathPolicy.Retry, ct);
-                await _OpenTimeAttemptAsync(store, job, dead, cancellationToken: ct);
+        _RunAsync("attempts-dead-idle", async (store, owner, ct) =>
+        {
+            const string dead = "attempts-dead-idle@1";
+            var job = Guid.NewGuid();
+            await _SeedRunningTimeJobAsync(job, dead, lapsed: true, NodeDeathPolicy.Retry, ct);
+            await _OpenTimeAttemptAsync(store, job, dead, cancellationToken: ct);
 
-                (await store.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(1);
-                var reclaimed = (await store.AcquireImmediateTimeJobsAsync([job], ct)).Should().ContainSingle().Subject;
-                await _OpenTimeAttemptAsync(store, job, owner, reclaimed.Lease.Generation, ct);
+            (await store.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(1);
+            var reclaimed = (await store.AcquireImmediateTimeJobsAsync([job], ct)).Should().ContainSingle().Subject;
+            await _OpenTimeAttemptAsync(store, job, owner, reclaimed.Lease.Generation, ct);
 
-                var attempts = await store.GetTimeJobAttemptsAsync(job, ct);
-                attempts.Select(x => x.Number).Should().Equal(1, 2);
-                attempts[0].Outcome.Should().Be(JobAttemptOutcome.Lost);
-                attempts[0].OwnerId.Should().Be(dead);
-                attempts[0].EndedAt.Should().NotBeNull();
-                attempts[1].OwnerId.Should().Be(owner);
-                attempts[1].Outcome.Should().BeNull("the attempt of the new claim is still running");
-                attempts[1].EndedAt.Should().BeNull();
-            }
-        );
+            var attempts = await store.GetTimeJobAttemptsAsync(job, ct);
+            attempts.Select(x => x.Number).Should().Equal(1, 2);
+            attempts[0].Outcome.Should().Be(JobAttemptOutcome.Lost);
+            attempts[0].OwnerId.Should().Be(dead);
+            attempts[0].EndedAt.Should().NotBeNull();
+            attempts[1].OwnerId.Should().Be(owner);
+            attempts[1].Outcome.Should().BeNull("the attempt of the new claim is still running");
+            attempts[1].EndedAt.Should().BeNull();
+        });
 
     [Fact]
     public virtual Task skip_reclaim_stalled_lease_and_shutdown_release_each_close_the_attempt_with_their_outcome() =>
-        _RunAsync(
-            "attempts-outcomes",
-            async (store, owner, ct) =>
-            {
-                const string dead = "attempts-skip@1";
-                var skipped = Guid.NewGuid();
-                var stalled = Guid.NewGuid();
-                var released = Guid.NewGuid();
-                await _SeedRunningTimeJobAsync(skipped, dead, lapsed: true, NodeDeathPolicy.Skip, ct);
-                await _SeedRunningTimeJobAsync(stalled, owner, lapsed: true, NodeDeathPolicy.Retry, ct);
-                await _SeedRunningTimeJobAsync(released, owner, lapsed: false, NodeDeathPolicy.Retry, ct);
-                var stalledOccurrence = await _SeedRunningOccurrenceAsync(
-                    owner,
-                    NodeDeathPolicy.Retry,
-                    lapsed: true,
-                    ct
-                );
-                await _OpenTimeAttemptAsync(store, skipped, dead, cancellationToken: ct);
-                await _OpenTimeAttemptAsync(store, stalled, owner, cancellationToken: ct);
-                await _OpenTimeAttemptAsync(store, released, owner, cancellationToken: ct);
-                await _OpenOccurrenceAttemptAsync(store, stalledOccurrence, owner, ct);
+        _RunAsync("attempts-outcomes", async (store, owner, ct) =>
+        {
+            const string dead = "attempts-skip@1";
+            var skipped = Guid.NewGuid();
+            var stalled = Guid.NewGuid();
+            var released = Guid.NewGuid();
+            await _SeedRunningTimeJobAsync(skipped, dead, lapsed: true, NodeDeathPolicy.Skip, ct);
+            await _SeedRunningTimeJobAsync(stalled, owner, lapsed: true, NodeDeathPolicy.Retry, ct);
+            await _SeedRunningTimeJobAsync(released, owner, lapsed: false, NodeDeathPolicy.Retry, ct);
+            var stalledOccurrence = await _SeedRunningOccurrenceAsync(owner, NodeDeathPolicy.Retry, lapsed: true, ct);
+            await _OpenTimeAttemptAsync(store, skipped, dead, cancellationToken: ct);
+            await _OpenTimeAttemptAsync(store, stalled, owner, cancellationToken: ct);
+            await _OpenTimeAttemptAsync(store, released, owner, cancellationToken: ct);
+            await _OpenOccurrenceAttemptAsync(store, stalledOccurrence, owner, ct);
 
-                (await store.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(1);
-                (await store.ReclaimStalledTimeJobsAsync(ct)).Total.Should().Be(1);
-                (await store.ReclaimStalledCronJobOccurrencesAsync(ct)).Total.Should().Be(1);
-                (
-                    await store.SettleInterruptedTimeJobAsync(
-                        JobsLeaseTables.TimeJob(released, 1),
-                        "host stopped",
-                        null,
-                        ct
-                    )
-                )
-                    .Should()
-                    .Be(1);
+            (await store.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(1);
+            (await store.ReclaimStalledTimeJobsAsync(ct)).Total.Should().Be(1);
+            (await store.ReclaimStalledCronJobOccurrencesAsync(ct)).Total.Should().Be(1);
+            (await store.SettleInterruptedTimeJobAsync(JobsLeaseTables.TimeJob(released, 1), "host stopped", null, ct))
+                .Should()
+                .Be(1);
 
-                var skippedAttempt = await _OnlyClosedAttemptAsync(store, skipped, ct);
-                skippedAttempt.Outcome.Should().Be(JobAttemptOutcome.Skipped);
-                skippedAttempt.ExceptionMessage.Should().Be("Node is not alive!");
-                var lost = await _OnlyClosedAttemptAsync(store, stalled, ct);
-                lost.Outcome.Should().Be(JobAttemptOutcome.Lost);
-                lost.ExceptionMessage.Should().Be("Lease lapsed while running!");
-                var handedBack = await _OnlyClosedAttemptAsync(store, released, ct);
-                handedBack.Outcome.Should().Be(JobAttemptOutcome.Released);
-                handedBack.ExceptionMessage.Should().Be("host stopped");
-                (await store.GetCronJobOccurrenceAttemptsAsync(stalledOccurrence, ct))
-                    .Should()
-                    .ContainSingle()
-                    .Which.Outcome.Should()
-                    .Be(JobAttemptOutcome.Lost);
-            }
-        );
+            var skippedAttempt = await _OnlyClosedAttemptAsync(store, skipped, ct);
+            skippedAttempt.Outcome.Should().Be(JobAttemptOutcome.Skipped);
+            skippedAttempt.ExceptionMessage.Should().Be("Node is not alive!");
+            var lost = await _OnlyClosedAttemptAsync(store, stalled, ct);
+            lost.Outcome.Should().Be(JobAttemptOutcome.Lost);
+            lost.ExceptionMessage.Should().Be("Lease lapsed while running!");
+            var handedBack = await _OnlyClosedAttemptAsync(store, released, ct);
+            handedBack.Outcome.Should().Be(JobAttemptOutcome.Released);
+            handedBack.ExceptionMessage.Should().Be("host stopped");
+            (await store.GetCronJobOccurrenceAttemptsAsync(stalledOccurrence, ct))
+                .Should()
+                .ContainSingle()
+                .Which.Outcome.Should()
+                .Be(JobAttemptOutcome.Lost);
+        });
 
     [Fact]
     public virtual Task a_close_with_no_open_attempt_inserts_one_closed_attempt_with_what_it_knows() =>
-        _RunAsync(
-            "attempts-lost-open",
-            async (store, owner, ct) =>
-            {
-                const string dead = "attempts-lost-open@1";
-                var completed = Guid.NewGuid();
-                var swept = Guid.NewGuid();
-                await _SeedRunningTimeJobAsync(completed, owner, lapsed: false, NodeDeathPolicy.Retry, ct);
-                await _SeedRunningTimeJobAsync(swept, dead, lapsed: true, NodeDeathPolicy.MarkFailed, ct);
+        _RunAsync("attempts-lost-open", async (store, owner, ct) =>
+        {
+            const string dead = "attempts-lost-open@1";
+            var completed = Guid.NewGuid();
+            var swept = Guid.NewGuid();
+            await _SeedRunningTimeJobAsync(completed, owner, lapsed: false, NodeDeathPolicy.Retry, ct);
+            await _SeedRunningTimeJobAsync(swept, dead, lapsed: true, NodeDeathPolicy.MarkFailed, ct);
 
-                var failure = _State(completed, owner)
-                    .SetProperty(x => x.Status, JobStatus.Failed)
-                    .SetProperty(x => x.AttemptEnd, _End(JobAttemptOutcome.Failed, "boom", _Fingerprint));
-                (await store.UpdateTimeJobAsync(failure, ct)).Should().Be(1);
-                (await store.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(1);
+            var failure = _State(completed, owner)
+                .SetProperty(x => x.Status, JobStatus.Failed)
+                .SetProperty(x => x.AttemptEnd, _End(JobAttemptOutcome.Failed, "boom", _Fingerprint));
+            (await store.UpdateTimeJobAsync(failure, ct)).Should().Be(1);
+            (await store.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(1);
 
-                var executorClosed = await _OnlyClosedAttemptAsync(store, completed, ct);
-                executorClosed.Number.Should().Be(1);
-                executorClosed.OwnerId.Should().Be(owner);
-                executorClosed.StartedAt.Should().Be(_StartedAt);
-                executorClosed.EndedAt.Should().Be(_EndedAt);
-                executorClosed.Outcome.Should().Be(JobAttemptOutcome.Failed);
-                executorClosed.ExceptionMessage.Should().Be("boom");
-                executorClosed.FailureFingerprint.Should().Be(_Fingerprint);
+            var executorClosed = await _OnlyClosedAttemptAsync(store, completed, ct);
+            executorClosed.Number.Should().Be(1);
+            executorClosed.OwnerId.Should().Be(owner);
+            executorClosed.StartedAt.Should().Be(_StartedAt);
+            executorClosed.EndedAt.Should().Be(_EndedAt);
+            executorClosed.Outcome.Should().Be(JobAttemptOutcome.Failed);
+            executorClosed.ExceptionMessage.Should().Be("boom");
+            executorClosed.FailureFingerprint.Should().Be(_Fingerprint);
 
-                var storeClosed = await _OnlyClosedAttemptAsync(store, swept, ct);
-                storeClosed.Number.Should().Be(1);
-                storeClosed.OwnerId.Should().Be(dead);
-                storeClosed.StartedAt.Should().BeNull("the store does not know when the lost attempt started");
-                storeClosed.Outcome.Should().Be(JobAttemptOutcome.Failed);
-                storeClosed.FailureFingerprint.Should().Be(JobFailureFingerprints.NodeNotAlive);
-            }
-        );
+            var storeClosed = await _OnlyClosedAttemptAsync(store, swept, ct);
+            storeClosed.Number.Should().Be(1);
+            storeClosed.OwnerId.Should().Be(dead);
+            storeClosed.StartedAt.Should().BeNull("the store does not know when the lost attempt started");
+            storeClosed.Outcome.Should().Be(JobAttemptOutcome.Failed);
+            storeClosed.FailureFingerprint.Should().Be(JobFailureFingerprints.NodeNotAlive);
+        });
 
     [Fact]
     public virtual Task a_graceful_release_of_a_run_that_never_started_inserts_no_attempt() =>
-        _RunAsync(
-            "attempts-release",
-            async (store, owner, ct) =>
-            {
-                var job = Guid.NewGuid();
-                await _SeedRunningTimeJobAsync(job, owner, lapsed: false, NodeDeathPolicy.Retry, ct);
+        _RunAsync("attempts-release", async (store, owner, ct) =>
+        {
+            var job = Guid.NewGuid();
+            await _SeedRunningTimeJobAsync(job, owner, lapsed: false, NodeDeathPolicy.Retry, ct);
 
-                (await store.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(job, 1), ct)).Should().Be(1);
-                (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job, 1), owner, _StartedAt, ct))
-                    .Should()
-                    .BeFalse("a run that left InProgress takes no new attempt");
+            (await store.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(job, 1), ct)).Should().Be(1);
+            (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job, 1), owner, _StartedAt, ct))
+                .Should()
+                .BeFalse("a run that left InProgress takes no new attempt");
 
-                (await store.GetTimeJobAttemptsAsync(job, ct)).Should().BeEmpty();
-            }
-        );
+            (await store.GetTimeJobAttemptsAsync(job, ct)).Should().BeEmpty();
+        });
 
     [Fact]
     public virtual async Task deleting_a_chain_deletes_every_members_attempts()
@@ -260,52 +230,44 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
 
     [Fact]
     public virtual Task deleting_a_cron_job_deletes_its_occurrences_attempts() =>
-        _RunAsync(
-            "attempts-cron-delete",
-            async (store, owner, ct) =>
-            {
-                var occurrence = await _SeedRunningOccurrenceAsync(owner, NodeDeathPolicy.Retry, lapsed: false, ct);
-                await _OpenOccurrenceAttemptAsync(store, occurrence, owner, ct);
-                var cronJobId = (await store.GetAllCronJobOccurrencesAsync(x => x.Id == occurrence, ct))
-                    .Single()
-                    .CronJobId;
+        _RunAsync("attempts-cron-delete", async (store, owner, ct) =>
+        {
+            var occurrence = await _SeedRunningOccurrenceAsync(owner, NodeDeathPolicy.Retry, lapsed: false, ct);
+            await _OpenOccurrenceAttemptAsync(store, occurrence, owner, ct);
+            var cronJobId = (await store.GetAllCronJobOccurrencesAsync(x => x.Id == occurrence, ct)).Single().CronJobId;
 
-                (await store.RemoveCronJobsAsync([cronJobId], ct)).Should().Be(1);
+            (await store.RemoveCronJobsAsync([cronJobId], ct)).Should().Be(1);
 
-                (await store.GetCronJobOccurrenceAttemptsAsync(occurrence, ct)).Should().BeEmpty();
-            }
-        );
+            (await store.GetCronJobOccurrenceAttemptsAsync(occurrence, ct)).Should().BeEmpty();
+        });
 
     [Fact]
     public virtual Task an_attempt_closes_once_when_two_writers_race_to_end_a_run() =>
-        _RunAsync(
-            "attempts-race",
-            async (store, owner, ct) =>
+        _RunAsync("attempts-race", async (store, owner, ct) =>
+        {
+            // Repeated so both orders of the race are exercised; each round asserts whichever order happened.
+            for (var round = 0; round < 10; round++)
             {
-                // Repeated so both orders of the race are exercised; each round asserts whichever order happened.
-                for (var round = 0; round < 10; round++)
-                {
-                    var job = Guid.NewGuid();
-                    await _SeedRunningTimeJobAsync(job, owner, lapsed: true, NodeDeathPolicy.MarkFailed, ct);
-                    await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
-                    var success = _State(job, owner)
-                        .SetProperty(x => x.Status, JobStatus.Succeeded)
-                        .SetProperty(x => x.AttemptEnd, _End(JobAttemptOutcome.Succeeded));
+                var job = Guid.NewGuid();
+                await _SeedRunningTimeJobAsync(job, owner, lapsed: true, NodeDeathPolicy.MarkFailed, ct);
+                await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
+                var success = _State(job, owner)
+                    .SetProperty(x => x.Status, JobStatus.Succeeded)
+                    .SetProperty(x => x.AttemptEnd, _End(JobAttemptOutcome.Succeeded));
 
-                    var executor = Task.Run(() => store.UpdateTimeJobAsync(success, ct), ct);
-                    var sweep = Task.Run(() => store.ReclaimStalledTimeJobsAsync(ct), ct);
-                    var secondSweep = Task.Run(() => store.ReclaimStalledTimeJobsAsync(ct), ct);
-                    var executorWrote = await executor;
-                    var sweepsWrote = (await sweep).Total + (await secondSweep).Total;
+                var executor = Task.Run(() => store.UpdateTimeJobAsync(success, ct), ct);
+                var sweep = Task.Run(() => store.ReclaimStalledTimeJobsAsync(ct), ct);
+                var secondSweep = Task.Run(() => store.ReclaimStalledTimeJobsAsync(ct), ct);
+                var executorWrote = await executor;
+                var sweepsWrote = (await sweep).Total + (await secondSweep).Total;
 
-                    (executorWrote + sweepsWrote).Should().Be(1, "exactly one writer ends the run");
-                    var attempt = await _OnlyClosedAttemptAsync(store, job, ct);
-                    attempt
-                        .Outcome.Should()
-                        .Be(executorWrote == 1 ? JobAttemptOutcome.Succeeded : JobAttemptOutcome.Failed);
-                }
+                (executorWrote + sweepsWrote).Should().Be(1, "exactly one writer ends the run");
+                var attempt = await _OnlyClosedAttemptAsync(store, job, ct);
+                attempt
+                    .Outcome.Should()
+                    .Be(executorWrote == 1 ? JobAttemptOutcome.Succeeded : JobAttemptOutcome.Failed);
             }
-        );
+        });
 
     [Theory]
     [InlineData(false, false)]
@@ -315,65 +277,61 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
     public virtual Task retry_reclaim_charges_only_an_attempt_in_flight_when_the_run_lapses_during_an_in_process_retry_wait(
         bool deadNode,
         bool nextAttemptStarted
-    ) =>
-        _RunAsync(
-            "attempts-retry-wait",
-            async (store, owner, ct) =>
+    ) => _RunAsync("attempts-retry-wait", async (store, owner, ct) =>
+        {
+            var job = Guid.NewGuid();
+            await _SeedRunningTimeJobAsync(job, owner, lapsed: false, NodeDeathPolicy.Retry, ct);
+            var occurrence = await _SeedRunningOccurrenceAsync(owner, NodeDeathPolicy.Retry, lapsed: false, ct);
+            await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
+            await _OpenOccurrenceAttemptAsync(store, occurrence, owner, ct);
+
+            // The executor's in-process retry write charges the failed attempt and closes it; the run stays
+            // InProgress through the wait.
+            var retryWrite = (Guid id) =>
+                _State(id, owner)
+                    .SetProperty(x => x.RetryCount, 1)
+                    .SetProperty(x => x.AttemptEnd, _End(JobAttemptOutcome.Failed, "transient"));
+            (await store.UpdateTimeJobAsync(retryWrite(job), ct)).Should().Be(1);
+            (await store.UpdateCronJobOccurrenceAsync(retryWrite(occurrence), ct)).Should().Be(1);
+
+            if (nextAttemptStarted)
             {
-                var job = Guid.NewGuid();
-                await _SeedRunningTimeJobAsync(job, owner, lapsed: false, NodeDeathPolicy.Retry, ct);
-                var occurrence = await _SeedRunningOccurrenceAsync(owner, NodeDeathPolicy.Retry, lapsed: false, ct);
                 await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
                 await _OpenOccurrenceAttemptAsync(store, occurrence, owner, ct);
-
-                // The executor's in-process retry write charges the failed attempt and closes it; the run stays
-                // InProgress through the wait.
-                var retryWrite = (Guid id) =>
-                    _State(id, owner)
-                        .SetProperty(x => x.RetryCount, 1)
-                        .SetProperty(x => x.AttemptEnd, _End(JobAttemptOutcome.Failed, "transient"));
-                (await store.UpdateTimeJobAsync(retryWrite(job), ct)).Should().Be(1);
-                (await store.UpdateCronJobOccurrenceAsync(retryWrite(occurrence), ct)).Should().Be(1);
-
-                if (nextAttemptStarted)
-                {
-                    await _OpenTimeAttemptAsync(store, job, owner, cancellationToken: ct);
-                    await _OpenOccurrenceAttemptAsync(store, occurrence, owner, ct);
-                }
-
-                await _ExpireLeasesAsync(owner, ct);
-                if (deadNode)
-                {
-                    (await store.ReleaseDeadNodeTimeJobResourcesAsync(owner, ct)).Total.Should().Be(1);
-                    (await store.ReleaseDeadNodeOccurrenceResourcesAsync(owner, ct)).Total.Should().Be(1);
-                }
-                else
-                {
-                    (await store.ReclaimStalledTimeJobsAsync(ct)).Total.Should().Be(1);
-                    (await store.ReclaimStalledCronJobOccurrencesAsync(ct)).Total.Should().Be(1);
-                }
-
-                var storedJob = (await store.GetTimeJobByIdAsync(job, ct))!;
-                storedJob.Status.Should().Be(JobStatus.Idle);
-                var storedOccurrence = (await store.GetAllCronJobOccurrencesAsync(predicate: null, ct)).Single(x =>
-                    x.Id == occurrence
-                );
-                storedOccurrence.Status.Should().Be(JobStatus.Idle);
-
-                var jobOutcomes = (await store.GetTimeJobAttemptsAsync(job, ct)).Select(x => x.Outcome);
-                var occurrenceOutcomes = (await store.GetCronJobOccurrenceAttemptsAsync(occurrence, ct)).Select(x =>
-                    x.Outcome
-                );
-                var expectedRetries = nextAttemptStarted ? 2 : 1;
-                JobAttemptOutcome?[] expectedOutcomes = nextAttemptStarted
-                    ? [JobAttemptOutcome.Failed, JobAttemptOutcome.Lost]
-                    : [JobAttemptOutcome.Failed];
-                storedJob.RetryCount.Should().Be(expectedRetries);
-                storedOccurrence.RetryCount.Should().Be(expectedRetries);
-                jobOutcomes.Should().Equal(expectedOutcomes);
-                occurrenceOutcomes.Should().Equal(expectedOutcomes);
             }
-        );
+
+            await _ExpireLeasesAsync(owner, ct);
+            if (deadNode)
+            {
+                (await store.ReleaseDeadNodeTimeJobResourcesAsync(owner, ct)).Total.Should().Be(1);
+                (await store.ReleaseDeadNodeOccurrenceResourcesAsync(owner, ct)).Total.Should().Be(1);
+            }
+            else
+            {
+                (await store.ReclaimStalledTimeJobsAsync(ct)).Total.Should().Be(1);
+                (await store.ReclaimStalledCronJobOccurrencesAsync(ct)).Total.Should().Be(1);
+            }
+
+            var storedJob = (await store.GetTimeJobByIdAsync(job, ct))!;
+            storedJob.Status.Should().Be(JobStatus.Idle);
+            var storedOccurrence = (await store.GetAllCronJobOccurrencesAsync(predicate: null, ct)).Single(x =>
+                x.Id == occurrence
+            );
+            storedOccurrence.Status.Should().Be(JobStatus.Idle);
+
+            var jobOutcomes = (await store.GetTimeJobAttemptsAsync(job, ct)).Select(x => x.Outcome);
+            var occurrenceOutcomes = (await store.GetCronJobOccurrenceAttemptsAsync(occurrence, ct)).Select(x =>
+                x.Outcome
+            );
+            var expectedRetries = nextAttemptStarted ? 2 : 1;
+            JobAttemptOutcome?[] expectedOutcomes = nextAttemptStarted
+                ? [JobAttemptOutcome.Failed, JobAttemptOutcome.Lost]
+                : [JobAttemptOutcome.Failed];
+            storedJob.RetryCount.Should().Be(expectedRetries);
+            storedOccurrence.RetryCount.Should().Be(expectedRetries);
+            jobOutcomes.Should().Equal(expectedOutcomes);
+            occurrenceOutcomes.Should().Equal(expectedOutcomes);
+        });
 
     #region Helpers
 

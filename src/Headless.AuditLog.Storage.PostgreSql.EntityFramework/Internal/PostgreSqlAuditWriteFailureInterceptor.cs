@@ -60,8 +60,7 @@ internal sealed partial class PostgreSqlAuditWriteFailureInterceptor(
         var options = storageOptions.Value;
         var entity = context?.Model.FindEntityType(typeof(AuditLogEntry));
         var schema = entity?.GetSchema() is { Length: > 0 } mappedSchema ? mappedSchema : options.Schema;
-        var tableName =
-            entity?.GetTableName()
+        var tableName = entity?.GetTableName()
             ?? HeadlessStorageNaming.Resolve(
                 options.TableName,
                 StorageNamingStyle.SnakeCase,

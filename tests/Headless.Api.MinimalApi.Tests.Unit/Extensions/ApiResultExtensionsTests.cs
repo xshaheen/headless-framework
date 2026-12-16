@@ -379,9 +379,8 @@ public sealed class ApiResultExtensionsTests : TestBase
     public void should_map_an_error_the_application_mapped_with_its_status()
     {
         // given
-        var request = _RequestFor(
-            _CreateProblemDetailsCreator(),
-            problems => problems.MapError<QuotaError>(StatusCodes.Status429TooManyRequests)
+        var request = _RequestFor(_CreateProblemDetailsCreator(), problems =>
+            problems.MapError<QuotaError>(StatusCodes.Status429TooManyRequests)
         );
 
         // when

@@ -55,8 +55,6 @@ public sealed class DateTimeUtcExtensionsTests : TestBase
         var result = value.ToUtcParameterValue();
 
         // then
-        ((DateTimeOffset)result)
-            .Should()
-            .Be(value.Value);
+        ((DateTimeOffset)result).Should().Be(value.Value);
     }
 }

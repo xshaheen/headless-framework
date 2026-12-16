@@ -311,14 +311,12 @@ public static class TenantIsolationDbAssertions
     private static IQueryable<TEntity> _ByKey<TEntity>(DbContext db, object key, string? owner = null)
         where TEntity : class
     {
-        var entityType =
-            db.Model.FindEntityType(typeof(TEntity))
+        var entityType = db.Model.FindEntityType(typeof(TEntity))
             ?? throw new ArgumentException(
                 $"{typeof(TEntity).Name} is not mapped by {db.GetType().Name}.",
                 nameof(key)
             );
-        var primaryKey =
-            entityType.FindPrimaryKey()
+        var primaryKey = entityType.FindPrimaryKey()
             ?? throw new ArgumentException($"{typeof(TEntity).Name} has no primary key.", nameof(key));
 
         if (primaryKey.Properties.Count != 1)

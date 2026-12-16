@@ -118,31 +118,28 @@ public static class HeadlessEnumExtensions
 
             var inner = _DisplayNameCache.GetValue(enumValue.GetType(), _CreateDisplayNameInner);
 
-            return inner.GetOrAdd(
-                enumValue,
-                static value =>
+            return inner.GetOrAdd(enumValue, static value =>
+            {
+                var displayName = value.GetFirstAttribute<DisplayNameAttribute>()?.DisplayName;
+
+                if (!string.IsNullOrWhiteSpace(displayName))
                 {
-                    var displayName = value.GetFirstAttribute<DisplayNameAttribute>()?.DisplayName;
-
-                    if (!string.IsNullOrWhiteSpace(displayName))
-                    {
-                        return displayName;
-                    }
-
-                    displayName = value.GetFirstAttribute<DisplayAttribute>()?.Name;
-
-                    if (!string.IsNullOrWhiteSpace(displayName))
-                    {
-                        return displayName;
-                    }
-
-                    var name = value.ToString();
-
-                    // Enum member names never start with a digit or a sign, so this is an undefined value's number
-                    // ("999", "-5"): keep it intact instead of splitting it into words.
-                    return name.Length > 0 && (char.IsDigit(name[0]) || name[0] == '-') ? name : name.ToSentence();
+                    return displayName;
                 }
-            );
+
+                displayName = value.GetFirstAttribute<DisplayAttribute>()?.Name;
+
+                if (!string.IsNullOrWhiteSpace(displayName))
+                {
+                    return displayName;
+                }
+
+                var name = value.ToString();
+
+                // Enum member names never start with a digit or a sign, so this is an undefined value's number
+                // ("999", "-5"): keep it intact instead of splitting it into words.
+                return name.Length > 0 && (char.IsDigit(name[0]) || name[0] == '-') ? name : name.ToSentence();
+            });
         }
 
         /// <summary>Gets the description declared on the enum value via <see cref="DescriptionAttribute"/>.</summary>
@@ -161,15 +158,12 @@ public static class HeadlessEnumExtensions
 
             var inner = _DescriptionCache.GetValue(enumValue.GetType(), _CreateDescriptionInner);
 
-            return inner.GetOrAdd(
-                enumValue,
-                static value =>
-                {
-                    var attribute = value.GetFirstAttribute<DescriptionAttribute>();
+            return inner.GetOrAdd(enumValue, static value =>
+            {
+                var attribute = value.GetFirstAttribute<DescriptionAttribute>();
 
-                    return string.IsNullOrWhiteSpace(attribute?.Description) ? null : attribute.Description;
-                }
-            );
+                return string.IsNullOrWhiteSpace(attribute?.Description) ? null : attribute.Description;
+            });
         }
     }
 
@@ -217,21 +211,20 @@ public static class HeadlessEnumExtensions
                             Value = value,
                         };
 
-                        var locales =
-                            value
-                                .GetEnumMemberInfo()
-                                ?.GetCustomAttributes<LocaleAttribute>(inherit: false)
-                                .Select(attr => new KeyEnumLocale<T>
+                        var locales = value
+                            .GetEnumMemberInfo()
+                            ?.GetCustomAttributes<LocaleAttribute>(inherit: false)
+                            .Select(attr => new KeyEnumLocale<T>
+                            {
+                                Key = attr.Locale,
+                                Locale = new()
                                 {
-                                    Key = attr.Locale,
-                                    Locale = new()
-                                    {
-                                        DisplayName = attr.DisplayName,
-                                        Description = attr.Description,
-                                        Value = value,
-                                    },
-                                })
-                                .ToArray()
+                                    DisplayName = attr.DisplayName,
+                                    Description = attr.Description,
+                                    Value = value,
+                                },
+                            })
+                            .ToArray()
                             ?? [];
 
                         return new AllLocaleValue<T>(defaultValue, locales);

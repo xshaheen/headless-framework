@@ -93,14 +93,11 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
         var locationCalls = 0;
 
         // when
-        endpoints.MapPostRequest<CreateItem, ItemView>(
-            "/items",
-            item =>
-            {
-                locationCalls++;
-                return $"/items/{item.Id}";
-            }
-        );
+        endpoints.MapPostRequest<CreateItem, ItemView>("/items", item =>
+        {
+            locationCalls++;
+            return $"/items/{item.Id}";
+        });
         var httpContext = MinimalApiTestHost.CreatePostContext(services, body);
         await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(httpContext);
 

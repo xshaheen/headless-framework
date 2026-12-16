@@ -33,9 +33,7 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
         await provider.ProvisionResourcesAsync(AbortToken);
 
         // then
-        (await fixture.QueueExistsAsync(queue, AbortToken))
-            .Should()
-            .BeTrue();
+        (await fixture.QueueExistsAsync(queue, AbortToken)).Should().BeTrue();
         (await fixture.QueueExistsAsync("headless_dlq." + queue, AbortToken)).Should().BeTrue();
         await topology.VerifyAsync(AbortToken);
 
@@ -45,17 +43,13 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
         await provider.PurgeResourcesAsync(AbortToken);
 
         // then
-        (await _MessageCountAsync(queue))
-            .Should()
-            .Be(0);
+        (await _MessageCountAsync(queue)).Should().Be(0);
 
         // and when
         await provider.DeleteResourcesAsync(AbortToken);
 
         // then
-        (await fixture.QueueExistsAsync(queue, AbortToken))
-            .Should()
-            .BeFalse();
+        (await fixture.QueueExistsAsync(queue, AbortToken)).Should().BeFalse();
         (await fixture.QueueExistsAsync("headless_dlq." + queue, AbortToken)).Should().BeFalse();
         (await _ExchangeExistsAsync(RabbitMqPhysicalAddress.Exchange(exchange, MessageLane.Queue)))
             .Should()
@@ -228,9 +222,7 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
         await second.DeleteResourcesAsync(AbortToken);
 
         // then — its queue goes; the shared exchanges stay
-        (await fixture.QueueExistsAsync(secondQueue, AbortToken))
-            .Should()
-            .BeFalse();
+        (await fixture.QueueExistsAsync(secondQueue, AbortToken)).Should().BeFalse();
         (await _ExchangeExistsAsync(RabbitMqPhysicalAddress.Exchange(exchange, MessageLane.Queue))).Should().BeTrue();
     }
 
@@ -252,9 +244,7 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
         await publisher.DeleteResourcesAsync(AbortToken);
 
         // then
-        (await fixture.QueueExistsAsync("headless_dlq." + queue, AbortToken))
-            .Should()
-            .BeTrue();
+        (await fixture.QueueExistsAsync("headless_dlq." + queue, AbortToken)).Should().BeTrue();
         (await _MessageCountAsync(queue))
             .Should()
             .Be(1, "the publisher neither purged nor deleted the consumer's queue");

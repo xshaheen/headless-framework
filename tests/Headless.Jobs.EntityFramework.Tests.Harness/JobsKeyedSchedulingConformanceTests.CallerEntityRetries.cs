@@ -115,10 +115,8 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         var result = await _RetryStore(host)
             .UpdateCronJobsAtomicallyAsync(
                 [
-                    new CronJobAtomicUpdate<CronJobEntity>(
-                        edited,
-                        ExpectedScheduleRevision: 5,
-                        anchor => _BuildReplayOccurrence(edited, anchor.AddMinutes(10), built)
+                    new CronJobAtomicUpdate<CronJobEntity>(edited, ExpectedScheduleRevision: 5, anchor =>
+                        _BuildReplayOccurrence(edited, anchor.AddMinutes(10), built)
                     ),
                 ],
                 DateTimeOffset.UtcNow,

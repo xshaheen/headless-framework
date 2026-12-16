@@ -81,9 +81,7 @@ public sealed class SqlServerFeaturesStorageTests(SqlServerFeaturesFixture fixtu
         await host.StartAsync(AbortToken);
 
         // then
-        (await _IndexExistsAsync("FeatureGroupDefinitions", "IX_FeatureGroupDefinitions_Name"))
-            .Should()
-            .BeTrue();
+        (await _IndexExistsAsync("FeatureGroupDefinitions", "IX_FeatureGroupDefinitions_Name")).Should().BeTrue();
         (await _IndexExistsAsync("FeatureDefinitions", "IX_FeatureDefinitions_GroupName")).Should().BeTrue();
         (await _IndexExistsAsync("FeatureDefinitions", "IX_FeatureDefinitions_Name")).Should().BeTrue();
         (await _IndexExistsAsync("FeatureValues", "IX_FeatureValues_ProviderName_ProviderKey")).Should().BeTrue();
@@ -117,15 +115,13 @@ public sealed class SqlServerFeaturesStorageTests(SqlServerFeaturesFixture fixtu
         const string schema = "features_sql_parameters";
         var providerKey = "ws_" + new string('a', 32) + ":usr_" + new string('b', 32);
         await fixture.DropSchemaAsync(schema, AbortToken);
-        using var host = fixture.CreateHost(
-            schema,
-            configureServices: services =>
-                services.Configure<FeaturesStorageOptions>(options =>
-                {
-                    options.FeatureValuesNameMaxLength = 133;
-                    options.FeatureValuesProviderNameMaxLength = 67;
-                    options.FeatureValuesProviderKeyMaxLength = 131;
-                })
+        using var host = fixture.CreateHost(schema, configureServices: services =>
+            services.Configure<FeaturesStorageOptions>(options =>
+            {
+                options.FeatureValuesNameMaxLength = 133;
+                options.FeatureValuesProviderNameMaxLength = 67;
+                options.FeatureValuesProviderKeyMaxLength = 131;
+            })
         );
         await host.StartAsync(AbortToken);
         var repository = host.Services.GetRequiredService<IFeatureValueRecordRepository>();

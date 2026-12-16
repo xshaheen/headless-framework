@@ -163,8 +163,8 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
             _document = document;
 
             // The serializer options the generator builds schemas with, copied because reading type info locks them.
-            var source =
-                services.GetService<IOptions<JsonOptions>>()?.Value.SerializerOptions ?? JsonSerializerOptions.Web;
+            var source = services.GetService<IOptions<JsonOptions>>()?.Value.SerializerOptions
+                ?? JsonSerializerOptions.Web;
             _jsonOptions = new JsonSerializerOptions(source);
             _jsonOptions.TypeInfoResolver ??= new DefaultJsonTypeInfoResolver();
             _nestedRules = new FluentValidationNestedRules(document, _jsonOptions, services);

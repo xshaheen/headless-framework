@@ -242,9 +242,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
             .Be(hostScope.Lease.Generation);
 
         // Settling one tenant's lease leaves the others held.
-        (await host.Leases.SettleAsync(tenantA.Lease, AbortToken))
-            .Should()
-            .Be(LeaseSettlementStatus.Settled);
+        (await host.Leases.SettleAsync(tenantA.Lease, AbortToken)).Should().Be(LeaseSettlementStatus.Settled);
 
         using (host.CurrentTenant.Change("tenant-b"))
         {
@@ -1839,9 +1837,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         using (host.CurrentTenant.Change(tenantB))
         {
             // The inspector never reads the current tenant.
-            (await host.Inspector.GetAsync(tenantA, kind, "shared", AbortToken))!
-                .Lease.Should()
-                .Be(tenantLease);
+            (await host.Inspector.GetAsync(tenantA, kind, "shared", AbortToken))!.Lease.Should().Be(tenantLease);
             (await host.Inspector.GetAsync(null, kind, "shared", AbortToken))!.Lease.Should().Be(hostLease);
         }
 

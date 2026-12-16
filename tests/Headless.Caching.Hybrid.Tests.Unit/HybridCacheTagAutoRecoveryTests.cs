@@ -121,9 +121,7 @@ public sealed class HybridCacheTagAutoRecoveryTests : TestBase
         await cache.HandleInvalidationAsync(message, AbortToken);
 
         // then — the tagged L1 entry reads as a miss.
-        (await l1.GetAsync<int>(key, AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
     }
 
     [Fact]

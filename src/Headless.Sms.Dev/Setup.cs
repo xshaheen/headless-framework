@@ -60,10 +60,8 @@ public static class SetupDevSms
             Argument.IsNotNull(config);
 
             setup.RegisterDefaultProvider(services =>
-                DevSmsRegistration.AddCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<DevSmsOptions, DevSmsOptionsValidator>(config, n)
+                DevSmsRegistration.AddCore(services, name: null, (s, n) =>
+                    s.Configure<DevSmsOptions, DevSmsOptionsValidator>(config, n)
                 )
             );
 
@@ -82,10 +80,8 @@ public static class SetupDevSms
             Argument.IsNotNull(configure);
 
             setup.RegisterDefaultProvider(services =>
-                DevSmsRegistration.AddCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<DevSmsOptions, DevSmsOptionsValidator>(configure, n)
+                DevSmsRegistration.AddCore(services, name: null, (s, n) =>
+                    s.Configure<DevSmsOptions, DevSmsOptionsValidator>(configure, n)
                 )
             );
 
@@ -104,10 +100,8 @@ public static class SetupDevSms
             Argument.IsNotNull(configure);
 
             setup.RegisterDefaultProvider(services =>
-                DevSmsRegistration.AddCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<DevSmsOptions, DevSmsOptionsValidator>(configure, n)
+                DevSmsRegistration.AddCore(services, name: null, (s, n) =>
+                    s.Configure<DevSmsOptions, DevSmsOptionsValidator>(configure, n)
                 )
             );
 
@@ -184,10 +178,8 @@ public static class SetupDevSmsNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                DevSmsRegistration.AddCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<DevSmsOptions, DevSmsOptionsValidator>(config, n)
+                DevSmsRegistration.AddCore(services, name, (s, n) =>
+                    s.Configure<DevSmsOptions, DevSmsOptionsValidator>(config, n)
                 )
             );
 
@@ -208,10 +200,8 @@ public static class SetupDevSmsNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                DevSmsRegistration.AddCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<DevSmsOptions, DevSmsOptionsValidator>(configure, n)
+                DevSmsRegistration.AddCore(services, name, (s, n) =>
+                    s.Configure<DevSmsOptions, DevSmsOptionsValidator>(configure, n)
                 )
             );
 
@@ -232,10 +222,8 @@ public static class SetupDevSmsNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                DevSmsRegistration.AddCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<DevSmsOptions, DevSmsOptionsValidator>(configure, n)
+                DevSmsRegistration.AddCore(services, name, (s, n) =>
+                    s.Configure<DevSmsOptions, DevSmsOptionsValidator>(configure, n)
                 )
             );
 
@@ -254,9 +242,8 @@ public static class SetupDevSmsNamed
             instance.RegisterProvider(services =>
             {
                 services.AddKeyedSingleton<ISmsSender, NoopSmsSender>(name);
-                services.AddKeyedSingleton<IBulkSmsSender>(
-                    name,
-                    (sp, _) => (IBulkSmsSender)sp.GetRequiredKeyedService<ISmsSender>(name)
+                services.AddKeyedSingleton<IBulkSmsSender>(name, (sp, _) =>
+                    (IBulkSmsSender)sp.GetRequiredKeyedService<ISmsSender>(name)
                 );
             });
 
@@ -299,9 +286,8 @@ internal sealed record DevSmsRegistration(string? Name)
         }
 
         services.AddKeyedSingleton<ISmsSender>(name, (sp, _) => _CreateSender(sp, name));
-        services.AddKeyedSingleton<IBulkSmsSender>(
-            name,
-            (sp, _) => (IBulkSmsSender)sp.GetRequiredKeyedService<ISmsSender>(name)
+        services.AddKeyedSingleton<IBulkSmsSender>(name, (sp, _) =>
+            (IBulkSmsSender)sp.GetRequiredKeyedService<ISmsSender>(name)
         );
     }
 

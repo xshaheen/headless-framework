@@ -84,10 +84,15 @@ public sealed class CountPerMonthExtensionsTests : TestBase
         var sameDates = await _CompilationsAsync(fixture, _ => new DateTimeOffset(2026, 1, 15, 0, 0, 0, offset));
 
         // when
-        var distinctDates = await _CompilationsAsync(
-            fixture,
-            call => new DateTimeOffset(2025, 1 + call, 15, 0, 0, 0, offset)
-        );
+        var distinctDates = await _CompilationsAsync(fixture, call => new DateTimeOffset(
+            2025,
+            1 + call,
+            15,
+            0,
+            0,
+            0,
+            offset
+        ));
 
         // then
         distinctDates.Should().Be(sameDates);

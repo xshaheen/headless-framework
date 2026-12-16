@@ -18,15 +18,12 @@ public sealed class TypedCurrentTenantInfoTests : TestBase
         baseAccessor.GetAsync(AbortToken).Returns(Task.FromResult<TenantInfo?>(subclassInstance));
         var projectionCalled = false;
 
-        var sut = new TypedCurrentTenantInfo<AcmeTenantInfo>(
-            baseAccessor,
-            (_, _) =>
-            {
-                projectionCalled = true;
+        var sut = new TypedCurrentTenantInfo<AcmeTenantInfo>(baseAccessor, (_, _) =>
+        {
+            projectionCalled = true;
 
-                throw new InvalidOperationException("projection must not run on the downcast fast path");
-            }
-        );
+            throw new InvalidOperationException("projection must not run on the downcast fast path");
+        });
 
         // when
         var result = await sut.GetAsync(AbortToken);
@@ -52,9 +49,8 @@ public sealed class TypedCurrentTenantInfoTests : TestBase
             ["ten_1"] = new("ten_1", "acme", "Acme", isEnabled: true, region: "eu-west-1"),
         };
 
-        var sut = new TypedCurrentTenantInfo<AcmeTenantInfo>(
-            baseAccessor,
-            (info, _) => Task.FromResult(fakeStore[info.Id])
+        var sut = new TypedCurrentTenantInfo<AcmeTenantInfo>(baseAccessor, (info, _) =>
+            Task.FromResult(fakeStore[info.Id])
         );
 
         // when
@@ -72,9 +68,8 @@ public sealed class TypedCurrentTenantInfoTests : TestBase
         // given
         var baseAccessor = Substitute.For<ICurrentTenantInfo>();
         baseAccessor.GetAsync(AbortToken).Returns(Task.FromResult<TenantInfo?>(null));
-        var sut = new TypedCurrentTenantInfo<AcmeTenantInfo>(
-            baseAccessor,
-            (_, _) => throw new InvalidOperationException("projection must not run when there is no ambient tenant")
+        var sut = new TypedCurrentTenantInfo<AcmeTenantInfo>(baseAccessor, (_, _) =>
+            throw new InvalidOperationException("projection must not run when there is no ambient tenant")
         );
 
         // when

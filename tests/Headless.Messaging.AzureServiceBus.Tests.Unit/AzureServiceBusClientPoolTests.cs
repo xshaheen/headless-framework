@@ -22,15 +22,11 @@ public sealed class AzureServiceBusClientPoolTests : TestBase
 
     private static AzureServiceBusClientPool _CreatePool(ServiceBusClient client, Func<int> onClientCreated)
     {
-        return new AzureServiceBusClientPool(
-            NullLogger<AzureServiceBusClientPool>.Instance,
-            _Options,
-            _ =>
-            {
-                onClientCreated();
-                return client;
-            }
-        );
+        return new AzureServiceBusClientPool(NullLogger<AzureServiceBusClientPool>.Instance, _Options, _ =>
+        {
+            onClientCreated();
+            return client;
+        });
     }
 
     private static ServiceBusClient _CreateClientSubstitute()
@@ -307,16 +303,12 @@ public sealed class AzureServiceBusClientPoolTests : TestBase
         var releaseFactory = new TaskCompletionSource();
         var client = _CreateClientSubstitute();
 
-        var pool = new AzureServiceBusClientPool(
-            NullLogger<AzureServiceBusClientPool>.Instance,
-            _Options,
-            _ =>
-            {
-                factoryEntered.SetResult();
-                releaseFactory.Task.Wait(AbortToken);
-                return client;
-            }
-        );
+        var pool = new AzureServiceBusClientPool(NullLogger<AzureServiceBusClientPool>.Instance, _Options, _ =>
+        {
+            factoryEntered.SetResult();
+            releaseFactory.Task.Wait(AbortToken);
+            return client;
+        });
 
         var getSenderTask = Task.Run(() => pool.GetSender("orders"), AbortToken);
         await factoryEntered.Task.Bounded();

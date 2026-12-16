@@ -397,13 +397,11 @@ public sealed class TusIsolationTests : TestBase
         );
 
         // when
-        using var atLimit = await host.CreateAsync(
-            uploadLength: 10,
-            configure: request => request.Headers.Add("X-Owner", new string('a', 256))
+        using var atLimit = await host.CreateAsync(uploadLength: 10, configure: request =>
+            request.Headers.Add("X-Owner", new string('a', 256))
         );
-        using var aboveLimit = await host.CreateAsync(
-            uploadLength: 10,
-            configure: request => request.Headers.Add("X-Owner", new string('a', 257))
+        using var aboveLimit = await host.CreateAsync(uploadLength: 10, configure: request =>
+            request.Headers.Add("X-Owner", new string('a', 257))
         );
 
         // then
@@ -485,20 +483,15 @@ public sealed class TusIsolationTests : TestBase
         );
 
         // when
-        using var created = await host.CreateAsync(
-            uploadLength: 10,
-            configure: static request => request.Headers.Add("X-Owner", "design")
+        using var created = await host.CreateAsync(uploadLength: 10, configure: static request =>
+            request.Headers.Add("X-Owner", "design")
         );
         var location = created.Headers.Location!.ToString();
-        using var sameOwner = await host.SendAsync(
-            HttpMethod.Head,
-            location,
-            static request => request.Headers.Add("X-Owner", "design")
+        using var sameOwner = await host.SendAsync(HttpMethod.Head, location, static request =>
+            request.Headers.Add("X-Owner", "design")
         );
-        using var otherOwner = await host.SendAsync(
-            HttpMethod.Head,
-            location,
-            static request => request.Headers.Add("X-Owner", "sales")
+        using var otherOwner = await host.SendAsync(HttpMethod.Head, location, static request =>
+            request.Headers.Add("X-Owner", "sales")
         );
 
         // then
@@ -644,14 +637,11 @@ public sealed class TusIsolationTests : TestBase
         var content = "hello world"u8.ToArray();
 
         // when - one request both creates the upload and writes to it, so it is authorized as each in turn
-        using var created = await host.CreateAsync(
-            content.Length,
-            configure: request =>
-            {
-                request.Content = new ByteArrayContent(content);
-                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
-            }
-        );
+        using var created = await host.CreateAsync(content.Length, configure: request =>
+        {
+            request.Content = new ByteArrayContent(content);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
+        });
 
         // then
         created.StatusCode.Should().Be(HttpStatusCode.Created);
@@ -773,10 +763,8 @@ public sealed class TusIsolationTests : TestBase
 
     private static Task<HttpResponseMessage> _PostAsDeleteAsync(TusEndpointTestHost host, string location)
     {
-        return host.SendAsync(
-            HttpMethod.Post,
-            location,
-            static request => request.Headers.Add("X-HTTP-Method-Override", "DELETE")
+        return host.SendAsync(HttpMethod.Post, location, static request =>
+            request.Headers.Add("X-HTTP-Method-Override", "DELETE")
         );
     }
 

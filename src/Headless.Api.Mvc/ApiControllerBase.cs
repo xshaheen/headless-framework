@@ -25,8 +25,7 @@ public abstract class ApiControllerBase : ControllerBase
     /// <exception cref="InvalidOperationException"><c>IConfiguration</c> is not registered in the DI container.</exception>
     [field: AllowNull, MaybeNull]
     protected IConfiguration Configuration =>
-        field ??=
-            HttpContext.RequestServices.GetService<IConfiguration>()
+        field ??= HttpContext.RequestServices.GetService<IConfiguration>()
             ?? throw new InvalidOperationException($"{nameof(IConfiguration)} service not registered");
 
     /// <summary>
@@ -35,16 +34,14 @@ public abstract class ApiControllerBase : ControllerBase
     /// <exception cref="InvalidOperationException"><c>ISender</c> is not registered in the DI container.</exception>
     [field: AllowNull, MaybeNull]
     protected ISender Sender =>
-        field ??=
-            HttpContext.RequestServices.GetService<ISender>()
+        field ??= HttpContext.RequestServices.GetService<ISender>()
             ?? throw new InvalidOperationException($"{nameof(ISender)} service not registered");
 
     /// <summary>Gets the problem-details creator, resolved lazily from the request services on first access.</summary>
     /// <exception cref="InvalidOperationException"><c>IProblemDetailsCreator</c> is not registered in the DI container.</exception>
     [field: AllowNull, MaybeNull]
     private IProblemDetailsCreator ProblemDetailsCreator =>
-        field ??=
-            HttpContext.RequestServices.GetService<IProblemDetailsCreator>()
+        field ??= HttpContext.RequestServices.GetService<IProblemDetailsCreator>()
             ?? throw new InvalidOperationException($"{nameof(IProblemDetailsCreator)} service not registered");
 
     /// <summary>
@@ -53,8 +50,7 @@ public abstract class ApiControllerBase : ControllerBase
     /// <exception cref="InvalidOperationException"><c>IEnumLocaleAccessor</c> is not registered in the DI container.</exception>
     [field: AllowNull, MaybeNull]
     protected IEnumLocaleAccessor LocaleAccessor =>
-        field ??=
-            HttpContext.RequestServices.GetService<IEnumLocaleAccessor>()
+        field ??= HttpContext.RequestServices.GetService<IEnumLocaleAccessor>()
             ?? throw new InvalidOperationException($"{nameof(IEnumLocaleAccessor)} service not registered");
 
     /// <summary>

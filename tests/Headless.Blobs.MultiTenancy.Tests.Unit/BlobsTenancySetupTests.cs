@@ -99,19 +99,16 @@ public sealed class BlobsTenancySetupTests : TestBase
             .Returns(new Uri("https://signed"));
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
         builder.Services.AddHeadlessBlobs(blobs =>
-            blobs.AddNamed(
-                _Named,
-                i =>
-                    i.RegisterProvider(s =>
-                    {
-                        s.AddKeyedSingleton(_Named, namedStore);
+            blobs.AddNamed(_Named, i =>
+                i.RegisterProvider(s =>
+                {
+                    s.AddKeyedSingleton(_Named, namedStore);
 
-                        // The forward every presign-capable provider registers for a named store.
-                        s.AddKeyedSingleton<IPresignedUrlBlobStorage>(
-                            _Named,
-                            (sp, _) => (IPresignedUrlBlobStorage)sp.GetRequiredKeyedService<IBlobStorage>(_Named)
-                        );
-                    })
+                    // The forward every presign-capable provider registers for a named store.
+                    s.AddKeyedSingleton<IPresignedUrlBlobStorage>(_Named, (sp, _) =>
+                        (IPresignedUrlBlobStorage)sp.GetRequiredKeyedService<IBlobStorage>(_Named)
+                    );
+                })
             )
         );
         builder.AddHeadlessTenancy(tenancy => tenancy.Blobs(b => b.ScopeByTenant()));

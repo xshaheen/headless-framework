@@ -733,9 +733,8 @@ public sealed class FileValidatorsTests : TestBase
         public FileSignatureUploadValidator(IFileFormatInspector inspector)
         {
             RuleFor(x => x.UploadedFile)
-                .HaveSignatures(
-                    inspector,
-                    format => format?.Signature.ToList().SequenceEqual(_FileSignatureBytes) == true
+                .HaveSignatures(inspector, format =>
+                    format?.Signature.ToList().SequenceEqual(_FileSignatureBytes) == true
                 );
         }
     }

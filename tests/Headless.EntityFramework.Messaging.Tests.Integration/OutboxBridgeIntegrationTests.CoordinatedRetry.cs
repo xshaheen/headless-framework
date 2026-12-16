@@ -107,8 +107,7 @@ public sealed partial class OutboxBridgeIntegrationTests
             }
 
             // The save pipeline bound its unit to the context; that unit's receiver is the enlisted one.
-            var unitOfWork =
-                db.UnitOfWork()
+            var unitOfWork = db.UnitOfWork()
                 ?? throw new InvalidOperationException("The save pipeline must have bound a unit to the context.");
             await unitOfWork.Jobs.ScheduleKeyedAsync<DeadlineJob>(
                 new JobKey(evidence.Key),

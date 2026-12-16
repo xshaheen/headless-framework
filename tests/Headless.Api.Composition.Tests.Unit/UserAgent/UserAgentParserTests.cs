@@ -184,14 +184,11 @@ public sealed class UserAgentParserTests : TestBase
     public void should_collapse_user_agents_that_share_a_truncated_prefix()
     {
         var parseCalls = 0;
-        var sut = _CreateSut(
-            maxUserAgentLength: 64,
-            parser: userAgent =>
-            {
-                ++parseCalls;
-                return _Info(os: null, client: userAgent);
-            }
-        );
+        var sut = _CreateSut(maxUserAgentLength: 64, parser: userAgent =>
+        {
+            ++parseCalls;
+            return _Info(os: null, client: userAgent);
+        });
 
         var a = _ChromeOnWindows + new string('a', 200);
         var b = _ChromeOnWindows + new string('b', 200);
@@ -218,14 +215,11 @@ public sealed class UserAgentParserTests : TestBase
     public void should_not_cache_entries_beyond_the_configured_capacity()
     {
         var parseCalls = 0;
-        var sut = _CreateSut(
-            maxEntries: 1,
-            parser: userAgent =>
-            {
-                ++parseCalls;
-                return _Info(os: null, client: userAgent);
-            }
-        );
+        var sut = _CreateSut(maxEntries: 1, parser: userAgent =>
+        {
+            ++parseCalls;
+            return _Info(os: null, client: userAgent);
+        });
 
         sut.GetDeviceInfo("first").Should().Be("first");
         sut.GetDeviceInfo("first").Should().Be("first");

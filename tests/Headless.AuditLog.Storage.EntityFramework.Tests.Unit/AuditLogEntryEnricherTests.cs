@@ -37,9 +37,7 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         await context.SaveChangesAsync(AbortToken);
 
         // then
-        (await _CategoriesAsync(context))
-            .Should()
-            .Equal("order", "user");
+        (await _CategoriesAsync(context)).Should().Equal("order", "user");
     }
 
     [Fact]
@@ -66,9 +64,7 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         await context.SaveChangesAsync(AbortToken);
 
         // then
-        (await _CategoriesAsync(context))
-            .Should()
-            .Equal("review");
+        (await _CategoriesAsync(context)).Should().Equal("review");
         (await context.Set<AuditLogEntry>().AsNoTracking().SingleAsync(AbortToken)).NewValues.Should().BeNull();
     }
 
@@ -86,9 +82,7 @@ public sealed class AuditLogEntryEnricherTests : TestBase
         await context.SaveChangesAsync(AbortToken);
 
         // then
-        (await _CategoriesAsync(context))
-            .Should()
-            .Equal("PII");
+        (await _CategoriesAsync(context)).Should().Equal("PII");
     }
 
     [Fact]

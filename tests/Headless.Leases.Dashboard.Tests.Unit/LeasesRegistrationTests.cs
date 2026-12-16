@@ -55,10 +55,8 @@ public sealed class LeasesRegistrationTests : TestBase
     {
         // when
         var start = () =>
-            LeasesDashboardHost.StartAsync(
-                AbortToken,
-                before: static services =>
-                    services.AddSingleton<IDistributedLock>(new NullDistributedLock(TimeProvider.System))
+            LeasesDashboardHost.StartAsync(AbortToken, before: static services =>
+                services.AddSingleton<IDistributedLock>(new NullDistributedLock(TimeProvider.System))
             );
 
         // then
@@ -81,9 +79,8 @@ public sealed class LeasesRegistrationTests : TestBase
     public async Task should_serve_fencing_registered_after_add_leases()
     {
         // given a host that registers Fencing only after the module
-        await using var app = await LeasesDashboardHost.StartAsync(
-            AbortToken,
-            after: static services => services.AddHeadlessFencing(setup => setup.UseInMemory())
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, after: static services =>
+            services.AddHeadlessFencing(setup => setup.UseInMemory())
         );
 
         // then
@@ -105,22 +102,19 @@ public sealed class LeasesRegistrationTests : TestBase
             )
             .Build();
 
-        await using var app = await LeasesDashboardHost.StartAsync(
-            AbortToken,
-            fencing: true,
-            addLeases: dashboard =>
-                overload switch
-                {
-                    "action" => dashboard.AddLeases(static options => options.ViewPolicy = "LeaseViewers"),
-                    "action-with-provider" => dashboard.AddLeases(
-                        static (options, provider) =>
-                        {
-                            provider.Should().NotBeNull();
-                            options.ViewPolicy = "LeaseViewers";
-                        }
-                    ),
-                    _ => dashboard.AddLeases(configuration),
-                }
+        await using var app = await LeasesDashboardHost.StartAsync(AbortToken, fencing: true, addLeases: dashboard =>
+            overload switch
+            {
+                "action" => dashboard.AddLeases(static options => options.ViewPolicy = "LeaseViewers"),
+                "action-with-provider" => dashboard.AddLeases(
+                    static (options, provider) =>
+                    {
+                        provider.Should().NotBeNull();
+                        options.ViewPolicy = "LeaseViewers";
+                    }
+                ),
+                _ => dashboard.AddLeases(configuration),
+            }
         );
 
         // then
@@ -134,17 +128,12 @@ public sealed class LeasesRegistrationTests : TestBase
     {
         // when
         var start = () =>
-            LeasesDashboardHost.StartAsync(
-                AbortToken,
-                fencing: true,
-                addLeases: static dashboard => dashboard.AddLeases(static options => options.ViewPolicy = "  ")
+            LeasesDashboardHost.StartAsync(AbortToken, fencing: true, addLeases: static dashboard =>
+                dashboard.AddLeases(static options => options.ViewPolicy = "  ")
             );
 
         // then
-        (await start.Should().ThrowAsync<Exception>())
-            .Which.ToString()
-            .Should()
-            .Contain("ViewPolicy");
+        (await start.Should().ThrowAsync<Exception>()).Which.ToString().Should().Contain("ViewPolicy");
     }
 
     [Fact]
@@ -180,8 +169,6 @@ public sealed class LeasesRegistrationTests : TestBase
             .BuildServiceProvider();
 
         // then
-        new LeasesServices(provider)
-            .HasLocks.Should()
-            .BeFalse();
+        new LeasesServices(provider).HasLocks.Should().BeFalse();
     }
 }

@@ -82,15 +82,11 @@ public abstract class SqlConnectionFactoryTestBase : TestBase
         using var connections = new BlockingCollection<DbConnection>();
 
         // when
-        await Parallel.ForEachAsync(
-            Enumerable.Range(1, 10),
-            AbortToken,
-            async (_, token) =>
-            {
-                var connection = await sut.GetOpenConnectionAsync(token);
-                connections.Add(connection, token);
-            }
-        );
+        await Parallel.ForEachAsync(Enumerable.Range(1, 10), AbortToken, async (_, token) =>
+        {
+            var connection = await sut.GetOpenConnectionAsync(token);
+            connections.Add(connection, token);
+        });
 
         // then
         connections.Should().HaveCount(10);
@@ -136,15 +132,11 @@ public abstract class SqlConnectionFactoryTestBase : TestBase
         const int concurrentCount = 5;
 
         // when
-        await Parallel.ForEachAsync(
-            Enumerable.Range(1, concurrentCount),
-            AbortToken,
-            async (_, token) =>
-            {
-                var connection = await factory.CreateNewConnectionAsync(token);
-                connections.Add(connection);
-            }
-        );
+        await Parallel.ForEachAsync(Enumerable.Range(1, concurrentCount), AbortToken, async (_, token) =>
+        {
+            var connection = await factory.CreateNewConnectionAsync(token);
+            connections.Add(connection);
+        });
 
         // then
         connections.Should().HaveCount(concurrentCount);

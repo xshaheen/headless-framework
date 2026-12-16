@@ -191,9 +191,8 @@ internal static class FeaturesStorageOptionsRules
             x => x.FeatureValuesProviderKeyMaxLength
         );
         validator.AddSqlServerIndexKeyRule("FeatureDefinitions (Name)", x => x.FeatureDefinitionsNameMaxLength);
-        validator.AddSqlServerIndexKeyRule(
-            "FeatureGroupDefinitions (Name) and FeatureDefinitions (GroupName)",
-            x => x.FeatureGroupDefinitionsNameMaxLength
+        validator.AddSqlServerIndexKeyRule("FeatureGroupDefinitions (Name) and FeatureDefinitions (GroupName)", x =>
+            x.FeatureGroupDefinitionsNameMaxLength
         );
     }
 }

@@ -72,16 +72,11 @@ public sealed class CloudflareComposedHostTests : TestBase
         var ray = _NewRay();
         var token = new AccessToken().Sign(_key.Credentials, _time);
 
-        var context = await _SendAsync(
-            app,
-            CloudflareProxyTestHost.EdgeIpv4,
-            "/me",
-            headers =>
-            {
-                _VerifiedHeaders(headers, ray);
-                headers[CloudflareAccessDefaults.HeaderName] = token;
-            }
-        );
+        var context = await _SendAsync(app, CloudflareProxyTestHost.EdgeIpv4, "/me", headers =>
+        {
+            _VerifiedHeaders(headers, ray);
+            headers[CloudflareAccessDefaults.HeaderName] = token;
+        });
 
         context.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
         var snapshot = (Snapshot)context.Items[_Snapshot]!;
@@ -113,11 +108,8 @@ public sealed class CloudflareComposedHostTests : TestBase
         await using var app = await _StartAsync(certs);
         var ray = _NewRay();
 
-        var context = await _SendAsync(
-            app,
-            CloudflareProxyTestHost.EdgeIpv4,
-            "/catalog",
-            headers => _VerifiedHeaders(headers, ray)
+        var context = await _SendAsync(app, CloudflareProxyTestHost.EdgeIpv4, "/catalog", headers =>
+            _VerifiedHeaders(headers, ray)
         );
 
         context.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
@@ -136,19 +128,14 @@ public sealed class CloudflareComposedHostTests : TestBase
         await using var app = await _StartAsync(certs);
         var ray = _NewRay();
 
-        var context = await _SendAsync(
-            app,
-            CloudflareProxyTestHost.Stranger,
-            "/catalog",
-            headers =>
-            {
-                headers[CloudflareHeaders.ConnectingIp] = "1.2.3.4";
-                headers[CloudflareHeaders.Ray] = ray + "-CAI";
-                headers[CloudflareHeaders.IpCountry] = "US";
-                headers[CloudflareHeaders.IpCity] = "Ashburn";
-                headers[CloudflareHeaders.Visitor] = """{"scheme":"https"}""";
-            }
-        );
+        var context = await _SendAsync(app, CloudflareProxyTestHost.Stranger, "/catalog", headers =>
+        {
+            headers[CloudflareHeaders.ConnectingIp] = "1.2.3.4";
+            headers[CloudflareHeaders.Ray] = ray + "-CAI";
+            headers[CloudflareHeaders.IpCountry] = "US";
+            headers[CloudflareHeaders.IpCity] = "Ashburn";
+            headers[CloudflareHeaders.Visitor] = """{"scheme":"https"}""";
+        });
 
         var snapshot = (Snapshot)context.Items[_Snapshot]!;
         snapshot.RemoteIpAddress.Should().Be(CloudflareProxyTestHost.Stranger);
@@ -251,15 +238,13 @@ public sealed class CloudflareComposedHostTests : TestBase
             });
         builder
             .Services.AddAuthorizationBuilder()
-            .AddPolicy(
-                _ViewPolicy,
-                policy =>
-                    policy
-                        .AddAuthenticationSchemes(CloudflareAccessDefaults.AuthenticationScheme)
-                        .RequireClaim(
-                            CloudflareAccessDefaults.IdentityTypeClaimType,
-                            CloudflareAccessDefaults.UserIdentityType
-                        )
+            .AddPolicy(_ViewPolicy, policy =>
+                policy
+                    .AddAuthenticationSchemes(CloudflareAccessDefaults.AuthenticationScheme)
+                    .RequireClaim(
+                        CloudflareAccessDefaults.IdentityTypeClaimType,
+                        CloudflareAccessDefaults.UserIdentityType
+                    )
             );
         builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddCloudflareInstrumentation());
         builder.Services.AddHeadlessDashboard(dashboard =>

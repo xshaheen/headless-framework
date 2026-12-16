@@ -195,14 +195,10 @@ public static class DependencyInjectionExtensions
     {
         Argument.IsNotNull(services);
 
-        return _TryDecorate(
-            services,
-            typeof(TService),
-            descriptor =>
-                _CreateDecoratedDescriptor<TService>(
-                    descriptor,
-                    (inner, serviceProvider) => ActivatorUtilities.CreateInstance<TDecorator>(serviceProvider, inner)
-                )
+        return _TryDecorate(services, typeof(TService), descriptor =>
+            _CreateDecoratedDescriptor<TService>(descriptor, (inner, serviceProvider) =>
+                ActivatorUtilities.CreateInstance<TDecorator>(serviceProvider, inner)
+            )
         );
     }
 
@@ -224,10 +220,8 @@ public static class DependencyInjectionExtensions
         Argument.IsNotNull(services);
         Argument.IsNotNull(decorator);
 
-        return _TryDecorate(
-            services,
-            typeof(TService),
-            descriptor => _CreateDecoratedDescriptor(descriptor, decorator)
+        return _TryDecorate(services, typeof(TService), descriptor =>
+            _CreateDecoratedDescriptor(descriptor, decorator)
         );
     }
 

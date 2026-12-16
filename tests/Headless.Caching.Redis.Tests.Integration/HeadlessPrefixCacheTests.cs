@@ -61,9 +61,7 @@ public sealed class HeadlessPrefixCacheTests(RedisCacheFixture fixture) : TestBa
         await firstCache.ClearAsync(AbortToken);
 
         // then - the first environment's clear reached none of the second's keys
-        (await firstCache.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await firstCache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
         (await secondCache.GetAsync<string>(key, AbortToken)).Value.Should().Be("second");
     }
 
@@ -132,24 +130,20 @@ public sealed class HeadlessPrefixCacheTests(RedisCacheFixture fixture) : TestBa
                 options.KeyPrefix = "app:";
             });
 
-            setup.AddNamed(
-                "orders",
-                instance =>
-                    instance.UseRedis(options =>
-                    {
-                        options.ConnectionMultiplexer = fixture.ConnectionMultiplexer;
-                        options.KeyPrefix = "orders:";
-                    })
+            setup.AddNamed("orders", instance =>
+                instance.UseRedis(options =>
+                {
+                    options.ConnectionMultiplexer = fixture.ConnectionMultiplexer;
+                    options.KeyPrefix = "orders:";
+                })
             );
 
-            setup.AddNamed(
-                "catalog",
-                instance =>
-                    instance.UseRedis(options =>
-                    {
-                        options.ConnectionMultiplexer = fixture.ConnectionMultiplexer;
-                        options.KeyPrefix = "catalog:";
-                    })
+            setup.AddNamed("catalog", instance =>
+                instance.UseRedis(options =>
+                {
+                    options.ConnectionMultiplexer = fixture.ConnectionMultiplexer;
+                    options.KeyPrefix = "catalog:";
+                })
             );
         });
 

@@ -153,9 +153,7 @@ public sealed class SqsDeleteBatcherTests : TestBase
         await first;
 
         // then
-        (await second.Awaiting(t => t).Should().ThrowAsync<AmazonSQSException>())
-            .Which.Should()
-            .BeSameAs(outage);
+        (await second.Awaiting(t => t).Should().ThrowAsync<AmazonSQSException>()).Which.Should().BeSameAs(outage);
         (await third.Awaiting(t => t).Should().ThrowAsync<AmazonSQSException>()).Which.Should().BeSameAs(outage);
         await batcher.DeleteAsync("receipt-later", AbortToken);
     }

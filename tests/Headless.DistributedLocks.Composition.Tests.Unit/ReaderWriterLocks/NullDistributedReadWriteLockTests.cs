@@ -94,9 +94,7 @@ public sealed class NullDistributedReadWriteLockTests : TestBase
         await using var lease = await provider.AcquireWriteLockAsync(resource, cancellationToken: AbortToken);
 
         // when / then
-        (await provider.IsReadLockedAsync(resource, AbortToken))
-            .Should()
-            .BeFalse();
+        (await provider.IsReadLockedAsync(resource, AbortToken)).Should().BeFalse();
         (await provider.IsWriteLockedAsync(resource, AbortToken)).Should().BeFalse();
         (await provider.GetReaderCountAsync(resource, AbortToken)).Should().Be(0);
     }

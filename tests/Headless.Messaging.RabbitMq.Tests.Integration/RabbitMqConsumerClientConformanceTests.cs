@@ -125,9 +125,7 @@ public sealed class RabbitMqConsumerClientConformanceTests(RabbitMqFixture fixtu
 
             // Positive control: the queue exists and is exclusive to the client's own connection, so the broker
             // refuses even a passive declare from any other connection.
-            (await _ProbeQueueAsync(queueName))
-                .Should()
-                .Be(405);
+            (await _ProbeQueueAsync(queueName)).Should().Be(405);
         }
         finally
         {

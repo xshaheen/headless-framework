@@ -40,14 +40,11 @@ public sealed class JobsDispatcherTests : TestBase
 
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var context = _Job(
-            "fn-a",
-            async (_, _, ct) =>
-            {
-                await release.Task.ConfigureAwait(false);
-                completed.TrySetResult(ct.IsCancellationRequested);
-            }
-        );
+        var context = _Job("fn-a", async (_, _, ct) =>
+        {
+            await release.Task.ConfigureAwait(false);
+            completed.TrySetResult(ct.IsCancellationRequested);
+        });
 
         var callerCts = new CancellationTokenSource();
         await dispatcher.DispatchAsync([context], callerCts.Token);
@@ -82,23 +79,20 @@ public sealed class JobsDispatcherTests : TestBase
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var observed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var context = _Job(
-            "fn-b",
-            async (_, _, ct) =>
+        var context = _Job("fn-b", async (_, _, ct) =>
+        {
+            started.TrySetResult();
+            try
             {
-                started.TrySetResult();
-                try
-                {
-                    await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    // Cooperative exit on shutdown.
-                }
-
-                observed.TrySetResult(ct.IsCancellationRequested);
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
             }
-        );
+            catch (OperationCanceledException)
+            {
+                // Cooperative exit on shutdown.
+            }
+
+            observed.TrySetResult(ct.IsCancellationRequested);
+        });
 
         await dispatcher.DispatchAsync([context], AbortToken);
         await started.Task.WaitAsync(_waitBudget, AbortToken);
@@ -134,22 +128,16 @@ public sealed class JobsDispatcherTests : TestBase
         var dispatcher = _Dispatcher(taskScheduler, handler, manager);
 
         var ran = 0;
-        var first = _Job(
-            "fn-c",
-            (_, _, _) =>
-            {
-                Interlocked.Increment(ref ran);
-                return Task.CompletedTask;
-            }
-        );
-        var second = _Job(
-            "fn-c",
-            (_, _, _) =>
-            {
-                Interlocked.Increment(ref ran);
-                return Task.CompletedTask;
-            }
-        );
+        var first = _Job("fn-c", (_, _, _) =>
+        {
+            Interlocked.Increment(ref ran);
+            return Task.CompletedTask;
+        });
+        var second = _Job("fn-c", (_, _, _) =>
+        {
+            Interlocked.Increment(ref ran);
+            return Task.CompletedTask;
+        });
         using var callerCts = new CancellationTokenSource();
         await callerCts.CancelAsync();
 
@@ -182,14 +170,11 @@ public sealed class JobsDispatcherTests : TestBase
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var unblock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var running = _LongRunningJob(
-            "fn-long",
-            async (_, _, _) =>
-            {
-                started.TrySetResult();
-                await unblock.Task.ConfigureAwait(false);
-            }
-        );
+        var running = _LongRunningJob("fn-long", async (_, _, _) =>
+        {
+            started.TrySetResult();
+            await unblock.Task.ConfigureAwait(false);
+        });
         await dispatcher.DispatchAsync([running], AbortToken);
         await started.Task.WaitAsync(_waitBudget, AbortToken);
 
@@ -244,26 +229,20 @@ public sealed class JobsDispatcherTests : TestBase
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var unblock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var running = _LongRunningJob(
-            "fn-long",
-            async (_, _, _) =>
-            {
-                started.TrySetResult();
-                await unblock.Task.ConfigureAwait(false);
-            }
-        );
+        var running = _LongRunningJob("fn-long", async (_, _, _) =>
+        {
+            started.TrySetResult();
+            await unblock.Task.ConfigureAwait(false);
+        });
         await dispatcher.DispatchAsync([running], AbortToken);
         await started.Task.WaitAsync(_waitBudget, AbortToken);
 
         var parkedRan = false;
-        var parked = _LongRunningJob(
-            "fn-long",
-            (_, _, _) =>
-            {
-                parkedRan = true;
-                return Task.CompletedTask;
-            }
-        );
+        var parked = _LongRunningJob("fn-long", (_, _, _) =>
+        {
+            parkedRan = true;
+            return Task.CompletedTask;
+        });
 
         try
         {

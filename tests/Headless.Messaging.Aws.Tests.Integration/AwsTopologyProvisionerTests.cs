@@ -86,18 +86,14 @@ public sealed class AwsTopologyProvisionerTests(LocalStackTestFixture fixture) :
         await provider.PurgeResourcesAsync(AbortToken);
 
         // then
-        (await _PendingAsync(sqs, ordersQueueUrl))
-            .Should()
-            .Be(0);
+        (await _PendingAsync(sqs, ordersQueueUrl)).Should().Be(0);
 
         // and when
         await provider.DeleteResourcesAsync(AbortToken);
 
         // then: the queues the host consumes and their subscriptions go; the shared topic and the queue the host only
         // sends to stay
-        (await _QueueExistsAsync(sqs, _BusQueue))
-            .Should()
-            .BeFalse();
+        (await _QueueExistsAsync(sqs, _BusQueue)).Should().BeFalse();
         (await _QueueExistsAsync(sqs, _OrdersQueue)).Should().BeFalse();
         (await _QueueExistsAsync(sqs, _InvoicesQueue)).Should().BeTrue();
         (await sns.FindTopicAsync(_Topic)).Should().NotBeNull("every service that publishes the message shares it");

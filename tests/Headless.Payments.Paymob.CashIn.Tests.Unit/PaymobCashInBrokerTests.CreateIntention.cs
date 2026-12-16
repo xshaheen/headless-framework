@@ -12,10 +12,7 @@ public sealed partial class PaymobCashInBrokerTests
     public async Task should_serialize_readonly_collections_when_create_intention()
     {
         // given
-        var config = fixture.CashInOptions with
-        {
-            CreateIntentionUrl = fixture.Server.Urls[0] + "/v1/intention/",
-        };
+        var config = fixture.CashInOptions with { CreateIntentionUrl = fixture.Server.Urls[0] + "/v1/intention/" };
         fixture.OptionsAccessor.CurrentValue.Returns(config);
 
         var (authenticator, _) = _SetupGentAuthenticationToken();

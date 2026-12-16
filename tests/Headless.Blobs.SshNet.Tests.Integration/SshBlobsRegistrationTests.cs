@@ -26,13 +26,11 @@ public sealed class SshBlobsRegistrationTests
         services.AddHeadlessBlobs(blobs =>
         {
             blobs.UseSsh(options => options.ConnectionString = _DummyConnectionString);
-            blobs.AddNamed(
-                "primary",
-                instance => instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
+            blobs.AddNamed("primary", instance =>
+                instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
             );
-            blobs.AddNamed(
-                "backup",
-                instance => instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
+            blobs.AddNamed("backup", instance =>
+                instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
             );
         });
 
@@ -61,13 +59,11 @@ public sealed class SshBlobsRegistrationTests
         services.AddLogging();
         services.AddHeadlessBlobs(blobs =>
         {
-            blobs.AddNamed(
-                "store-a",
-                instance => instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
+            blobs.AddNamed("store-a", instance =>
+                instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
             );
-            blobs.AddNamed(
-                "store-b",
-                instance => instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
+            blobs.AddNamed("store-b", instance =>
+                instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
             );
         });
 
@@ -92,9 +88,8 @@ public sealed class SshBlobsRegistrationTests
         services.AddHeadlessBlobs(blobs =>
         {
             blobs.UseSsh(options => options.ConnectionString = _DummyConnectionString);
-            blobs.AddNamed(
-                "primary",
-                instance => instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
+            blobs.AddNamed("primary", instance =>
+                instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
             );
         });
 
@@ -115,13 +110,11 @@ public sealed class SshBlobsRegistrationTests
         services.AddLogging();
         services.AddHeadlessBlobs(blobs =>
         {
-            blobs.AddNamed(
-                "alpha",
-                instance => instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
+            blobs.AddNamed("alpha", instance =>
+                instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
             );
-            blobs.AddNamed(
-                "beta",
-                instance => instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
+            blobs.AddNamed("beta", instance =>
+                instance.UseSsh(options => options.ConnectionString = _DummyConnectionString)
             );
         });
 

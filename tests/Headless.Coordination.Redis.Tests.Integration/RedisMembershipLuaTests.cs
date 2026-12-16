@@ -156,9 +156,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         await second.Services.GetRequiredService<RedisMembershipStore>().CleanupAsync(AbortToken);
 
         // Incarnation 1 is pruned, but the live incarnation 2 keeps the shared node-id's mirror in place.
-        (await db.HashExistsAsync(knownKey, firstIdentity.ToString()))
-            .Should()
-            .BeFalse();
+        (await db.HashExistsAsync(knownKey, firstIdentity.ToString())).Should().BeFalse();
         (await db.HashExistsAsync(knownKey, secondIdentity.ToString())).Should().BeTrue();
         (await db.HashGetAsync(knownKey, generationField))
             .ToString()
@@ -268,9 +266,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
         // Alive immediately after register.
-        (await store.ReadNodeLivenessAsync(identity, AbortToken))
-            .Should()
-            .Be(NodeLivenessState.Alive);
+        (await store.ReadNodeLivenessAsync(identity, AbortToken)).Should().Be(NodeLivenessState.Alive);
 
         // Aged into the suspicion band -> Suspected.
         // real-wait: Redis TIME ages the node's beat, so only real time moves it into the band
@@ -334,9 +330,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
 
         state.Should().Be(NodeLivenessState.Alive);
         // Unlike the snapshot read, the targeted read is write-free: it must NOT repair the mirror.
-        (await db.HashExistsAsync(knownKey, generationField))
-            .Should()
-            .BeFalse();
+        (await db.HashExistsAsync(knownKey, generationField)).Should().BeFalse();
     }
 
     [Fact]
@@ -358,9 +352,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
 
         state.Should().BeNull();
         // The retention-expired member must still be present in :known: the targeted read classifies, never prunes.
-        (await db.HashExistsAsync(knownKey, identity.ToString()))
-            .Should()
-            .BeTrue();
+        (await db.HashExistsAsync(knownKey, identity.ToString())).Should().BeTrue();
     }
 
     [Fact]

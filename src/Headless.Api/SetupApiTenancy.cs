@@ -115,8 +115,7 @@ public static class SetupApiTenancy
     {
         Argument.IsNotNull(application);
 
-        var manifest =
-            application.ApplicationServices.GetService<TenantPostureManifest>()
+        var manifest = application.ApplicationServices.GetService<TenantPostureManifest>()
             ?? throw new InvalidOperationException(
                 "UseHeadlessTenancy() requires AddHeadlessTenancy(...). Configure HTTP tenancy with "
                     + "builder.AddHeadlessTenancy(tenancy => tenancy.Http(http => http.ResolveFromClaims()))."
@@ -173,8 +172,7 @@ public static class SetupApiTenancy
     {
         Argument.IsNotNull(application);
 
-        var manifest =
-            application.ApplicationServices.GetService<TenantPostureManifest>()
+        var manifest = application.ApplicationServices.GetService<TenantPostureManifest>()
             ?? throw new InvalidOperationException(
                 "UseHeadlessTenantCatalogResolution() requires AddHeadlessTenancy(...). Configure catalog "
                     + "resolution with builder.AddHeadlessTenancy(tenancy => tenancy"

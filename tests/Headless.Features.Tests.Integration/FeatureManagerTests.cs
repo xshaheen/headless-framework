@@ -210,9 +210,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         );
 
         // then
-        (await featureManager.GetForEditionAsync("Feature1", editionId))
-            .Value.Should()
-            .Be("true");
+        (await featureManager.GetForEditionAsync("Feature1", editionId)).Value.Should().Be("true");
         var feature2 = await featureManager.GetForEditionAsync("Feature2", editionId);
         feature2.Value.Should().Be("false");
         feature2.Provider!.Name.Should().Be(DefaultValueFeatureValueProvider.ProviderName);
@@ -336,18 +334,14 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         await featureManager1.GrantToEditionAsync(host2Feature, editionId);
 
         // then: dynamic feature value should be available in both hosts
-        (await featureManager1.GetForEditionAsync(host2Feature, editionId))
-            .Value.Should()
-            .Be("true");
+        (await featureManager1.GetForEditionAsync(host2Feature, editionId)).Value.Should().Be("true");
         (await featureManager2.GetForEditionAsync(host2Feature, editionId)).Value.Should().Be("true");
 
         // when: change dynamic feature value in host2
         await featureManager2.RevokeFromEditionAsync(host2Feature, editionId);
 
         // then: dynamic feature value should be changed
-        (await featureManager1.GetForEditionAsync(host2Feature, editionId))
-            .Value.Should()
-            .Be("false");
+        (await featureManager1.GetForEditionAsync(host2Feature, editionId)).Value.Should().Be("false");
         (await featureManager2.GetForEditionAsync(host2Feature, editionId)).Value.Should().Be("false");
     }
 

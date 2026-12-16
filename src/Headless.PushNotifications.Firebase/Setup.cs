@@ -39,10 +39,8 @@ public static class SetupFirebasePushNotifications
             Argument.IsNotNull(configuration);
 
             setup.RegisterDefaultProvider(services =>
-                AddFirebaseCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<FirebaseOptions, FirebaseOptionsValidator>(configuration, n)
+                AddFirebaseCore(services, name: null, (s, n) =>
+                    s.Configure<FirebaseOptions, FirebaseOptionsValidator>(configuration, n)
                 )
             );
 
@@ -56,10 +54,8 @@ public static class SetupFirebasePushNotifications
             Argument.IsNotNull(configure);
 
             setup.RegisterDefaultProvider(services =>
-                AddFirebaseCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<FirebaseOptions, FirebaseOptionsValidator>(configure, n)
+                AddFirebaseCore(services, name: null, (s, n) =>
+                    s.Configure<FirebaseOptions, FirebaseOptionsValidator>(configure, n)
                 )
             );
 
@@ -73,10 +69,8 @@ public static class SetupFirebasePushNotifications
             Argument.IsNotNull(configure);
 
             setup.RegisterDefaultProvider(services =>
-                AddFirebaseCore(
-                    services,
-                    name: null,
-                    (s, n) => s.Configure<FirebaseOptions, FirebaseOptionsValidator>(configure, n)
+                AddFirebaseCore(services, name: null, (s, n) =>
+                    s.Configure<FirebaseOptions, FirebaseOptionsValidator>(configure, n)
                 )
             );
 
@@ -138,32 +132,26 @@ public static class SetupFirebasePushNotifications
             return;
         }
 
-        services.AddKeyedSingleton<IFcmMessageSender>(
-            name,
-            (sp, key) =>
-                new FcmMessageSender(
-                    sp.GetRequiredService<IOptionsMonitor<FirebaseOptions>>(),
-                    optionsName: (string)key!,
-                    sp.GetRequiredService<TimeProvider>(),
-                    sp.GetRequiredService<ILogger<FcmMessageSender>>()
-                )
+        services.AddKeyedSingleton<IFcmMessageSender>(name, (sp, key) =>
+            new FcmMessageSender(
+                sp.GetRequiredService<IOptionsMonitor<FirebaseOptions>>(),
+                optionsName: (string)key!,
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<ILogger<FcmMessageSender>>()
+            )
         );
 
-        services.AddKeyedSingleton(
-            name,
-            static (sp, key) =>
-                new FcmPushNotificationService(
-                    sp.GetRequiredKeyedService<IFcmMessageSender>(key),
-                    sp.GetRequiredService<TimeProvider>()
-                )
+        services.AddKeyedSingleton(name, static (sp, key) =>
+            new FcmPushNotificationService(
+                sp.GetRequiredKeyedService<IFcmMessageSender>(key),
+                sp.GetRequiredService<TimeProvider>()
+            )
         );
-        services.AddKeyedSingleton<IPushNotificationService>(
-            name,
-            static (sp, key) => sp.GetRequiredKeyedService<FcmPushNotificationService>(key)
+        services.AddKeyedSingleton<IPushNotificationService>(name, static (sp, key) =>
+            sp.GetRequiredKeyedService<FcmPushNotificationService>(key)
         );
-        services.AddKeyedSingleton<IFcmPushNotificationService>(
-            name,
-            static (sp, key) => sp.GetRequiredKeyedService<FcmPushNotificationService>(key)
+        services.AddKeyedSingleton<IFcmPushNotificationService>(name, static (sp, key) =>
+            sp.GetRequiredKeyedService<FcmPushNotificationService>(key)
         );
     }
 
@@ -202,10 +190,8 @@ public static class SetupFirebasePushNotificationsNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                SetupFirebasePushNotifications.AddFirebaseCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<FirebaseOptions, FirebaseOptionsValidator>(configuration, n)
+                SetupFirebasePushNotifications.AddFirebaseCore(services, name, (s, n) =>
+                    s.Configure<FirebaseOptions, FirebaseOptionsValidator>(configuration, n)
                 )
             );
 
@@ -221,10 +207,8 @@ public static class SetupFirebasePushNotificationsNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                SetupFirebasePushNotifications.AddFirebaseCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<FirebaseOptions, FirebaseOptionsValidator>(configure, n)
+                SetupFirebasePushNotifications.AddFirebaseCore(services, name, (s, n) =>
+                    s.Configure<FirebaseOptions, FirebaseOptionsValidator>(configure, n)
                 )
             );
 
@@ -240,10 +224,8 @@ public static class SetupFirebasePushNotificationsNamed
             var name = instance.Name;
 
             instance.RegisterProvider(services =>
-                SetupFirebasePushNotifications.AddFirebaseCore(
-                    services,
-                    name,
-                    (s, n) => s.Configure<FirebaseOptions, FirebaseOptionsValidator>(configure, n)
+                SetupFirebasePushNotifications.AddFirebaseCore(services, name, (s, n) =>
+                    s.Configure<FirebaseOptions, FirebaseOptionsValidator>(configure, n)
                 )
             );
 

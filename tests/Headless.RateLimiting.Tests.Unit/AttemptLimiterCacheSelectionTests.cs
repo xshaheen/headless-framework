@@ -136,9 +136,8 @@ public sealed class AttemptLimiterCacheSelectionTests : TestBase
     {
         // given - only a keyed cache: AddHeadlessCaching always registers a default, so register it directly
         var services = new ServiceCollection();
-        services.AddKeyedSingleton<ICache>(
-            _CacheName,
-            static (_, _) => new InMemoryCache(TimeProvider.System, new InMemoryCacheOptions())
+        services.AddKeyedSingleton<ICache>(_CacheName, static (_, _) =>
+            new InMemoryCache(TimeProvider.System, new InMemoryCacheOptions())
         );
         services.AddAttemptLimiter(options =>
         {

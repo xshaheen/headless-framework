@@ -51,9 +51,7 @@ public sealed class PostgreSqlSettingsFailureModesTests(PostgreSqlSettingsFixtur
             // then — every host started, so each verified its schema; exactly one of each table exists, and the
             // full 3-index complement is present (regression guard: a swallowed CREATE INDEX
             // failure would otherwise pass the table-count assertion silently).
-            (await _CountTablesAsync("settings_pg_concurrent", "setting_values"))
-                .Should()
-                .Be(1);
+            (await _CountTablesAsync("settings_pg_concurrent", "setting_values")).Should().Be(1);
             (await _CountTablesAsync("settings_pg_concurrent", "setting_definitions")).Should().Be(1);
             (await _CountIndexesAsync("settings_pg_concurrent")).Should().Be(4);
         }

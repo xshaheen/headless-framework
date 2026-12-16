@@ -378,9 +378,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         }
 
         // then - the store holds nothing of it
-        (await _backend.ListStoredNamesAsync(AbortToken))
-            .Should()
-            .BeEmpty();
+        (await _backend.ListStoredNamesAsync(AbortToken)).Should().BeEmpty();
     }
 
     [Fact]
@@ -519,24 +517,18 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
             tus.ConfigureExpiredUploadsCleanup(static options => options.Enabled = false);
 
             // A named endpoint, so an upload's record carries every entry the endpoint can write.
-            tus.AddUploadEndpoint(
-                _EndpointName,
-                options =>
-                {
-                    options.MaxSize = _MaxSize;
-                    options.FinishedUploadRetention = finishedUploadRetention;
-                }
-            );
+            tus.AddUploadEndpoint(_EndpointName, options =>
+            {
+                options.MaxSize = _MaxSize;
+                options.FinishedUploadRetention = finishedUploadRetention;
+            });
 
             // A second endpoint with a type rule, for the scenario about a write the endpoint refuses.
-            tus.AddUploadEndpoint(
-                _ImagesEndpointName,
-                static options =>
-                {
-                    options.MaxSize = _MaxSize;
-                    options.AllowedContentTypes.Add("image/png");
-                }
-            );
+            tus.AddUploadEndpoint(_ImagesEndpointName, static options =>
+            {
+                options.MaxSize = _MaxSize;
+                options.AllowedContentTypes.Add("image/png");
+            });
         });
 
         if (scopeByTenant)
@@ -750,20 +742,15 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         string route = _Route
     )
     {
-        using var response = await _SendAsync(
-            caller,
-            HttpMethod.Post,
-            route,
-            request =>
-            {
-                request.Headers.Add("Upload-Length", uploadLength.ToString(CultureInfo.InvariantCulture));
+        using var response = await _SendAsync(caller, HttpMethod.Post, route, request =>
+        {
+            request.Headers.Add("Upload-Length", uploadLength.ToString(CultureInfo.InvariantCulture));
 
-                if (metadata is not null)
-                {
-                    request.Headers.Add("Upload-Metadata", metadata);
-                }
+            if (metadata is not null)
+            {
+                request.Headers.Add("Upload-Metadata", metadata);
             }
-        );
+        });
 
         response.StatusCode.Should().Be(HttpStatusCode.Created);
 
@@ -772,17 +759,12 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
 
     private Task<HttpResponseMessage> _PatchAsync(Caller caller, string location, byte[] body, long offset)
     {
-        return _SendAsync(
-            caller,
-            HttpMethod.Patch,
-            location,
-            request =>
-            {
-                request.Headers.Add("Upload-Offset", offset.ToString(CultureInfo.InvariantCulture));
-                request.Content = new ByteArrayContent(body);
-                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
-            }
-        );
+        return _SendAsync(caller, HttpMethod.Patch, location, request =>
+        {
+            request.Headers.Add("Upload-Offset", offset.ToString(CultureInfo.InvariantCulture));
+            request.Content = new ByteArrayContent(body);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
+        });
     }
 
     /// <summary>Sends a write that the upload must accept.</summary>

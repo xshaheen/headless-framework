@@ -196,9 +196,7 @@ public sealed class GeoCoordinateTests
         var right = new GeoCoordinate { Latitude = 40.7128, Longitude = -74.0060 };
 
         // then
-        (left == right)
-            .Should()
-            .BeFalse();
+        (left == right).Should().BeFalse();
         (left != right).Should().BeTrue();
     }
 
@@ -210,9 +208,7 @@ public sealed class GeoCoordinateTests
         GeoCoordinate? right = null;
 
         // then
-        (left == right)
-            .Should()
-            .BeFalse();
+        (left == right).Should().BeFalse();
         (left != right).Should().BeTrue();
     }
 
@@ -224,9 +220,7 @@ public sealed class GeoCoordinateTests
         GeoCoordinate? right = null;
 
         // then
-        (left == right)
-            .Should()
-            .BeTrue();
+        (left == right).Should().BeTrue();
         (left != right).Should().BeFalse();
     }
 

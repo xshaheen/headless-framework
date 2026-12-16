@@ -708,8 +708,8 @@ public static class MessagingGuarantees
     /// <inheritdoc cref="RequireSupport(string)"/>
     public static void RequireSupport(IEnumerable<MessagingGuarantee> catalogue, string id)
     {
-        var guarantee =
-            Find(catalogue, id) ?? throw new InvalidOperationException($"{id} is not in the guarantee catalogue.");
+        var guarantee = Find(catalogue, id)
+            ?? throw new InvalidOperationException($"{id} is not in the guarantee catalogue.");
 
         if (guarantee.Status == GuaranteeStatus.Unsupported)
         {

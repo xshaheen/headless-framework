@@ -71,13 +71,11 @@ public sealed class ApnsSetupTests : TestBase
         services.AddLogging();
         services.AddHeadlessPushNotifications(setup =>
         {
-            setup.AddNamed(
-                "a",
-                i => i.UseApns(o => _Configure(o, "com.example.a"), c => c.BaseAddress = _server.BaseAddress)
+            setup.AddNamed("a", i =>
+                i.UseApns(o => _Configure(o, "com.example.a"), c => c.BaseAddress = _server.BaseAddress)
             );
-            setup.AddNamed(
-                "b",
-                i => i.UseApns(o => _Configure(o, "com.example.b"), c => c.BaseAddress = _server.BaseAddress)
+            setup.AddNamed("b", i =>
+                i.UseApns(o => _Configure(o, "com.example.b"), c => c.BaseAddress = _server.BaseAddress)
             );
         });
         await using var provider = services.BuildServiceProvider();
@@ -112,9 +110,8 @@ public sealed class ApnsSetupTests : TestBase
         services.AddHeadlessPushNotifications(setup =>
         {
             setup.UseApns(o => _Configure(o, "com.example.app"), c => c.BaseAddress = _server.BaseAddress);
-            setup.AddNamed(
-                "a",
-                i => i.UseApns(o => _Configure(o, "com.example.a"), c => c.BaseAddress = _server.BaseAddress)
+            setup.AddNamed("a", i =>
+                i.UseApns(o => _Configure(o, "com.example.a"), c => c.BaseAddress = _server.BaseAddress)
             );
         });
         await using var provider = services.BuildServiceProvider(
@@ -150,17 +147,15 @@ public sealed class ApnsSetupTests : TestBase
         services.AddHeadlessPushNotifications(setup =>
         {
             setup.UseApns(o => _Configure(o, "com.example.app"), c => c.BaseAddress = _server.BaseAddress);
-            setup.AddNamed(
-                "calls",
-                i =>
-                    i.UseApns(
-                        o =>
-                        {
-                            _Configure(o, "com.example.app");
-                            o.PushType = ApnsPushType.Voip;
-                        },
-                        c => c.BaseAddress = _server.BaseAddress
-                    )
+            setup.AddNamed("calls", i =>
+                i.UseApns(
+                    o =>
+                    {
+                        _Configure(o, "com.example.app");
+                        o.PushType = ApnsPushType.Voip;
+                    },
+                    c => c.BaseAddress = _server.BaseAddress
+                )
             );
         });
         await using var provider = services.BuildServiceProvider();
@@ -198,14 +193,12 @@ public sealed class ApnsSetupTests : TestBase
                 _Configure(o, "com.example.app");
                 o.Environment = environment;
             });
-            setup.AddNamed(
-                "named",
-                i =>
-                    i.UseApns(o =>
-                    {
-                        _Configure(o, "com.example.app");
-                        o.Environment = environment;
-                    })
+            setup.AddNamed("named", i =>
+                i.UseApns(o =>
+                {
+                    _Configure(o, "com.example.app");
+                    o.Environment = environment;
+                })
             );
         });
         await using var provider = services.BuildServiceProvider();

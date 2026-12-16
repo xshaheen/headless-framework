@@ -181,14 +181,12 @@ builder.Services.AddHeadlessMessaging(setup =>
     // Two timeouts open the payments circuit, and it stays open for 30 minutes, long enough to find it and reset it
     // by hand. A consumer's open duration is capped at the host's MaxOpenDuration, so that cap rises with it.
     setup.Options.CircuitBreaker.MaxOpenDuration = TimeSpan.FromHours(1);
-    setup.Tune(
-        SandboxConsumerIds.Payments,
-        consumer =>
-            consumer.CircuitBreaker(breaker =>
-            {
-                breaker.FailureThreshold = 2;
-                breaker.OpenDuration = TimeSpan.FromMinutes(30);
-            })
+    setup.Tune(SandboxConsumerIds.Payments, consumer =>
+        consumer.CircuitBreaker(breaker =>
+        {
+            breaker.FailureThreshold = 2;
+            breaker.OpenDuration = TimeSpan.FromMinutes(30);
+        })
     );
     // The stock counts are slow on purpose, and their rows are the backlog a tester reads. A row is stored when its
     // delivery starts, so one delivery at a time would leave the rest of a burst in the transport, where no backlog
@@ -196,15 +194,13 @@ builder.Services.AddHeadlessMessaging(setup =>
     setup.Tune(SandboxConsumerIds.StockCounts, consumer => consumer.Concurrency(8));
     // One quote every 30 s, the dispatch grace, so a burst waits for its permits past the point where retry pickup
     // claims a row with no lease. The concurrency stores the whole burst at once, as it does for the stock counts.
-    setup.Tune(
-        SandboxConsumerIds.CarrierQuotes,
-        consumer => consumer.Concurrency(8).RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromSeconds(30)))
+    setup.Tune(SandboxConsumerIds.CarrierQuotes, consumer =>
+        consumer.Concurrency(8).RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromSeconds(30)))
     );
     // Up to 500 stock movements per batch, or whatever arrived within 1 s, so a burst runs as a few large batches. The
     // timing middleware gives the consumer details a batch middleware to list.
-    setup.Tune(
-        SandboxConsumerIds.StockLevels,
-        consumer => consumer.Batch(500, TimeSpan.FromSeconds(1)).UseBatchMiddleware<SandboxBatchTimingMiddleware>()
+    setup.Tune(SandboxConsumerIds.StockLevels, consumer =>
+        consumer.Batch(500, TimeSpan.FromSeconds(1)).UseBatchMiddleware<SandboxBatchTimingMiddleware>()
     );
     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
     // Messages stay on the in-memory transport; their storage follows the sandbox store, so with STORE=postgres the
@@ -261,41 +257,36 @@ app.MapGet("/healthz", () => Results.Text("ok"));
 
 // What the project CLI reads to call the sandbox usable: a read through the Messaging store, which fails until that
 // storage answers. It is anonymous because the module's own API sits behind the host sign-in session.
-app.MapGet(
-    "/sandbox/usable",
-    async (IDataStorage storage, CancellationToken cancellationToken) =>
-    {
-        var statistics = await storage.GetMonitoringApi().GetStatisticsAsync(cancellationToken);
-        return Results.Json(
-            new
-            {
-                messaging = "ok",
-                statistics.PublishedSucceeded,
-                statistics.ReceivedSucceeded,
-            }
-        );
-    }
-);
+app.MapGet("/sandbox/usable", async (IDataStorage storage, CancellationToken cancellationToken) =>
+{
+    var statistics = await storage.GetMonitoringApi().GetStatisticsAsync(cancellationToken);
+    return Results.Json(
+        new
+        {
+            messaging = "ok",
+            statistics.PublishedSucceeded,
+            statistics.ReceivedSucceeded,
+        }
+    );
+});
 
-app.MapGet(
-    "/",
-    () =>
-        Results.Json(
-            new
-            {
-                store = sandbox.Store.ToString(),
-                headlessDashboard = "/headless",
-                jobsModule = "/headless/jobs",
-                messagingModule = "/headless/messaging",
-                rateLimitingModule = "/headless/rate-limiting",
-                clusterModule = "/headless/cluster",
-                devInboxModule = builder.Environment.IsDevelopment() ? "/headless/dev-inbox" : null,
-                leasesModule = "/headless/leases",
-                sequencesModule = "/headless/sequences",
-                headlessAuth = "host",
-                scenarios = SandboxScenarios.Descriptions,
-            }
-        )
+app.MapGet("/", () =>
+    Results.Json(
+        new
+        {
+            store = sandbox.Store.ToString(),
+            headlessDashboard = "/headless",
+            jobsModule = "/headless/jobs",
+            messagingModule = "/headless/messaging",
+            rateLimitingModule = "/headless/rate-limiting",
+            clusterModule = "/headless/cluster",
+            devInboxModule = builder.Environment.IsDevelopment() ? "/headless/dev-inbox" : null,
+            leasesModule = "/headless/leases",
+            sequencesModule = "/headless/sequences",
+            headlessAuth = "host",
+            scenarios = SandboxScenarios.Descriptions,
+        }
+    )
 );
 
 app.MapGet("/sandbox/scenarios", () => Results.Json(SandboxScenarios.Descriptions));

@@ -56,8 +56,8 @@ internal sealed class AmazonSqsConsumerClient(
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
-    private readonly TransportEnvelopeGate _envelopeGate =
-        serviceProvider?.GetService<TransportEnvelopeGate>() ?? TransportEnvelopeGate.Strict;
+    private readonly TransportEnvelopeGate _envelopeGate = serviceProvider?.GetService<TransportEnvelopeGate>()
+        ?? TransportEnvelopeGate.Strict;
 
     // Shared by every client of the process, so a runtime subscription creates a topic once rather than once per client
     // and start step.
@@ -1268,8 +1268,7 @@ internal sealed class AmazonSqsConsumerClient(
         List<KeyValuePair<string, string>> customHeaders;
         try
         {
-            var services =
-                serviceProvider
+            var services = serviceProvider
                 ?? throw new InvalidOperationException(
                     "The custom headers builder needs a service provider; create the consumer through its factory."
                 );

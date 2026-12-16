@@ -27,14 +27,11 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         endpoints
             .MapGroup("/api")
             .ValidateArguments()
-            .MapPost(
-                "/users",
-                (ValidatorFilterTestRequest request) =>
-                {
-                    handlerCalls++;
-                    return TypedResults.Ok(request.Name);
-                }
-            );
+            .MapPost("/users", (ValidatorFilterTestRequest request) =>
+            {
+                handlerCalls++;
+                return TypedResults.Ok(request.Name);
+            });
         var httpContext = MinimalApiTestHost.CreatePostContext(services, """{"name":"","email":"not-an-email"}""");
 
         // when
@@ -129,14 +126,11 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         endpoints
             .MapGroup("/api")
             .ValidateArguments()
-            .MapPost(
-                "/users",
-                (ValidatorFilterTestRequest request, [AsParameters] PageQuery page) =>
-                {
-                    handlerCalls++;
-                    return TypedResults.Ok(request.Name);
-                }
-            );
+            .MapPost("/users", (ValidatorFilterTestRequest request, [AsParameters] PageQuery page) =>
+            {
+                handlerCalls++;
+                return TypedResults.Ok(request.Name);
+            });
         var httpContext = MinimalApiTestHost.CreatePostContext(services, """{"name":"","email":"not-an-email"}""");
         httpContext.Request.QueryString = new QueryString("?size=500");
 

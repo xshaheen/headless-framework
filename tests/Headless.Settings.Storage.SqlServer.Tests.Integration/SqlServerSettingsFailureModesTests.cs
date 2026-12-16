@@ -51,9 +51,7 @@ public sealed class SqlServerSettingsFailureModesTests(SqlServerSettingsFixture 
             // then — every host started, so each verified its schema; exactly one of each table exists, and the
             // full 3-index complement is present (regression guard: a CATCH that swallows a real
             // CREATE INDEX failure would otherwise pass the table-count assertion silently).
-            (await _CountTablesAsync("settings_sql_concurrent", "SettingValues"))
-                .Should()
-                .Be(1);
+            (await _CountTablesAsync("settings_sql_concurrent", "SettingValues")).Should().Be(1);
             (await _CountTablesAsync("settings_sql_concurrent", "SettingDefinitions")).Should().Be(1);
             (await _CountIndexesAsync("settings_sql_concurrent")).Should().Be(4);
         }

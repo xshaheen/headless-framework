@@ -30,11 +30,9 @@ public static class HeadlessUrlValidators
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> HttpUrl()
         {
-            return _SchemeUrl(
-                rule,
-                scheme =>
-                    string.Equals(scheme, Uri.UriSchemeHttp, StringComparison.Ordinal)
-                    || string.Equals(scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
+            return _SchemeUrl(rule, scheme =>
+                string.Equals(scheme, Uri.UriSchemeHttp, StringComparison.Ordinal)
+                || string.Equals(scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
             );
         }
 

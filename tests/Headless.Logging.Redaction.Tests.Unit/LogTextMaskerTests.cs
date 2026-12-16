@@ -25,16 +25,11 @@ public sealed class LogTextMaskerTests : TestBase
     public void should_apply_a_pattern_whatever_log_scope_it_was_registered_with()
     {
         // given: a pattern scoped to one category and a high level, which a span or an error tracker does not have
-        using var provider = _Build(static setup =>
-            setup.MaskText(
-                @"\b\d{14}\b",
-                scope: static scope =>
-                {
-                    scope.MinimumLevel = LogLevel.Critical;
-                    scope.Categories.Add("Payments");
-                }
-            )
-        );
+        using var provider = _Build(static setup => setup.MaskText(@"\b\d{14}\b", scope: static scope =>
+            {
+                scope.MinimumLevel = LogLevel.Critical;
+                scope.Categories.Add("Payments");
+            }));
         var masker = provider.GetRequiredService<LogTextMasker>();
 
         // when

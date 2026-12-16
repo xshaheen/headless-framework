@@ -101,9 +101,7 @@ public abstract class RetriedPublishConformanceTests : TestBase
         }
 
         // then: only the store knows the outcome; the exception the caller catches does not say it
-        (await _ReadPublishedAsync(provider, committedId))
-            .Should()
-            .ContainSingle();
+        (await _ReadPublishedAsync(provider, committedId)).Should().ContainSingle();
         (await _ReadPublishedAsync(provider, failedId)).Should().BeEmpty();
         lostReply.Should().BeAssignableTo<DbException>();
         failedWrite.Should().BeAssignableTo<DbException>();

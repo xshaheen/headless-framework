@@ -127,9 +127,8 @@ public static class ReflectionHelper
         Type parent
     )
     {
-        return _IsSubClassOfGenericCache.GetOrAdd(
-            (child, parent),
-            static key => _IsSubClassOfGenericCore(key.Child, key.Parent)
+        return _IsSubClassOfGenericCache.GetOrAdd((child, parent), static key =>
+            _IsSubClassOfGenericCore(key.Child, key.Parent)
         );
     }
 
@@ -269,9 +268,8 @@ public static class ReflectionHelper
         Type genericType
     )
     {
-        return _IsAssignableToGenericTypeCache.GetOrAdd(
-            (type, genericType),
-            static key => _IsAssignableToGenericTypeCore(key.Type, key.GenericType)
+        return _IsAssignableToGenericTypeCache.GetOrAdd((type, genericType), static key =>
+            _IsAssignableToGenericTypeCore(key.Type, key.GenericType)
         );
     }
 

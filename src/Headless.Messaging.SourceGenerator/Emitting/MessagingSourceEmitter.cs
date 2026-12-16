@@ -229,13 +229,10 @@ internal static class MessagingSourceEmitter
             $"private static async global::System.Threading.Tasks.ValueTask {registration.SubscriptionHookName}({_ServiceProvider} services, global::Headless.Messaging.SubscriptionEstablishedContext context, {_CancellationToken} cancellationToken)"
         );
         writer.OpenBracket();
-        _WriteOwnedInstance(
-            writer,
-            registration,
-            static w =>
-                w.AppendLine(
-                    $"await (({_SubscriptionHook})consumer).OnSubscriptionEstablishedAsync(context, cancellationToken).ConfigureAwait(false);"
-                )
+        _WriteOwnedInstance(writer, registration, static w =>
+            w.AppendLine(
+                $"await (({_SubscriptionHook})consumer).OnSubscriptionEstablishedAsync(context, cancellationToken).ConfigureAwait(false);"
+            )
         );
         writer.CloseBracket();
     }

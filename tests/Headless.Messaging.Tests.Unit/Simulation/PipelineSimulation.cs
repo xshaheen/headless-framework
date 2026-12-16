@@ -572,7 +572,7 @@ internal static class PipelineHosts
     public static CircuitBreakerSnapshot ConsumerCircuit(this SimulationHost host)
     {
         return host.GetRequiredService<ICircuitBreakerMonitor>()
-                .GetSnapshot(MessageLane.Queue, PipelineOrderConsumer.Identity)
+            .GetSnapshot(MessageLane.Queue, PipelineOrderConsumer.Identity)
             ?? throw new InvalidOperationException($"{PipelineOrderConsumer.Identity} has no circuit.");
     }
 

@@ -176,13 +176,8 @@ public sealed class HeadlessCloudflareSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
-        return _AddNamedZone(
-            name,
-            (services, slot) =>
-                services.Configure<CloudflareCachePurgerOptions, CloudflareCachePurgerOptionsValidator>(
-                    configuration,
-                    slot
-                )
+        return _AddNamedZone(name, (services, slot) =>
+            services.Configure<CloudflareCachePurgerOptions, CloudflareCachePurgerOptionsValidator>(configuration, slot)
         );
     }
 
@@ -198,13 +193,8 @@ public sealed class HeadlessCloudflareSetupBuilder
     {
         Argument.IsNotNull(setupAction);
 
-        return _AddNamedZone(
-            name,
-            (services, slot) =>
-                services.Configure<CloudflareCachePurgerOptions, CloudflareCachePurgerOptionsValidator>(
-                    setupAction,
-                    slot
-                )
+        return _AddNamedZone(name, (services, slot) =>
+            services.Configure<CloudflareCachePurgerOptions, CloudflareCachePurgerOptionsValidator>(setupAction, slot)
         );
     }
 
@@ -224,13 +214,8 @@ public sealed class HeadlessCloudflareSetupBuilder
     {
         Argument.IsNotNull(setupAction);
 
-        return _AddNamedZone(
-            name,
-            (services, slot) =>
-                services.Configure<CloudflareCachePurgerOptions, CloudflareCachePurgerOptionsValidator>(
-                    setupAction,
-                    slot
-                )
+        return _AddNamedZone(name, (services, slot) =>
+            services.Configure<CloudflareCachePurgerOptions, CloudflareCachePurgerOptionsValidator>(setupAction, slot)
         );
     }
 
@@ -309,16 +294,13 @@ public sealed class HeadlessCloudflareSetupBuilder
         );
 
         services
-            .AddHttpClient(
-                CloudflareDefaults.IpRangesHttpClientName,
-                static (sp, client) =>
-                {
-                    var options = sp.GetRequiredService<IOptions<CloudflareIpRangeOptions>>().Value;
-                    client.BaseAddress = CloudflareDefaults.BaseAddress(options.ApiBaseUrl);
-                    client.Timeout = Timeout.InfiniteTimeSpan;
-                    client.MaxResponseContentBufferSize = CloudflareDefaults.MaxResponseBytes;
-                }
-            )
+            .AddHttpClient(CloudflareDefaults.IpRangesHttpClientName, static (sp, client) =>
+            {
+                var options = sp.GetRequiredService<IOptions<CloudflareIpRangeOptions>>().Value;
+                client.BaseAddress = CloudflareDefaults.BaseAddress(options.ApiBaseUrl);
+                client.Timeout = Timeout.InfiniteTimeSpan;
+                client.MaxResponseContentBufferSize = CloudflareDefaults.MaxResponseBytes;
+            })
             // Reading the published list has no side effect.
             .AddEffectResilienceHandler(OutboundEffect.Safe);
 
@@ -330,16 +312,13 @@ public sealed class HeadlessCloudflareSetupBuilder
     private static void _AddCachePurgeHttpClient(IServiceCollection services, string slot)
     {
         services
-            .AddHttpClient(
-                slot,
-                (sp, client) =>
-                {
-                    var options = sp.GetRequiredService<IOptionsMonitor<CloudflareCachePurgerOptions>>().Get(slot);
-                    client.BaseAddress = CloudflareDefaults.BaseAddress(options.ApiBaseUrl);
-                    client.Timeout = Timeout.InfiniteTimeSpan;
-                    client.MaxResponseContentBufferSize = CloudflareDefaults.MaxResponseBytes;
-                }
-            )
+            .AddHttpClient(slot, (sp, client) =>
+            {
+                var options = sp.GetRequiredService<IOptionsMonitor<CloudflareCachePurgerOptions>>().Get(slot);
+                client.BaseAddress = CloudflareDefaults.BaseAddress(options.ApiBaseUrl);
+                client.Timeout = Timeout.InfiniteTimeSpan;
+                client.MaxResponseContentBufferSize = CloudflareDefaults.MaxResponseBytes;
+            })
             // Purging the same entries twice leaves the cache as purging them once, so a re-sent request is safe.
             .AddEffectResilienceHandler(
                 OutboundEffect.Safe,

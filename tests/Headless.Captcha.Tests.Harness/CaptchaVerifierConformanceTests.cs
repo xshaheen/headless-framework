@@ -72,18 +72,15 @@ public abstract class CaptchaVerifierConformanceTests<TFixture>(TFixture fixture
         var stub = stubSiteVerifyHandler.EnqueueJson(HttpStatusCode.BadRequest, body);
         // Only the verifier's own entries: the HTTP client logs the same status under System.Net.Http.
         using var logs = new RecordingLoggerProvider("Headless.Captcha");
-        var verifier = fixture.CreateVerifierWithServices(
-            stub,
-            services =>
-            {
-                services.AddLogging(logging => logging.AddProvider(logs));
+        var verifier = fixture.CreateVerifierWithServices(stub, services =>
+        {
+            services.AddLogging(logging => logging.AddProvider(logs));
 
-                if (environment is not null)
-                {
-                    services.AddSingleton<IHostEnvironment>(new StubHostEnvironment(environment));
-                }
+            if (environment is not null)
+            {
+                services.AddSingleton<IHostEnvironment>(new StubHostEnvironment(environment));
             }
-        );
+        });
 
         // when
         var act = async () => await verifier.VerifyAsync(new CaptchaVerifyRequest { Response = "token" }, AbortToken);

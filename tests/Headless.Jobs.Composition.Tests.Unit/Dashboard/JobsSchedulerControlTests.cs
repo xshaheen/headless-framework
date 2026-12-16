@@ -25,11 +25,8 @@ public sealed class JobsSchedulerControlTests : TestBase
         var log = new RecordingOperatorLog();
         var scheduler = new FakeHostScheduler(isRunning: true);
 
-        await using var app = await JobsDashboardHttpHost.StartAsync(
-            time,
-            log,
-            AbortToken,
-            configure: services => services.Replace(ServiceDescriptor.Singleton<IJobsHostScheduler>(scheduler))
+        await using var app = await JobsDashboardHttpHost.StartAsync(time, log, AbortToken, configure: services =>
+            services.Replace(ServiceDescriptor.Singleton<IJobsHostScheduler>(scheduler))
         );
 
         using var client = JobsDashboardHttpHost.Client(app);
@@ -186,12 +183,8 @@ public sealed class JobsSchedulerControlTests : TestBase
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 5, 10, 0, 0, TimeSpan.Zero));
         var log = new RecordingOperatorLog();
 
-        await using var app = await JobsDashboardHttpHost.StartAsync(
-            time,
-            log,
-            AbortToken,
-            configure: services =>
-                services.Replace(ServiceDescriptor.Singleton<IJobsHostScheduler>(new NoOpJobsHostScheduler()))
+        await using var app = await JobsDashboardHttpHost.StartAsync(time, log, AbortToken, configure: services =>
+            services.Replace(ServiceDescriptor.Singleton<IJobsHostScheduler>(new NoOpJobsHostScheduler()))
         );
 
         using var client = JobsDashboardHttpHost.Client(app);
@@ -280,11 +273,8 @@ public sealed class JobsSchedulerControlTests : TestBase
         var log = new RecordingOperatorLog();
         var scheduler = new FakeHostScheduler(isRunning: true);
 
-        await using var app = await JobsDashboardHttpHost.StartAsync(
-            time,
-            log,
-            AbortToken,
-            configure: services => services.Replace(ServiceDescriptor.Singleton<IJobsHostScheduler>(scheduler))
+        await using var app = await JobsDashboardHttpHost.StartAsync(time, log, AbortToken, configure: services =>
+            services.Replace(ServiceDescriptor.Singleton<IJobsHostScheduler>(scheduler))
         );
 
         using var client = JobsDashboardHttpHost.Client(app);
@@ -329,16 +319,11 @@ public sealed class JobsSchedulerControlTests : TestBase
         var peerId = new NodeIdentity(new NodeId("node-b"), new NodeIncarnation(2));
         var membership = _CreateMembership(localId, [localId, peerId]);
 
-        await using var app = await JobsDashboardHttpHost.StartAsync(
-            time,
-            log,
-            AbortToken,
-            configure: services =>
-            {
-                services.Replace(ServiceDescriptor.Singleton<IJobsHostScheduler>(scheduler));
-                services.Replace(ServiceDescriptor.Singleton<INodeMembership>(membership));
-            }
-        );
+        await using var app = await JobsDashboardHttpHost.StartAsync(time, log, AbortToken, configure: services =>
+        {
+            services.Replace(ServiceDescriptor.Singleton<IJobsHostScheduler>(scheduler));
+            services.Replace(ServiceDescriptor.Singleton<INodeMembership>(membership));
+        });
 
         using var client = JobsDashboardHttpHost.Client(app);
         var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);

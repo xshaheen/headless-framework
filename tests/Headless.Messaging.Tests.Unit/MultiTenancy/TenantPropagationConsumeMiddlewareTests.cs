@@ -18,14 +18,11 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
         string? observedDuringNext = null;
 
         // when
-        await middleware.InvokeAsync(
-            context,
-            () =>
-            {
-                observedDuringNext = currentTenant.Id;
-                return ValueTask.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, () =>
+        {
+            observedDuringNext = currentTenant.Id;
+            return ValueTask.CompletedTask;
+        });
 
         // then
         observedDuringNext.Should().Be("acme");
@@ -42,14 +39,11 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
         string? observedDuringNext = null;
 
         // when
-        await middleware.InvokeAsync(
-            context,
-            () =>
-            {
-                observedDuringNext = currentTenant.Id;
-                return ValueTask.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, () =>
+        {
+            observedDuringNext = currentTenant.Id;
+            return ValueTask.CompletedTask;
+        });
 
         // then
         observedDuringNext.Should().Be("ambient");
@@ -66,9 +60,8 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
 
         // when
         var act = async () =>
-            await middleware.InvokeAsync(
-                context,
-                () => ValueTask.FromException(new InvalidOperationException("handler failed"))
+            await middleware.InvokeAsync(context, () =>
+                ValueTask.FromException(new InvalidOperationException("handler failed"))
             );
 
         // then

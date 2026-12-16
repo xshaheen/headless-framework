@@ -224,10 +224,7 @@ public sealed class ApnsBroadcastTests : TestBase
         var clockService = clockProvider.GetRequiredService<IApnsPushNotificationService>();
 
         // "timestamp":1 is one byte like the "0" above.
-        var atLimit = _Update() with
-        {
-            ContentState = _Filler(5120 - overhead),
-        };
+        var atLimit = _Update() with { ContentState = _Filler(5120 - overhead) };
         var overLimit = _Update() with { ContentState = _Filler(5120 - overhead + 1) };
 
         // when
@@ -380,10 +377,7 @@ public sealed class ApnsBroadcastTests : TestBase
         await channels.CreateAsync(ApnsChannelStoragePolicy.NoMessageStored, AbortToken);
 
         // then
-        JsonNode.Parse(_server.Requests.Single().Body)!["message-storage-policy"]!
-            .GetValue<int>()
-            .Should()
-            .Be(0);
+        JsonNode.Parse(_server.Requests.Single().Body)!["message-storage-policy"]!.GetValue<int>().Should().Be(0);
     }
 
     [Fact]

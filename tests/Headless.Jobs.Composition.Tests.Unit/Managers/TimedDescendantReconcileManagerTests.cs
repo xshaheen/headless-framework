@@ -133,9 +133,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
         cancelled.Should().BeTrue();
         (await provider.GetTimeJobByIdAsync(parent.Id, AbortToken))!.Status.Should().Be(JobStatus.Cancelled);
         // No timed child (nor its subtree) strands Idle behind the new gate.
-        (await provider.GetTimeJobByIdAsync(child.Id, AbortToken))!
-            .Status.Should()
-            .Be(JobStatus.Skipped);
+        (await provider.GetTimeJobByIdAsync(child.Id, AbortToken))!.Status.Should().Be(JobStatus.Skipped);
         (await provider.GetTimeJobByIdAsync(grandChild.Id, AbortToken))!.Status.Should().Be(JobStatus.Skipped);
         scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTime?>());
     }

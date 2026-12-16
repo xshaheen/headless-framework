@@ -283,19 +283,12 @@ public sealed class S3BlobStorageOptionsTests : TestBase
                 awsSdkOptions
             );
             blobs.AddNamed("aws-private", instance => instance.UseS3(_ => { }, awsSdkOptions));
-            blobs.AddNamed(
-                "s3-public",
-                instance =>
-                    instance.UseS3Compatible(
-                        "https://minio.example.com",
-                        "ak",
-                        "sk",
-                        options =>
-                        {
-                            options.CacheControl = "public, max-age=60";
-                            options.PublicContainerBaseUrls["media"] = "https://cdn.example.com/minio";
-                        }
-                    )
+            blobs.AddNamed("s3-public", instance =>
+                instance.UseS3Compatible("https://minio.example.com", "ak", "sk", options =>
+                {
+                    options.CacheControl = "public, max-age=60";
+                    options.PublicContainerBaseUrls["media"] = "https://cdn.example.com/minio";
+                })
             );
             blobs.AddNamed("s3-private", instance => instance.UseS3Compatible("https://minio.example.com", "ak", "sk"));
         });

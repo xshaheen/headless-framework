@@ -893,14 +893,13 @@ public sealed class JobsIncrementalSourceGeneratorTests
 
         """;
 
-    private static string _Job(string identity, string className, string extra = "") =>
-        $$"""
-            [Job({{SymbolDisplay.FormatLiteral(identity, quote: true)}}{{extra}})]
-            public sealed class {{className}} : IJob
-            {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
-            }
-            """;
+    private static string _Job(string identity, string className, string extra = "") => $$"""
+        [Job({{SymbolDisplay.FormatLiteral(identity, quote: true)}}{{extra}})]
+        public sealed class {{className}} : IJob
+        {
+            public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+        }
+        """;
 
     private static ImmutableArray<Diagnostic> _Diagnostics(string source) =>
         GeneratorTestHelper.Run(_Usings + source).GetRunResult().Diagnostics;

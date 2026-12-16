@@ -2185,8 +2185,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .AsNoTracking()
             .Where(x => !x.IsPaused)
             .Where(x => x.EvaluationFingerprint == null || !known.Contains(x.EvaluationFingerprint));
-        var highWatermark =
-            request.ThroughId
+        var highWatermark = request.ThroughId
             ?? await stale
                 .OrderByDescending(x => x.Id)
                 .Select(x => (Guid?)x.Id)

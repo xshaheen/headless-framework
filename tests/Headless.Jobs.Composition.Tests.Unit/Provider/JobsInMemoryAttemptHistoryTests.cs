@@ -230,9 +230,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         (await _OpenOccurrenceAsync(store, occurrence.Id)).Should().BeTrue();
 
         // The executor's in-process retry write charges and closes the failed attempt while keeping the run InProgress.
-        (await store.UpdateTimeJobAsync(_RetryWrite(job.Id), AbortToken))
-            .Should()
-            .Be(1);
+        (await store.UpdateTimeJobAsync(_RetryWrite(job.Id), AbortToken)).Should().Be(1);
         (await store.UpdateCronJobOccurrenceAsync(_RetryWrite(occurrence.Id), AbortToken)).Should().Be(1);
 
         if (nextAttemptStarted)

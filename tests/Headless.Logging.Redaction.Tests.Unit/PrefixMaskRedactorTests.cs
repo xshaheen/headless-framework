@@ -20,10 +20,7 @@ public sealed class PrefixMaskRedactorTests : TestBase
     public void should_leave_an_empty_value_empty()
     {
         // Microsoft's Redactor returns an empty input as is, before the subclass runs; empty reveals nothing.
-        new PrefixMaskRedactor()
-            .Redact(string.Empty)
-            .Should()
-            .BeEmpty();
+        new PrefixMaskRedactor().Redact(string.Empty).Should().BeEmpty();
     }
 
     [Fact]

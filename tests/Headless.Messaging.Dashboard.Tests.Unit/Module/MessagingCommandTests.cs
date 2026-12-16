@@ -381,11 +381,8 @@ public sealed class MessagingCommandTests : TestBase
         var monitor = Substitute.For<ICircuitBreakerMonitor>();
         monitor.GetSnapshot(MessagingRows.Consumer).Returns(MessagingCommandHost.Snapshot(CircuitBreakerState.Open));
         monitor.ResetAsync(MessagingRows.Consumer, Arg.Any<CancellationToken>()).Returns(true);
-        await using var app = await MessagingCommandHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services => services.AddSingleton(monitor)
+        await using var app = await MessagingCommandHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddSingleton(monitor)
         );
         var id = MessagingViews.CircuitId("node-a", MessagingRows.Consumer);
         using var client = MessagingCommandHost.Client(app);

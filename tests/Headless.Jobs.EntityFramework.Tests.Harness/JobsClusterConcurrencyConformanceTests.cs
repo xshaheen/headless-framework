@@ -92,9 +92,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         await store.AddTimeJobsAsync([.. Enumerable.Range(0, 3).Select(_ => _TimeJob(_Limited, overdue))], ct);
 
         // The crashed node's live leases fill both slots.
-        (await store.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct))
-            .Should()
-            .BeEmpty();
+        (await store.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct)).Should().BeEmpty();
 
         await _ExpireLeasesAsync(_CrashedNode, ct);
 
@@ -127,10 +125,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         await store.AddTimeJobsAsync([limited, unlimited], ct);
 
         // A peeked row the claim cannot lease would hold the scheduler's wake at its due time and spin the loop.
-        (await store.GetEarliestTimeJobsAsync(ct))
-            .Jobs.Select(x => x.Id)
-            .Should()
-            .Equal(unlimited.Id);
+        (await store.GetEarliestTimeJobsAsync(ct)).Jobs.Select(x => x.Id).Should().Equal(unlimited.Id);
 
         await _ExpireLeasesAsync(_CrashedNode, ct);
 

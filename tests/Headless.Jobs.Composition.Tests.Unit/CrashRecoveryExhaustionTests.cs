@@ -34,15 +34,11 @@ public sealed class CrashRecoveryExhaustionTests : TestBase
         );
 
         var invoked = false;
-        var state = _Job(
-            retries: 2,
-            retryCount: 3,
-            (_, _, _) =>
-            {
-                invoked = true;
-                return Task.CompletedTask;
-            }
-        );
+        var state = _Job(retries: 2, retryCount: 3, (_, _, _) =>
+        {
+            invoked = true;
+            return Task.CompletedTask;
+        });
 
         await handler.ExecuteTaskAsync(state, isDue: false, cancellationToken: AbortToken);
 
@@ -61,15 +57,11 @@ public sealed class CrashRecoveryExhaustionTests : TestBase
         var handler = _Handler(manager, retryOptions: null);
 
         var invoked = false;
-        var state = _Job(
-            retries: 2,
-            retryCount: 2,
-            (_, _, _) =>
-            {
-                invoked = true;
-                return Task.CompletedTask;
-            }
-        );
+        var state = _Job(retries: 2, retryCount: 2, (_, _, _) =>
+        {
+            invoked = true;
+            return Task.CompletedTask;
+        });
 
         await handler.ExecuteTaskAsync(state, isDue: false, cancellationToken: AbortToken);
 

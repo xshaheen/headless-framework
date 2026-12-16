@@ -128,18 +128,17 @@ public sealed class DynamicSettingDefinitionStore(
             return cachedStamp.Value;
         }
 
-        await using var distributedLock =
-            await distributedLockProvider
-                .TryAcquireAsync(
-                    resource: _options.CrossApplicationsCommonLockKey,
-                    new DistributedLockAcquireOptions
-                    {
-                        TimeUntilExpires = _options.CrossApplicationsCommonLockExpiration,
-                        AcquireTimeout = _options.CrossApplicationsCommonLockAcquireTimeout,
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
+        await using var distributedLock = await distributedLockProvider
+            .TryAcquireAsync(
+                resource: _options.CrossApplicationsCommonLockKey,
+                new DistributedLockAcquireOptions
+                {
+                    TimeUntilExpires = _options.CrossApplicationsCommonLockExpiration,
+                    AcquireTimeout = _options.CrossApplicationsCommonLockAcquireTimeout,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false)
             ?? throw new InvalidOperationException(
                 "Could not acquire distributed lock for setting definition common stamp check!"
             ); // This request will fail
@@ -227,18 +226,17 @@ public sealed class DynamicSettingDefinitionStore(
             return; // No changes
         }
 
-        await using var commonDistributedLock =
-            await distributedLockProvider
-                .TryAcquireAsync(
-                    _options.CrossApplicationsCommonLockKey,
-                    new DistributedLockAcquireOptions
-                    {
-                        TimeUntilExpires = _options.CrossApplicationsCommonLockExpiration,
-                        AcquireTimeout = _options.CrossApplicationsCommonLockAcquireTimeout,
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
+        await using var commonDistributedLock = await distributedLockProvider
+            .TryAcquireAsync(
+                _options.CrossApplicationsCommonLockKey,
+                new DistributedLockAcquireOptions
+                {
+                    TimeUntilExpires = _options.CrossApplicationsCommonLockExpiration,
+                    AcquireTimeout = _options.CrossApplicationsCommonLockAcquireTimeout,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false)
             ?? throw new InvalidOperationException("Could not acquire distributed lock for saving static Settings!"); // It will re-try
 
         var (newRecords, changes, deletedRecords) = await _DiffSettingsAsync(records, cancellationToken)

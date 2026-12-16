@@ -819,11 +819,8 @@ internal sealed class MessagingTelemetry(
         // Read the configured propagator dynamically: the app's OpenTelemetry setup assigns
         // Propagators.DefaultTextMapPropagator (W3C TraceContext + Baggage), and that may happen after this
         // type is first touched. Caching it in a static field would freeze a no-op propagator.
-        return Propagators.DefaultTextMapPropagator.Extract(
-            default,
-            headers,
-            static (carrier, key) =>
-                carrier.TryGetValue(key, out var value) && !string.IsNullOrEmpty(value) ? [value] : []
+        return Propagators.DefaultTextMapPropagator.Extract(default, headers, static (carrier, key) =>
+            carrier.TryGetValue(key, out var value) && !string.IsNullOrEmpty(value) ? [value] : []
         );
     }
 
@@ -843,10 +840,8 @@ internal sealed class MessagingTelemetry(
 
     private static void _Inject(PropagationContext context, IDictionary<string, string?> headers)
     {
-        Propagators.DefaultTextMapPropagator.Inject(
-            context,
-            headers,
-            static (carrier, key, value) => carrier[key] = value
+        Propagators.DefaultTextMapPropagator.Inject(context, headers, static (carrier, key, value) =>
+            carrier[key] = value
         );
     }
 

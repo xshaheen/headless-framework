@@ -873,11 +873,9 @@ public static partial class LeaseSqlAnalysis
             return null;
         }
 
-        return Array.Find(
-            _Operators,
-            candidate =>
-                index + candidate.Length <= sql.Length
-                && string.CompareOrdinal(sql, index, candidate, 0, candidate.Length) == 0
+        return Array.Find(_Operators, candidate =>
+            index + candidate.Length <= sql.Length
+            && string.CompareOrdinal(sql, index, candidate, 0, candidate.Length) == 0
         );
     }
 

@@ -249,11 +249,7 @@ public sealed class EfPermissionGrantRepositoryTenantTests : TestBase
         }
 
         // then
-        (await _RowsAsync("tenant-a"))
-            .Should()
-            .ContainSingle()
-            .Which.IsGranted.Should()
-            .BeTrue();
+        (await _RowsAsync("tenant-a")).Should().ContainSingle().Which.IsGranted.Should().BeTrue();
         (await _RowsAsync("tenant-b")).Should().ContainSingle().Which.IsGranted.Should().BeTrue();
     }
 
@@ -271,11 +267,7 @@ public sealed class EfPermissionGrantRepositoryTenantTests : TestBase
         }
 
         // then
-        (await _RowsAsync("tenant-a"))
-            .Should()
-            .ContainSingle()
-            .Which.IsGranted.Should()
-            .BeTrue();
+        (await _RowsAsync("tenant-a")).Should().ContainSingle().Which.IsGranted.Should().BeTrue();
         (await _RowsAsync("tenant-b")).Should().ContainSingle().Which.IsGranted.Should().BeFalse();
     }
 
@@ -293,11 +285,7 @@ public sealed class EfPermissionGrantRepositoryTenantTests : TestBase
         }
 
         // then
-        (await _RowsAsync("tenant-a"))
-            .Should()
-            .ContainSingle()
-            .Which.IsGranted.Should()
-            .BeFalse();
+        (await _RowsAsync("tenant-a")).Should().ContainSingle().Which.IsGranted.Should().BeFalse();
         (await _RowsAsync("tenant-b")).Should().ContainSingle().Which.IsGranted.Should().BeTrue();
     }
 
@@ -366,9 +354,7 @@ public sealed class EfPermissionGrantRepositoryTenantTests : TestBase
         }
 
         // then
-        (await _RowsAsync("tenant-b"))
-            .Should()
-            .ContainSingle();
+        (await _RowsAsync("tenant-b")).Should().ContainSingle();
     }
 
     [Fact]
@@ -392,9 +378,7 @@ public sealed class EfPermissionGrantRepositoryTenantTests : TestBase
         }
 
         // then
-        (await _RowsAsync("tenant-b"))
-            .Should()
-            .ContainSingle();
+        (await _RowsAsync("tenant-b")).Should().ContainSingle();
     }
 
     [Fact]

@@ -36,8 +36,7 @@ public static class HeadlessUnitOfWorkLeasesExtensions
             {
                 Argument.IsNotNull(unitOfWork);
 
-                var feature =
-                    unitOfWork.GetFeature<IUnitOfWorkLeases>()
+                var feature = unitOfWork.GetFeature<IUnitOfWorkLeases>()
                     ?? throw new InvalidOperationException(_NotRegisteredMessage);
 
                 return unitOfWork.GetOrAdd(feature, static (unit, leases) => new UnitOfWorkLeases(leases, unit));

@@ -27,49 +27,39 @@ public sealed class PostgreSqlSequencesEntityFrameworkTests(PostgreSqlSequencesF
         );
         await using var provider = await _BuildProviderAsync(name);
 
-        await _RunAsync(
-            provider,
-            async (db, unit, ct) =>
-            {
-                var number = await unit.Sequences.NextAsync(name, cancellationToken: ct);
-                db.Invoices.Add(new InvoiceProbe { Name = name, Number = number });
-                await db.SaveChangesAsync(ct);
+        await _RunAsync(provider, async (db, unit, ct) =>
+        {
+            var number = await unit.Sequences.NextAsync(name, cancellationToken: ct);
+            db.Invoices.Add(new InvoiceProbe { Name = name, Number = number });
+            await db.SaveChangesAsync(ct);
 
-                unit.IsRetryPrevented.Should().BeFalse("the owned block replays by taking the number again");
-            }
-        );
+            unit.IsRetryPrevented.Should().BeFalse("the owned block replays by taking the number again");
+        });
 
         (await _CountInvoicesAsync(name)).Should().Be(1);
         (await fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(1);
 
-        var failing = async () =>
-            await _RunAsync(
-                provider,
-                async (db, unit, ct) =>
-                {
-                    var number = await unit.Sequences.NextAsync(name, cancellationToken: ct);
-                    number.Should().Be(2);
-                    db.Invoices.Add(new InvoiceProbe { Name = name, Number = number });
-                    await db.SaveChangesAsync(ct);
+        var failing = async () => await _RunAsync(provider, async (db, unit, ct) =>
+            {
+                var number = await unit.Sequences.NextAsync(name, cancellationToken: ct);
+                number.Should().Be(2);
+                db.Invoices.Add(new InvoiceProbe { Name = name, Number = number });
+                await db.SaveChangesAsync(ct);
 
-                    throw new InvalidOperationException("business rule failed after numbering");
-                }
-            );
+                throw new InvalidOperationException("business rule failed after numbering");
+            });
 
         await failing.Should().ThrowAsync<InvalidOperationException>().WithMessage("business rule failed*");
         (await _CountInvoicesAsync(name)).Should().Be(1, "the failed block's row rolled back");
         (await fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(1);
 
         long reissued = 0;
-        await _RunAsync(
-            provider,
-            async (db, unit, ct) =>
-            {
-                reissued = await unit.Sequences.NextAsync(name, cancellationToken: ct);
-                db.Invoices.Add(new InvoiceProbe { Name = name, Number = reissued });
-                await db.SaveChangesAsync(ct);
-            }
-        );
+        await _RunAsync(provider, async (db, unit, ct) =>
+        {
+            reissued = await unit.Sequences.NextAsync(name, cancellationToken: ct);
+            db.Invoices.Add(new InvoiceProbe { Name = name, Number = reissued });
+            await db.SaveChangesAsync(ct);
+        });
 
         reissued.Should().Be(2, "the rolled-back number is handed out again");
         (await _CountInvoicesAsync(name)).Should().Be(2);

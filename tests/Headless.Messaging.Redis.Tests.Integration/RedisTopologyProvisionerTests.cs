@@ -40,9 +40,7 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
         await provider.ProvisionResourcesAsync(AbortToken);
 
         // then
-        (await database.StreamGroupInfoAsync(stream))
-            .Should()
-            .ContainSingle(g => g.Name == name);
+        (await database.StreamGroupInfoAsync(stream)).Should().ContainSingle(g => g.Name == name);
         await topology.VerifyAsync(AbortToken);
 
         // and when - an entry waits in the stream, then the state is cleared
@@ -50,9 +48,7 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
         await provider.PurgeResourcesAsync(AbortToken);
 
         // then - the entry is gone and the group stays, with nothing left to deliver
-        (await database.StreamLengthAsync(stream))
-            .Should()
-            .Be(0);
+        (await database.StreamLengthAsync(stream)).Should().Be(0);
         (await database.StreamGroupInfoAsync(stream)).Should().ContainSingle(g => g.Name == name);
         (await database.StreamReadGroupAsync(stream, name, "probe", StreamPosition.NewMessages)).Should().BeEmpty();
 
@@ -60,9 +56,7 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
         await provider.DeleteResourcesAsync(AbortToken);
 
         // then
-        (await database.KeyExistsAsync(stream))
-            .Should()
-            .BeFalse("no group reads the stream any more");
+        (await database.KeyExistsAsync(stream)).Should().BeFalse("no group reads the stream any more");
         await FluentActions
             .Awaiting(() => topology.VerifyAsync(AbortToken))
             .Should()
@@ -157,9 +151,7 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
         await billing.PurgeResourcesAsync(AbortToken);
 
         // then - billing skips its backlog; the stream keeps the entry shipping has yet to read
-        (await database.StreamLengthAsync(stream))
-            .Should()
-            .Be(1);
+        (await database.StreamLengthAsync(stream)).Should().Be(1);
         (await database.StreamReadGroupAsync(stream, billingGroup, "probe", StreamPosition.NewMessages))
             .Should()
             .BeEmpty();
@@ -171,10 +163,7 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
         await billing.DeleteResourcesAsync(AbortToken);
 
         // then - billing's group goes; the stream and shipping's group stay
-        (await database.StreamGroupInfoAsync(stream))
-            .Select(g => g.Name)
-            .Should()
-            .Equal(shippingGroup);
+        (await database.StreamGroupInfoAsync(stream)).Select(g => g.Name).Should().Equal(shippingGroup);
         await (await _ResourcesAsync(shipping))
             .Single(r => string.Equals(r.Kind, "RedisStreams", StringComparison.Ordinal))
             .VerifyAsync(AbortToken);
@@ -183,9 +172,7 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
         await shipping.DeleteResourcesAsync(AbortToken);
 
         // then - its group goes; the shared stream stays for readers that hold no group
-        (await database.StreamGroupInfoAsync(stream))
-            .Should()
-            .BeEmpty();
+        (await database.StreamGroupInfoAsync(stream)).Should().BeEmpty();
         (await database.StreamLengthAsync(stream)).Should().Be(1);
         await database.KeyDeleteAsync(stream);
     }
@@ -210,9 +197,7 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
         await cache.DeleteResourcesAsync(AbortToken);
 
         // then - the every-instance reader still finds the entry it has yet to read
-        (await database.StreamGroupInfoAsync(stream))
-            .Should()
-            .BeEmpty();
+        (await database.StreamGroupInfoAsync(stream)).Should().BeEmpty();
         (await database.StreamRangeAsync(stream)).Select(e => e.Id).Should().Equal(entry);
         await database.KeyDeleteAsync(stream);
     }
@@ -334,9 +319,7 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
         await provider.ProvisionResourcesAsync(AbortToken);
 
         // then
-        (await database.KeyExistsAsync(RedisPhysicalAddress.QueueStream(prefix, name)))
-            .Should()
-            .BeTrue();
+        (await database.KeyExistsAsync(RedisPhysicalAddress.QueueStream(prefix, name))).Should().BeTrue();
         (await database.KeyExistsAsync(RedisPhysicalAddress.QueueStream("", name))).Should().BeFalse();
         await provider.DeleteResourcesAsync(AbortToken);
     }

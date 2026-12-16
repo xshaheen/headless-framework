@@ -500,16 +500,12 @@ public sealed class InMemorySeedReconcileTests : TestBase
         await _RunSeedAsync(host);
         var id = await _DeclarationIdAsync(store, "daily-us");
         await store.PauseCronJobAsync(id, _Now, AbortToken);
-        var edited = await _EditAsync(
-            store,
-            id,
-            x =>
-            {
-                x.Expression = _RuntimeExpression;
-                x.Retries = 7;
-                x.RetryIntervals = [5, 5, 5, 5, 5, 5, 5];
-            }
-        );
+        var edited = await _EditAsync(store, id, x =>
+        {
+            x.Expression = _RuntimeExpression;
+            x.Retries = 7;
+            x.RetryIntervals = [5, 5, 5, 5, 5, 5, 5];
+        });
 
         await _RunSeedAsync(host);
 
@@ -540,27 +536,23 @@ public sealed class InMemorySeedReconcileTests : TestBase
         await _RunSeedAsync(host);
         var id = await _DeclarationIdAsync(store, "daily-us");
         var declaredVersion = (await store.GetCronJobByIdAsync(id, AbortToken))!.ContractVersion;
-        var edited = await _EditAsync(
-            store,
-            id,
-            x =>
+        var edited = await _EditAsync(store, id, x =>
+        {
+            switch (drift)
             {
-                switch (drift)
-                {
-                    case "zone":
-                        x.TimeZoneId = "Europe/Berlin";
-                        break;
-                    case "function":
-                        x.Function = _NightlyFunction;
-                        break;
-                    case "corrupt-payload":
-                        x.Request = [0x7b, 0xff, 0x00];
-                        break;
-                    default:
-                        throw new InvalidOperationException(drift);
-                }
+                case "zone":
+                    x.TimeZoneId = "Europe/Berlin";
+                    break;
+                case "function":
+                    x.Function = _NightlyFunction;
+                    break;
+                case "corrupt-payload":
+                    x.Request = [0x7b, 0xff, 0x00];
+                    break;
+                default:
+                    throw new InvalidOperationException(drift);
             }
-        );
+        });
 
         await _RunSeedAsync(host);
 
@@ -673,15 +665,11 @@ public sealed class InMemorySeedReconcileTests : TestBase
                 AbortToken
             )
         ).Single();
-        var edited = await _EditAsync(
-            store,
-            row.Id,
-            x =>
-            {
-                x.Request = [.. "{\"edited\":true}"u8];
-                x.ContractVersion = "9";
-            }
-        );
+        var edited = await _EditAsync(store, row.Id, x =>
+        {
+            x.Request = [.. "{\"edited\":true}"u8];
+            x.ContractVersion = "9";
+        });
 
         await _RunSeedAsync(host);
 

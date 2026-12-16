@@ -56,8 +56,7 @@ internal static class InMemoryTransportReplacement
             );
         }
 
-        var ledger =
-            MessagingExtensionRegistrations.Find(services)
+        var ledger = MessagingExtensionRegistrations.Find(services)
             ?? throw new InvalidOperationException(
                 "ReplaceMessagingTransportWithInMemory() found no messaging registration to replace. Call it after "
                     + "AddHeadlessMessaging(...); in a WebApplicationFactory, call it inside ConfigureTestServices, which "
@@ -242,14 +241,11 @@ internal static class InMemoryTransportReplacement
                 }
 
                 services[index] = descriptor.IsKeyedService
-                    ? ServiceDescriptor.KeyedSingleton(
-                        descriptor.ServiceKey,
-                        (sp, _) =>
-                        {
-                            _EnsureNoRoutingAffinity(sp);
-                            return capabilities;
-                        }
-                    )
+                    ? ServiceDescriptor.KeyedSingleton(descriptor.ServiceKey, (sp, _) =>
+                    {
+                        _EnsureNoRoutingAffinity(sp);
+                        return capabilities;
+                    })
                     : ServiceDescriptor.Singleton(sp =>
                     {
                         _EnsureNoRoutingAffinity(sp);

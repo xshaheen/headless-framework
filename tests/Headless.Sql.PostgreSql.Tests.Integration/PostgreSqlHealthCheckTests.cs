@@ -55,14 +55,11 @@ public sealed class PostgreSqlHealthCheckTests(NpgsqlTestFixture fixture) : Test
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddPostgreSqlSql(fixture.ConnectionString);
-        services.ConfigureHeadlessHealthCheck(
-            "sql-postgresql",
-            options =>
-            {
-                options.TestCommand = "SELECT count(*) FROM headless_missing_table";
-                options.FailureStatus = HealthStatus.Degraded;
-            }
-        );
+        services.ConfigureHeadlessHealthCheck("sql-postgresql", options =>
+        {
+            options.TestCommand = "SELECT count(*) FROM headless_missing_table";
+            options.FailureStatus = HealthStatus.Degraded;
+        });
         await using var provider = services.BuildServiceProvider();
 
         // when

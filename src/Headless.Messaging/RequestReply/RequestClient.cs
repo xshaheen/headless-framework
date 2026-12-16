@@ -170,22 +170,17 @@ internal sealed class RequestClient(
                 );
         }
 
-        var stamp = new RequestStamp(
-            requestId,
-            replyTo,
-            sentAt + timeout,
-            tenantId =>
+        var stamp = new RequestStamp(requestId, replyTo, sentAt + timeout, tenantId =>
+        {
+            // Shutdown can begin while publish middleware runs; a request that has not reached the transport yet
+            // is held back rather than sent for a call that already failed.
+            if (pending.IsClosed)
             {
-                // Shutdown can begin while publish middleware runs; a request that has not reached the transport yet
-                // is held back rather than sent for a call that already failed.
-                if (pending.IsClosed)
-                {
-                    throw ReplyListenerHost.Stopping(requestId);
-                }
-
-                call.Prepare(tenantId);
+                throw ReplyListenerHost.Stopping(requestId);
             }
-        );
+
+            call.Prepare(tenantId);
+        });
 
         PublishReceipt receipt;
         try

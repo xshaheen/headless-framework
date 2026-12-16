@@ -101,15 +101,12 @@ public sealed class RunHeadlessCheckTests : TestBase
             {
                 builder
                     .Services.AddHealthChecks()
-                    .AddCheck(
-                        "orders-db",
-                        () =>
-                        {
-                            probes++;
+                    .AddCheck("orders-db", () =>
+                    {
+                        probes++;
 
-                            return HealthCheckResult.Healthy();
-                        }
-                    );
+                        return HealthCheckResult.Healthy();
+                    });
                 builder.Services.AddStartupValidator(_ => new FailingValidator("The cache provider is missing."));
             },
             AbortToken

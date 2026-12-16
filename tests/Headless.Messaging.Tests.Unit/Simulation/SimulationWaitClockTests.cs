@@ -21,9 +21,7 @@ public sealed class SimulationWaitClockTests : TestBase
         var session = simulation.Session;
 
         // when: the window opens while the publish is still on its way to the consumer
-        (await session.PublishAsync(_Message(session.Destination), AbortToken))
-            .Succeeded.Should()
-            .BeTrue();
+        (await session.PublishAsync(_Message(session.Destination), AbortToken)).Succeeded.Should().BeTrue();
         var stayedEmpty = await session.RemainsEmptyAsync(TimeSpan.FromSeconds(30), AbortToken);
 
         // then

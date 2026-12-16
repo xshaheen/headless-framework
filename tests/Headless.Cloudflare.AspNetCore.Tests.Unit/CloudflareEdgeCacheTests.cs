@@ -36,15 +36,12 @@ public sealed class CloudflareEdgeCacheTests : TestBase
                 .WithCloudflareCacheControl(_OneMinute)
                 .WithCloudflareCacheTags("catalog");
             group
-                .MapGet(
-                    "/{id}",
-                    (HttpContext context, string id) =>
-                    {
-                        context.AddCloudflareCacheTags($"product-{id}", "CATALOG");
+                .MapGet("/{id}", (HttpContext context, string id) =>
+                {
+                    context.AddCloudflareCacheTags($"product-{id}", "CATALOG");
 
-                        return "ok";
-                    }
-                )
+                    return "ok";
+                })
                 .WithCloudflareCacheTags("products", "Catalog");
         });
 
@@ -66,24 +63,18 @@ public sealed class CloudflareEdgeCacheTests : TestBase
         {
             var group = app.MapGroup("/group").WithCloudflareCacheControl(_OneMinute);
             group.MapGet("/opted-out", () => "ok").WithNoCloudflareCache();
-            group.MapGet(
-                "/imperative",
-                (HttpContext context) =>
-                {
-                    context.SetCloudflareCacheControl(new CdnCacheControlOptions { MaxAge = TimeSpan.FromHours(1) });
+            group.MapGet("/imperative", (HttpContext context) =>
+            {
+                context.SetCloudflareCacheControl(new CdnCacheControlOptions { MaxAge = TimeSpan.FromHours(1) });
 
-                    return "ok";
-                }
-            );
-            group.MapGet(
-                "/imperative-no-store",
-                (HttpContext context) =>
-                {
-                    context.SetNoCloudflareCache();
+                return "ok";
+            });
+            group.MapGet("/imperative-no-store", (HttpContext context) =>
+            {
+                context.SetNoCloudflareCache();
 
-                    return "ok";
-                }
-            );
+                return "ok";
+            });
         });
         var client = app.GetTestClient();
 

@@ -183,9 +183,7 @@ public abstract partial class DataStorageTestsBase
 
         // then: both receives stored their rows, the id at the limit is found, and neither the longer id nor its
         // 200-character prefix finds a row on either table
-        (await monitoring.GetReceivedMessageAsync(stored.StorageId, AbortToken))
-            .Should()
-            .NotBeNull();
+        (await monitoring.GetReceivedMessageAsync(stored.StorageId, AbortToken)).Should().NotBeNull();
         (await monitoring.GetPublishedMessageAsync(storedPublished.StorageId, AbortToken)).Should().NotBeNull();
         found.Received.Select(static row => row.StorageId).Should().Equal(fitting.StorageId);
         notFound.Received.Should().BeEmpty();

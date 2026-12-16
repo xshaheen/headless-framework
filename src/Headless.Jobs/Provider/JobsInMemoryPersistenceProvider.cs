@@ -283,10 +283,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     updatedTicker.Status = JobStatus.Queued;
 
                     if (
-                        _TryClaimWithinClusterLimit(
-                            existingTicker.Function,
-                            now,
-                            () => _TryUpdateTimeJob(timeJob.Id, updatedTicker, existingTicker)
+                        _TryClaimWithinClusterLimit(existingTicker.Function, now, () =>
+                            _TryUpdateTimeJob(timeJob.Id, updatedTicker, existingTicker)
                         )
                     )
                     {
@@ -436,10 +434,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     updatedTicker.Status = JobStatus.Queued;
 
                     if (
-                        _TryClaimWithinClusterLimit(
-                            existingTicker.Function,
-                            now,
-                            () => _TryUpdateTimeJob(job.Id, updatedTicker, existingTicker)
+                        _TryClaimWithinClusterLimit(existingTicker.Function, now, () =>
+                            _TryUpdateTimeJob(job.Id, updatedTicker, existingTicker)
                         )
                     )
                     {
@@ -1427,17 +1423,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     failed++;
                     break;
                 case NodeDeathPolicy.Skip
-                    when tryApply(
-                        job,
-                        _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _LeaseLapsedReason),
-                        t =>
-                        {
-                            t.Status = JobStatus.Skipped;
-                            t.Lease = _Abandoned(t.Lease, now);
-                            t.SkippedReason = _LeaseLapsedReason;
-                            t.ExecutedAt = now;
-                        }
-                    ):
+                    when tryApply(job, _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _LeaseLapsedReason), t =>
+                    {
+                        t.Status = JobStatus.Skipped;
+                        t.Lease = _Abandoned(t.Lease, now);
+                        t.SkippedReason = _LeaseLapsedReason;
+                        t.ExecutedAt = now;
+                    }):
                     skipped++;
                     break;
             }
@@ -2100,19 +2092,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
             else if (inProgressLapsed && job.OnNodeDeath == NodeDeathPolicy.Skip)
             {
-                if (
-                    tryApply(
-                        job,
-                        _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _NodeNotAliveReason),
-                        t =>
-                        {
-                            t.Status = JobStatus.Skipped;
-                            t.Lease = _Revoked(t.Lease);
-                            t.SkippedReason = _NodeNotAliveReason;
-                            t.ExecutedAt = now;
-                        }
-                    )
-                )
+                if (tryApply(job, _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _NodeNotAliveReason), t =>
+                    {
+                        t.Status = JobStatus.Skipped;
+                        t.Lease = _Revoked(t.Lease);
+                        t.SkippedReason = _NodeNotAliveReason;
+                        t.ExecutedAt = now;
+                    }))
                 {
                     skipped++;
                 }
@@ -3557,10 +3543,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     // With no free slot the occurrence is left for the fallback sweep, which claims it once one frees.
                     if (
-                        _TryClaimWithinClusterLimit(
-                            currentDefinition.Function,
-                            now,
-                            () => _TryUpdateCronOccurrence(occurrenceId, updatedOccurrence, existingOccurrence)
+                        _TryClaimWithinClusterLimit(currentDefinition.Function, now, () =>
+                            _TryUpdateCronOccurrence(occurrenceId, updatedOccurrence, existingOccurrence)
                         )
                     )
                     {
@@ -3596,10 +3580,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     // Attach the cron navigation when the definition is in the in-memory map (execution needs Function).
                     if (
-                        _TryClaimWithinClusterLimit(
-                            newOccurrence.Function,
-                            now,
-                            () => _TryAddCronOccurrence(newOccurrence.Id, newOccurrence)
+                        _TryClaimWithinClusterLimit(newOccurrence.Function, now, () =>
+                            _TryAddCronOccurrence(newOccurrence.Id, newOccurrence)
                         )
                     )
                     {
@@ -3660,10 +3642,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     updatedOccurrence.Status = JobStatus.Queued;
 
                     if (
-                        _TryClaimWithinClusterLimit(
-                            existingOccurrence.Function,
-                            now,
-                            () => _TryUpdateCronOccurrence(occurrence.Id, updatedOccurrence, existingOccurrence)
+                        _TryClaimWithinClusterLimit(existingOccurrence.Function, now, () =>
+                            _TryUpdateCronOccurrence(occurrence.Id, updatedOccurrence, existingOccurrence)
                         )
                     )
                     {
@@ -3928,19 +3908,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     failed++;
                     break;
                 case NodeDeathPolicy.Skip
-                    when tryApply(
-                        occurrence,
-                        _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _LeaseLapsedReason),
-                        t =>
-                        {
-                            t.Status = JobStatus.Skipped;
-                            t.Lease = _Abandoned(t.Lease, now);
-                            t.SkippedReason = _LeaseLapsedReason;
-                            // An ordinary retirement: the instant is spent and nothing owes it a replacement.
-                            t.Disposition = CronOccurrenceDisposition.Accounted;
-                            t.ExecutedAt = now;
-                        }
-                    ):
+                    when tryApply(occurrence, _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _LeaseLapsedReason), t =>
+                    {
+                        t.Status = JobStatus.Skipped;
+                        t.Lease = _Abandoned(t.Lease, now);
+                        t.SkippedReason = _LeaseLapsedReason;
+                        // An ordinary retirement: the instant is spent and nothing owes it a replacement.
+                        t.Disposition = CronOccurrenceDisposition.Accounted;
+                        t.ExecutedAt = now;
+                    }):
                     skipped++;
                     break;
             }
@@ -4264,23 +4240,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
             else if (inProgressLapsed && occurrence.OnNodeDeath == NodeDeathPolicy.Skip)
             {
-                if (
-                    tryApply(
-                        occurrence,
-                        _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _NodeNotAliveReason),
-                        o =>
-                        {
-                            o.Status = JobStatus.Skipped;
-                            o.Lease = _Revoked(o.Lease);
-                            o.SkippedReason = _NodeNotAliveReason;
-                            // KTD1b: the occurrence never executed, but re-running it is the reclaim/recovery path's
-                            // job. Materializing a fresh row at the same instant would race that path, so the dead
-                            // owner's row still accounts for its instant.
-                            o.Disposition = CronOccurrenceDisposition.Accounted;
-                            o.ExecutedAt = now;
-                        }
-                    )
-                )
+                if (tryApply(occurrence, _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _NodeNotAliveReason), o =>
+                    {
+                        o.Status = JobStatus.Skipped;
+                        o.Lease = _Revoked(o.Lease);
+                        o.SkippedReason = _NodeNotAliveReason;
+                        // KTD1b: the occurrence never executed, but re-running it is the reclaim/recovery path's
+                        // job. Materializing a fresh row at the same instant would race that path, so the dead
+                        // owner's row still accounts for its instant.
+                        o.Disposition = CronOccurrenceDisposition.Accounted;
+                        o.ExecutedAt = now;
+                    }))
                 {
                     skipped++;
                 }

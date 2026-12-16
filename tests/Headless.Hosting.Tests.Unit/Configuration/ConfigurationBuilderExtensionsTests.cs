@@ -13,15 +13,12 @@ public sealed class ConfigurationBuilderExtensionsTests
         var isActionExecuted = false;
 
         // when
-        builder.AddIf(
-            shouldAdd,
-            b =>
-            {
-                isActionExecuted = true;
+        builder.AddIf(shouldAdd, b =>
+        {
+            isActionExecuted = true;
 
-                return b.AddInMemoryCollection([new KeyValuePair<string, string?>("Key", "Secret")]);
-            }
-        );
+            return b.AddInMemoryCollection([new KeyValuePair<string, string?>("Key", "Secret")]);
+        });
 
         var configuration = builder.Build();
 
@@ -39,15 +36,12 @@ public sealed class ConfigurationBuilderExtensionsTests
         var isActionExecuted = false;
 
         // when
-        builder.AddIf(
-            shouldAdd,
-            b =>
-            {
-                isActionExecuted = true;
+        builder.AddIf(shouldAdd, b =>
+        {
+            isActionExecuted = true;
 
-                return b.AddInMemoryCollection([new KeyValuePair<string, string?>("Key", "Secret")]);
-            }
-        );
+            return b.AddInMemoryCollection([new KeyValuePair<string, string?>("Key", "Secret")]);
+        });
 
         var configuration = builder.Build();
 

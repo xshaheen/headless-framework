@@ -77,14 +77,14 @@ internal sealed class MessageSender : IMessageSender
         _retryPolicy = opts.RetryPolicy;
         _retryPipeline = new MessagingPublishRetryPipeline(_retryPolicy, _timeProvider, logger);
         _connectivity = serviceProvider.GetRequiredService<TransportConnectivity>();
-        _stateObservers =
-            serviceProvider.GetService<MessageStateObservers>() ?? new MessageStateObservers(serviceProvider);
+        _stateObservers = serviceProvider.GetService<MessageStateObservers>()
+            ?? new MessageStateObservers(serviceProvider);
 
         // IHostApplicationLifetime is optional so MessageSender remains usable in test contexts
         // (and non-hosted scenarios). When absent, shutdown cancellation cannot be observed and
         // exceptions are treated as failures rather than cancellations — the pre-existing behavior.
-        _shutdownToken =
-            serviceProvider.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None;
+        _shutdownToken = serviceProvider.GetService<IHostApplicationLifetime>()?.ApplicationStopping
+            ?? CancellationToken.None;
     }
 
     public Task<OperateResult> SendAsync(MediumMessage message)
@@ -119,13 +119,12 @@ internal sealed class MessageSender : IMessageSender
             // Persisted envelopes may outlive their original topology configuration. Revalidate before reserving
             // an attempt or resolving a native client so a deployment cannot silently degrade keyed backlog.
             // A row bound to a named transport is checked against that broker's mapping, not the default one's.
-            var capabilities =
-                (
-                    message.TransportName is { } transportName
-                    && _transports.Value?.TryGet(transportName, out var named) == true
-                        ? named.Capabilities
-                        : null
-                )
+            var capabilities = (
+                message.TransportName is { } transportName
+                && _transports.Value?.TryGet(transportName, out var named) == true
+                    ? named.Capabilities
+                    : null
+            )
                 ?? _serviceProvider.GetService<IMessageCapabilityGate>()
                 ?? throw new MessagingConfigurationException(
                     "Stored routing affinity requires a frozen capability mapping."
@@ -221,8 +220,7 @@ internal sealed class MessageSender : IMessageSender
             return await _EndDeliverByExceededAsync(message, dispatchServices, executionState).ConfigureAwait(false);
         }
 
-        var transportMsg =
-            _TryReusePreparedTransport(message)
+        var transportMsg = _TryReusePreparedTransport(message)
             ?? ClaimCheckEnvelope.WithPlaceholder(
                 await _serializer
                     .SerializeToTransportMessageAsync(message.Origin, cancellationToken)

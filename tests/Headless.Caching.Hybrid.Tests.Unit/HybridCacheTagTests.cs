@@ -123,9 +123,7 @@ public sealed class HybridCacheTagTests : HybridCacheTestBase
         await cache.RemoveByTagAsync(tag, AbortToken);
 
         // then
-        (await l1.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await l1.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
         (await l2.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
     }
 
@@ -158,9 +156,7 @@ public sealed class HybridCacheTagTests : HybridCacheTestBase
         );
 
         // then
-        (await l1.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .Be(expectL1Retained);
+        (await l1.GetAsync<string>(key, AbortToken)).HasValue.Should().Be(expectL1Retained);
         cache.InvalidateCacheCalls.Should().Be(expectedInvalidateCalls);
     }
 
@@ -185,9 +181,7 @@ public sealed class HybridCacheTagTests : HybridCacheTestBase
         );
 
         // then
-        (await l1.GetAsync<string>(key, AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await l1.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
     }
 
     [Fact]
@@ -243,9 +237,7 @@ public sealed class HybridCacheTagTests : HybridCacheTestBase
         (await l1.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse("the seed must start with an empty L1");
 
         // when — generic cold read seeds L1 with value and tag metadata, then tag is invalidated
-        (await cache.GetAsync<string>(key, AbortToken))
-            .Value.Should()
-            .Be(value);
+        (await cache.GetAsync<string>(key, AbortToken)).Value.Should().Be(value);
         FakeTime.Advance(TimeSpan.FromMilliseconds(10));
         await cache.RemoveByTagAsync(tag, AbortToken);
 
@@ -292,9 +284,7 @@ public sealed class HybridCacheTagTests : HybridCacheTestBase
         await cache.RemoveByTagAsync(tag, AbortToken);
 
         // then
-        (await l1.GetAsync<int>(key1, AbortToken))
-            .HasValue.Should()
-            .BeFalse();
+        (await l1.GetAsync<int>(key1, AbortToken)).HasValue.Should().BeFalse();
         (await l1.GetAsync<int>(key2, AbortToken)).HasValue.Should().BeFalse();
 
         var afterEvict = await cache.GetAllAsync<int>([key1, key2], AbortToken);

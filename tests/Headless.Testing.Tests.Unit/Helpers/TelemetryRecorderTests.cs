@@ -221,15 +221,11 @@ public sealed class TelemetryRecorderTests : TestBase
         using var host = _CreateMetricsServices();
         var meterFactory = host.GetRequiredService<IMeterFactory>();
         using var recorder = TelemetryRecorder.ForMeterFactory(meterFactory, "Headless.Testing.ScopedValueTypeTests");
-        var duration = _CreateInstrument(
-            host,
-            "Headless.Testing.ScopedValueTypeTests",
-            meter => meter.CreateHistogram<float>("test.duration", unit: "s")
+        var duration = _CreateInstrument(host, "Headless.Testing.ScopedValueTypeTests", meter =>
+            meter.CreateHistogram<float>("test.duration", unit: "s")
         );
-        var amount = _CreateInstrument(
-            host,
-            "Headless.Testing.ScopedValueTypeTests",
-            meter => meter.CreateCounter<decimal>("test.amount", unit: "{currency}")
+        var amount = _CreateInstrument(host, "Headless.Testing.ScopedValueTypeTests", meter =>
+            meter.CreateCounter<decimal>("test.amount", unit: "{currency}")
         );
 
         duration.Record(1.25f);

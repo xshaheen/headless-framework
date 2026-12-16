@@ -90,8 +90,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         _connectionChannelPool = connectionChannelPool;
         _serviceProvider = serviceProvider;
         _timeProvider = serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
-        _logger =
-            serviceProvider.GetService<ILogger<RabbitMqConsumerClient>>()
+        _logger = serviceProvider.GetService<ILogger<RabbitMqConsumerClient>>()
             ?? NullLogger<RabbitMqConsumerClient>.Instance;
         _envelopeGate = serviceProvider.GetService<TransportEnvelopeGate>() ?? TransportEnvelopeGate.Strict;
         _exchangeName = RabbitMqPhysicalAddress.Exchange(connectionChannelPool.Exchange, lane);
@@ -605,10 +604,8 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
                 // The first call that names a shared queue the client never declared: a queue resources provision did not
                 // create fails here naming the fix, not as a bare NOT_FOUND.
                 var consumerTag = await RabbitMqQueueTopology
-                    .RequireAsync(
-                        "queue",
-                        queueName,
-                        () => _channel!.BasicConsumeAsync(queueName, autoAck: false, _consumer!, cancellationToken)
+                    .RequireAsync("queue", queueName, () =>
+                        _channel!.BasicConsumeAsync(queueName, autoAck: false, _consumer!, cancellationToken)
                     )
                     .ConfigureAwait(false);
 
@@ -699,16 +696,13 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
             // The queue was declared just above, so a NOT_FOUND here is the shared exchange, which only resources
             // provision creates: fail naming that step, as a missing shared queue does.
             await RabbitMqQueueTopology
-                .RequireAsync(
-                    "exchange",
-                    _exchangeName,
-                    () =>
-                        _channel!.QueueBindAsync(
-                            _queueNames[0],
-                            _exchangeName,
-                            routingKey,
-                            cancellationToken: cancellationToken
-                        )
+                .RequireAsync("exchange", _exchangeName, () =>
+                    _channel!.QueueBindAsync(
+                        _queueNames[0],
+                        _exchangeName,
+                        routingKey,
+                        cancellationToken: cancellationToken
+                    )
                 )
                 .ConfigureAwait(false);
         }

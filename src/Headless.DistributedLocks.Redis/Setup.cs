@@ -83,14 +83,12 @@ public static class SetupDistributedLocksRedis
         {
             // One loader serves every lock family. Its scripts load in a warm-up after the host starts, so neither
             // the start nor the first acquire waits for them.
-            services.TryAddKeyedSingleton(
-                RedisDistributedLockServiceKeys.ScriptsLoader,
-                (sp, _) =>
-                    new HeadlessRedisScriptsLoader(
-                        sp.GetRequiredService<IConnectionMultiplexer>(),
-                        sp.GetService<TimeProvider>(),
-                        sp.GetService<ILogger<HeadlessRedisScriptsLoader>>()
-                    )
+            services.TryAddKeyedSingleton(RedisDistributedLockServiceKeys.ScriptsLoader, (sp, _) =>
+                new HeadlessRedisScriptsLoader(
+                    sp.GetRequiredService<IConnectionMultiplexer>(),
+                    sp.GetService<TimeProvider>(),
+                    sp.GetService<ILogger<HeadlessRedisScriptsLoader>>()
+                )
             );
             services.AddWarmup<RedisDistributedLockScriptsWarmup>();
             services.AddDistributedLockCore<RedisDistributedLockStorage>();

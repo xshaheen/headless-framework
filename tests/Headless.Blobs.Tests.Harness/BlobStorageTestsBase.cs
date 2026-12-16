@@ -307,59 +307,53 @@ public abstract class BlobStorageTestsBase : TestBase
 
         using var queueItems = new BlockingCollection<int>();
 
-        await Parallel.ForEachAsync(
-            Enumerable.Range(1, 10),
-            async (i, cancellationToken) =>
+        await Parallel.ForEachAsync(Enumerable.Range(1, 10), async (i, cancellationToken) =>
+        {
+            var projectId = i.ToString(CultureInfo.InvariantCulture);
+            var post = new Post
             {
-                var projectId = i.ToString(CultureInfo.InvariantCulture);
-                var post = new Post
-                {
-                    ApiVersion = 2,
-                    CharSet = "utf8",
-                    ContentEncoding = "application/json",
-                    Data = "{}"u8.ToArray(),
-                    IpAddress = "127.0.0.1",
-                    MediaType = "gzip",
-                    ProjectId = projectId,
-                    UserAgent = "test",
-                };
+                ApiVersion = 2,
+                CharSet = "utf8",
+                ContentEncoding = "application/json",
+                Data = "{}"u8.ToArray(),
+                IpAddress = "127.0.0.1",
+                MediaType = "gzip",
+                ProjectId = projectId,
+                UserAgent = "test",
+            };
 
-                await storage.UploadContentAsync(
-                    new BlobLocation(ContainerName, "q", $"{projectId}.json"),
-                    post,
-                    cancellationToken
-                );
-                queueItems.Add(i, cancellationToken);
-            }
-        );
+            await storage.UploadContentAsync(
+                new BlobLocation(ContainerName, "q", $"{projectId}.json"),
+                post,
+                cancellationToken
+            );
+            queueItems.Add(i, cancellationToken);
+        });
 
         (await storage.GetBlobsListAsync(Container)).Should().HaveCount(10);
 
-        await Parallel.ForEachAsync(
-            Enumerable.Range(1, 10),
-            async (_, _) =>
+        await Parallel.ForEachAsync(Enumerable.Range(1, 10), async (_, _) =>
+        {
+            var blobName = Random.Shared.GetItem(queueItems).ToString(CultureInfo.InvariantCulture) + ".json";
+            var eventPost = await _GetPostAndSetWorkMarkAsync(
+                storage,
+                Faker.Random.Int(0, 25).ToString(CultureInfo.InvariantCulture) + ".json"
+            );
+
+            if (eventPost is null)
             {
-                var blobName = Random.Shared.GetItem(queueItems).ToString(CultureInfo.InvariantCulture) + ".json";
-                var eventPost = await _GetPostAndSetWorkMarkAsync(
-                    storage,
-                    Faker.Random.Int(0, 25).ToString(CultureInfo.InvariantCulture) + ".json"
-                );
-
-                if (eventPost is null)
-                {
-                    return;
-                }
-
-                if (Faker.Random.Bool())
-                {
-                    await _CompletePostAsync(storage, blobName, eventPost.ProjectId, DateTime.UtcNow);
-                }
-                else
-                {
-                    await _DeleteWorkMarkerAsync(storage, blobName);
-                }
+                return;
             }
-        );
+
+            if (Faker.Random.Bool())
+            {
+                await _CompletePostAsync(storage, blobName, eventPost.ProjectId, DateTime.UtcNow);
+            }
+            else
+            {
+                await _DeleteWorkMarkerAsync(storage, blobName);
+            }
+        });
     }
 
     #endregion
@@ -652,9 +646,7 @@ public abstract class BlobStorageTestsBase : TestBase
         listed.Should().NotContain(b => b.BlobKey.EndsWith(BlobStorageHelpers.SidecarSuffix, StringComparison.Ordinal));
 
         // Deleting removes the sidecar; re-uploading without metadata resurrects nothing.
-        (await storage.DeleteAsync(location, AbortToken))
-            .Should()
-            .BeTrue();
+        (await storage.DeleteAsync(location, AbortToken)).Should().BeTrue();
         await _UploadBytesAsync(storage, location, "world"u8.ToArray(), metadata: null);
 
         var info2 = await storage.GetBlobInfoAsync(location, AbortToken);
@@ -725,9 +717,7 @@ public abstract class BlobStorageTestsBase : TestBase
         info.Metadata!["k"].Should().Be("v");
 
         // Self-move / self-copy must be a no-op that preserves the blob.
-        (await storage.MoveAsync(destination, destination, AbortToken))
-            .Should()
-            .BeTrue();
+        (await storage.MoveAsync(destination, destination, AbortToken)).Should().BeTrue();
         (await storage.ExistsAsync(destination, AbortToken)).Should().BeTrue("a self-move must not delete the blob");
         (await storage.GetBlobContentAsync(destination, AbortToken)).Should().Be("payload");
         (await storage.CopyAsync(destination, destination, AbortToken)).Should().BeTrue();
@@ -956,15 +946,12 @@ public abstract class BlobStorageTestsBase : TestBase
 
         (string Operation, Func<Task> Action)[] operations =
         [
-            (
-                "DeleteAllAsync",
-                async () => _ = await storage.DeleteAllAsync(new BlobQuery(missingContainer()), AbortToken)
+            ("DeleteAllAsync", async () =>
+                _ = await storage.DeleteAllAsync(new BlobQuery(missingContainer()), AbortToken)
             ),
             ("DeleteAsync", async () => _ = await storage.DeleteAsync(missingLocation(), AbortToken)),
-            (
-                "BulkDeleteAsync",
-                async () =>
-                    _ = await storage.BulkDeleteAsync(missingContainer(), [Faker.Random.String2(5, 25)], AbortToken)
+            ("BulkDeleteAsync", async () =>
+                _ = await storage.BulkDeleteAsync(missingContainer(), [Faker.Random.String2(5, 25)], AbortToken)
             ),
             ("MoveAsync", async () => _ = await storage.MoveAsync(missingLocation(), missingLocation(), AbortToken)),
             ("CopyAsync", async () => _ = await storage.CopyAsync(missingLocation(), missingLocation(), AbortToken)),

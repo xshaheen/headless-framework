@@ -563,10 +563,7 @@ internal sealed partial class InMemoryDataStorage(
             {
                 // The witness becomes the inbox row's attempt identity, as the relational providers record it; the
                 // caller's copy follows it, so later writes of the same attempt still pass the fence.
-                current.InboxAttemptFence = fence with
-                {
-                    AttemptId = witness,
-                };
+                current.InboxAttemptFence = fence with { AttemptId = witness };
                 message.InboxAttemptFence = current.InboxAttemptFence;
             }
             else
@@ -1010,8 +1007,7 @@ internal sealed partial class InMemoryDataStorage(
         CancellationToken cancellationToken = default
     )
     {
-        var origin =
-            serializer.Deserialize(content)
+        var origin = serializer.Deserialize(content)
             ?? throw new InvalidOperationException("Failed to deserialize received exception message content.");
 
         return StoreReceivedExceptionMessageAsync(

@@ -344,13 +344,11 @@ public sealed class UnitOfWorkFactoryTests : TestBase
         var unitOfWork = await factory.BeginAsync(cancellationToken: AbortToken);
         var calls = 0;
 
-        var first = unitOfWork.GetOrAdd(
-            new FactoryArg("first", () => ++calls),
-            static (_, arg) => new StatefulEntry(arg.Value, arg.Next())
+        var first = unitOfWork.GetOrAdd(new FactoryArg("first", () => ++calls), static (_, arg) =>
+            new StatefulEntry(arg.Value, arg.Next())
         );
-        var second = unitOfWork.GetOrAdd(
-            new FactoryArg("second", () => ++calls),
-            static (_, arg) => new StatefulEntry(arg.Value, arg.Next())
+        var second = unitOfWork.GetOrAdd(new FactoryArg("second", () => ++calls), static (_, arg) =>
+            new StatefulEntry(arg.Value, arg.Next())
         );
 
         first.Should().BeSameAs(second);

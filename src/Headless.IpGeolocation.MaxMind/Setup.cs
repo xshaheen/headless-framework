@@ -85,15 +85,12 @@ public static class SetupMaxMind
                 ActivatorUtilities.CreateInstance<MaxMindDatabaseProvisioner>(provider)
             );
 
-            services.AddHttpClient(
-                MaxMindOptions.HttpClientName,
-                static (provider, client) =>
-                {
-                    var options = provider.GetRequiredService<IOptions<MaxMindOptions>>().Value;
-                    client.BaseAddress = new Uri(options.DownloadEndpoint);
-                    client.Timeout = options.DownloadTimeout;
-                }
-            );
+            services.AddHttpClient(MaxMindOptions.HttpClientName, static (provider, client) =>
+            {
+                var options = provider.GetRequiredService<IOptions<MaxMindOptions>>().Value;
+                client.BaseAddress = new Uri(options.DownloadEndpoint);
+                client.Timeout = options.DownloadTimeout;
+            });
         }
 
         private static void _ApplyDefaults(MaxMindOptions options, IServiceProvider services)

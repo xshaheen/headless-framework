@@ -132,21 +132,17 @@ public sealed class PhoneNumber : IEquatable<PhoneNumber>
             return number;
         }
 
-        return string.Create(
-            digitCount,
-            number,
-            static (span, source) =>
-            {
-                var i = 0;
+        return string.Create(digitCount, number, static (span, source) =>
+        {
+            var i = 0;
 
-                foreach (var c in source)
+            foreach (var c in source)
+            {
+                if (char.IsDigit(c))
                 {
-                    if (char.IsDigit(c))
-                    {
-                        span[i++] = c;
-                    }
+                    span[i++] = c;
                 }
             }
-        );
+        });
     }
 }

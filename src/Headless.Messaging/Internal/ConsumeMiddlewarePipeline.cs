@@ -62,8 +62,7 @@ internal sealed class ConsumeMiddlewarePipeline(
 
         // The binding was captured where the consumer's message type was a generic argument, so the typed context and
         // typed middleware calls below are ordinary compiled generic code.
-        var binding =
-            descriptor.MessageBinding
+        var binding = descriptor.MessageBinding
             ?? throw new InvalidOperationException(
                 $"Consumer {descriptor.ConsumerType.FullName ?? descriptor.ConsumerType.Name} of message "
                     + $"'{descriptor.MessageName}' declares no message type."
@@ -141,8 +140,7 @@ internal sealed class ConsumeMiddlewarePipeline(
         // ignored for it rather than answering the caller twice.
         if (!consumeContext.IsResponseSuppressed && !descriptor.IsResponder)
         {
-            callbackName =
-                consumeContext.ResponseDestination
+            callbackName = consumeContext.ResponseDestination
                 ?? (
                     consumeHeaders.TryGetValue(Headers.CallbackName, out var wireCallback)
                     && !string.IsNullOrWhiteSpace(wireCallback)

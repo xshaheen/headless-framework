@@ -36,9 +36,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var (context, ifMatch) = _CreateContext("\"revision-42\"");
         var expected = new object();
 
-        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(expected)
+        var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(expected)
         );
 
         result.Should().BeSameAs(expected);
@@ -48,9 +47,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     [Fact]
     public async Task should_return_400_when_configured_if_match_validator_rejects_tag()
     {
-        var (context, _) = _CreateContext(
-            "\"revision-42\"",
-            configure: options => options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
+        var (context, _) = _CreateContext("\"revision-42\"", configure: options =>
+            options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
         );
 
         var result = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
@@ -72,14 +70,12 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     public async Task should_accept_tag_when_configured_if_match_validator_accepts_it()
     {
         var expected = EntityTag.FromUInt32(42);
-        var (context, ifMatch) = _CreateContext(
-            expected.HeaderValue,
-            configure: options => options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
+        var (context, ifMatch) = _CreateContext(expected.HeaderValue, configure: options =>
+            options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
         );
 
-        _ = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(new object())
+        _ = await new IfMatchEndpointFilter(new RequireIfMatchAttribute()).InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(new object())
         );
 
         ifMatch.EntityTag.Should().Be(expected);
@@ -122,9 +118,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var expected = EntityTag.FromUInt32(0x01020304);
         var result = TypedResults.Ok(new EntityTaggedResource(expected));
 
-        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(result)
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(result)
         );
         await _StartResponseAsync(context.HttpContext);
 
@@ -138,9 +133,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var expected = EntityTag.FromUInt32(0x01020304);
         var envelope = new DataEnvelope<EntityTaggedResource>(new EntityTaggedResource(expected));
 
-        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(envelope)
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(envelope)
         );
         await _StartResponseAsync(context.HttpContext);
 
@@ -154,9 +148,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var expected = EntityTag.FromUInt32(0x01020304);
         Results<Ok<EntityTaggedResource>, NotFound> result = TypedResults.Ok(new EntityTaggedResource(expected));
 
-        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(result)
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(result)
         );
         await _StartResponseAsync(context.HttpContext);
 
@@ -170,9 +163,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         var expected = EntityTag.FromUInt32(0x01020304);
         var result = ApiResult<EntityTaggedResource>.Ok(new EntityTaggedResource(expected)).ToHttpResult();
 
-        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(result)
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(result)
         );
         await _StartResponseAsync(context.HttpContext);
 
@@ -186,9 +178,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         context.HttpContext.Response.Headers.ETag = "\"explicit\"";
         var result = TypedResults.Ok(new EntityTaggedResource(EntityTag.CreateStrong("automatic")));
 
-        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(result)
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(result)
         );
         await _StartResponseAsync(context.HttpContext);
 
@@ -202,9 +193,8 @@ public sealed class EntityTagEndpointFilterTests : TestBase
         context.HttpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
         var result = new EntityTaggedResource(EntityTag.CreateStrong("revision-42"));
 
-        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(
-            context,
-            _ => ValueTask.FromResult<object?>(result)
+        _ = await new EntityTagResponseEndpointFilter().InvokeAsync(context, _ =>
+            ValueTask.FromResult<object?>(result)
         );
         await _StartResponseAsync(context.HttpContext);
 
@@ -249,14 +239,11 @@ public sealed class EntityTagEndpointFilterTests : TestBase
 
         var result = await new IfMatchEndpointFilter(
             new RequireIfMatchAttribute { AllowCreateOnly = firstAllowsCreateOnly }
-        ).InvokeAsync(
-            context,
-            _ =>
-            {
-                called = true;
-                return ValueTask.FromResult<object?>(null);
-            }
-        );
+        ).InvokeAsync(context, _ =>
+        {
+            called = true;
+            return ValueTask.FromResult<object?>(null);
+        });
 
         called.Should().Be(expectedCreateOnly);
         ifMatch.IsCreateOnly.Should().Be(expectedCreateOnly);

@@ -35,21 +35,17 @@ public sealed class KafkaNetworkFaultTests : NetworkFaultTestsBase
             );
             _broker = broker;
 
-            return new NetworkFaultSession(
-                session,
-                broker.Proxy,
-                async () =>
+            return new NetworkFaultSession(session, broker.Proxy, async () =>
+            {
+                try
                 {
-                    try
-                    {
-                        await broker.DisposeAsync();
-                    }
-                    finally
-                    {
-                        await toxiproxy.DisposeAsync();
-                    }
+                    await broker.DisposeAsync();
                 }
-            );
+                finally
+                {
+                    await toxiproxy.DisposeAsync();
+                }
+            });
         }
         catch
         {

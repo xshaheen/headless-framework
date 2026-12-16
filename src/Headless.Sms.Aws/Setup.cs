@@ -143,29 +143,23 @@ public static class SetupAwsSns
         // order TryAddAWSService(null) uses: supplied options, then the ambient AWSOptions in DI, then
         // IConfiguration (AWS:* via GetAWSOptions), then defaults. Skipping the IConfiguration step would make
         // a null-options named sender diverge from the null-options default sender.
-        services.AddKeyedSingleton<IAmazonSimpleNotificationService>(
-            name,
-            (sp, _) =>
-            {
-                var resolved =
-                    awsOptions
-                    ?? sp.GetService<AWSOptions>()
-                    ?? sp.GetService<IConfiguration>()?.GetAWSOptions()
-                    ?? new AWSOptions();
+        services.AddKeyedSingleton<IAmazonSimpleNotificationService>(name, (sp, _) =>
+        {
+            var resolved = awsOptions
+                ?? sp.GetService<AWSOptions>()
+                ?? sp.GetService<IConfiguration>()?.GetAWSOptions()
+                ?? new AWSOptions();
 
-                return resolved.CreateServiceClient<IAmazonSimpleNotificationService>();
-            }
-        );
+            return resolved.CreateServiceClient<IAmazonSimpleNotificationService>();
+        });
 
-        services.AddKeyedSingleton<ISmsSender>(
-            name,
-            (sp, _) =>
-                new AwsSnsSmsSender(
-                    sp.GetRequiredKeyedService<IAmazonSimpleNotificationService>(name),
-                    sp.GetRequiredService<IOptionsMonitor<AwsSnsSmsOptions>>(),
-                    name,
-                    sp.GetRequiredService<ILogger<AwsSnsSmsSender>>()
-                )
+        services.AddKeyedSingleton<ISmsSender>(name, (sp, _) =>
+            new AwsSnsSmsSender(
+                sp.GetRequiredKeyedService<IAmazonSimpleNotificationService>(name),
+                sp.GetRequiredService<IOptionsMonitor<AwsSnsSmsOptions>>(),
+                name,
+                sp.GetRequiredService<ILogger<AwsSnsSmsSender>>()
+            )
         );
     }
 }

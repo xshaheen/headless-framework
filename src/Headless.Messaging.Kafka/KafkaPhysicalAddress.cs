@@ -15,9 +15,8 @@ internal static class KafkaPhysicalAddress
 {
     // Kafka does not restrict group.id, so the group takes the topic naming rules (up to 249 of [a-zA-Z0-9._-]): a Queue
     // message name, which is already a legal topic, becomes its consumer group unchanged on every host.
-    private static readonly BusNameRules _TopicRules = new(
-        maxLength: 249,
-        isAllowed: static c => c is '.' or '_' or '-'
+    private static readonly BusNameRules _TopicRules = new(maxLength: 249, isAllowed: static c =>
+        c is '.' or '_' or '-'
     );
 
     /// <summary>

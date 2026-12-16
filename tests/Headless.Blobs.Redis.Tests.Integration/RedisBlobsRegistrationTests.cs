@@ -43,13 +43,11 @@ public sealed class RedisBlobsRegistrationTests
         services.AddHeadlessBlobs(blobs =>
         {
             blobs.UseRedis(options => options.ConnectionMultiplexer = _CreateMockMultiplexer());
-            blobs.AddNamed(
-                "cache",
-                instance => instance.UseRedis(options => options.ConnectionMultiplexer = _CreateMockMultiplexer())
+            blobs.AddNamed("cache", instance =>
+                instance.UseRedis(options => options.ConnectionMultiplexer = _CreateMockMultiplexer())
             );
-            blobs.AddNamed(
-                "scratch",
-                instance => instance.UseRedis(options => options.ConnectionMultiplexer = _CreateMockMultiplexer())
+            blobs.AddNamed("scratch", instance =>
+                instance.UseRedis(options => options.ConnectionMultiplexer = _CreateMockMultiplexer())
             );
         });
         await using var serviceProvider = services.BuildServiceProvider();
@@ -76,13 +74,11 @@ public sealed class RedisBlobsRegistrationTests
         var services = _BuildBaseServices();
         services.AddHeadlessBlobs(blobs =>
         {
-            blobs.AddNamed(
-                "cache",
-                instance => instance.UseRedis(options => options.ConnectionMultiplexer = _CreateMockMultiplexer())
+            blobs.AddNamed("cache", instance =>
+                instance.UseRedis(options => options.ConnectionMultiplexer = _CreateMockMultiplexer())
             );
-            blobs.AddNamed(
-                "scratch",
-                instance => instance.UseRedis(options => options.ConnectionMultiplexer = _CreateMockMultiplexer())
+            blobs.AddNamed("scratch", instance =>
+                instance.UseRedis(options => options.ConnectionMultiplexer = _CreateMockMultiplexer())
             );
         });
         await using var serviceProvider = services.BuildServiceProvider();
@@ -108,9 +104,8 @@ public sealed class RedisBlobsRegistrationTests
         services.AddHeadlessBlobs(blobs =>
         {
             blobs.UseRedis(options => options.ConnectionMultiplexer = _CreateMockMultiplexer());
-            blobs.AddNamed(
-                "cache",
-                instance => instance.UseRedis(options => options.ConnectionMultiplexer = _CreateMockMultiplexer())
+            blobs.AddNamed("cache", instance =>
+                instance.UseRedis(options => options.ConnectionMultiplexer = _CreateMockMultiplexer())
             );
         });
         await using var serviceProvider = services.BuildServiceProvider();
@@ -131,13 +126,11 @@ public sealed class RedisBlobsRegistrationTests
         var services = _BuildBaseServices();
         services.AddHeadlessBlobs(blobs =>
         {
-            blobs.AddNamed(
-                "cache",
-                instance => instance.UseRedis(options => options.ConnectionMultiplexer = cacheMultiplexer)
+            blobs.AddNamed("cache", instance =>
+                instance.UseRedis(options => options.ConnectionMultiplexer = cacheMultiplexer)
             );
-            blobs.AddNamed(
-                "scratch",
-                instance => instance.UseRedis(options => options.ConnectionMultiplexer = scratchMultiplexer)
+            blobs.AddNamed("scratch", instance =>
+                instance.UseRedis(options => options.ConnectionMultiplexer = scratchMultiplexer)
             );
         });
         await using var serviceProvider = services.BuildServiceProvider();

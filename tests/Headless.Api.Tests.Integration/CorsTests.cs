@@ -213,14 +213,11 @@ public sealed class CorsTests : TestBase
             options.ExposedHeaders = ["ETag"];
         });
         builder.Services.AddHeadlessCors("admin", options => options.AllowedOrigins = ["https://admin.example.com"]);
-        builder.Services.AddHeadlessCors(
-            "public",
-            options =>
-            {
-                options.AllowAnyOrigin = true;
-                options.AllowAnyOriginOutsideDevelopment = true;
-            }
-        );
+        builder.Services.AddHeadlessCors("public", options =>
+        {
+            options.AllowAnyOrigin = true;
+            options.AllowAnyOriginOutsideDevelopment = true;
+        });
         builder.Services.AddCors(options => options.AddPolicy("native", policy => policy.WithOrigins(_App)));
 
         if (source is not null)

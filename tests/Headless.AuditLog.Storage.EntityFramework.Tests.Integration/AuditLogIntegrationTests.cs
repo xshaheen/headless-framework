@@ -675,9 +675,8 @@ public sealed class AuditLogIntegrationTests : TestBase
 
         // given
         var interceptor = _FailFirstAuditSave();
-        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-            configure: null,
-            configureDbContext: builder => builder.AddInterceptors(interceptor)
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureDbContext: builder =>
+            builder.AddInterceptors(interceptor)
         );
         await using var _ = conn;
         await using var __ = sp;
@@ -708,9 +707,8 @@ public sealed class AuditLogIntegrationTests : TestBase
 
         // given
         var interceptor = _FailFirstAuditSave();
-        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-            configure: null,
-            configureDbContext: builder => builder.AddInterceptors(interceptor)
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureDbContext: builder =>
+            builder.AddInterceptors(interceptor)
         );
         await using var _ = conn;
         await using var __ = sp;
@@ -742,9 +740,8 @@ public sealed class AuditLogIntegrationTests : TestBase
         clientInfo.IpAddress.Returns("203.0.113.7");
         clientInfo.UserAgent.Returns("agent/1.0");
 
-        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-            configure: null,
-            configureServices: services => services.AddSingleton(clientInfo)
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureServices: services =>
+            services.AddSingleton(clientInfo)
         );
         await using var _ = conn;
         await using var __ = sp;
@@ -791,14 +788,11 @@ public sealed class AuditLogIntegrationTests : TestBase
             .CaptureChanges(Arg.Any<IEnumerable<object>>(), Arg.Any<AuditCaptureContext>())
             .Returns(_ => throw new InvalidOperationException("Simulated capture failure."));
 
-        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-            configure: null,
-            configureServices: services =>
-            {
-                services.Unregister<IAuditChangeCapture>();
-                services.AddSingleton(throwingCapture);
-            }
-        );
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureServices: services =>
+        {
+            services.Unregister<IAuditChangeCapture>();
+            services.AddSingleton(throwingCapture);
+        });
         await using var _ = conn;
         await using var __ = sp;
         await using var scope = sp.CreateAsyncScope();
@@ -832,14 +826,11 @@ public sealed class AuditLogIntegrationTests : TestBase
         var throwingUser = Substitute.For<ICurrentUser>();
         throwingUser.UserId.Returns(_ => throw new InvalidOperationException("Simulated claim failure."));
 
-        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(
-            configure: null,
-            configureServices: services =>
-            {
-                services.Unregister<ICurrentUser>();
-                services.AddSingleton(throwingUser);
-            }
-        );
+        var (sp, conn) = await AuditIntegrationFixture.CreateAsync(configure: null, configureServices: services =>
+        {
+            services.Unregister<ICurrentUser>();
+            services.AddSingleton(throwingUser);
+        });
         await using var _ = conn;
         await using var __ = sp;
         await using var scope = sp.CreateAsyncScope();

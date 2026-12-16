@@ -76,27 +76,21 @@ public static class SetupAwsSes
         // order TryAddAWSService(null) uses: supplied options, then the ambient AWSOptions in DI, then
         // IConfiguration (AWS:* via GetAWSOptions), then defaults. Skipping the IConfiguration step would make
         // a null-options named sender diverge from the null-options default sender.
-        services.AddKeyedSingleton<IAmazonSimpleEmailServiceV2>(
-            name,
-            (sp, _) =>
-            {
-                var resolved =
-                    options
-                    ?? sp.GetService<AWSOptions>()
-                    ?? sp.GetService<IConfiguration>()?.GetAWSOptions()
-                    ?? new AWSOptions();
+        services.AddKeyedSingleton<IAmazonSimpleEmailServiceV2>(name, (sp, _) =>
+        {
+            var resolved = options
+                ?? sp.GetService<AWSOptions>()
+                ?? sp.GetService<IConfiguration>()?.GetAWSOptions()
+                ?? new AWSOptions();
 
-                return resolved.CreateServiceClient<IAmazonSimpleEmailServiceV2>();
-            }
-        );
+            return resolved.CreateServiceClient<IAmazonSimpleEmailServiceV2>();
+        });
 
-        services.AddKeyedSingleton<IEmailSender>(
-            name,
-            (sp, _) =>
-                new AwsSesEmailSender(
-                    sp.GetRequiredKeyedService<IAmazonSimpleEmailServiceV2>(name),
-                    sp.GetRequiredService<ILogger<AwsSesEmailSender>>()
-                )
+        services.AddKeyedSingleton<IEmailSender>(name, (sp, _) =>
+            new AwsSesEmailSender(
+                sp.GetRequiredKeyedService<IAmazonSimpleEmailServiceV2>(name),
+                sp.GetRequiredService<ILogger<AwsSesEmailSender>>()
+            )
         );
     }
 }

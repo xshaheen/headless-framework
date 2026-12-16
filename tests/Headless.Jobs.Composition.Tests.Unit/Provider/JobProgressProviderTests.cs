@@ -42,9 +42,7 @@ public sealed class JobProgressProviderTests : TestBase
         stored.ProgressUpdatedAt.Should().Be(_Now.AddSeconds(30));
 
         // Replacing with a report without a message clears the previous message.
-        (await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(60), AbortToken))
-            .Should()
-            .BeTrue();
+        (await fixture.Provider.UpdateTimeJobProgressAsync(_Claimed(job), new(60), AbortToken)).Should().BeTrue();
         var replaced = (await fixture.Provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         replaced.ProgressPercent.Should().Be(60);
         replaced.ProgressMessage.Should().BeNull();

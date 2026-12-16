@@ -49,15 +49,12 @@ public sealed class HealthCheckMonitorRegistrationTests : TestBase
         var services = _Services();
         services
             .AddHealthChecks()
-            .AddCheck(
-                "counting",
-                () =>
-                {
-                    Interlocked.Increment(ref runs);
+            .AddCheck("counting", () =>
+            {
+                Interlocked.Increment(ref runs);
 
-                    return HealthCheckResult.Healthy();
-                }
-            );
+                return HealthCheckResult.Healthy();
+            });
         services.AddHeadlessHealthCheckMonitor();
         using var provider = services.BuildServiceProvider();
 

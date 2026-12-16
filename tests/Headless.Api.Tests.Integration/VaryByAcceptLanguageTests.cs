@@ -23,15 +23,12 @@ public sealed class VaryByAcceptLanguageTests : TestBase
         // given
         await using var app = await _CreateAppAsync(application =>
             application
-                .MapGet(
-                    "/localized",
-                    (HttpContext context) =>
-                    {
-                        // Assigned, not appended: the convention must survive a handler that replaces Vary.
-                        context.Response.Headers.Vary = HeaderNames.Origin;
-                        return Results.Ok(new { Value = "test" });
-                    }
-                )
+                .MapGet("/localized", (HttpContext context) =>
+                {
+                    // Assigned, not appended: the convention must survive a handler that replaces Vary.
+                    context.Response.Headers.Vary = HeaderNames.Origin;
+                    return Results.Ok(new { Value = "test" });
+                })
                 .VaryByAcceptLanguage()
         );
         using var client = _CreateClient(app);
@@ -70,10 +67,8 @@ public sealed class VaryByAcceptLanguageTests : TestBase
         // given
         await using var app = await _CreateAppAsync(application =>
             application
-                .MapGet(
-                    "/localized-validation",
-                    IResult () =>
-                        throw new FluentValidation.ValidationException([new ValidationFailure("Name", "Required.")])
+                .MapGet("/localized-validation", IResult () =>
+                    throw new FluentValidation.ValidationException([new ValidationFailure("Name", "Required.")])
                 )
                 .VaryByAcceptLanguage()
         );
@@ -112,18 +107,15 @@ public sealed class VaryByAcceptLanguageTests : TestBase
             {
                 application.UseResponseCaching();
                 application
-                    .MapGet(
-                        "/cached",
-                        (HttpContext context) =>
+                    .MapGet("/cached", (HttpContext context) =>
+                    {
+                        context.Response.GetTypedHeaders().CacheControl = new CacheControlHeaderValue
                         {
-                            context.Response.GetTypedHeaders().CacheControl = new CacheControlHeaderValue
-                            {
-                                Public = true,
-                                MaxAge = TimeSpan.FromMinutes(5),
-                            };
-                            return Results.Text(context.Request.Headers.AcceptLanguage.ToString());
-                        }
-                    )
+                            Public = true,
+                            MaxAge = TimeSpan.FromMinutes(5),
+                        };
+                        return Results.Text(context.Request.Headers.AcceptLanguage.ToString());
+                    })
                     .VaryByAcceptLanguage();
             },
             services => services.AddResponseCaching()
@@ -136,9 +128,7 @@ public sealed class VaryByAcceptLanguageTests : TestBase
         using var arabicAgain = await _GetAsync(client, "/cached", "ar");
 
         // then
-        (await english.Content.ReadAsStringAsync(AbortToken))
-            .Should()
-            .Be("en");
+        (await english.Content.ReadAsStringAsync(AbortToken)).Should().Be("en");
         (await arabicAgain.Content.ReadAsStringAsync(AbortToken)).Should().Be("ar");
         // An Age header marks a cache hit, so the cache was in play and still kept the languages apart.
         arabicAgain.Headers.Age.Should().NotBeNull();
@@ -165,9 +155,7 @@ public sealed class VaryByAcceptLanguageTests : TestBase
         using var arabicAgain = await _GetAsync(client, "/vary-mvc/cached", "ar");
 
         // then
-        (await english.Content.ReadAsStringAsync(AbortToken))
-            .Should()
-            .Be("en");
+        (await english.Content.ReadAsStringAsync(AbortToken)).Should().Be("en");
         (await arabicAgain.Content.ReadAsStringAsync(AbortToken)).Should().Be("ar");
         // An Age header marks a cache hit, so the cache was in play and still kept the languages apart.
         arabicAgain.Headers.Age.Should().NotBeNull();

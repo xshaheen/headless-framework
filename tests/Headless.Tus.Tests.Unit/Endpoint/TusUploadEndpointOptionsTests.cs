@@ -63,14 +63,11 @@ public sealed class TusUploadEndpointOptionsTests : TestBase
                         options.MaxSize = 100;
                         options.Expiration = expiration;
                     }),
-                    ("action", true) => tus.AddUploadEndpoint(
-                        "videos",
-                        options =>
-                        {
-                            options.MaxSize = 100;
-                            options.Expiration = expiration;
-                        }
-                    ),
+                    ("action", true) => tus.AddUploadEndpoint("videos", options =>
+                    {
+                        options.MaxSize = 100;
+                        options.Expiration = expiration;
+                    }),
                     (_, false) => tus.AddUploadEndpoint(
                         (options, provider) =>
                         {
@@ -78,14 +75,11 @@ public sealed class TusUploadEndpointOptionsTests : TestBase
                             options.Expiration = expiration;
                         }
                     ),
-                    (_, true) => tus.AddUploadEndpoint(
-                        "videos",
-                        (options, provider) =>
-                        {
-                            options.MaxSize = provider.GetRequiredService<UploadLimit>().Bytes;
-                            options.Expiration = expiration;
-                        }
-                    ),
+                    (_, true) => tus.AddUploadEndpoint("videos", (options, provider) =>
+                    {
+                        options.MaxSize = provider.GetRequiredService<UploadLimit>().Bytes;
+                        options.Expiration = expiration;
+                    }),
                 };
             },
             ConfigureServices = static services => services.AddSingleton(new UploadLimit(100)),

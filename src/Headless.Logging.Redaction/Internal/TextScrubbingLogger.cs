@@ -76,12 +76,8 @@ internal sealed class TextScrubbingLogger(ILogger inner, LogTextRedactorRegistra
         {
             if (_TryScrub(values, logLevel, out var scrubbed))
             {
-                inner.Log(
-                    logLevel,
-                    eventId,
-                    new ScrubbedState(scrubbed, message),
-                    exception,
-                    static (s, _) => s.ToString()
+                inner.Log(logLevel, eventId, new ScrubbedState(scrubbed, message), exception, static (s, _) =>
+                    s.ToString()
                 );
                 return;
             }
@@ -93,12 +89,8 @@ internal sealed class TextScrubbingLogger(ILogger inner, LogTextRedactorRegistra
             }
 
             // Only the text matched: keep every value, replace the message.
-            inner.Log(
-                logLevel,
-                eventId,
-                new ScrubbedState([.. values], message),
-                exception,
-                static (s, _) => s.ToString()
+            inner.Log(logLevel, eventId, new ScrubbedState([.. values], message), exception, static (s, _) =>
+                s.ToString()
             );
             return;
         }

@@ -2756,13 +2756,11 @@ public abstract partial class DataStorageTestsBase : TestBase
         after.Should().NotBeNull();
         after!
             .Should()
-            .BeEquivalentTo(
-                before,
-                options =>
-                    options
-                        .Excluding(message => message.NextRetryAt)
-                        .Excluding(message => message.Lease)
-                        .Excluding(message => message.Origin)
+            .BeEquivalentTo(before, options =>
+                options
+                    .Excluding(message => message.NextRetryAt)
+                    .Excluding(message => message.Lease)
+                    .Excluding(message => message.Origin)
             );
         after.Content.Should().Be(before!.Content);
         after
@@ -3656,20 +3654,17 @@ public abstract partial class DataStorageTestsBase : TestBase
         const int concurrency = 64;
 
         var results = new ConcurrentBag<bool>();
-        await _RunBarrierStormAsync(
-            concurrency,
-            async index =>
-            {
-                var ok = await storage.StoreReceivedExceptionMessageAsync(
-                    "redelivery-storm",
-                    consumerIdentity,
-                    content,
-                    $"writer-{index}",
-                    AbortToken
-                );
-                results.Add(ok);
-            }
-        );
+        await _RunBarrierStormAsync(concurrency, async index =>
+        {
+            var ok = await storage.StoreReceivedExceptionMessageAsync(
+                "redelivery-storm",
+                consumerIdentity,
+                content,
+                $"writer-{index}",
+                AbortToken
+            );
+            results.Add(ok);
+        });
 
         results.Count(x => x).Should().Be(1, "exactly one concurrent upsert must insert the row");
         results.Count(x => !x).Should().Be(concurrency - 1, "all losers must observe the existing terminal row");
@@ -3701,27 +3696,24 @@ public abstract partial class DataStorageTestsBase : TestBase
             var results = new ConcurrentBag<bool>();
             var exceptions = new ConcurrentBag<Exception>();
 
-            await _RunBarrierStormAsync(
-                concurrency,
-                async index =>
+            await _RunBarrierStormAsync(concurrency, async index =>
+            {
+                try
                 {
-                    try
-                    {
-                        var ok = await storage.StoreReceivedExceptionMessageAsync(
-                            "first-insert-storm",
-                            consumerIdentity,
-                            content,
-                            $"writer-{index}",
-                            AbortToken
-                        );
-                        results.Add(ok);
-                    }
-                    catch (Exception ex)
-                    {
-                        exceptions.Add(ex);
-                    }
+                    var ok = await storage.StoreReceivedExceptionMessageAsync(
+                        "first-insert-storm",
+                        consumerIdentity,
+                        content,
+                        $"writer-{index}",
+                        AbortToken
+                    );
+                    results.Add(ok);
                 }
-            );
+                catch (Exception ex)
+                {
+                    exceptions.Add(ex);
+                }
+            });
 
             exceptions
                 .Should()
@@ -3765,25 +3757,22 @@ public abstract partial class DataStorageTestsBase : TestBase
             var sharedMessage = CreateMessage(messageId);
             var exceptions = new ConcurrentBag<Exception>();
 
-            await _RunBarrierStormAsync(
-                concurrency,
-                async _ =>
+            await _RunBarrierStormAsync(concurrency, async _ =>
+            {
+                try
                 {
-                    try
-                    {
-                        await storage.StoreReceivedMessageAsync(
-                            "store-received-storm",
-                            consumerIdentity,
-                            sharedMessage,
-                            AbortToken
-                        );
-                    }
-                    catch (Exception ex)
-                    {
-                        exceptions.Add(ex);
-                    }
+                    await storage.StoreReceivedMessageAsync(
+                        "store-received-storm",
+                        consumerIdentity,
+                        sharedMessage,
+                        AbortToken
+                    );
                 }
-            );
+                catch (Exception ex)
+                {
+                    exceptions.Add(ex);
+                }
+            });
 
             exceptions
                 .Should()

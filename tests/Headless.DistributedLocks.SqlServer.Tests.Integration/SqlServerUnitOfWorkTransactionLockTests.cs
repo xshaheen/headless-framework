@@ -164,9 +164,7 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         }
 
         // then
-        (await _TryContendAsync(resource))
-            .Should()
-            .BeTrue();
+        (await _TryContendAsync(resource)).Should().BeTrue();
     }
 
     [Fact]
@@ -244,9 +242,7 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         (await _TryContendAsync(earlier)).Should().BeFalse();
 
         // and the unit's transaction is still usable, and its commit releases the earlier hold exactly once
-        (await contender.TransactionLocks.TryAcquireAsync(free, cancellationToken: AbortToken))
-            .Should()
-            .NotBeNull();
+        (await contender.TransactionLocks.TryAcquireAsync(free, cancellationToken: AbortToken)).Should().NotBeNull();
         await contender.CompleteAsync(AbortToken);
         (await _TryContendAsync(earlier)).Should().BeTrue();
     }
@@ -344,9 +340,7 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         await _WaitUntilWaitingOnApplicationLockAsync(contenderConnection);
 
         // then — while it waits on the first, it has not taken the second
-        (await _TryContendAsync(second))
-            .Should()
-            .BeTrue();
+        (await _TryContendAsync(second)).Should().BeTrue();
 
         await holder.CompleteAsync(AbortToken);
         var handles = await acquire;

@@ -55,21 +55,16 @@ public sealed class TurnstileSetupTests
     [InlineData("factory")]
     public void named_overloads_resolve_by_name(string mode)
     {
-        using var sp = _BuildProvider(builder =>
-            builder.AddNamed(
-                "ts",
-                instance =>
+        using var sp = _BuildProvider(builder => builder.AddNamed("ts", instance =>
+            {
+                _ = mode switch
                 {
-                    _ = mode switch
-                    {
-                        "action" => instance.UseTurnstile(static _ => { }),
-                        "config" => instance.UseTurnstile(_Section("ts", "ck", "cs")),
-                        "factory" => instance.UseTurnstile(static (_, _) => { }),
-                        _ => throw new ArgumentOutOfRangeException(nameof(mode)),
-                    };
-                }
-            )
-        );
+                    "action" => instance.UseTurnstile(static _ => { }),
+                    "config" => instance.UseTurnstile(_Section("ts", "ck", "cs")),
+                    "factory" => instance.UseTurnstile(static (_, _) => { }),
+                    _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+                };
+            }));
 
         sp.GetRequiredService<ICaptchaProvider>().GetVerifier("ts").Should().BeAssignableTo<ITurnstileVerifier>();
     }

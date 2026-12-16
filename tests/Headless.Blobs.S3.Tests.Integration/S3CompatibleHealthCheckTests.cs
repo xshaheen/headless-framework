@@ -54,11 +54,8 @@ public sealed class S3CompatibleHealthCheckTests(RustFsFixture fixture) : TestBa
         // given
         var services = _CreateServices();
         services.AddHeadlessBlobs(blobs =>
-            blobs.UseS3Compatible(
-                fixture.ConnectionString,
-                RustFsFixture.AccessKey,
-                "wrong-secret",
-                options => options.AllowInsecureHttp = true
+            blobs.UseS3Compatible(fixture.ConnectionString, RustFsFixture.AccessKey, "wrong-secret", options =>
+                options.AllowInsecureHttp = true
             )
         );
         await using var provider = services.BuildServiceProvider();
@@ -75,25 +72,20 @@ public sealed class S3CompatibleHealthCheckTests(RustFsFixture fixture) : TestBa
         var services = _CreateServices();
         services.AddHeadlessBlobs(blobs =>
         {
-            blobs.UseS3Compatible(
-                fixture.ConnectionString,
-                RustFsFixture.AccessKey,
-                RustFsFixture.SecretKey,
-                options => options.AllowInsecureHttp = true
+            blobs.UseS3Compatible(fixture.ConnectionString, RustFsFixture.AccessKey, RustFsFixture.SecretKey, options =>
+                options.AllowInsecureHttp = true
             );
-            blobs.AddNamed(
-                "media",
-                instance =>
-                    instance.UseS3Compatible(
-                        fixture.ConnectionString,
-                        RustFsFixture.AccessKey,
-                        RustFsFixture.SecretKey,
-                        options =>
-                        {
-                            options.AllowInsecureHttp = true;
-                            options.HealthCheckContainerName = healthCheckContainer;
-                        }
-                    )
+            blobs.AddNamed("media", instance =>
+                instance.UseS3Compatible(
+                    fixture.ConnectionString,
+                    RustFsFixture.AccessKey,
+                    RustFsFixture.SecretKey,
+                    options =>
+                    {
+                        options.AllowInsecureHttp = true;
+                        options.HealthCheckContainerName = healthCheckContainer;
+                    }
+                )
             );
         });
 

@@ -112,8 +112,7 @@ public sealed class LockHolderWorkload(
                 continue;
             }
 
-            var token =
-                lease.FencingToken
+            var token = lease.FencingToken
                 ?? throw new InvalidOperationException(
                     $"The lock granted {resource} without a fencing token; the scenario needs a fencing backend."
                 );

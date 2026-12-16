@@ -38,14 +38,11 @@ public sealed class IdempotencyMiddlewareCustomHooksTests : IdempotencyMiddlewar
         var middleware = _CreateMiddlewareWithOptions(options, operations);
         var context = _CreateLocalContext(key: "abc");
 
-        await middleware.InvokeAsync(
-            context,
-            ctx =>
-            {
-                ctx.Response.StatusCode = 200;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, ctx =>
+        {
+            ctx.Response.StatusCode = 200;
+            return Task.CompletedTask;
+        });
 
         var expectedKey = IdempotencyMiddleware.HashScope("custom:user42:abc");
         AdmittedKeys(operations).Should().ContainSingle().Which.Should().Be(expectedKey);
@@ -59,14 +56,11 @@ public sealed class IdempotencyMiddlewareCustomHooksTests : IdempotencyMiddlewar
         var middleware = _CreateMiddlewareWithOptions(options, operations);
         var nextCalled = false;
 
-        await middleware.InvokeAsync(
-            _CreateLocalContext(key: "abc"),
-            _ =>
-            {
-                nextCalled = true;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(_CreateLocalContext(key: "abc"), _ =>
+        {
+            nextCalled = true;
+            return Task.CompletedTask;
+        });
 
         nextCalled.Should().BeTrue();
         operations.ReceivedCalls().Should().BeEmpty();
@@ -83,14 +77,11 @@ public sealed class IdempotencyMiddlewareCustomHooksTests : IdempotencyMiddlewar
         var middleware = _CreateMiddlewareWithOptions(options, operations);
         var context = _CreateLocalContext(body: [1, 2, 3]);
 
-        await middleware.InvokeAsync(
-            context,
-            ctx =>
-            {
-                ctx.Response.StatusCode = 200;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, ctx =>
+        {
+            ctx.Response.StatusCode = 200;
+            return Task.CompletedTask;
+        });
 
         await operations
             .Received(1)
@@ -124,14 +115,11 @@ public sealed class IdempotencyMiddlewareCustomHooksTests : IdempotencyMiddlewar
         var middleware = _CreateMiddlewareWithOptions(options, operations);
         var context = _CreateLocalContext(body: [1, 2, 3, 4, 5]); // 5 > cap=3
 
-        await middleware.InvokeAsync(
-            context,
-            ctx =>
-            {
-                ctx.Response.StatusCode = 200;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, ctx =>
+        {
+            ctx.Response.StatusCode = 200;
+            return Task.CompletedTask;
+        });
 
         fingerprintInvoked.Should().BeFalse();
         operations.ReceivedCalls().Should().BeEmpty();
@@ -157,15 +145,12 @@ public sealed class IdempotencyMiddlewareCustomHooksTests : IdempotencyMiddlewar
         var middleware = _CreateMiddlewareWithOptions(options, operations);
         var context = _CreateLocalContext(body: [1, 2, 3]);
 
-        await middleware.InvokeAsync(
-            context,
-            ctx =>
-            {
-                innerHandlerStartPosition = ctx.Request.Body.Position;
-                ctx.Response.StatusCode = 200;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, ctx =>
+        {
+            innerHandlerStartPosition = ctx.Request.Body.Position;
+            ctx.Response.StatusCode = 200;
+            return Task.CompletedTask;
+        });
 
         innerHandlerStartPosition.Should().Be(0L);
     }
@@ -181,14 +166,11 @@ public sealed class IdempotencyMiddlewareCustomHooksTests : IdempotencyMiddlewar
         var context = _CreateLocalContext();
         var nextCalled = false;
 
-        await middleware.InvokeAsync(
-            context,
-            _ =>
-            {
-                nextCalled = true;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, _ =>
+        {
+            nextCalled = true;
+            return Task.CompletedTask;
+        });
 
         nextCalled.Should().BeTrue();
         operations.ReceivedCalls().Should().BeEmpty();
@@ -205,14 +187,11 @@ public sealed class IdempotencyMiddlewareCustomHooksTests : IdempotencyMiddlewar
         var middleware = _CreateMiddlewareWithOptions(options, operations);
         var context = _CreateLocalContext(path: "/v1/x");
 
-        await middleware.InvokeAsync(
-            context,
-            ctx =>
-            {
-                ctx.Response.StatusCode = 200;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, ctx =>
+        {
+            ctx.Response.StatusCode = 200;
+            return Task.CompletedTask;
+        });
 
         AdmittedKeys(operations).Should().ContainSingle();
     }
@@ -237,14 +216,11 @@ public sealed class IdempotencyMiddlewareCustomHooksTests : IdempotencyMiddlewar
         );
         context.Features.Set<IEndpointFeature>(new EndpointFeature { Endpoint = endpoint });
 
-        await middleware.InvokeAsync(
-            context,
-            ctx =>
-            {
-                ctx.Response.StatusCode = 200;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, ctx =>
+        {
+            ctx.Response.StatusCode = 200;
+            return Task.CompletedTask;
+        });
 
         await operations
             .Received(1)
@@ -279,14 +255,11 @@ public sealed class IdempotencyMiddlewareCustomHooksTests : IdempotencyMiddlewar
         );
         context.Features.Set<IEndpointFeature>(new EndpointFeature { Endpoint = endpoint });
 
-        await middleware.InvokeAsync(
-            context,
-            ctx =>
-            {
-                ctx.Response.StatusCode = 200;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, ctx =>
+        {
+            ctx.Response.StatusCode = 200;
+            return Task.CompletedTask;
+        });
 
         // App-level Methods set must be untouched (still POST-only)
         appOptions.Methods.Should().BeSameAs(originalMethodsRef);
@@ -328,14 +301,11 @@ public sealed class IdempotencyMiddlewareCustomHooksTests : IdempotencyMiddlewar
         );
         context.Features.Set<IEndpointFeature>(new EndpointFeature { Endpoint = endpoint });
 
-        await middleware.InvokeAsync(
-            context,
-            ctx =>
-            {
-                ctx.Response.StatusCode = 200;
-                return Task.CompletedTask;
-            }
-        );
+        await middleware.InvokeAsync(context, ctx =>
+        {
+            ctx.Response.StatusCode = 200;
+            return Task.CompletedTask;
+        });
 
         // The admitted key carries the app-level header value (app-key), not the override (ignored-override-key).
         var expectedKey = IdempotencyMiddleware.HashScope("idem:u1:POST:/v1/x:app-key");

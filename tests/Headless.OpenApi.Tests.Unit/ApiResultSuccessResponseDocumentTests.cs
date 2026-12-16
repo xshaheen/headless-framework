@@ -38,9 +38,8 @@ public sealed class ApiResultSuccessResponseDocumentTests : TestBase
                 var jobs = app.MapGroup("/minimal/jobs").AllowAnonymous();
                 jobs.MapPost("/created", () => ApiResult<JobView>.Ok(new JobView("j1")).ToCreatedHttpResult(j => j.Id));
                 jobs.MapPost("/valued", () => ApiResult<JobView>.Ok(new JobView("j1")).ToAcceptedHttpResult());
-                jobs.MapPost(
-                    "/valued-location",
-                    () => ApiResult<JobView>.Ok(new JobView("j1")).ToAcceptedHttpResult(j => $"/jobs/{j.Id}")
+                jobs.MapPost("/valued-location", () =>
+                    ApiResult<JobView>.Ok(new JobView("j1")).ToAcceptedHttpResult(j => $"/jobs/{j.Id}")
                 );
                 jobs.MapPost("/unit", () => ApiResult.Ok().ToAcceptedHttpResult());
                 jobs.MapPost(

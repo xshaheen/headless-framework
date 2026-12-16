@@ -29,12 +29,10 @@ public sealed class SecuritySchemeDiscoveryTests : TestBase
                 builder
                     .Services.AddAuthentication()
                     .AddScheme<CredentialOptions, CredentialHandler>("Key", configureKey)
-                    .AddScheme<CredentialOptions, CredentialHandler>(
-                        "Password",
-                        options =>
-                            options.Credentials = [
-                                HttpCredentialDescription.Authorization("Basic", "The user name and password."),
-                            ]
+                    .AddScheme<CredentialOptions, CredentialHandler>("Password", options =>
+                        options.Credentials = [
+                            HttpCredentialDescription.Authorization("Basic", "The user name and password."),
+                        ]
                     )
                     // A scheme whose options describe nothing publishes nothing.
                     .AddScheme<CredentialOptions, CredentialHandler>("Silent", _ => { })

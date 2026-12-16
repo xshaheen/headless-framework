@@ -84,8 +84,7 @@ internal sealed class AzureServiceBusClientPool : IAzureServiceBusClientPool
         _logger = logger;
         _options = options;
         _clientFactory = clientFactory;
-        _adminClientFactory =
-            adminClientFactory
+        _adminClientFactory = adminClientFactory
             ?? (static messagingOptions => ServiceBusHelpers.CreateAdministrationClient(messagingOptions));
     }
 

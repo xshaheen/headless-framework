@@ -119,7 +119,9 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
                 ],
                 ct
             )
-        ).Should().Be(1);
+        )
+            .Should()
+            .Be(1);
 
         var (editedStatus, editedLease, _, _) = await fixture.ReadTimeJobDetailAsync(id, ct);
         editedStatus.Should().Be((int)JobStatus.Idle);

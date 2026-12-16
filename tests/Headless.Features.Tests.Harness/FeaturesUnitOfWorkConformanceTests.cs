@@ -48,9 +48,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         }
 
         // and the committed value is read once the unit committed
-        (await _TenantAsync(manager))
-            .Should()
-            .Be("10");
+        (await _TenantAsync(manager)).Should().Be("10");
     }
 
     [Fact]
@@ -68,9 +66,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         }
 
         // then
-        (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1"))
-            .Should()
-            .BeEmpty();
+        (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().BeEmpty();
         (await _TenantAsync(host.Services.GetRequiredService<IFeatureManager>())).Should().BeNull();
     }
 
@@ -90,9 +86,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         }
 
         // then the tenant inherits instead of storing a copy
-        (await _StoredAsync(host, FeatureValueProviderNames.Edition, _Edition))
-            .Should()
-            .ContainSingle();
+        (await _StoredAsync(host, FeatureValueProviderNames.Edition, _Edition)).Should().ContainSingle();
         (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().BeEmpty();
     }
 
@@ -114,9 +108,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         }
 
         // then
-        (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1"))
-            .Should()
-            .BeEmpty();
+        (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().BeEmpty();
         (await _TenantAsync(manager)).Should().BeNull();
     }
 
@@ -167,22 +159,19 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         principal.Principal.Returns(
             new ClaimsPrincipal(new ClaimsIdentity([new Claim(UserClaimTypes.EditionId, _Edition)]))
         );
-        var host = fixture.CreateHost(
-            _Schema,
-            configureServices: services =>
-            {
-                services.AddFeatureDefinitionProvider<SeatsFeatureDefinitionProvider>();
-                // The Edition provider reads the edition from the current principal when the key is left out. The
-                // principal belongs to no tenant, so a write for a tenant learns that tenant's edition from the
-                // resolver instead.
-                services.AddSingleton(principal);
-                var editions = Substitute.For<ITenantEditionResolver>();
-                editions.GetEditionIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(_Edition);
-                services.AddSingleton(editions);
-                // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
-                services.AddSingleton(Substitute.For<IDistributedLock>());
-            }
-        );
+        var host = fixture.CreateHost(_Schema, configureServices: services =>
+        {
+            services.AddFeatureDefinitionProvider<SeatsFeatureDefinitionProvider>();
+            // The Edition provider reads the edition from the current principal when the key is left out. The
+            // principal belongs to no tenant, so a write for a tenant learns that tenant's edition from the
+            // resolver instead.
+            services.AddSingleton(principal);
+            var editions = Substitute.For<ITenantEditionResolver>();
+            editions.GetEditionIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(_Edition);
+            services.AddSingleton(editions);
+            // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
+            services.AddSingleton(Substitute.For<IDistributedLock>());
+        });
         await host.StartAsync(AbortToken);
 
         return host;

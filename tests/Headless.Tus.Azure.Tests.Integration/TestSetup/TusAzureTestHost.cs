@@ -73,16 +73,14 @@ internal sealed class TusAzureTestHost : IDisposable
                 {
                     app.UseRouting();
                     app.UseEndpoints(endpoints =>
-                        endpoints.MapTus(
-                            Endpoint,
-                            _ =>
-                                Task.FromResult(
-                                    new DefaultTusConfiguration
-                                    {
-                                        Store = store!,
-                                        Expiration = new SlidingExpiration(TimeSpan.FromMinutes(30)),
-                                    }
-                                )
+                        endpoints.MapTus(Endpoint, _ =>
+                            Task.FromResult(
+                                new DefaultTusConfiguration
+                                {
+                                    Store = store!,
+                                    Expiration = new SlidingExpiration(TimeSpan.FromMinutes(30)),
+                                }
+                            )
                         )
                     );
                 })

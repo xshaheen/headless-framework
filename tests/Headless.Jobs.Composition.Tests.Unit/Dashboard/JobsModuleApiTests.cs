@@ -338,14 +338,11 @@ public sealed class JobsModuleApiTests : TestBase
         // given
         var lastRunReads = 0;
         await using var host = await _StartAsync(
-            configure: _InterceptReader(
-                nameof(IJobsDashboardReader.GetCronJobLastRunsAsync),
-                proceed =>
-                {
-                    Interlocked.Increment(ref lastRunReads);
-                    return proceed();
-                }
-            )
+            configure: _InterceptReader(nameof(IJobsDashboardReader.GetCronJobLastRunsAsync), proceed =>
+            {
+                Interlocked.Increment(ref lastRunReads);
+                return proceed();
+            })
         );
         var now = _time.GetUtcNow();
         CronJobEntity[] cronJobs = [JobsModuleNode.CronJob(), JobsModuleNode.CronJob(), JobsModuleNode.CronJob()];
@@ -578,9 +575,8 @@ public sealed class JobsModuleApiTests : TestBase
     {
         // given
         await using var host = await _StartAsync(
-            configure: _InterceptReader(
-                nameof(IJobsDashboardReader.CountRunsByBucketAsync),
-                proceed => _WithFirstBucketUnread((Task<IReadOnlyList<JobRunBucket>>)proceed()!)
+            configure: _InterceptReader(nameof(IJobsDashboardReader.CountRunsByBucketAsync), proceed =>
+                _WithFirstBucketUnread((Task<IReadOnlyList<JobRunBucket>>)proceed()!)
             )
         );
 
@@ -708,14 +704,10 @@ public sealed class JobsModuleApiTests : TestBase
         Func<Func<object?>, object?> onMatch
     ) =>
         services =>
-            InterceptedJobsDashboardBackend.Replace(
-                services,
-                inner =>
-                    InterceptedJobsDashboardBackend.Wrap(
-                        inner,
-                        (method, _, proceed) =>
-                            string.Equals(method, methodName, StringComparison.Ordinal) ? onMatch(proceed) : proceed()
-                    )
+            InterceptedJobsDashboardBackend.Replace(services, inner =>
+                InterceptedJobsDashboardBackend.Wrap(inner, (method, _, proceed) =>
+                    string.Equals(method, methodName, StringComparison.Ordinal) ? onMatch(proceed) : proceed()
+                )
             );
 
     private static async Task _AssertBadRequestAsync(HttpResponseMessage response, string field, string rule)

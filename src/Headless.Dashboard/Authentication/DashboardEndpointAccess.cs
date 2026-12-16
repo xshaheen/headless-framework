@@ -35,9 +35,8 @@ internal static class DashboardEndpointAccess
         {
             if (options.GetPolicy(authenticationName) is null)
             {
-                options.AddPolicy(
-                    authenticationName,
-                    policy => policy.AddAuthenticationSchemes(authenticationName).RequireAuthenticatedUser()
+                options.AddPolicy(authenticationName, policy =>
+                    policy.AddAuthenticationSchemes(authenticationName).RequireAuthenticatedUser()
                 );
             }
         });

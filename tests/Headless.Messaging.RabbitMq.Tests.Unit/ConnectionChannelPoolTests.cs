@@ -163,18 +163,13 @@ public sealed class ConnectionChannelPoolTests : TestBase
         var connection = Substitute.For<IConnection>();
         connection.IsOpen.Returns(true);
         var activations = 0;
-        await using var pool = new ConnectionChannelPool(
-            _logger,
-            _capOptions,
-            _rabbitOptions,
-            _ =>
-            {
-                activations++;
+        await using var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions, _ =>
+        {
+            activations++;
 #pragma warning disable CA2025 // False positive: the pool awaits the completed task before it owns and disposes the connection.
-                return Task.FromResult(connection);
+            return Task.FromResult(connection);
 #pragma warning restore CA2025
-            }
-        );
+        });
         var opened = await pool.GetConnectionAsync(AbortToken);
 
         // when — the client recovers this connection, and disposing it would cancel the recovery of every consumer on it
@@ -203,11 +198,8 @@ public sealed class ConnectionChannelPoolTests : TestBase
         var replacement = Substitute.For<IConnection>();
         replacement.IsOpen.Returns(true);
         var connections = new Queue<IConnection>([lost, replacement]);
-        await using var pool = new ConnectionChannelPool(
-            _logger,
-            _capOptions,
-            _rabbitOptions,
-            _ => Task.FromResult(connections.Dequeue())
+        await using var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions, _ =>
+            Task.FromResult(connections.Dequeue())
         );
         await pool.GetConnectionAsync(AbortToken);
 

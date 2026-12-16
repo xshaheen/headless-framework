@@ -39,9 +39,8 @@ public sealed class DevSetupCaptureTests : TestBase
         using var provider = _BuildProvider(static setup =>
         {
             setup.UseDevelopment(static (options, _) => options.CaptureCapacity = 30);
-            setup.AddNamed(
-                "otp",
-                static instance => instance.UseDevelopment(static options => options.CaptureCapacity = 10)
+            setup.AddNamed("otp", static instance =>
+                instance.UseDevelopment(static options => options.CaptureCapacity = 10)
             );
         });
 
@@ -64,9 +63,8 @@ public sealed class DevSetupCaptureTests : TestBase
         {
             setup.UseDevelopment(config);
             setup.AddNamed("otp", instance => instance.UseDevelopment(config));
-            setup.AddNamed(
-                "named-delegate",
-                static instance => instance.UseDevelopment(static (options, _) => options.CaptureCapacity = 1)
+            setup.AddNamed("named-delegate", static instance =>
+                instance.UseDevelopment(static (options, _) => options.CaptureCapacity = 1)
             );
         });
 

@@ -163,10 +163,8 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
         // when
         services
             .AddDataProtection()
-            .PersistKeysToBlobStorage(
-                storage,
-                Substitute.For<IBlobContainerManager>(),
-                configure: options => options.ContainerName = "orders-api-keys"
+            .PersistKeysToBlobStorage(storage, Substitute.For<IBlobContainerManager>(), configure: options =>
+                options.ContainerName = "orders-api-keys"
             );
 
         // then

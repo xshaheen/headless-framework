@@ -43,9 +43,7 @@ public sealed class DevEmailSenderTests : TestBase
 
             var contents = await File.ReadAllTextAsync(path, AbortToken);
             // 20 sends -> 20 separators, and every message body present exactly once (no interleaving).
-            (contents.Split("--------------------").Length - 1)
-                .Should()
-                .Be(20);
+            (contents.Split("--------------------").Length - 1).Should().Be(20);
             foreach (var i in Enumerable.Range(0, 20))
             {
                 contents.Should().Contain($"body-{i}");

@@ -45,9 +45,7 @@ public sealed class CustomHeadersBuilderTests : TestBase
         await host.WithinBoundAsync(firstSettlement, AbortToken);
 
         // then: the first delivery goes back instead of being dropped
-        (await firstSettlement)
-            .Kind.Should()
-            .Be(BrokerEventKind.Rejected);
+        (await firstSettlement).Kind.Should().Be(BrokerEventKind.Rejected);
 
         // and: the broker dead-letters it once its delivery limit is spent, and nothing ever commits or handles it
         await host.StepShortWaitsUntilAsync(

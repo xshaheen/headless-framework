@@ -62,9 +62,8 @@ public sealed class HybridCacheBackplaneRegistrationTests : TestBase
     {
         // given
         using var l2 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        var services = _CreateServices(
-            new InMemoryRemoteCacheAdapter(l2),
-            static setup => setup.UseSingleInstanceBackplane()
+        var services = _CreateServices(new InMemoryRemoteCacheAdapter(l2), static setup =>
+            setup.UseSingleInstanceBackplane()
         );
 
         // when
@@ -106,18 +105,12 @@ public sealed class HybridCacheBackplaneRegistrationTests : TestBase
     {
         // given
         using var l2 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
-        var services = _CreateServices(
-            new InMemoryRemoteCacheAdapter(l2),
-            setup =>
-            {
-                setup.AddNamed("tenant-l1", instance => instance.UseInMemory(static _ => { }));
-                setup.AddNamed(
-                    "tenant",
-                    instance => instance.UseHybrid(options => options.LocalCacheName = "tenant-l1")
-                );
-                setup.UseSingleInstanceBackplane();
-            }
-        );
+        var services = _CreateServices(new InMemoryRemoteCacheAdapter(l2), setup =>
+        {
+            setup.AddNamed("tenant-l1", instance => instance.UseInMemory(static _ => { }));
+            setup.AddNamed("tenant", instance => instance.UseHybrid(options => options.LocalCacheName = "tenant-l1"));
+            setup.UseSingleInstanceBackplane();
+        });
 
         // when
         await using var provider = services.BuildServiceProvider();
@@ -139,14 +132,11 @@ public sealed class HybridCacheBackplaneRegistrationTests : TestBase
         services.AddHeadlessCaching(setup =>
         {
             setup.AddMemoryTier();
-            setup.RegisterTierProvider(
-                CacheConstants.RemoteCacheProvider,
-                svc =>
-                {
-                    svc.AddSingleton(remote);
-                    svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
-                }
-            );
+            setup.RegisterTierProvider(CacheConstants.RemoteCacheProvider, svc =>
+            {
+                svc.AddSingleton(remote);
+                svc.AddKeyedSingleton<ICache>(CacheConstants.RemoteCacheProvider, remote);
+            });
             setup.UseHybrid();
             configure(setup);
         });

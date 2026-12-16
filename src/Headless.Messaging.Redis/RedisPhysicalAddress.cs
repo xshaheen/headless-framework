@@ -16,9 +16,8 @@ internal static class RedisPhysicalAddress
 {
     // Redis consumer group names are binary-safe strings with no documented length limit, so a Bus identity keeps its
     // name unless it holds characters the builder never keeps.
-    private static readonly BusNameRules _BusConsumerGroupRules = new(
-        maxLength: int.MaxValue,
-        isAllowed: static _ => true
+    private static readonly BusNameRules _BusConsumerGroupRules = new(maxLength: int.MaxValue, isAllowed: static _ =>
+        true
     );
 
     public static string BusStream(string hostPrefix, string logicalName) => _Qualify(hostPrefix, "bus", logicalName);

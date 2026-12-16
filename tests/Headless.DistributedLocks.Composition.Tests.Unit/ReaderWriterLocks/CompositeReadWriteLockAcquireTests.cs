@@ -280,17 +280,14 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
         var provider = _CreateProvider(timeProvider);
         List<TimeSpan?> observedTimeouts = [];
 
-        _RecordSuccessfulAcquires(
-            provider,
-            (mode, _, options) =>
+        _RecordSuccessfulAcquires(provider, (mode, _, options) =>
+        {
+            observedTimeouts.Add(options.AcquireTimeout);
+            if (mode is DistributedLockMode.Read)
             {
-                observedTimeouts.Add(options.AcquireTimeout);
-                if (mode is DistributedLockMode.Read)
-                {
-                    timeProvider.Advance(TimeSpan.FromSeconds(3));
-                }
+                timeProvider.Advance(TimeSpan.FromSeconds(3));
             }
-        );
+        });
 
         var result = await provider.TryAcquireAllAsync(
             [new("a", DistributedLockMode.Read), new("b", DistributedLockMode.Write)],
@@ -398,14 +395,11 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
         var provider = _CreateProvider(timeProvider);
         var timeUntilExpires = leaseSeconds < 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(leaseSeconds);
         var renewedWith = new ConcurrentQueue<TimeSpan?>();
-        var first = new CompositeTestLease(
-            "a",
-            renewal: (ttl, _) =>
-            {
-                renewedWith.Enqueue(ttl);
-                return Task.FromResult(true);
-            }
-        );
+        var first = new CompositeTestLease("a", renewal: (ttl, _) =>
+        {
+            renewedWith.Enqueue(ttl);
+            return Task.FromResult(true);
+        });
         var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondResult = new TaskCompletionSource<IDistributedLease?>(
             TaskCreationOptions.RunContinuationsAsynchronously

@@ -243,9 +243,7 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
         }
 
         // then
-        (await _Storage.IsReadLockedAsync(resource, AbortToken))
-            .Should()
-            .BeTrue();
+        (await _Storage.IsReadLockedAsync(resource, AbortToken)).Should().BeTrue();
         (await _Storage.GetReaderCountAsync(resource, AbortToken)).Should().Be(3);
 
         await _Storage.ReleaseReadAsync(resource, lockIds[0], AbortToken);
@@ -272,9 +270,7 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
         await _Db.StringSetAsync(_WriterKey(resource), writerId);
 
         // then
-        (await _Storage.IsWriteLockedAsync(resource, AbortToken))
-            .Should()
-            .BeTrue();
+        (await _Storage.IsWriteLockedAsync(resource, AbortToken)).Should().BeTrue();
     }
 
     [Fact]
@@ -297,9 +293,7 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
         );
 
         // then
-        (await _Storage.GetReaderCountAsync(resource, AbortToken))
-            .Should()
-            .Be(0);
+        (await _Storage.GetReaderCountAsync(resource, AbortToken)).Should().Be(0);
     }
 
     [Fact]

@@ -123,9 +123,8 @@ public sealed class BootstrapperTests : TestBase
         var failure = new InvalidOperationException("stop boom");
         using var errors = new RecordingLoggerProvider(minLevel: LogLevel.Error);
         await using var processor = new FailingStopProcessingServer(failure);
-        var provider = _CreateProvider(
-            beforeMessaging: processor,
-            extraSetup: services => services.AddLogging(builder => builder.AddProvider(errors))
+        var provider = _CreateProvider(beforeMessaging: processor, extraSetup: services =>
+            services.AddLogging(builder => builder.AddProvider(errors))
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
         await bootstrapper.BootstrapAsync(AbortToken);
@@ -282,10 +281,8 @@ public sealed class BootstrapperTests : TestBase
         await using var first = new FailingStopProcessingServer(firstFailure);
         await using var healthy = new TrackingProcessingServer();
         await using var second = new FailingStopProcessingServer(secondFailure);
-        var provider = _CreateProvider(
-            beforeMessaging: first,
-            afterMessaging: second,
-            extraSetup: services => services.AddSingleton<IProcessingServer>(healthy)
+        var provider = _CreateProvider(beforeMessaging: first, afterMessaging: second, extraSetup: services =>
+            services.AddSingleton<IProcessingServer>(healthy)
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
         await bootstrapper.BootstrapAsync(AbortToken);
@@ -334,14 +331,11 @@ public sealed class BootstrapperTests : TestBase
             shipping
         );
         using var captured = new RecordingLoggerProvider();
-        await using var provider = _CreateProvider(
-            captureLog: captured,
-            extraSetup: services =>
-            {
-                services.RemoveAll<MessagingOutboxes>();
-                services.AddSingleton(outboxes);
-            }
-        );
+        await using var provider = _CreateProvider(captureLog: captured, extraSetup: services =>
+        {
+            services.RemoveAll<MessagingOutboxes>();
+            services.AddSingleton(outboxes);
+        });
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 
         // when
@@ -359,9 +353,8 @@ public sealed class BootstrapperTests : TestBase
     public async Task should_log_warning_when_use_storage_lock_is_true_and_no_real_lock_provider_registered()
     {
         using var captured = new RecordingLoggerProvider();
-        await using var provider = _CreateProvider(
-            captureLog: captured,
-            configureOptions: o => o.UseStorageLock = true
+        await using var provider = _CreateProvider(captureLog: captured, configureOptions: o =>
+            o.UseStorageLock = true
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 
@@ -379,9 +372,8 @@ public sealed class BootstrapperTests : TestBase
     public async Task should_not_log_warning_when_use_storage_lock_is_false()
     {
         using var captured = new RecordingLoggerProvider();
-        await using var provider = _CreateProvider(
-            captureLog: captured,
-            configureOptions: o => o.UseStorageLock = false
+        await using var provider = _CreateProvider(captureLog: captured, configureOptions: o =>
+            o.UseStorageLock = false
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 
@@ -404,15 +396,12 @@ public sealed class BootstrapperTests : TestBase
     )
     {
         using var captured = new RecordingLoggerProvider();
-        await using var provider = _CreateProvider(
-            captureLog: captured,
-            configureOptions: options =>
-            {
-                options.RetryPolicy.InitialDispatchGrace = TimeSpan.FromMinutes(1);
-                options.RetryPolicy.DispatchTimeout =
-                    options.RetryPolicy.InitialDispatchGrace + TimeSpan.FromSeconds(differenceSeconds);
-            }
-        );
+        await using var provider = _CreateProvider(captureLog: captured, configureOptions: options =>
+        {
+            options.RetryPolicy.InitialDispatchGrace = TimeSpan.FromMinutes(1);
+            options.RetryPolicy.DispatchTimeout =
+                options.RetryPolicy.InitialDispatchGrace + TimeSpan.FromSeconds(differenceSeconds);
+        });
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 
         await bootstrapper.BootstrapAsync(AbortToken);
@@ -427,15 +416,12 @@ public sealed class BootstrapperTests : TestBase
     public async Task should_warn_at_one_tick_past_dispatch_timeout_threshold()
     {
         using var captured = new RecordingLoggerProvider();
-        await using var provider = _CreateProvider(
-            captureLog: captured,
-            configureOptions: options =>
-            {
-                options.RetryPolicy.InitialDispatchGrace = TimeSpan.FromMinutes(1);
-                options.RetryPolicy.DispatchTimeout =
-                    options.RetryPolicy.InitialDispatchGrace + TimeSpan.FromMinutes(2) + TimeSpan.FromTicks(1);
-            }
-        );
+        await using var provider = _CreateProvider(captureLog: captured, configureOptions: options =>
+        {
+            options.RetryPolicy.InitialDispatchGrace = TimeSpan.FromMinutes(1);
+            options.RetryPolicy.DispatchTimeout =
+                options.RetryPolicy.InitialDispatchGrace + TimeSpan.FromMinutes(2) + TimeSpan.FromTicks(1);
+        });
 
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
 
@@ -511,9 +497,8 @@ public sealed class BootstrapperTests : TestBase
     {
         using var captured = new RecordingLoggerProvider();
         var realProvider = Substitute.For<IDistributedLock>();
-        await using var provider = _CreateProvider(
-            captureLog: captured,
-            builderAction: builder => builder.UseDistributedLock(realProvider)
+        await using var provider = _CreateProvider(captureLog: captured, builderAction: builder =>
+            builder.UseDistributedLock(realProvider)
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 
@@ -552,9 +537,8 @@ public sealed class BootstrapperTests : TestBase
     public async Task should_log_info_when_coordination_membership_is_null_and_storage_lock_is_enabled()
     {
         using var captured = new RecordingLoggerProvider();
-        await using var provider = _CreateProvider(
-            captureLog: captured,
-            configureOptions: o => o.UseStorageLock = true
+        await using var provider = _CreateProvider(captureLog: captured, configureOptions: o =>
+            o.UseStorageLock = true
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 

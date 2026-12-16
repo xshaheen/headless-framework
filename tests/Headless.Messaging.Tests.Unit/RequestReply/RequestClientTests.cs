@@ -57,16 +57,11 @@ public sealed class RequestClientTests : TestBase
         // given
         await using var provider = await _StartHostAsync();
         _responder.OnRequest = request => new ValueTask(
-            Replies.SendOkAsync(
-                provider,
-                request,
-                new PriceQuote(42m),
-                headers =>
-                {
-                    headers["x-quote-source"] = "cache";
-                    headers[Headers.CorrelationId] = "corr-1";
-                }
-            )
+            Replies.SendOkAsync(provider, request, new PriceQuote(42m), headers =>
+            {
+                headers["x-quote-source"] = "cache";
+                headers[Headers.CorrelationId] = "corr-1";
+            })
         );
 
         // when
@@ -347,9 +342,7 @@ public sealed class RequestClientTests : TestBase
         await Replies.SendOkAsync(provider, request, new PriceQuote(11m));
 
         // then
-        (await call.WaitAsync(TimeSpan.FromSeconds(10), AbortToken))
-            .Should()
-            .Be(new PriceQuote(11m));
+        (await call.WaitAsync(TimeSpan.FromSeconds(10), AbortToken)).Should().Be(new PriceQuote(11m));
     }
 
     [Fact]
@@ -439,18 +432,11 @@ public sealed class RequestClientTests : TestBase
     {
         // given
         await using var provider = await _StartHostAsync();
-        _responder.OnRequest = request => new ValueTask(
-            Replies.SendOkAsync(
-                provider,
-                request,
-                new PriceQuote(1m),
-                h =>
-                {
-                    h[Headers.MessageName] = name ?? h[Headers.MessageName];
-                    h[Headers.ContractVersion] = version ?? h[Headers.ContractVersion];
-                }
-            )
-        );
+        _responder.OnRequest = request => new ValueTask(Replies.SendOkAsync(provider, request, new PriceQuote(1m), h =>
+            {
+                h[Headers.MessageName] = name ?? h[Headers.MessageName];
+                h[Headers.ContractVersion] = version ?? h[Headers.ContractVersion];
+            }));
 
         // when
         var act = () =>
@@ -510,9 +496,7 @@ public sealed class RequestClientTests : TestBase
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
 
         // then
-        (await call)
-            .Should()
-            .Be(new PriceQuote(5m));
+        (await call).Should().Be(new PriceQuote(5m));
     }
 
     [Fact]

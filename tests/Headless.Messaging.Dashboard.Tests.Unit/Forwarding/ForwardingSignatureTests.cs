@@ -316,18 +316,15 @@ public sealed class ForwardingSignatureTests : TestBase
         await using var nodeB = await _StartBAsync();
         await using var nodeA = await _StartAAsync();
         var sent = new List<string>();
-        _network.Answer(
-            "node-b",
-            request =>
+        _network.Answer("node-b", request =>
+        {
+            lock (sent)
             {
-                lock (sent)
-                {
-                    sent.AddRange(request.Headers.SelectMany(static header => header.Value));
-                }
-
-                return null;
+                sent.AddRange(request.Headers.SelectMany(static header => header.Value));
             }
-        );
+
+            return null;
+        });
         using var client = MessagingCommandHost.Client(nodeA);
         var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
 

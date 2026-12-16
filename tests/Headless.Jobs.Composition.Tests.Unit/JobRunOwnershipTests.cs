@@ -308,9 +308,7 @@ public sealed class JobRunOwnershipTests : TestBase
             .WaitAsync(_RunBound, AbortToken);
 
         // then
-        (await observedAtInvocation.Task.WaitAsync(_RunBound, AbortToken))
-            .Should()
-            .Be(JobStatus.Failed);
+        (await observedAtInvocation.Task.WaitAsync(_RunBound, AbortToken)).Should().Be(JobStatus.Failed);
         (await harness.StoredAsync()).Status.Should().Be(JobStatus.Failed);
         hang.SetResult();
     }

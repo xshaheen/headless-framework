@@ -341,8 +341,7 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
 
             var blobClient = _GetBlobClient(partialFileId);
 
-            var blobInfo =
-                await _LoadFileAsync(blobClient, partialFileId, cancellationToken).ConfigureAwait(false)
+            var blobInfo = await _LoadFileAsync(blobClient, partialFileId, cancellationToken).ConfigureAwait(false)
                 ?? throw new TusStoreException($"Partial file {partialFileId} does not exist");
 
             // Verify it's a partial file

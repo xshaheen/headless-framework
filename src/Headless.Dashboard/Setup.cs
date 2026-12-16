@@ -71,16 +71,13 @@ public static class SetupDashboard
 
             // The builder has materialized the shell's AuthConfig; copy it into the shell's named options so the shared
             // name-keyed sign-in code serves the shell like any other dashboard.
-            services.AddDashboardAuthentication(
-                AuthenticationName,
-                auth =>
-                {
-                    auth.Mode = setup.Auth.Mode;
-                    auth.BasicCredentials = setup.Auth.BasicCredentials;
-                    auth.ApiKey = setup.Auth.ApiKey;
-                    auth.Host = setup.Auth.Host;
-                }
-            );
+            services.AddDashboardAuthentication(AuthenticationName, auth =>
+            {
+                auth.Mode = setup.Auth.Mode;
+                auth.BasicCredentials = setup.Auth.BasicCredentials;
+                auth.ApiKey = setup.Auth.ApiKey;
+                auth.Host = setup.Auth.Host;
+            });
 
             // Every application on one host name gets its own session cookie: a browser keeps one cookie per name for
             // the whole host, so a shared name would let two applications overwrite each other's session.
@@ -142,8 +139,7 @@ public static class SetupDashboard
     {
         Argument.IsNotNull(endpoints);
 
-        var registration =
-            endpoints.ServiceProvider.GetService<DashboardRegistration>()
+        var registration = endpoints.ServiceProvider.GetService<DashboardRegistration>()
             ?? throw new InvalidOperationException(
                 "The Headless dashboard is not registered. Call services.AddHeadlessDashboard(...) before "
                     + "MapHeadlessDashboard()."

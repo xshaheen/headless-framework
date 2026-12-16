@@ -25,15 +25,11 @@ public sealed class PublishedRequeueTests : TestBase
 
         // given: publishes get no retry, so a publish the broker refuses leaves its row Failed for good
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            static setup =>
-            {
-                setup.Options.RetryPolicy.RetryStrategy.MaxRetryAttempts = 0;
-                setup.Options.RetryPolicy.MaxPersistedRetries = 0;
-            }
-        );
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+        {
+            setup.Options.RetryPolicy.RetryStrategy.MaxRetryAttempts = 0;
+            setup.Options.RetryPolicy.MaxPersistedRetries = 0;
+        });
 
         await host.EnqueueAsync("order-sent", AbortToken);
         var succeeded = await host.WaitForPublishedRowAsync(row => row.StatusName == StatusName.Succeeded, AbortToken);

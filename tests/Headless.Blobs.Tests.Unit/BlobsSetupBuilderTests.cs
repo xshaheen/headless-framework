@@ -146,17 +146,11 @@ public sealed class BlobsSetupBuilderTests
         var services = new ServiceCollection();
 
         // when
-        var action = () =>
-            services.AddHeadlessBlobs(setup =>
-                setup.AddNamed(
-                    "docs",
-                    instance =>
-                    {
-                        instance.RegisterProvider(static _ => { });
-                        instance.RegisterProvider(static _ => { });
-                    }
-                )
-            );
+        var action = () => services.AddHeadlessBlobs(setup => setup.AddNamed("docs", instance =>
+                {
+                    instance.RegisterProvider(static _ => { });
+                    instance.RegisterProvider(static _ => { });
+                }));
 
         // then
         action.Should().Throw<InvalidOperationException>().WithMessage("*Multiple providers*'docs'*");
@@ -168,16 +162,11 @@ public sealed class BlobsSetupBuilderTests
         // given
         var namedStorage = Substitute.For<IBlobStorage>();
         var services = new ServiceCollection();
-        services.AddHeadlessBlobs(setup =>
-            setup.AddNamed(
-                "images",
-                instance =>
-                {
-                    var name = instance.Name;
-                    instance.RegisterProvider(svc => svc.AddKeyedSingleton(name, namedStorage));
-                }
-            )
-        );
+        services.AddHeadlessBlobs(setup => setup.AddNamed("images", instance =>
+            {
+                var name = instance.Name;
+                instance.RegisterProvider(svc => svc.AddKeyedSingleton(name, namedStorage));
+            }));
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -211,16 +200,11 @@ public sealed class BlobsSetupBuilderTests
         // given
         var namedStorage = Substitute.For<IBlobStorage>();
         var services = new ServiceCollection();
-        services.AddHeadlessBlobs(setup =>
-            setup.AddNamed(
-                "images",
-                instance =>
-                {
-                    var name = instance.Name;
-                    instance.RegisterProvider(svc => svc.AddKeyedSingleton(name, namedStorage));
-                }
-            )
-        );
+        services.AddHeadlessBlobs(setup => setup.AddNamed("images", instance =>
+            {
+                var name = instance.Name;
+                instance.RegisterProvider(svc => svc.AddKeyedSingleton(name, namedStorage));
+            }));
         await using var provider = services.BuildServiceProvider();
 
         // when

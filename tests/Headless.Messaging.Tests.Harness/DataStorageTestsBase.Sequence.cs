@@ -62,9 +62,7 @@ public abstract partial class DataStorageTestsBase
         await _EndSequencedAttemptAsync(storage, earlier, StatusName.Succeeded, retryDelay: null);
 
         // then
-        (await storage.GetSequenceBlockAsync(later, AbortToken))
-            .Should()
-            .BeNull();
+        (await storage.GetSequenceBlockAsync(later, AbortToken)).Should().BeNull();
     }
 
     [Fact]
@@ -80,9 +78,7 @@ public abstract partial class DataStorageTestsBase
         await _EndSequencedAttemptAsync(storage, earlier, StatusName.Failed, retryDelay: null);
 
         // then
-        (await storage.GetSequenceBlockAsync(later, AbortToken))
-            .Should()
-            .BeNull();
+        (await storage.GetSequenceBlockAsync(later, AbortToken)).Should().BeNull();
     }
 
     [Fact]
@@ -123,9 +119,7 @@ public abstract partial class DataStorageTestsBase
         var otherKey = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyB);
 
         // then
-        (await storage.GetSequenceBlockAsync(otherConsumer, AbortToken))
-            .Should()
-            .BeNull();
+        (await storage.GetSequenceBlockAsync(otherConsumer, AbortToken)).Should().BeNull();
         (await storage.GetSequenceBlockAsync(otherKey, AbortToken)).Should().BeNull();
     }
 
@@ -143,9 +137,7 @@ public abstract partial class DataStorageTestsBase
         await _EndSequencedAttemptAsync(storage, later, StatusName.Succeeded, retryDelay: null);
 
         // then: the terminal row holds no key, so nothing can block it, and it blocks nothing after it
-        (await storage.GetSequenceBlockAsync(later, AbortToken))
-            .Should()
-            .BeNull();
+        (await storage.GetSequenceBlockAsync(later, AbortToken)).Should().BeNull();
         var next = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
         var nextBlock = await storage.GetSequenceBlockAsync(next, AbortToken);
         nextBlock.Should().NotBeNull("the earlier row is still unfinished");

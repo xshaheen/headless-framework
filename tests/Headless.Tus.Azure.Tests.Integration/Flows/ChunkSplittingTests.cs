@@ -68,9 +68,7 @@ public sealed class ChunkSplittingTests : TestBase
         }
 
         // then - 4096 + 4096 + 1808, not one block per 512-byte read
-        (await _GetCommittedBlockSizesAsync(fileId))
-            .Should()
-            .Equal(_ChunkSize, _ChunkSize, 1_808);
+        (await _GetCommittedBlockSizesAsync(fileId)).Should().Equal(_ChunkSize, _ChunkSize, 1_808);
         (await _DownloadAsync(fileId)).Should().BeEquivalentTo(content);
     }
 
@@ -88,9 +86,7 @@ public sealed class ChunkSplittingTests : TestBase
         }
 
         // then - the full first chunk and the partial second one both land
-        (await _store.GetUploadOffsetAsync(fileId, AbortToken))
-            .Should()
-            .Be(5_000);
+        (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(5_000);
         (await _GetCommittedBlockSizesAsync(fileId)).Should().Equal(_ChunkSize, 904);
         (await _DownloadAsync(fileId)).Should().BeEquivalentTo(content.AsSpan(0, 5_000).ToArray());
     }

@@ -168,10 +168,7 @@ public sealed class RedisReplyTransportTests(RedisMessagingFixture fixture) : Te
             var act = () => transport.SendAsync(target, _Reply("forged"), AbortToken).AsTask();
 
             // then
-            ((IReplyTransport)transport)
-                .IsReplyAddress(target)
-                .Should()
-                .BeFalse();
+            ((IReplyTransport)transport).IsReplyAddress(target).Should().BeFalse();
             await act.Should().ThrowAsync<ArgumentException>().WithParameterName("address");
             (await database.StreamLengthAsync(target)).Should().Be(1, "the refused send added no stream entry");
 

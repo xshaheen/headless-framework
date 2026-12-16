@@ -40,11 +40,8 @@ public sealed class MessagingListSearchTests : TestBase
         // given: two published rows, one holding the order number; every log line of the host is captured. The
         // order number holds no digit or hex letter, so a request timing or id in a log line cannot contain it.
         using var logs = new RecordingLoggerProvider();
-        await using var app = await MessagingModuleTestHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services =>
-                services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(logs))
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(logs))
         );
         var storage = app.Services.GetRequiredService<IDataStorage>();
         var order = await storage.StoreMessageAsync(
@@ -123,17 +120,11 @@ public sealed class MessagingListSearchTests : TestBase
     {
         // given: an outbox whose reads end cut off by their deadline, beside the in-memory main store. The outbox ends
         // them at once, and neither deadline can fire, so the main store's answer never races the clock.
-        await using var app = await MessagingModuleTestHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services =>
-            {
-                services.Configure<MessagingDashboardOptions>(options => options.SearchTimeout = _Unhurried);
-                services.AddSingleton(provider =>
-                    _Stores(provider.GetRequiredService<IDataStorage>(), _OutOfTimeOutbox())
-                );
-            }
-        );
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+        {
+            services.Configure<MessagingDashboardOptions>(options => options.SearchTimeout = _Unhurried);
+            services.AddSingleton(provider => _Stores(provider.GetRequiredService<IDataStorage>(), _OutOfTimeOutbox()));
+        });
         var storage = app.Services.GetRequiredService<IDataStorage>();
         var order = await storage.StoreMessageAsync(
             "orders.placed",
@@ -178,13 +169,8 @@ public sealed class MessagingListSearchTests : TestBase
     public async Task should_list_only_queue_rows_for_a_queue_lane_filter_and_name_a_failing_store()
     {
         // given
-        await using var app = await MessagingModuleTestHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services =>
-                services.AddSingleton(provider =>
-                    _Stores(provider.GetRequiredService<IDataStorage>(), _FailingOutbox())
-                )
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddSingleton(provider => _Stores(provider.GetRequiredService<IDataStorage>(), _FailingOutbox()))
         );
         var storage = app.Services.GetRequiredService<IDataStorage>();
         await storage.StoreMessageAsync("orders.placed", _Medium(MessageLane.Bus), cancellationToken: AbortToken);
@@ -277,11 +263,8 @@ public sealed class MessagingListSearchTests : TestBase
             .Returns(new MessageCount(0, false));
         var outbox = _QuietOutbox();
         outbox.GetMonitoringApi().Returns(outboxMonitoring);
-        await using var app = await MessagingModuleTestHost.StartAsync(
-            _time,
-            AbortToken,
-            configure: services =>
-                services.AddSingleton(provider => _Stores(provider.GetRequiredService<IDataStorage>(), outbox))
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+            services.AddSingleton(provider => _Stores(provider.GetRequiredService<IDataStorage>(), outbox))
         );
         var storage = app.Services.GetRequiredService<IDataStorage>();
         foreach (var name in new[] { "orders.a", "orders.b", "orders.c" })

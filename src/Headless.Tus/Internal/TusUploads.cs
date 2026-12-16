@@ -160,8 +160,7 @@ internal sealed class TusUploads(
     {
         var endpoint = _RequireEndpoint(endpointName);
 
-        var httpContext =
-            httpContextAccessor.HttpContext
+        var httpContext = httpContextAccessor.HttpContext
             ?? throw new InvalidOperationException(
                 $"{nameof(ITusUploads)} compares an upload with the caller of the "
                     + "current HTTP request, and there is no current request. Outside a request, call "
@@ -422,8 +421,7 @@ internal sealed class TusUploads(
 
         using (tenantScope.Bind(tenantId))
         {
-            var file =
-                await readableStore.GetFileAsync(fileId, cancellationToken).ConfigureAwait(false)
+            var file = await readableStore.GetFileAsync(fileId, cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException($"The upload {fileId} is no longer in the store.");
 
             return await file.GetContentAsync(cancellationToken).ConfigureAwait(false);

@@ -189,17 +189,12 @@ public sealed class CloudflareSetupTests : CloudflareTestBase
     public void should_reject_an_invalid_token_or_base_url(string apiToken, string apiBaseUrl)
     {
         // given
-        var services = BuildProvider(setup =>
-            setup.AddNamedZone(
-                "media",
-                o =>
-                {
-                    DefaultZone(o);
-                    o.ApiToken = apiToken;
-                    o.ApiBaseUrl = apiBaseUrl;
-                }
-            )
-        );
+        var services = BuildProvider(setup => setup.AddNamedZone("media", o =>
+            {
+                DefaultZone(o);
+                o.ApiToken = apiToken;
+                o.ApiBaseUrl = apiBaseUrl;
+            }));
 
         // when
         var act = () =>

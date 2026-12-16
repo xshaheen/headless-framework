@@ -571,9 +571,8 @@ internal sealed class JobsExecutionTaskHandler
                 retryAfter = owed > TimeSpan.Zero ? owed : TimeSpan.Zero;
             }
 
-            var settled = await _TryShutdownWriteAsync(
-                    context,
-                    () => _internalJobsManager.SettleInterruptedAsync(context, retryAfter, CancellationToken.None)
+            var settled = await _TryShutdownWriteAsync(context, () =>
+                    _internalJobsManager.SettleInterruptedAsync(context, retryAfter, CancellationToken.None)
                 )
                 .ConfigureAwait(false);
 

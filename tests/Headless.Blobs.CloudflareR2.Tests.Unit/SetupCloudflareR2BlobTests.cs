@@ -167,25 +167,21 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
         var services = _CreateServices();
         services.AddHeadlessBlobs(blobs =>
         {
-            blobs.AddNamed(
-                "a",
-                instance =>
-                    instance.UseCloudflareR2(options =>
-                    {
-                        _ConfigureR2(options);
-                        options.HealthCheckContainerName = "bucket-a";
-                        options.PublicContainerBaseUrls["assets"] = "https://a.example.com";
-                    })
+            blobs.AddNamed("a", instance =>
+                instance.UseCloudflareR2(options =>
+                {
+                    _ConfigureR2(options);
+                    options.HealthCheckContainerName = "bucket-a";
+                    options.PublicContainerBaseUrls["assets"] = "https://a.example.com";
+                })
             );
-            blobs.AddNamed(
-                "b",
-                instance =>
-                    instance.UseCloudflareR2(options =>
-                    {
-                        _ConfigureR2(options);
-                        options.HealthCheckContainerName = "bucket-b";
-                        options.EndpointUrl = "http://localhost:9000";
-                    })
+            blobs.AddNamed("b", instance =>
+                instance.UseCloudflareR2(options =>
+                {
+                    _ConfigureR2(options);
+                    options.HealthCheckContainerName = "bucket-b";
+                    options.EndpointUrl = "http://localhost:9000";
+                })
             );
         });
 
@@ -267,16 +263,14 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
                 _ConfigureR2(options);
                 options.HealthCheckContainerName = "default-bucket";
             });
-            blobs.AddNamed(
-                "from-sp",
-                instance =>
-                    instance.UseCloudflareR2(
-                        (options, sp) =>
-                        {
-                            _ConfigureR2(options);
-                            options.HealthCheckContainerName = sp.GetRequiredService<string>();
-                        }
-                    )
+            blobs.AddNamed("from-sp", instance =>
+                instance.UseCloudflareR2(
+                    (options, sp) =>
+                    {
+                        _ConfigureR2(options);
+                        options.HealthCheckContainerName = sp.GetRequiredService<string>();
+                    }
+                )
             );
             blobs.AddNamed("from-config", instance => instance.UseCloudflareR2(config.GetSection("R2")));
         });
@@ -365,14 +359,12 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
         var services = _CreateServices();
         services.AddKeyedSingleton("broken", (_, _) => new S3BlobClient(mockS3, new R2BlobNamingNormalizer()));
         services.AddHeadlessBlobs(blobs =>
-            blobs.AddNamed(
-                "broken",
-                instance =>
-                    instance.UseCloudflareR2(options =>
-                    {
-                        _ConfigureR2(options);
-                        options.HealthCheckContainerName = "missing-bucket";
-                    })
+            blobs.AddNamed("broken", instance =>
+                instance.UseCloudflareR2(options =>
+                {
+                    _ConfigureR2(options);
+                    options.HealthCheckContainerName = "missing-bucket";
+                })
             )
         );
 
@@ -423,14 +415,12 @@ public sealed class SetupCloudflareR2BlobTests : TestBase
         var services = _CreateServices();
         services.AddKeyedSingleton("media", (_, _) => new S3BlobClient(mockS3, new R2BlobNamingNormalizer()));
         services.AddHeadlessBlobs(blobs =>
-            blobs.AddNamed(
-                "media",
-                instance =>
-                    instance.UseCloudflareR2(options =>
-                    {
-                        _ConfigureR2(options);
-                        options.PublicContainerBaseUrls["my.assets"] = "https://cdn.example.com/media";
-                    })
+            blobs.AddNamed("media", instance =>
+                instance.UseCloudflareR2(options =>
+                {
+                    _ConfigureR2(options);
+                    options.PublicContainerBaseUrls["my.assets"] = "https://cdn.example.com/media";
+                })
             )
         );
 

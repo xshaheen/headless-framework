@@ -256,9 +256,8 @@ public sealed class NatsStreamProvisionerTests : TestBase
         // given
         var js = _CreateJetStreamWithoutStreams();
         var options = new NatsMessagingOptions();
-        options.Streams.Own(
-            "ORDERS",
-            stream => stream.Subjects("headless.bus.orders.>").DuplicateWindow(TimeSpan.FromMinutes(30))
+        options.Streams.Own("ORDERS", stream =>
+            stream.Subjects("headless.bus.orders.>").DuplicateWindow(TimeSpan.FromMinutes(30))
         );
         var provisioner = _CreateProvisioner(options);
 
@@ -305,9 +304,8 @@ public sealed class NatsStreamProvisionerTests : TestBase
         // given — the declaration sets a window but leaves the age to DefaultStreamMaxAge
         var js = _CreateJetStreamWithoutStreams();
         var options = new NatsMessagingOptions { DefaultStreamMaxAge = TimeSpan.FromMinutes(1) };
-        options.Streams.Own(
-            "ORDERS",
-            stream => stream.Subjects("headless.bus.orders.>").DuplicateWindow(TimeSpan.FromMinutes(5))
+        options.Streams.Own("ORDERS", stream =>
+            stream.Subjects("headless.bus.orders.>").DuplicateWindow(TimeSpan.FromMinutes(5))
         );
         var provisioner = _CreateProvisioner(options);
 
@@ -388,9 +386,8 @@ public sealed class NatsStreamProvisionerTests : TestBase
         {
             StreamOptions = config => config.NumReplicas = config.NumReplicas == 3 ? 5 : 1,
         };
-        options.Streams.Own(
-            "ORDERS",
-            stream => stream.Subjects("headless.bus.orders.>").Configure(config => config.NumReplicas = 3)
+        options.Streams.Own("ORDERS", stream =>
+            stream.Subjects("headless.bus.orders.>").Configure(config => config.NumReplicas = 3)
         );
         var provisioner = _CreateProvisioner(options);
 
@@ -408,9 +405,8 @@ public sealed class NatsStreamProvisionerTests : TestBase
         // given
         var js = _CreateJetStreamWithoutStreams();
         var options = new NatsMessagingOptions();
-        options.Streams.Own(
-            "ORDERS",
-            stream => stream.Subjects("headless.bus.orders.>").Configure(config => config.Subjects = ["other.>"])
+        options.Streams.Own("ORDERS", stream =>
+            stream.Subjects("headless.bus.orders.>").Configure(config => config.Subjects = ["other.>"])
         );
         var provisioner = _CreateProvisioner(options);
 

@@ -56,8 +56,7 @@ internal sealed class SubscribeInvoker(
         var mediumMessage = context.MediumMessage;
         var descriptor = context.ConsumerDescriptor;
 
-        var messageType =
-            descriptor.MessageType
+        var messageType = descriptor.MessageType
             ?? throw new InvalidOperationException(
                 $"Consumer {descriptor.ConsumerType.Name} of message '{descriptor.MessageName}' declares no message type."
             );

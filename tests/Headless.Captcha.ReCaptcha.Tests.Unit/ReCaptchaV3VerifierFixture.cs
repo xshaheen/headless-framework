@@ -11,15 +11,13 @@ public sealed class ReCaptchaV3VerifierFixture : ICaptchaVerifierFixture, IDispo
 {
     private readonly List<ServiceProvider> _providers = [];
 
-    public string SuccessResponseBody =>
-        """
-            {"success":true,"challenge_ts":"2026-06-21T10:00:00Z","hostname":"example.com","score":0.9,"action":"login","error-codes":[]}
-            """;
+    public string SuccessResponseBody => """
+        {"success":true,"challenge_ts":"2026-06-21T10:00:00Z","hostname":"example.com","score":0.9,"action":"login","error-codes":[]}
+        """;
 
-    public string RejectedResponseBody =>
-        """
-            {"success":false,"error-codes":["timeout-or-duplicate"]}
-            """;
+    public string RejectedResponseBody => """
+        {"success":false,"error-codes":["timeout-or-duplicate"]}
+        """;
 
     public ICaptchaVerifier CreateVerifier(StubSiteVerifyHandler handler)
     {

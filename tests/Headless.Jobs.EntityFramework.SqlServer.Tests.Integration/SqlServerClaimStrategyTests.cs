@@ -546,17 +546,16 @@ internal static class SqlDeadlockVictim
 
     public static SqlException CreateException()
     {
-        var errorConstructor =
-            typeof(SqlError)
-                .GetConstructors(_NonPublicInstance)
-                .FirstOrDefault(candidate =>
-                {
-                    var parameters = candidate.GetParameters();
+        var errorConstructor = typeof(SqlError)
+            .GetConstructors(_NonPublicInstance)
+            .FirstOrDefault(candidate =>
+            {
+                var parameters = candidate.GetParameters();
 
-                    return parameters.Length == 9
-                        && parameters[7].ParameterType == typeof(int)
-                        && parameters[8].ParameterType == typeof(Exception);
-                })
+                return parameters.Length == 9
+                    && parameters[7].ParameterType == typeof(int)
+                    && parameters[8].ParameterType == typeof(Exception);
+            })
             ?? throw new InvalidOperationException("Microsoft.Data.SqlClient no longer exposes the SqlError shape.");
 
         var error = errorConstructor.Invoke([
@@ -572,32 +571,28 @@ internal static class SqlDeadlockVictim
             null,
         ]);
 
-        var errors =
-            (SqlErrorCollection?)
-                Activator.CreateInstance(
-                    typeof(SqlErrorCollection),
-                    _NonPublicInstance,
-                    binder: null,
-                    args: null,
-                    culture: null
-                )
+        var errors = (SqlErrorCollection?)
+            Activator.CreateInstance(
+                typeof(SqlErrorCollection),
+                _NonPublicInstance,
+                binder: null,
+                args: null,
+                culture: null
+            )
             ?? throw new InvalidOperationException("Microsoft.Data.SqlClient no longer exposes SqlErrorCollection.");
-        var add =
-            typeof(SqlErrorCollection).GetMethod("Add", _NonPublicInstance)
+        var add = typeof(SqlErrorCollection).GetMethod("Add", _NonPublicInstance)
             ?? throw new InvalidOperationException(
                 "Microsoft.Data.SqlClient no longer exposes SqlErrorCollection.Add."
             );
         add.Invoke(errors, [error]);
 
-        var create =
-            typeof(SqlException).GetMethod(
-                "CreateException",
-                BindingFlags.Static | BindingFlags.NonPublic,
-                binder: null,
-                [typeof(SqlErrorCollection), typeof(string)],
-                modifiers: null
-            )
-            ?? throw new InvalidOperationException("Microsoft.Data.SqlClient no longer exposes SqlException factory.");
+        var create = typeof(SqlException).GetMethod(
+            "CreateException",
+            BindingFlags.Static | BindingFlags.NonPublic,
+            binder: null,
+            [typeof(SqlErrorCollection), typeof(string)],
+            modifiers: null
+        ) ?? throw new InvalidOperationException("Microsoft.Data.SqlClient no longer exposes SqlException factory.");
 
         return (SqlException)create.Invoke(null, [errors, "17.00.0000"])!;
     }

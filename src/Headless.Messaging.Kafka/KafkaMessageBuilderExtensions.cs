@@ -134,9 +134,8 @@ internal sealed class KafkaMessageConfig<TMessage>(Func<TMessage, string?>? part
             ? []
             :
             [
-                new ProviderHeaderContribution(
-                    KafkaMessagingHeaders.KafkaKey,
-                    message => partitionSelector((TMessage)message)
+                new ProviderHeaderContribution(KafkaMessagingHeaders.KafkaKey, message =>
+                    partitionSelector((TMessage)message)
                 ),
             ];
 }

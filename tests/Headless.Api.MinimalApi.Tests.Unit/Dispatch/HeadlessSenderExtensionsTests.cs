@@ -25,9 +25,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var result = await sender.DispatchAsync(request, AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)result)
-            .StatusCode.Should()
-            .Be(StatusCodes.Status200OK);
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status200OK);
         ((IValueHttpResult)result).Value.Should().Be(new ItemView("a1", "Pen"));
     }
 
@@ -45,9 +43,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var result = await sender.DispatchAsync(request, AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)result)
-            .StatusCode.Should()
-            .Be(StatusCodes.Status404NotFound);
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
     }
 
     [Fact]
@@ -62,9 +58,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var result = await sender.DispatchAsync(request, AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)result)
-            .StatusCode.Should()
-            .Be(StatusCodes.Status204NoContent);
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status204NoContent);
     }
 
     [Fact]
@@ -79,9 +73,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var result = await sender.DispatchCreatedAsync(request, item => $"/items/{item.Id}", AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)result)
-            .StatusCode.Should()
-            .Be(StatusCodes.Status201Created);
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status201Created);
         result.Location.Should().Be("/items/a1");
     }
 
@@ -98,9 +90,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var located = await sender.DispatchAcceptedAsync(request, item => $"/jobs/{item.Id}", AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)bare)
-            .StatusCode.Should()
-            .Be(StatusCodes.Status202Accepted);
+        ((IStatusCodeHttpResult)bare).StatusCode.Should().Be(StatusCodes.Status202Accepted);
         ((IValueHttpResult)bare).Value.Should().Be(new ItemView("j1", "Pen"));
         bare.Location.Should().BeNull();
         ((IStatusCodeHttpResult)located).StatusCode.Should().Be(StatusCodes.Status202Accepted);
@@ -120,9 +110,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var located = await sender.DispatchAcceptedAsync(request, "/jobs/archive-a1", AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)bare)
-            .StatusCode.Should()
-            .Be(StatusCodes.Status202Accepted);
+        ((IStatusCodeHttpResult)bare).StatusCode.Should().Be(StatusCodes.Status202Accepted);
         bare.Location.Should().BeNull();
         ((IStatusCodeHttpResult)located).StatusCode.Should().Be(StatusCodes.Status202Accepted);
         located.Location.Should().Be("/jobs/archive-a1");
@@ -140,9 +128,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var unit = await sender.DispatchAcceptedAsync((ArchiveItem?)null, "/jobs/x", AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)valued)
-            .StatusCode.Should()
-            .Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)valued).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         ((IStatusCodeHttpResult)located).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         located.Location.Should().BeNull();
         ((IStatusCodeHttpResult)unit).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
@@ -184,9 +170,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         await valued.ExecuteAsync(httpContext);
 
         // then
-        ((IStatusCodeHttpResult)valued)
-            .StatusCode.Should()
-            .Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)valued).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         ((IStatusCodeHttpResult)unit).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         ((IStatusCodeHttpResult)created).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         await sender.DidNotReceiveWithAnyArgs().Send(default(GetItem)!, AbortToken);
@@ -281,9 +265,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var acceptedUnitLocated = await sender.DispatchAcceptedAsync(archive, "/jobs/a1", AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)ok)
-            .StatusCode.Should()
-            .Be(StatusCodes.Status200OK);
+        ((IStatusCodeHttpResult)ok).StatusCode.Should().Be(StatusCodes.Status200OK);
         ((IValueHttpResult)ok).Value.Should().Be(new ItemView("a1", "Pen"));
         ((IStatusCodeHttpResult)noContent).StatusCode.Should().Be(StatusCodes.Status204NoContent);
         ((IStatusCodeHttpResult)created).StatusCode.Should().Be(StatusCodes.Status201Created);
@@ -312,9 +294,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var acceptedUnit = await sender.DispatchAcceptedAsync((ArchiveItemCommand?)null, "/jobs/x", AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)ok)
-            .StatusCode.Should()
-            .Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)ok).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         ((IStatusCodeHttpResult)noContent).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         ((IStatusCodeHttpResult)created).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         ((IStatusCodeHttpResult)acceptedValued).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
@@ -340,9 +320,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var nullUnit = await sender.DispatchAsync((CheckItemQuery?)null, AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)ok)
-            .StatusCode.Should()
-            .Be(StatusCodes.Status200OK);
+        ((IStatusCodeHttpResult)ok).StatusCode.Should().Be(StatusCodes.Status200OK);
         ((IValueHttpResult)ok).Value.Should().Be(new ItemView("a1", "Pen"));
         ((IStatusCodeHttpResult)noContent).StatusCode.Should().Be(StatusCodes.Status204NoContent);
         ((IStatusCodeHttpResult)nullValued).StatusCode.Should().Be(StatusCodes.Status400BadRequest);

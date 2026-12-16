@@ -32,8 +32,7 @@ internal static class DataKeyScope
     )
     {
         // The message is built only when it is thrown: the scope resolves on every encrypt, decrypt, and blind index.
-        var resolved =
-            scope
+        var resolved = scope
             ?? currentTenant.Id
             ?? throw new MissingTenantContextException(
                 $"{operation} '{purpose}' needs a tenant: no scope was given and no tenant is current. Wrap the call in "

@@ -48,9 +48,7 @@ public abstract class DataProtectionKeyRingProvisioningTestsBase : TestBase
         await provider.ProvisionResourcesAsync(AbortToken);
 
         // then: the container exists and holds exactly one key, and verify passes.
-        (await _ContainerExistsAsync(provider))
-            .Should()
-            .BeTrue();
+        (await _ContainerExistsAsync(provider)).Should().BeTrue();
         (await _ListBlobNamesAsync(provider))
             .Should()
             .ContainSingle(name => name.EndsWith(".xml", StringComparison.Ordinal));
@@ -88,9 +86,7 @@ public abstract class DataProtectionKeyRingProvisioningTestsBase : TestBase
         await host.Services.WaitForWarmupAsync(AbortToken).Bounded();
 
         // then
-        (await _CheckReadinessAsync(host.Services))
-            .Status.Should()
-            .Be(HealthStatus.Healthy);
+        (await _CheckReadinessAsync(host.Services)).Status.Should().Be(HealthStatus.Healthy);
         (await _ListBlobNamesAsync(host.Services)).Should().ContainSingle();
         await host.StopAsync(AbortToken);
     }
@@ -128,9 +124,7 @@ public abstract class DataProtectionKeyRingProvisioningTestsBase : TestBase
         await host.Services.WaitForWarmupAsync(AbortToken).Bounded();
 
         // then: the validation's retry reads the provisioned ring.
-        (await _CheckReadinessAsync(host.Services))
-            .Status.Should()
-            .Be(HealthStatus.Healthy);
+        (await _CheckReadinessAsync(host.Services)).Status.Should().Be(HealthStatus.Healthy);
         (await _ListBlobNamesAsync(host.Services)).Should().ContainSingle();
         await host.StopAsync(AbortToken);
     }

@@ -62,8 +62,7 @@ internal sealed class MessagingStores
         Argument.IsNotNull(outboxes);
         Argument.IsNotNull(options);
 
-        var primary =
-            outboxes.Primary
+        var primary = outboxes.Primary
             ?? throw new InvalidOperationException(
                 "The Messaging dashboard module (AddMessaging) reads the messaging storage, and this host has none. "
                     + "Configure a storage inside AddHeadlessMessaging(...), such as UsePostgreSql(...)."

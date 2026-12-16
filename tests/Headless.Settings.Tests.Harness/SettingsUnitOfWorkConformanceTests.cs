@@ -43,9 +43,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         }
 
         // and the committed value is read once the unit committed
-        (await _GlobalAsync(manager))
-            .Should()
-            .Be("dark");
+        (await _GlobalAsync(manager)).Should().Be("dark");
     }
 
     [Fact]
@@ -63,9 +61,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         }
 
         // then
-        (await _StoredAsync(host, SettingValueProviderNames.Global, null))
-            .Should()
-            .BeEmpty();
+        (await _StoredAsync(host, SettingValueProviderNames.Global, null)).Should().BeEmpty();
         (await _GlobalAsync(host.Services.GetRequiredService<ISettingManager>())).Should().BeNull();
     }
 
@@ -85,9 +81,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         }
 
         // then the tenant inherits instead of storing a copy
-        (await _StoredAsync(host, SettingValueProviderNames.Global, null))
-            .Should()
-            .ContainSingle();
+        (await _StoredAsync(host, SettingValueProviderNames.Global, null)).Should().ContainSingle();
         (await _StoredAsync(host, SettingValueProviderNames.Tenant, "t1")).Should().BeEmpty();
     }
 
@@ -109,9 +103,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         }
 
         // then
-        (await _StoredAsync(host, SettingValueProviderNames.Tenant, "t1"))
-            .Should()
-            .BeEmpty();
+        (await _StoredAsync(host, SettingValueProviderNames.Tenant, "t1")).Should().BeEmpty();
         (await _TenantAsync(manager)).Should().BeNull();
     }
 
@@ -158,17 +150,14 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
     private async Task<IHost> _StartHostAsync()
     {
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var host = fixture.CreateHost(
-            _Schema,
-            configureServices: services =>
-            {
-                services.AddSettingDefinitionProvider<ThemeSettingDefinitionProvider>();
-                // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
-                services.AddSingleton(Substitute.For<IDistributedLock>());
-                // The User provider takes the current user; these tests write Global and Tenant values only.
-                services.AddSingleton(Substitute.For<ICurrentUser>());
-            }
-        );
+        var host = fixture.CreateHost(_Schema, configureServices: services =>
+        {
+            services.AddSettingDefinitionProvider<ThemeSettingDefinitionProvider>();
+            // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
+            services.AddSingleton(Substitute.For<IDistributedLock>());
+            // The User provider takes the current user; these tests write Global and Tenant values only.
+            services.AddSingleton(Substitute.For<ICurrentUser>());
+        });
         await host.StartAsync(AbortToken);
 
         return host;

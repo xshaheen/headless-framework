@@ -101,8 +101,8 @@ internal sealed class KafkaConsumerClient : IConsumerClient
 
         _serviceProvider = serviceProvider;
         _envelopeGate = serviceProvider.GetService<TransportEnvelopeGate>() ?? TransportEnvelopeGate.Strict;
-        _logger =
-            serviceProvider.GetService<ILogger<KafkaConsumerClient>>() ?? NullLogger<KafkaConsumerClient>.Instance;
+        _logger = serviceProvider.GetService<ILogger<KafkaConsumerClient>>()
+            ?? NullLogger<KafkaConsumerClient>.Instance;
         _consumerConfig = consumerConfig;
         _consumerFactory = consumerFactory ?? _BuildConsumer;
         _adminClientFactory = adminClientFactory ?? KafkaTopics.BuildAdminClient;

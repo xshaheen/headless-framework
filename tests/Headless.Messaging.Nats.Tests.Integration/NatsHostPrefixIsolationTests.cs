@@ -133,12 +133,8 @@ public sealed class NatsHostPrefixIsolationTests(NatsFixture fixture) : TestBase
                 // The session stands in for a deployed host and its topology at once, so the client creates it.
                 .CreateAsync(new ConsumerClientRequest(group, 1, lane) { ProvisionsTopology = true }, AbortToken);
             await consumer.SubscribeAsync(await consumer.FetchMessageNamesAsync([name], AbortToken), AbortToken);
-            session = new TransportConsumerConformanceSession(
-                name,
-                producer,
-                consumer,
-                _Quiet,
-                async () => await provider.DisposeAsync()
+            session = new TransportConsumerConformanceSession(name, producer, consumer, _Quiet, async () =>
+                await provider.DisposeAsync()
             );
             await session.StartAsync(cancellationToken: AbortToken);
             return session;

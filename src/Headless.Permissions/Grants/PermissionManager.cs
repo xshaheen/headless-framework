@@ -450,8 +450,7 @@ public sealed class PermissionManager(
         CancellationToken cancellationToken
     )
     {
-        var permission =
-            await definitionManager.FindAsync(permissionName, cancellationToken).ConfigureAwait(false)
+        var permission = await definitionManager.FindAsync(permissionName, cancellationToken).ConfigureAwait(false)
             ?? throw new ConflictException(errorsDescriptor.PermissionIsNotDefined(permissionName));
 
         _EnsureWritable(permission, providerName);
@@ -559,8 +558,8 @@ public sealed class PermissionManager(
     private IPermissionGrantProvider _FindProvider(string providerName)
     {
         return grantProviderManager.ValueProviders.FirstOrDefault(m =>
-                string.Equals(m.Name, providerName, StringComparison.Ordinal)
-            ) ?? throw new ConflictException(errorsDescriptor.PermissionsProviderNotFound(providerName));
+            string.Equals(m.Name, providerName, StringComparison.Ordinal)
+        ) ?? throw new ConflictException(errorsDescriptor.PermissionsProviderNotFound(providerName));
     }
 
     /// <summary>

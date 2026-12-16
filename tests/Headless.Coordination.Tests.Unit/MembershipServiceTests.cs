@@ -489,9 +489,7 @@ public sealed class MembershipServiceTests : TestBase
         sut.LocalMembershipLostToken.IsCancellationRequested.Should().BeFalse();
 
         // and the next beat attempt fail-stops instead of renewing
-        (await sut.HeartbeatAsync(AbortToken))
-            .Should()
-            .BeFalse();
+        (await sut.HeartbeatAsync(AbortToken)).Should().BeFalse();
         sut.LocalMembershipLostToken.IsCancellationRequested.Should().BeTrue();
     }
 

@@ -96,16 +96,15 @@ public abstract record ApiResultError
             return null;
         }
 
-        var descriptor =
-            this switch
-            {
-                ForbiddenError forbidden => forbidden.Error,
-                UnauthorizedError unauthorized => unauthorized.Error,
-                PreconditionFailedError precondition => precondition.Error,
-                TooManyRequestsError limited => limited.Error,
-                ServiceUnavailableError unavailable => unavailable.Error,
-                _ => null,
-            } ?? ToErrorDescriptor();
+        var descriptor = this switch
+        {
+            ForbiddenError forbidden => forbidden.Error,
+            UnauthorizedError unauthorized => unauthorized.Error,
+            PreconditionFailedError precondition => precondition.Error,
+            TooManyRequestsError limited => limited.Error,
+            ServiceUnavailableError unavailable => unavailable.Error,
+            _ => null,
+        } ?? ToErrorDescriptor();
 
         destination?.Add(descriptor);
         return destination is null ? descriptor : null;

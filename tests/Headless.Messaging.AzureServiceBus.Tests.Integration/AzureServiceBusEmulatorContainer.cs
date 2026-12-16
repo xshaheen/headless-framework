@@ -130,9 +130,8 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
             .WithWaitStrategy(
                 Wait.ForUnixContainer()
                     // Bounded, because an emulator whose internal queue fails to start never logs this line.
-                    .UntilMessageIsLogged(
-                        "Emulator Service is Successfully Up!",
-                        wait => wait.WithTimeout(TimeSpan.FromMinutes(5))
+                    .UntilMessageIsLogged("Emulator Service is Successfully Up!", wait =>
+                        wait.WithTimeout(TimeSpan.FromMinutes(5))
                     )
             )
             .Build();
@@ -219,8 +218,7 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
     private static byte[] _WithIdentityQueue(byte[] config, string identityQueue)
     {
         var root = JsonNode.Parse(config)?.AsObject() ?? throw new InvalidOperationException("Config.json is empty.");
-        var queues =
-            root["UserConfig"]?["Namespaces"]?[0]?["Queues"]?.AsArray()
+        var queues = root["UserConfig"]?["Namespaces"]?[0]?["Queues"]?.AsArray()
             ?? throw new InvalidOperationException("Config.json declares no queues to copy.");
 
         var identity = queues[0]!.DeepClone();

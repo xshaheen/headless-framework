@@ -99,11 +99,8 @@ public sealed class RetryDispatchAttemptTests : TestBase
     {
         var (storage, counter) = _CreateCountingReleaseStorage();
         var hookCalls = 0;
-        var attempt = RetryDispatchAttempt.TryCreate(
-            storage,
-            MessageType.Subscribe,
-            _CreateLeasedMessage(),
-            () => hookCalls++
+        var attempt = RetryDispatchAttempt.TryCreate(storage, MessageType.Subscribe, _CreateLeasedMessage(), () =>
+            hookCalls++
         );
         attempt.Should().NotBeNull();
         attempt!.TryQueue().Should().BeTrue();
@@ -120,11 +117,8 @@ public sealed class RetryDispatchAttemptTests : TestBase
     {
         var (storage, _) = _CreateCountingReleaseStorage();
         var hookCalls = 0;
-        var attempt = RetryDispatchAttempt.TryCreate(
-            storage,
-            MessageType.Subscribe,
-            _CreateLeasedMessage(),
-            () => hookCalls++
+        var attempt = RetryDispatchAttempt.TryCreate(storage, MessageType.Subscribe, _CreateLeasedMessage(), () =>
+            hookCalls++
         );
         attempt!.TryQueue().Should().BeTrue();
 
@@ -139,11 +133,8 @@ public sealed class RetryDispatchAttemptTests : TestBase
     {
         var (storage, counter) = _CreateCountingReleaseStorage();
         var hookCalls = 0;
-        var attempt = RetryDispatchAttempt.TryCreate(
-            storage,
-            MessageType.Subscribe,
-            _CreateLeasedMessage(),
-            () => hookCalls++
+        var attempt = RetryDispatchAttempt.TryCreate(storage, MessageType.Subscribe, _CreateLeasedMessage(), () =>
+            hookCalls++
         );
         attempt!.TryQueue().Should().BeTrue();
         attempt.TryStart().Should().BeTrue();

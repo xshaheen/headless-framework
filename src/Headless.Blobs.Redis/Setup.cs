@@ -101,31 +101,26 @@ public static class SetupRedisBlob
         var normalizer = new CrossOsNamingNormalizer();
         services.AddKeyedSingleton(name, new BlobNamingNormalizerRegistration(normalizer));
 
-        services.AddKeyedSingleton<IBlobStorage>(
-            name,
-            (serviceProvider, _) =>
-                new RedisBlobStorage(
-                    Options.Create(
-                        serviceProvider.GetRequiredService<IOptionsMonitor<RedisBlobStorageOptions>>().Get(name)
-                    ),
-                    serviceProvider.GetRequiredService<IJsonSerializer>(),
-                    normalizer,
-                    serviceProvider.GetRequiredService<TimeProvider>()
-                )
+        services.AddKeyedSingleton<IBlobStorage>(name, (serviceProvider, _) =>
+            new RedisBlobStorage(
+                Options.Create(
+                    serviceProvider.GetRequiredService<IOptionsMonitor<RedisBlobStorageOptions>>().Get(name)
+                ),
+                serviceProvider.GetRequiredService<IJsonSerializer>(),
+                normalizer,
+                serviceProvider.GetRequiredService<TimeProvider>()
+            )
         );
 
         // Keyed container-management capability for this named instance, sharing the same per-instance multiplexer
         // and normalizer as the keyed storage so the manager targets the same backing hashes. Separate registration
         // (resolve via DI), not a cast from the keyed storage.
-        services.AddKeyedSingleton<IBlobContainerManager>(
-            name,
-            (serviceProvider, _) =>
-            {
-                var options = serviceProvider.GetRequiredService<IOptionsMonitor<RedisBlobStorageOptions>>().Get(name);
+        services.AddKeyedSingleton<IBlobContainerManager>(name, (serviceProvider, _) =>
+        {
+            var options = serviceProvider.GetRequiredService<IOptionsMonitor<RedisBlobStorageOptions>>().Get(name);
 
-                return new RedisBlobContainerManager(options.ConnectionMultiplexer, normalizer);
-            }
-        );
+            return new RedisBlobContainerManager(options.ConnectionMultiplexer, normalizer);
+        });
 
         return services;
     }

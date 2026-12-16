@@ -282,9 +282,7 @@ public sealed class EfTestInterceptorsTests : TestBase
         await using (var db = _CreateContext(connection, skipOneFailTwo))
         {
             // Match 1 succeeds (skipped).
-            (await db.Items.ToListAsync(AbortToken))
-                .Should()
-                .ContainSingle();
+            (await db.Items.ToListAsync(AbortToken)).Should().ContainSingle();
             skipOneFailTwo.Fired.Should().BeFalse();
 
             // Matches 2 and 3 fail.
@@ -296,11 +294,7 @@ public sealed class EfTestInterceptorsTests : TestBase
             skipOneFailTwo.MatchedCount.Should().Be(3);
 
             // Match 4 succeeds.
-            (await db.Items.ToListAsync(AbortToken))
-                .Should()
-                .ContainSingle()
-                .Which.Name.Should()
-                .Be("retried");
+            (await db.Items.ToListAsync(AbortToken)).Should().ContainSingle().Which.Name.Should().Be("retried");
         }
     }
 

@@ -105,9 +105,7 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         await db.SaveChangesAsync(AbortToken);
 
         // then
-        (await db.Set<AuditLogEntry>().CountAsync(AbortToken))
-            .Should()
-            .Be(2);
+        (await db.Set<AuditLogEntry>().CountAsync(AbortToken)).Should().Be(2);
         _RowsCounted(capture).Should().Be(2);
         capture.Of(_RowsWritten).Should().OnlyContain(m => Equals(m.Tags.GetValueOrDefault(_StorageTag), _Storage));
     }
@@ -163,9 +161,7 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         await db.SaveChangesAsync(AbortToken);
 
         // then
-        (await db.Set<AuditLogEntry>().CountAsync(AbortToken))
-            .Should()
-            .Be(1);
+        (await db.Set<AuditLogEntry>().CountAsync(AbortToken)).Should().Be(1);
         _RowsCounted(capture).Should().Be(1);
     }
 
@@ -239,9 +235,7 @@ public sealed class AuditLogRowsWrittenMetricsTests : TestBase
         }
 
         // then
-        (await db.Set<AuditLogEntry>().CountAsync(AbortToken))
-            .Should()
-            .Be(1);
+        (await db.Set<AuditLogEntry>().CountAsync(AbortToken)).Should().Be(1);
         _RowsCounted(capture).Should().Be(0);
     }
 

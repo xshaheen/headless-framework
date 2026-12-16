@@ -339,9 +339,7 @@ public sealed class FieldEncryptorTests : TestBase
         await hostA.Manager.ShredAsync("charity-ttl", AbortToken);
 
         // Host B still holds the unwrapped key until its cache entry expires.
-        (await hostB.Encryptor.DecryptStringAsync(encrypted, context, AbortToken))
-            .Should()
-            .Be(_NationalId);
+        (await hostB.Encryptor.DecryptStringAsync(encrypted, context, AbortToken)).Should().Be(_NationalId);
 
         hostB.Clock.Advance(TimeSpan.FromMinutes(5));
 
@@ -398,14 +396,11 @@ public sealed class FieldEncryptorTests : TestBase
 
         _store.Snapshot().Should().OnlyContain(k => k.WrappedKey.KekId == EncryptionTestHost.KeyTwo);
 
-        using var after = new EncryptionTestHost(
-            _store,
-            keys: o =>
-            {
-                o.Keys[EncryptionTestHost.KeyTwo] = EncryptionTestHost.KeyTwoValue;
-                o.ActiveKeyId = EncryptionTestHost.KeyTwo;
-            }
-        );
+        using var after = new EncryptionTestHost(_store, keys: o =>
+        {
+            o.Keys[EncryptionTestHost.KeyTwo] = EncryptionTestHost.KeyTwoValue;
+            o.ActiveKeyId = EncryptionTestHost.KeyTwo;
+        });
         (await after.Encryptor.DecryptStringAsync(encrypted, context, AbortToken)).Should().Be(_NationalId);
     }
 

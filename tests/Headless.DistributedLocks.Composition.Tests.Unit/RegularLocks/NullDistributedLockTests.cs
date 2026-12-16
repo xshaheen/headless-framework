@@ -102,9 +102,7 @@ public sealed class NullDistributedLockTests : TestBase
         await using var lease = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
 
         // when / then
-        (await provider.IsLockedAsync(resource, AbortToken))
-            .Should()
-            .BeFalse();
+        (await provider.IsLockedAsync(resource, AbortToken)).Should().BeFalse();
         (await provider.GetLeaseIdAsync(resource, AbortToken)).Should().BeNull();
         (await provider.GetExpirationAsync(resource, AbortToken)).Should().BeNull();
         (await provider.GetLockInfoAsync(resource, AbortToken)).Should().BeNull();

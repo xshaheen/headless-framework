@@ -27,11 +27,8 @@ public sealed class ConsumeFailurePolicyTests : TestBase
     {
         // given: one immediate and two delayed retries, so four attempts in all
         var probe = new PipelineProbe { Behavior = static (_, _, _) => throw new InvalidOperationException("boom") };
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            static setup =>
-                setup.DefaultFailurePolicy(policy => policy.Immediate(1).Delayed(2, _RetryDelay, _RetryDelay))
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            setup.DefaultFailurePolicy(policy => policy.Immediate(1).Delayed(2, _RetryDelay, _RetryDelay))
         );
 
         // when: the first dispatch runs the first attempt and the immediate retry, then schedules a delayed retry
@@ -74,13 +71,10 @@ public sealed class ConsumeFailurePolicyTests : TestBase
             ? new ArgumentException("bad order", nameof(permanent))
             : new OrderRejectedException();
         var probe = new PipelineProbe { Behavior = (_, _, _) => throw failure };
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            static setup =>
-                setup.DefaultFailurePolicy(policy =>
-                    policy.Immediate(2).Delayed(2, _RetryDelay, _RetryDelay).FailOn<OrderRejectedException>()
-                )
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            setup.DefaultFailurePolicy(policy =>
+                policy.Immediate(2).Delayed(2, _RetryDelay, _RetryDelay).FailOn<OrderRejectedException>()
+            )
         );
 
         // when
@@ -139,13 +133,10 @@ public sealed class ConsumeFailurePolicyTests : TestBase
         {
             Behavior = static (_, _, _) => throw new TimeoutException("dependency timed out"),
         };
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            static setup =>
-                setup.DefaultFailurePolicy(policy =>
-                    policy.Immediate(2).Delayed(2, _RetryDelay, _RetryDelay).FailOn<TimeoutException>()
-                )
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            setup.DefaultFailurePolicy(policy =>
+                policy.Immediate(2).Delayed(2, _RetryDelay, _RetryDelay).FailOn<TimeoutException>()
+            )
         );
         host.Faults.RefuseStoreWrite(StorageOperation.ChangeReceiveRetryState);
 
@@ -168,10 +159,8 @@ public sealed class ConsumeFailurePolicyTests : TestBase
     {
         // given: immediate retries are allowed, and the success write of the first attempt fails
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(
-            probe,
-            AbortToken,
-            static setup => setup.DefaultFailurePolicy(policy => policy.Immediate(2))
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            setup.DefaultFailurePolicy(policy => policy.Immediate(2))
         );
         host.Faults.FailStore(StorageOperation.ChangeReceiveRetryState);
 
@@ -202,9 +191,8 @@ public sealed class ConsumeFailurePolicyTests : TestBase
             setup =>
             {
                 setup.DefaultFailurePolicy(policy => policy.Immediate(2));
-                setup.Tune(
-                    PipelineOrderConsumer.Identity,
-                    consumer => consumer.UseMiddleware<ScopedStateRecordingMiddleware>()
+                setup.Tune(PipelineOrderConsumer.Identity, consumer =>
+                    consumer.UseMiddleware<ScopedStateRecordingMiddleware>()
                 );
                 setup.Options.RetryPolicy.OnTerminal = (info, cancellationToken) =>
                 {

@@ -114,8 +114,9 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
     private IServiceProvider _SingletonServices() => _boundServices ?? _GetApplicationServices();
 
     private IServiceProvider _GetApplicationServices() =>
-        _applicationServices ??=
-            _db.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()?.ApplicationServiceProvider
+        _applicationServices ??= _db.GetService<IDbContextOptions>()
+            .FindExtension<CoreOptionsExtension>()
+            ?.ApplicationServiceProvider
             ?? throw new InvalidOperationException(
                 $"'{_db.GetType().Name}' has no service provider. Resolve it from DI, create it through "
                     + "IDbContextFactory, or build its options with UseApplicationServiceProvider(...)."

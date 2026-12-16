@@ -116,14 +116,11 @@ public sealed class ReCaptchaVerdictPolicyTests : TestBase
     {
         using var handler = new StubSiteVerifyHandler();
         handler.EnqueueJson(HttpStatusCode.OK, _V3Body(0.9f, action: "signup", hostname: "Example.com"));
-        var verifier = _v3.CreateVerifier(
-            handler,
-            o =>
-            {
-                o.ExpectedAction = "signup";
-                o.ExpectedHostName = "example.com";
-            }
-        );
+        var verifier = _v3.CreateVerifier(handler, o =>
+        {
+            o.ExpectedAction = "signup";
+            o.ExpectedHostName = "example.com";
+        });
 
         var result = await verifier.VerifyAsync(new CaptchaVerifyRequest { Response = "token" }, AbortToken);
 

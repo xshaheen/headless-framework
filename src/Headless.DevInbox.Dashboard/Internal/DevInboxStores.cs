@@ -34,8 +34,7 @@ internal sealed record DevInboxStores(
     public static DevInboxStores Resolve(IServiceProvider services)
     {
         // An absent environment counts as not Development: a host that cannot say where it runs never shows captures.
-        var environment =
-            services.GetService<IHostEnvironment>()
+        var environment = services.GetService<IHostEnvironment>()
             ?? throw new InvalidOperationException(
                 NotDevelopmentMessage
                     + "This host registers no IHostEnvironment. Register AddDevInbox only when "

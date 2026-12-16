@@ -57,9 +57,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         var fileId = await _store.CreateFileAsync(10 * _MiB, metadata, AbortToken);
 
         // then
-        (await _store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .Be(10 * _MiB);
+        (await _store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(10 * _MiB);
         (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(0);
         (await _store.GetUploadMetadataAsync(fileId, AbortToken)).Should().Be(metadata);
         (await _store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
@@ -82,9 +80,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         var fileId = await _store.CreateFileAsync(100, metadata, AbortToken);
 
         // then
-        (await _store.GetUploadMetadataAsync(fileId, AbortToken))
-            .Should()
-            .Be(metadata);
+        (await _store.GetUploadMetadataAsync(fileId, AbortToken)).Should().Be(metadata);
     }
 
     [Fact]
@@ -105,9 +101,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         var fileId = await _store.CreateFileAsync(0, metadata, AbortToken);
 
         // then - an empty finished object and a completed record exist before any PATCH, and no state object
-        (await _raw.GetSizeAsync(_raw.Keys.FinishedObject(fileId), AbortToken))
-            .Should()
-            .Be(0);
+        (await _raw.GetSizeAsync(_raw.Keys.FinishedObject(fileId), AbortToken)).Should().Be(0);
         (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
         var record = await _raw.ReadCompletedRecordAsync(fileId, AbortToken);
         record!.UploadLength.Should().Be(0);
@@ -131,9 +125,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         var fileId = await _store.CreatePartialFileAsync(0, metadata: null, AbortToken);
 
         // then
-        (await _raw.GetSizeAsync(_raw.Keys.FinishedObject(fileId), AbortToken))
-            .Should()
-            .Be(0);
+        (await _raw.GetSizeAsync(_raw.Keys.FinishedObject(fileId), AbortToken)).Should().Be(0);
         (await _store.GetUploadConcatAsync(fileId, AbortToken)).Should().BeOfType<FileConcatPartial>();
     }
 
@@ -148,9 +140,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         await _store.SetUploadLengthAsync(fileId, 5_000, AbortToken);
 
         // then
-        (await _store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .Be(5_000);
+        (await _store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(5_000);
         (await _raw.ReadStateAsync(fileId, AbortToken))!.Status.Should().Be(TusS3UploadStatus.Active);
     }
 
@@ -221,9 +211,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         state.ExpiresAtBeforeCompleting.Should().BeCloseTo(expires, TimeSpan.FromMilliseconds(1));
 
         // and the client still sees a deferred length at the same offset, with no expiry, so it declares again
-        (await _store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .BeNull();
+        (await _store.GetUploadLengthAsync(fileId, AbortToken)).Should().BeNull();
         (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
         (await _store.GetExpirationAsync(fileId, AbortToken)).Should().BeNull();
         var different = () => _store.SetUploadLengthAsync(fileId, 2_000, AbortToken);
@@ -234,9 +222,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         await _store.SetUploadLengthAsync(fileId, content.Length, AbortToken);
 
         // then - the upload is complete, with its bytes as one object and no working set left
-        (await _store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .Be(content.Length);
+        (await _store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(content.Length);
         (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
         (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
         (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();

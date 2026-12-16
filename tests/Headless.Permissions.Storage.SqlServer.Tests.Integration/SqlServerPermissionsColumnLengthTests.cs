@@ -25,15 +25,12 @@ public sealed class SqlServerPermissionsColumnLengthTests(SqlServerPermissionsFi
     {
         // given — widths no other test configures, so the captured statement is this test's own
         await fixture.DropSchemaAsync(_Schema, AbortToken);
-        using var host = fixture.CreateHost(
-            _Schema,
-            options =>
-            {
-                options.PermissionGrantsNameMaxLength = 133;
-                options.PermissionGrantsProviderNameMaxLength = 67;
-                options.PermissionGrantsProviderKeyMaxLength = 131;
-            }
-        );
+        using var host = fixture.CreateHost(_Schema, options =>
+        {
+            options.PermissionGrantsNameMaxLength = 133;
+            options.PermissionGrantsProviderNameMaxLength = 67;
+            options.PermissionGrantsProviderKeyMaxLength = 131;
+        });
         await host.StartAsync(AbortToken);
         var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
         await using var connection = new SqlConnection(fixture.ConnectionString);

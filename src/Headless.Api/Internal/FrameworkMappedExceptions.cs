@@ -88,9 +88,8 @@ internal static class FrameworkMappedExceptions
         for (var current = type; current is not null && current != typeof(Exception); current = current.BaseType)
         {
             if (
-                Array.Exists(
-                    _FrameworkExceptionNames,
-                    name => string.Equals(current.FullName, name, StringComparison.Ordinal)
+                Array.Exists(_FrameworkExceptionNames, name =>
+                    string.Equals(current.FullName, name, StringComparison.Ordinal)
                 )
             )
             {

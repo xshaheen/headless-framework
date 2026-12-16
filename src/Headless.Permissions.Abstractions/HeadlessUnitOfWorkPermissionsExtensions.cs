@@ -37,13 +37,11 @@ public static class HeadlessUnitOfWorkPermissionsExtensions
             {
                 Argument.IsNotNull(unitOfWork);
 
-                var feature =
-                    unitOfWork.GetFeature<IUnitOfWorkPermissions>()
+                var feature = unitOfWork.GetFeature<IUnitOfWorkPermissions>()
                     ?? throw new InvalidOperationException(_NotRegisteredMessage);
 
-                return unitOfWork.GetOrAdd(
-                    feature,
-                    static (unit, permissions) => new UnitOfWorkPermissions(permissions, unit)
+                return unitOfWork.GetOrAdd(feature, static (unit, permissions) =>
+                    new UnitOfWorkPermissions(permissions, unit)
                 );
             }
         }

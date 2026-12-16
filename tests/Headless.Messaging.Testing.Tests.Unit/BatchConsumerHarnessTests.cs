@@ -334,9 +334,8 @@ public sealed class BatchConsumerHarnessTests : TestBase
                     setup.UseInMemory();
                     setup.UseInMemoryStorage();
                     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
-                    setup.Tune(
-                        BatchOrderProjection.Identity,
-                        consumer => consumer.Batch(maxSize, TimeSpan.FromSeconds(1))
+                    setup.Tune(BatchOrderProjection.Identity, consumer =>
+                        consumer.Batch(maxSize, TimeSpan.FromSeconds(1))
                     );
                 });
 

@@ -167,9 +167,7 @@ public sealed class InMemoryReplyTransportTests : TestBase
         await transport.SendAsync(address, _Reply("second"), AbortToken);
 
         // then
-        (await second.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken))
-            .Should()
-            .Be("second");
+        (await second.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken)).Should().Be("second");
     }
 
     private static MemoryQueue _CreateQueue() => new(NullLogger<MemoryQueue>.Instance);

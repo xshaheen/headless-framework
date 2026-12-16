@@ -117,7 +117,9 @@ public sealed class SqlServerSequencesStorageInitializerTests(SqlServerSequences
                 AbortToken,
                 ("table", $"{schema}.{SqlServerSequencesOptions.DefaultTableName}")
             )
-        ).Should().Be(3);
+        )
+            .Should()
+            .Be(3);
         await host.StopAsync(AbortToken);
     }
 

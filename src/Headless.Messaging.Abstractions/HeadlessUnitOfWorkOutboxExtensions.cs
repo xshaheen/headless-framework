@@ -35,19 +35,15 @@ public static class HeadlessUnitOfWorkOutboxExtensions
             {
                 Argument.IsNotNull(unitOfWork);
 
-                return unitOfWork.GetOrAdd(
-                    unitOfWork,
-                    static (unit, _) =>
-                    {
-                        var outbox =
-                            unit.GetFeature<IUnitOfWorkOutbox>()
-                            ?? throw new InvalidOperationException(
-                                "No messaging outbox is registered for this unit of work. Call AddHeadlessMessaging during startup to register it."
-                            );
+                return unitOfWork.GetOrAdd(unitOfWork, static (unit, _) =>
+                {
+                    var outbox = unit.GetFeature<IUnitOfWorkOutbox>()
+                        ?? throw new InvalidOperationException(
+                            "No messaging outbox is registered for this unit of work. Call AddHeadlessMessaging during startup to register it."
+                        );
 
-                        return new UnitOfWorkOutbox(outbox, unit);
-                    }
-                );
+                    return new UnitOfWorkOutbox(outbox, unit);
+                });
             }
         }
     }

@@ -80,8 +80,7 @@ internal sealed class FluentValidationSchemaTransformer : IOpenApiSchemaTransfor
             // type for inherited properties) or ConstructorInfo (for positional records). Resolve the concrete
             // [AsParameters] type so rules on or included by the derived validator apply, and an unrelated base
             // validator does not leak onto a derived query.
-            var containerType =
-                asParameterTypes.FirstOrDefault(type => type == declaringType)
+            var containerType = asParameterTypes.FirstOrDefault(type => type == declaringType)
                 ?? asParameterTypes.FirstOrDefault(type => declaringType.IsAssignableFrom(type));
 
             if (containerType is null || _GetValidator(services, containerType) is not { } validator)
@@ -188,8 +187,8 @@ internal sealed class FluentValidationSchemaTransformer : IOpenApiSchemaTransfor
     // One logger per transformer, which belongs to one application's document; a race only creates a spare logger.
     private ILogger _GetLogger(IServiceProvider services)
     {
-        return _logger ??=
-            (ILogger?)services.GetService<ILoggerFactory>()?.CreateLogger<FluentValidationSchemaTransformer>()
+        return _logger ??= (ILogger?)
+            services.GetService<ILoggerFactory>()?.CreateLogger<FluentValidationSchemaTransformer>()
             ?? NullLogger.Instance;
     }
 
@@ -201,8 +200,8 @@ internal sealed class FluentValidationSchemaTransformer : IOpenApiSchemaTransfor
 
         public RuleApplier(IServiceProvider services, ILogger logger)
         {
-            var options =
-                services.GetService<IOptions<HeadlessOpenApiOptions>>()?.Value ?? new HeadlessOpenApiOptions();
+            var options = services.GetService<IOptions<HeadlessOpenApiOptions>>()?.Value
+                ?? new HeadlessOpenApiOptions();
             _logger = logger;
             _rules = options.GetFluentValidationRules();
             _throwOnError = options.ThrowOnSchemaProcessingError;

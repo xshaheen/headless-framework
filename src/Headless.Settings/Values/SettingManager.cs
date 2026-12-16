@@ -526,8 +526,7 @@ public sealed class SettingManager(
     {
         Argument.IsNotNull(settingName);
 
-        var setting =
-            await definitionManager.FindAsync(settingName, cancellationToken).ConfigureAwait(false)
+        var setting = await definitionManager.FindAsync(settingName, cancellationToken).ConfigureAwait(false)
             ?? throw new ConflictException(errorsDescriptor.NotDefined(settingName));
 
         if (!_AllowsProvider(setting, providerName))
@@ -998,8 +997,7 @@ public sealed class SettingManager(
             Argument.IsNotNull(providerName);
         }
 
-        var definition =
-            await definitionManager.FindAsync(settingName, cancellationToken).ConfigureAwait(false)
+        var definition = await definitionManager.FindAsync(settingName, cancellationToken).ConfigureAwait(false)
             ?? throw new ConflictException(errorsDescriptor.NotDefined(settingName));
 
         return await _CoreGetOrDefaultAsync(

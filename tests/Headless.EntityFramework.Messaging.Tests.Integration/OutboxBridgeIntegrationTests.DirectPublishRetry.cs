@@ -177,8 +177,7 @@ public sealed partial class OutboxBridgeIntegrationTests
             {
                 // Enlisted in the save's unit of work: the row joins that transaction, and the write forfeits
                 // execution-strategy replay for the rest of the unit — which is what this case pins.
-                var unitOfWork =
-                    db.UnitOfWork()
+                var unitOfWork = db.UnitOfWork()
                     ?? throw new InvalidOperationException("The save pipeline must have bound a unit to the context.");
 
                 await unitOfWork.Outbox.PublishAsync(new OrderShipped(evidence.Key), cancellationToken);

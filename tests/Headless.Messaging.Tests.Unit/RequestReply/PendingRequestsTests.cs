@@ -180,11 +180,8 @@ public sealed class PendingRequestsTests : TestBase
 
         // when
         var registrations = new PendingRegistration[calls.Count];
-        Parallel.For(
-            0,
-            calls.Count,
-            new ParallelOptions { CancellationToken = AbortToken },
-            i => registrations[i] = pending.TryRegister(calls[i], _Timeout, CancellationToken.None)
+        Parallel.For(0, calls.Count, new ParallelOptions { CancellationToken = AbortToken }, i =>
+            registrations[i] = pending.TryRegister(calls[i], _Timeout, CancellationToken.None)
         );
 
         // then

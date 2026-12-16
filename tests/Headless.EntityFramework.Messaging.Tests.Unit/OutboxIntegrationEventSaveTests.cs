@@ -77,17 +77,13 @@ public sealed class OutboxIntegrationEventSaveTests : TestBase
             await db.SaveChangesAsync(AbortToken);
 
             // The message waits on the unit until it commits.
-            (await _DurableMessageCountAsync(host.Harness))
-                .Should()
-                .Be(0);
+            (await _DurableMessageCountAsync(host.Harness)).Should().Be(0);
 
             await unit.RollbackAsync();
         }
 
         // then — neither the order nor its message survived
-        (await _DurableMessageCountAsync(host.Harness))
-            .Should()
-            .Be(0);
+        (await _DurableMessageCountAsync(host.Harness)).Should().Be(0);
         (await _OrderCountAsync(host.Harness)).Should().Be(0);
         host.Harness.Published.Should().BeEmpty();
     }

@@ -228,9 +228,7 @@ public abstract partial class DataStorageTestsBase
             );
 
         // when
-        (await store("fingerprint-group", "v1:poison"))
-            .Should()
-            .BeTrue();
+        (await store("fingerprint-group", "v1:poison")).Should().BeTrue();
         (await store("fingerprint-group ", "v1:deserialization")).Should().BeTrue();
 
         // then: two rows, whose stored identities still differ byte for byte, each with its own failure

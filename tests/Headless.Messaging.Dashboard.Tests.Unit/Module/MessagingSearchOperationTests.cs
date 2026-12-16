@@ -34,12 +34,8 @@ public sealed class MessagingSearchOperationTests : TestBase
         // given: two failures for good, one holding the order number; every log line of the host is captured
         const string searched = "ord-secret-991";
         using var logs = new RecordingLoggerProvider();
-        await using var app = await MessagingCommandHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services =>
-                services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(logs))
+        await using var app = await MessagingCommandHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(logs))
         );
         var storage = app.Services.GetRequiredService<IDataStorage>();
         var match = await MessagingCommandHost.InboxFailureAsync(
@@ -256,25 +252,20 @@ public sealed class MessagingSearchOperationTests : TestBase
         var outbox = _QuietOutbox();
         outbox.GetPublishedOperationsApi().Returns(operations);
 
-        return MessagingCommandHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services =>
-            {
-                services.Configure<MessagingDashboardOptions>(options =>
-                    options.SearchTimeout = TimeSpan.FromMilliseconds(300)
-                );
-                services.AddSingleton(provider => new MessagingStores(
-                    "node-a",
-                    [
-                        new("primary", provider.GetRequiredService<IDataStorage>(), HoldsReceived: true),
-                        new(_Outbox, outbox, HoldsReceived: false),
-                    ],
-                    TimeSpan.FromMilliseconds(200)
-                ));
-            }
-        );
+        return MessagingCommandHost.StartAsync(_time, _log, AbortToken, configure: services =>
+        {
+            services.Configure<MessagingDashboardOptions>(options =>
+                options.SearchTimeout = TimeSpan.FromMilliseconds(300)
+            );
+            services.AddSingleton(provider => new MessagingStores(
+                "node-a",
+                [
+                    new("primary", provider.GetRequiredService<IDataStorage>(), HoldsReceived: true),
+                    new(_Outbox, outbox, HoldsReceived: false),
+                ],
+                TimeSpan.FromMilliseconds(200)
+            ));
+        });
     }
 
     // The change publisher polls every store in the background; an outbox that refuses those reads stays out of it.

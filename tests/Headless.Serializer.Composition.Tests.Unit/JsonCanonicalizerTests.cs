@@ -197,13 +197,13 @@ public sealed class JsonCanonicalizerTests
     [Theory]
     [InlineData(
         """
-            "\ud800"
-            """
+        "\ud800"
+        """
     )]
     [InlineData(
         """
-            {"\udc00":1}
-            """
+        {"\udc00":1}
+        """
     )]
     public void should_throw_when_string_has_lone_surrogate(string input)
     {

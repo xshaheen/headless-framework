@@ -122,9 +122,7 @@ public sealed class RedisStreamWakeTests : TestBase
         _onWake!(_WakeChannel, RedisValue.EmptyString);
 
         // then
-        (await secondRead.WaitAsync(TimeSpan.FromSeconds(5), AbortToken))
-            .Should()
-            .BeTrue();
+        (await secondRead.WaitAsync(TimeSpan.FromSeconds(5), AbortToken)).Should().BeTrue();
         await _database
             .Received(2)
             .StreamReadAsync(

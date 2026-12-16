@@ -55,14 +55,11 @@ public sealed class RequireIfMatchAttributeTests : TestBase
         var (context, ifMatch) = _CreateContext("\"revision-42\"");
         var called = false;
 
-        await new IfMatchActionFilter().OnActionExecutionAsync(
-            context,
-            () =>
-            {
-                called = true;
-                return Task.FromResult(new ActionExecutedContext(context, [], new object()));
-            }
-        );
+        await new IfMatchActionFilter().OnActionExecutionAsync(context, () =>
+        {
+            called = true;
+            return Task.FromResult(new ActionExecutedContext(context, [], new object()));
+        });
 
         called.Should().BeTrue();
         ifMatch.EntityTag.Should().Be(EntityTag.CreateStrong("revision-42"));
@@ -71,9 +68,8 @@ public sealed class RequireIfMatchAttributeTests : TestBase
     [Fact]
     public async Task should_return_400_when_configured_if_match_validator_rejects_tag()
     {
-        var (context, _) = _CreateContext(
-            "\"revision-42\"",
-            configure: options => options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
+        var (context, _) = _CreateContext("\"revision-42\"", configure: options =>
+            options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
         );
 
         await new IfMatchActionFilter().OnActionExecutionAsync(context, _Next);
@@ -92,14 +88,12 @@ public sealed class RequireIfMatchAttributeTests : TestBase
     public async Task should_accept_tag_when_configured_if_match_validator_accepts_it()
     {
         var expected = EntityTag.FromUInt32(42);
-        var (context, ifMatch) = _CreateContext(
-            expected.HeaderValue,
-            configure: options => options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
+        var (context, ifMatch) = _CreateContext(expected.HeaderValue, configure: options =>
+            options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
         );
 
-        await new IfMatchActionFilter().OnActionExecutionAsync(
-            context,
-            () => Task.FromResult(new ActionExecutedContext(context, [], new object()))
+        await new IfMatchActionFilter().OnActionExecutionAsync(context, () =>
+            Task.FromResult(new ActionExecutedContext(context, [], new object()))
         );
 
         ifMatch.EntityTag.Should().Be(expected);
@@ -132,14 +126,11 @@ public sealed class RequireIfMatchAttributeTests : TestBase
         var (context, ifMatch) = _CreateContext(ifNoneMatch: "*", allowCreateOnly: true);
         var called = false;
 
-        await new IfMatchActionFilter().OnActionExecutionAsync(
-            context,
-            () =>
-            {
-                called = true;
-                return Task.FromResult(new ActionExecutedContext(context, [], new object()));
-            }
-        );
+        await new IfMatchActionFilter().OnActionExecutionAsync(context, () =>
+        {
+            called = true;
+            return Task.FromResult(new ActionExecutedContext(context, [], new object()));
+        });
 
         called.Should().BeTrue();
         ifMatch.IsCreateOnly.Should().BeTrue();
@@ -167,9 +158,8 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             _ConventionEndpoint(new RequireIfMatchAttribute { AllowCreateOnly = true })
         );
 
-        await new IfMatchActionFilter().OnActionExecutionAsync(
-            allowedByAction,
-            () => Task.FromResult(new ActionExecutedContext(allowedByAction, [], new object()))
+        await new IfMatchActionFilter().OnActionExecutionAsync(allowedByAction, () =>
+            Task.FromResult(new ActionExecutedContext(allowedByAction, [], new object()))
         );
         await new IfMatchActionFilter().OnActionExecutionAsync(strictAction, _Next);
 
@@ -196,9 +186,8 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             new RequireIfMatchAttribute { AllowCreateOnly = actionAllowsCreateOnly },
         ];
 
-        await new IfMatchActionFilter().OnActionExecutionAsync(
-            context,
-            () => Task.FromResult(new ActionExecutedContext(context, [], new object()))
+        await new IfMatchActionFilter().OnActionExecutionAsync(context, () =>
+            Task.FromResult(new ActionExecutedContext(context, [], new object()))
         );
 
         ifMatch.IsCreateOnly.Should().Be(expectedCreateOnly);
@@ -254,14 +243,11 @@ public sealed class RequireIfMatchAttributeTests : TestBase
         var (context, _) = _CreateContext(requiresIfMatch: false);
         var called = false;
 
-        await new IfMatchActionFilter().OnActionExecutionAsync(
-            context,
-            () =>
-            {
-                called = true;
-                return Task.FromResult(new ActionExecutedContext(context, [], new object()));
-            }
-        );
+        await new IfMatchActionFilter().OnActionExecutionAsync(context, () =>
+        {
+            called = true;
+            return Task.FromResult(new ActionExecutedContext(context, [], new object()));
+        });
 
         called.Should().BeTrue();
         context.Result.Should().BeNull();

@@ -142,9 +142,7 @@ public sealed class PeerChangeReaderTests : TestBase
         }
 
         // then
-        (await stale.WaitAsync(_WaitTimeout, AbortToken))
-            .Node.Should()
-            .Be("node-b");
+        (await stale.WaitAsync(_WaitTimeout, AbortToken)).Node.Should().Be("node-b");
         (_time.GetUtcNow() - leftAt).Should().BeLessThanOrEqualTo(TimeSpan.FromSeconds(5));
         _publisher
             .Events.Should()
@@ -180,9 +178,7 @@ public sealed class PeerChangeReaderTests : TestBase
         await Task.WhenAll(reset, restarted).WaitAsync(_WaitTimeout, AbortToken);
 
         // then: node B's views refetch, because changes made while it was gone are not in the new feed
-        (await reset)
-            .Node.Should()
-            .Be("node-b");
+        (await reset).Node.Should().Be("node-b");
     }
 
     [Fact]
@@ -199,12 +195,10 @@ public sealed class PeerChangeReaderTests : TestBase
         var restarted = _network.NextCallAsync(call => _IsStart(call, "node-b"));
 
         // when: node B answers every read with a cursor it does not know, as after a restart
-        _network.Answer(
-            "node-b",
-            request =>
-                request.RequestUri!.AbsolutePath.EndsWith("/peer/changes", StringComparison.Ordinal)
-                    ? new HttpResponseMessage(HttpStatusCode.Gone)
-                    : null
+        _network.Answer("node-b", request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/peer/changes", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.Gone)
+                : null
         );
         _time.Advance(PeerChangeReader.PollInterval);
         await reset.WaitAsync(_WaitTimeout, AbortToken);
@@ -212,9 +206,7 @@ public sealed class PeerChangeReaderTests : TestBase
         await restarted.WaitAsync(_WaitTimeout, AbortToken);
 
         // then
-        (await reset)
-            .Node.Should()
-            .Be("node-b");
+        (await reset).Node.Should().Be("node-b");
         _publisher.Events.Should().NotContain(e => string.Equals(e.Kind, "stale", StringComparison.Ordinal));
     }
 

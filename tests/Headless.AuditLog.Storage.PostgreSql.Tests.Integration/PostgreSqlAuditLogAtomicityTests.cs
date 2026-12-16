@@ -53,9 +53,7 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
         }
 
         // then
-        (await _CountRowsByActionAsync(action))
-            .Should()
-            .Be(expectedRows);
+        (await _CountRowsByActionAsync(action)).Should().Be(expectedRows);
     }
 
     [Theory]
@@ -76,9 +74,7 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
         await store.SaveAsync([_NewEntry(action)], savingContext: new object(), AbortToken);
 
         // then
-        (await _CountRowsByActionAsync(action))
-            .Should()
-            .Be(1);
+        (await _CountRowsByActionAsync(action)).Should().Be(1);
     }
 
     [Theory]
@@ -129,9 +125,7 @@ public sealed class PostgreSqlAuditLogAtomicityTests(PostgreSqlAuditLogFixture f
         await store.SaveAsync([_NewEntry("atomicity.warn_once")], new WarnOnceSavingContext(), AbortToken);
 
         // then
-        (await _CountRowsByActionAsync("atomicity.warn_once"))
-            .Should()
-            .Be(2);
+        (await _CountRowsByActionAsync("atomicity.warn_once")).Should().Be(2);
         logs.Entries.Should()
             .ContainSingle(entry =>
                 entry.Level == LogLevel.Warning

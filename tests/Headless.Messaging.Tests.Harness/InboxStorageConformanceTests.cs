@@ -552,9 +552,7 @@ public abstract class InboxStorageConformanceTests : TestBase
         if (orphaned)
         {
             // Orphan deferral releases the claim; re-lease so the due-time mutation below runs under a live fence.
-            (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken))
-                .Should()
-                .BeTrue();
+            (await storage.DeferReceivedInboxOrphanAsync(message, AbortToken)).Should().BeTrue();
             await _LeaseAndReserveAsync(storage, message);
         }
 

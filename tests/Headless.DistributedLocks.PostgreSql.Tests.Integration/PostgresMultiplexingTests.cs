@@ -67,9 +67,7 @@ public sealed class PostgresMultiplexingTests(PostgreSqlDistributedLockFixture f
 
         // Both readers are confirmed held server-side (count == 2), and they sit on two distinct backend pids — the
         // colliding second acquirer was dedicated to its own physical connection rather than sharing the first's.
-        (await locks.GetReaderCountAsync(resource, AbortToken))
-            .Should()
-            .Be(2);
+        (await locks.GetReaderCountAsync(resource, AbortToken)).Should().Be(2);
         pids.Should().HaveCount(2, "the colliding shared lock must be dedicated to a separate backend connection");
     }
 

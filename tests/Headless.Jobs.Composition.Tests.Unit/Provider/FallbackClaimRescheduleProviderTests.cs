@@ -87,9 +87,7 @@ public sealed class FallbackClaimRescheduleProviderTests : TestBase
         rescheduled!.ExecutionTime = _Now.AddHours(1);
         (await provider.UpdateTimeJobsAsync([rescheduled], AbortToken)).Should().Be(1);
         // The frozen clock stamps the edit with the stamp the candidate already carries.
-        (await provider.GetTimeJobByIdAsync(root.Id, AbortToken))!
-            .UpdatedAt.Should()
-            .Be(candidate.UpdatedAt);
+        (await provider.GetTimeJobByIdAsync(root.Id, AbortToken))!.UpdatedAt.Should().Be(candidate.UpdatedAt);
 
         var claimed = await provider.QueueTimeJobsAsync([candidate], AbortToken).ToArrayAsync(AbortToken);
 

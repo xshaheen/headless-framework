@@ -203,30 +203,23 @@ public sealed class JobsModuleCommandsTests : TestBase
     {
         // given
         var requeued = false;
-        await using var node = JobsModuleNode.Create(
-            _time,
-            backend: inner =>
-                InterceptedJobsDashboardBackend.Wrap(
-                    inner,
-                    (method, _, proceed) =>
-                    {
-                        if (string.Equals(method, nameof(IJobsDashboardWriter.RequeueAsync), StringComparison.Ordinal))
-                        {
-                            requeued = true;
-                        }
-                        else if (
-                            requeued
-                            && string.Equals(method, nameof(IJobsDashboardReader.GetRunAsync), StringComparison.Ordinal)
-                        )
-                        {
-                            return Task.FromException<JobRunSummary?>(
-                                new InvalidOperationException("Store unreachable")
-                            );
-                        }
-
-                        return proceed();
-                    }
+        await using var node = JobsModuleNode.Create(_time, backend: inner =>
+            InterceptedJobsDashboardBackend.Wrap(inner, (method, _, proceed) =>
+            {
+                if (string.Equals(method, nameof(IJobsDashboardWriter.RequeueAsync), StringComparison.Ordinal))
+                {
+                    requeued = true;
+                }
+                else if (
+                    requeued
+                    && string.Equals(method, nameof(IJobsDashboardReader.GetRunAsync), StringComparison.Ordinal)
                 )
+                {
+                    return Task.FromException<JobRunSummary?>(new InvalidOperationException("Store unreachable"));
+                }
+
+                return proceed();
+            })
         );
         var job = JobsModuleNode.FailedJob(_time.GetUtcNow());
         await node.Store.AddTimeJobsAsync([job], AbortToken);
@@ -245,40 +238,23 @@ public sealed class JobsModuleCommandsTests : TestBase
     {
         // given
         var paused = false;
-        await using var node = JobsModuleNode.Create(
-            _time,
-            backend: inner =>
-                InterceptedJobsDashboardBackend.Wrap(
-                    inner,
-                    (method, _, proceed) =>
-                    {
-                        if (
-                            string.Equals(
-                                method,
-                                nameof(IJobsDashboardWriter.PauseCronJobAsync),
-                                StringComparison.Ordinal
-                            )
-                        )
-                        {
-                            paused = true;
-                        }
-                        else if (
-                            paused
-                            && string.Equals(
-                                method,
-                                nameof(IJobsDashboardReader.GetCronJobAsync),
-                                StringComparison.Ordinal
-                            )
-                        )
-                        {
-                            return Task.FromException<CronJobEntity?>(
-                                new InvalidOperationException("Store unreachable")
-                            );
-                        }
-
-                        return proceed();
-                    }
+        await using var node = JobsModuleNode.Create(_time, backend: inner =>
+            InterceptedJobsDashboardBackend.Wrap(inner, (method, _, proceed) =>
+            {
+                if (string.Equals(method, nameof(IJobsDashboardWriter.PauseCronJobAsync), StringComparison.Ordinal))
+                {
+                    paused = true;
+                }
+                else if (
+                    paused
+                    && string.Equals(method, nameof(IJobsDashboardReader.GetCronJobAsync), StringComparison.Ordinal)
                 )
+                {
+                    return Task.FromException<CronJobEntity?>(new InvalidOperationException("Store unreachable"));
+                }
+
+                return proceed();
+            })
         );
         var cronJob = JobsModuleNode.CronJob();
         await node.Store.InsertCronJobsAsync([cronJob], AbortToken);
@@ -342,14 +318,10 @@ public sealed class JobsModuleCommandsTests : TestBase
     )
     {
         // given: the rule check reads the cron job as allowed, and another writer changes it before this write lands
-        await using var node = JobsModuleNode.Create(
-            _time,
-            backend: inner =>
-                InterceptedJobsDashboardBackend.Wrap(
-                    inner,
-                    (method, _, proceed) =>
-                        string.Equals(method, write, StringComparison.Ordinal) ? Task.FromResult(false) : proceed()
-                )
+        await using var node = JobsModuleNode.Create(_time, backend: inner =>
+            InterceptedJobsDashboardBackend.Wrap(inner, (method, _, proceed) =>
+                string.Equals(method, write, StringComparison.Ordinal) ? Task.FromResult(false) : proceed()
+            )
         );
         var cronJob = JobsModuleNode.CronJob(paused: paused);
         await node.Store.InsertCronJobsAsync([cronJob], AbortToken);
@@ -432,16 +404,12 @@ public sealed class JobsModuleCommandsTests : TestBase
     )
     {
         // given: the rule check allows the requeue, and the store's own rule refuses it
-        await using var node = JobsModuleNode.Create(
-            _time,
-            backend: inner =>
-                InterceptedJobsDashboardBackend.Wrap(
-                    inner,
-                    (method, _, proceed) =>
-                        string.Equals(method, nameof(IJobsDashboardWriter.RequeueAsync), StringComparison.Ordinal)
-                            ? Task.FromResult(outcome)
-                            : proceed()
-                )
+        await using var node = JobsModuleNode.Create(_time, backend: inner =>
+            InterceptedJobsDashboardBackend.Wrap(inner, (method, _, proceed) =>
+                string.Equals(method, nameof(IJobsDashboardWriter.RequeueAsync), StringComparison.Ordinal)
+                    ? Task.FromResult(outcome)
+                    : proceed()
+            )
         );
         var job = JobsModuleNode.FailedJob(_time.GetUtcNow());
         await node.Store.AddTimeJobsAsync([job], AbortToken);
@@ -460,16 +428,12 @@ public sealed class JobsModuleCommandsTests : TestBase
     public async Task should_refuse_a_delete_when_the_run_changed_while_deleting()
     {
         // given: the run changes after it was read, so the store's guarded delete removes nothing
-        await using var node = JobsModuleNode.Create(
-            _time,
-            backend: inner =>
-                InterceptedJobsDashboardBackend.Wrap(
-                    inner,
-                    (method, _, proceed) =>
-                        string.Equals(method, nameof(IJobsDashboardWriter.DeleteAsync), StringComparison.Ordinal)
-                            ? Task.FromResult(false)
-                            : proceed()
-                )
+        await using var node = JobsModuleNode.Create(_time, backend: inner =>
+            InterceptedJobsDashboardBackend.Wrap(inner, (method, _, proceed) =>
+                string.Equals(method, nameof(IJobsDashboardWriter.DeleteAsync), StringComparison.Ordinal)
+                    ? Task.FromResult(false)
+                    : proceed()
+            )
         );
         var job = JobsModuleNode.FailedJob(_time.GetUtcNow());
         await node.Store.AddTimeJobsAsync([job], AbortToken);

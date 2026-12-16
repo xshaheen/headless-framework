@@ -519,9 +519,7 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
         await client.ResumeAsync(AbortToken);
 
         // Resume only opens the gate before first ListeningAsync startup.
-        ((int)startedField.GetValue(client)!)
-            .Should()
-            .Be(0);
+        ((int)startedField.GetValue(client)!).Should().Be(0);
     }
 
     [Theory]

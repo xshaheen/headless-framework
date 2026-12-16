@@ -128,9 +128,7 @@ public abstract partial class DataStorageTestsBase
         }
 
         // and: the reservation against the counter the row does hold succeeds
-        (await _ReserveAttemptAsync(storage, published, claimed, originalInlineAttempts: 0))
-            .Should()
-            .BeTrue();
+        (await _ReserveAttemptAsync(storage, published, claimed, originalInlineAttempts: 0)).Should().BeTrue();
     }
 
     [Guarantee("MSG-LEASE-02")]
@@ -166,9 +164,7 @@ public abstract partial class DataStorageTestsBase
         }
 
         // and: a holder of an earlier generation cannot renew it
-        (await _RenewAsync(storage, published, staleHolder, lease))
-            .Should()
-            .BeFalse();
+        (await _RenewAsync(storage, published, staleHolder, lease)).Should().BeFalse();
 
         // and: a second past the original lease, another node cannot take the row
         await _ElapseForRowsAsync(published, TimeSpan.FromSeconds(11), message.StorageId);

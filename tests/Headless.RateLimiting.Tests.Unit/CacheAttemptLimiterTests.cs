@@ -249,9 +249,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
         var act = async () => await limiter.ResetAsync(stub, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<ArgumentException>())
-            .Which.ParamName.Should()
-            .Be("attempt");
+        (await act.Should().ThrowAsync<ArgumentException>()).Which.ParamName.Should().Be("attempt");
     }
 
     [Theory]
@@ -317,9 +315,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
         var act = async () => await failingLimiter.ResetAsync(attempt, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<AttemptLimiterUnavailableException>())
-            .Which.Purpose.Should()
-            .Be(_Purpose);
+        (await act.Should().ThrowAsync<AttemptLimiterUnavailableException>()).Which.Purpose.Should().Be(_Purpose);
     }
 
     [Fact]

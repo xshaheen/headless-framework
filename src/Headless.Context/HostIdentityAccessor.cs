@@ -25,13 +25,8 @@ public sealed class HostIdentityAccessor : IHostIdentityAccessor
         IGuidGenerator guidGenerator,
         ILogger<HostIdentityAccessor>? logger = null
     )
-        : this(
-            options,
-            buildInformation,
-            guidGenerator,
-            logger,
-            Environment.GetEnvironmentVariable,
-            static () => Environment.MachineName
+        : this(options, buildInformation, guidGenerator, logger, Environment.GetEnvironmentVariable, static () =>
+            Environment.MachineName
         ) { }
 
     internal HostIdentityAccessor(
@@ -58,8 +53,7 @@ public sealed class HostIdentityAccessor : IHostIdentityAccessor
         }
 
         ApplicationName = options.ApplicationName ?? buildInformation.GetTitle() ?? "Unknown";
-        HostName =
-            options.HostName
+        HostName = options.HostName
             ?? _DiscoverHostName(
                 getEnvironmentVariable,
                 getMachineName,

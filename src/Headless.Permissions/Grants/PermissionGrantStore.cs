@@ -21,8 +21,9 @@ public sealed class PermissionGrantStore(
     ILogger<PermissionGrantStore> logger
 ) : IPermissionGrantStore
 {
-    private readonly IPermissionGrantRepository _repository =
-        (repository as IPermissionGrantRepositoryForStore)?.ForStore(cache) ?? repository;
+    private readonly IPermissionGrantRepository _repository = (
+        repository as IPermissionGrantRepositoryForStore
+    )?.ForStore(cache) ?? repository;
 
     private readonly TimeSpan _cacheExpiration = managementOptions.Value.GrantCacheExpiration;
 
@@ -180,8 +181,7 @@ public sealed class PermissionGrantStore(
             {
                 var name = distinctNames[n];
                 var cacheKey = cacheKeys[(k * distinctNames.Length) + n];
-                var item =
-                    newCacheItems.GetValueOrDefault(cacheKey)
+                var item = newCacheItems.GetValueOrDefault(cacheKey)
                     ?? (cacheItemsMap.TryGetValue(cacheKey, out var cached) && cached.HasValue ? cached.Value : null);
 
                 statuses[name] = PermissionGrantStatus.From(item?.IsGranted);

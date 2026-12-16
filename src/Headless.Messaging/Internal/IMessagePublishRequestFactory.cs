@@ -245,8 +245,7 @@ internal sealed class MessagePublishRequestFactory(
             headers[Headers.DeliverBy] = deadline.ToString("O", CultureInfo.InvariantCulture);
         }
 
-        var affinityKey =
-            options?.RoutingAffinityKey
+        var affinityKey = options?.RoutingAffinityKey
             ?? _ResolveRoutingAffinityKeyFromSelector(metadata, contentObj, declaredMessageType);
 
         if (affinityKey is not null)

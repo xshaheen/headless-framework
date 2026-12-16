@@ -88,8 +88,7 @@ internal sealed class TusS3UploadState
     /// <exception cref="InvalidDataException">The JSON is not a state object this build can read.</exception>
     public static TusS3UploadState FromJson(ReadOnlySpan<byte> json)
     {
-        var state =
-            TusS3JsonContext.Read(json, TusS3JsonContext.Default.TusS3UploadState)
+        var state = TusS3JsonContext.Read(json, TusS3JsonContext.Default.TusS3UploadState)
             ?? throw new InvalidDataException("The tus upload state object is empty.");
 
         TusS3JsonContext.EnsureReadableSchema(state.SchemaVersion, CurrentSchemaVersion);
@@ -173,8 +172,7 @@ internal sealed class TusS3CompletedRecord
     /// <exception cref="InvalidDataException">The JSON is not a completed record this build can read.</exception>
     public static TusS3CompletedRecord FromJson(ReadOnlySpan<byte> json)
     {
-        var record =
-            TusS3JsonContext.Read(json, TusS3JsonContext.Default.TusS3CompletedRecord)
+        var record = TusS3JsonContext.Read(json, TusS3JsonContext.Default.TusS3CompletedRecord)
             ?? throw new InvalidDataException("The tus completed record is empty.");
 
         TusS3JsonContext.EnsureReadableSchema(record.SchemaVersion, CurrentSchemaVersion);

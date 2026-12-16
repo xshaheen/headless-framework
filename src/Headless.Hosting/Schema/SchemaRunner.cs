@@ -91,10 +91,8 @@ public sealed partial class SchemaRunner(
     /// </exception>
     public Task<SchemaRunnerResult> ApplyAsync(CancellationToken cancellationToken = default)
     {
-        return SchemaRunnerTelemetry.ObserveAsync(
-            SchemaRunnerMode.Apply,
-            _timeProvider,
-            pass => _ApplyAsync(pass, cancellationToken)
+        return SchemaRunnerTelemetry.ObserveAsync(SchemaRunnerMode.Apply, _timeProvider, pass =>
+            _ApplyAsync(pass, cancellationToken)
         );
     }
 
@@ -136,10 +134,8 @@ public sealed partial class SchemaRunner(
     )
     {
         // One pass span covers the fatal-mismatch check too, so a startup that fails on history reads as a failed pass.
-        return SchemaRunnerTelemetry.ObserveAsync(
-            mode,
-            _timeProvider,
-            pass => _RunAsync(mode, pass, cancellationToken)
+        return SchemaRunnerTelemetry.ObserveAsync(mode, _timeProvider, pass =>
+            _RunAsync(mode, pass, cancellationToken)
         );
     }
 
@@ -190,10 +186,8 @@ public sealed partial class SchemaRunner(
     /// <exception cref="SchemaRunnerException">A connection could not be opened or the history could not be read.</exception>
     public Task<IReadOnlyList<SchemaMismatch>> VerifyAsync(CancellationToken cancellationToken = default)
     {
-        return SchemaRunnerTelemetry.ObserveAsync(
-            SchemaRunnerMode.Verify,
-            _timeProvider,
-            pass => _VerifyAsync(pass, cancellationToken)
+        return SchemaRunnerTelemetry.ObserveAsync(SchemaRunnerMode.Verify, _timeProvider, pass =>
+            _VerifyAsync(pass, cancellationToken)
         );
     }
 

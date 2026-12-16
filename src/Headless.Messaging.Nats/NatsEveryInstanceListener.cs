@@ -311,9 +311,8 @@ internal sealed class NatsEveryInstanceListener
     {
         if (
             _owner.IsDisposed
-            || !Array.Exists(
-                Volatile.Read(ref _everyInstanceSubscriptions),
-                subscription => ReferenceEquals(subscription, args.Subscription)
+            || !Array.Exists(Volatile.Read(ref _everyInstanceSubscriptions), subscription =>
+                ReferenceEquals(subscription, args.Subscription)
             )
         )
         {

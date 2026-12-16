@@ -60,9 +60,8 @@ public sealed class AzureBlobsHealthCheckTests(AzureBlobStorageFixture fixture) 
         services.AddHeadlessBlobs(blobs =>
         {
             blobs.UseAzure(options => options.HealthCheckContainerName = existing);
-            blobs.AddNamed(
-                "archive",
-                instance => instance.UseAzure(options => options.HealthCheckContainerName = "missing-container")
+            blobs.AddNamed("archive", instance =>
+                instance.UseAzure(options => options.HealthCheckContainerName = "missing-container")
             );
         });
         await using var provider = services.BuildServiceProvider();

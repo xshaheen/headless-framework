@@ -68,9 +68,8 @@ public static class SetupTenantScopedCache
             {
                 var currentTenant = provider.GetRequiredService<ICurrentTenant>();
 
-                return new ScopedCache<T>(
-                    provider.GetRequiredService<ICache>(),
-                    () => TenantCacheScope.Resolve(currentTenant)
+                return new ScopedCache<T>(provider.GetRequiredService<ICache>(), () =>
+                    TenantCacheScope.Resolve(currentTenant)
                 );
             });
 

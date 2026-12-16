@@ -136,9 +136,8 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
         var remaining = TimeSpan.FromMinutes(5);
 
         // when
-        var descriptor = _InCulture(
-            CultureInfo.GetCultureInfo(culture),
-            () => IdentityErrors.Auth.RequestForgetPasswordCooldown(remaining, cooldown)
+        var descriptor = _InCulture(CultureInfo.GetCultureInfo(culture), () =>
+            IdentityErrors.Auth.RequestForgetPasswordCooldown(remaining, cooldown)
         );
 
         // then: Humanizer falls back from the region to the Arabic resources the package ships

@@ -210,7 +210,9 @@ public abstract class SqlDialectConformanceTests : TestBase
                     ["b", 2L],
                 ]
             )
-        ).Should().Be(2);
+        )
+            .Should()
+            .Be(2);
         (
             await _CountWhereInTuplesAsync(
                 table,
@@ -220,7 +222,9 @@ public abstract class SqlDialectConformanceTests : TestBase
                     [id, stamp.ToOffset(TimeSpan.FromHours(2))],
                 ]
             )
-        ).Should().Be(1, "the same instant matches whatever offset it is written with");
+        )
+            .Should()
+            .Be(1, "the same instant matches whatever offset it is written with");
         (await _CountWhereInTuplesAsync(table, ["Key", "Value"], keyAndValue, [])).Should().Be(0);
     }
 
@@ -485,22 +489,16 @@ public abstract class SqlDialectConformanceTests : TestBase
                 .Be(stamp.AddSeconds(2));
         }
 
+        (await _KeysAsync(table, Dialect.Limit("l", "o"), command =>
+            {
+                Dialect.AddParameter(command, "l", SqlColumnType.Int32, 1);
+                Dialect.AddParameter(command, "o", SqlColumnType.Int64, 1L);
+            }))
+            .Should()
+            .Equal("b");
         (
-            await _KeysAsync(
-                table,
-                Dialect.Limit("l", "o"),
-                command =>
-                {
-                    Dialect.AddParameter(command, "l", SqlColumnType.Int32, 1);
-                    Dialect.AddParameter(command, "o", SqlColumnType.Int64, 1L);
-                }
-            )
-        ).Should().Equal("b");
-        (
-            await _KeysAsync(
-                table,
-                Dialect.Limit("l"),
-                command => Dialect.AddParameter(command, "l", SqlColumnType.Int32, 2)
+            await _KeysAsync(table, Dialect.Limit("l"), command =>
+                Dialect.AddParameter(command, "l", SqlColumnType.Int32, 2)
             )
         )
             .Should()
@@ -525,9 +523,8 @@ public abstract class SqlDialectConformanceTests : TestBase
 
         byte[] bytes = [1, 2, 3, 4];
         (
-            await _ScalarObjectAsync(
-                "SELECT @b",
-                command => Dialect.AddParameter(command, "b", SqlColumnType.FixedBinary(4), bytes)
+            await _ScalarObjectAsync("SELECT @b", command =>
+                Dialect.AddParameter(command, "b", SqlColumnType.FixedBinary(4), bytes)
             )
         )
             .Should()
@@ -552,9 +549,8 @@ public abstract class SqlDialectConformanceTests : TestBase
 
         foreach (var (name, value) in cases)
         {
-            var read = await _ScalarObjectAsync(
-                "SELECT @b",
-                command => Dialect.AddParameter(command, "b", SqlColumnType.Binary, value)
+            var read = await _ScalarObjectAsync("SELECT @b", command =>
+                Dialect.AddParameter(command, "b", SqlColumnType.Binary, value)
             );
 
             read.Should().BeOfType<byte[]>(name).Which.Should().Equal(value.ToArray(), name);
@@ -694,19 +690,11 @@ public abstract class SqlDialectConformanceTests : TestBase
 
                 return new[]
                 {
-                    _AutonomousIncrementAsync(
-                        table,
-                        $"p{pair}-a",
-                        $"p{pair}-b",
-                        rendezvous,
-                        () => Interlocked.Increment(ref deadlocks)
+                    _AutonomousIncrementAsync(table, $"p{pair}-a", $"p{pair}-b", rendezvous, () =>
+                        Interlocked.Increment(ref deadlocks)
                     ),
-                    _AutonomousIncrementAsync(
-                        table,
-                        $"p{pair}-b",
-                        $"p{pair}-a",
-                        rendezvous,
-                        () => Interlocked.Increment(ref deadlocks)
+                    _AutonomousIncrementAsync(table, $"p{pair}-b", $"p{pair}-a", rendezvous, () =>
+                        Interlocked.Increment(ref deadlocks)
                     ),
                 };
             })
@@ -721,9 +709,7 @@ public abstract class SqlDialectConformanceTests : TestBase
         for (var pair = 0; pair < pairs; pair++)
         {
             // Two calls touch each row once each; a victim's rolled-back attempt leaking into the total would make 3.
-            (await _ReadValueAsync(table, $"p{pair}-a"))
-                .Should()
-                .Be(2);
+            (await _ReadValueAsync(table, $"p{pair}-a")).Should().Be(2);
             (await _ReadValueAsync(table, $"p{pair}-b")).Should().Be(2);
         }
     }

@@ -30,9 +30,8 @@ var host = Host.CreateDefaultBuilder(args)
                     efOptions
                         .UsePortableClaims(PostgreSqlDialect.Instance)
                         .UseJobsDbContext<JobsDbContext>(dbOptions =>
-                            dbOptions.UseNpgsql(
-                                connectionString,
-                                npgsql => npgsql.MigrationsAssembly("Headless.Jobs.Console.Demo")
+                            dbOptions.UseNpgsql(connectionString, npgsql =>
+                                npgsql.MigrationsAssembly("Headless.Jobs.Console.Demo")
                             )
                         );
                 });

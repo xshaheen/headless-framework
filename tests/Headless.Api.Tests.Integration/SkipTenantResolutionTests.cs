@@ -283,9 +283,8 @@ public sealed class SkipTenantResolutionTests : TestBase
             app.UseHeadlessTenancy();
             app.UseAuthorization();
 
-            app.MapGet(
-                    "/skip-and-allow-missing",
-                    (ICurrentTenant t) => Results.Json(new TenantResponse(t.Id, t.IsAvailable))
+            app.MapGet("/skip-and-allow-missing", (ICurrentTenant t) =>
+                    Results.Json(new TenantResponse(t.Id, t.IsAvailable))
                 )
                 .SkipTenantResolution()
                 .AllowMissingTenant();
@@ -323,14 +322,11 @@ public sealed class SkipTenantResolutionTests : TestBase
             unmarkedGroup.MapGet("/child", (ICurrentTenant t) => Results.Json(new TenantResponse(t.Id, t.IsAvailable)));
 
             // Probes that HeadlessTenancyResolutionApplied is set even when the skip path is taken.
-            app.MapGet(
-                    "/skip-feature-check",
-                    (HttpContext ctx, ICurrentTenant t) =>
-                    {
-                        var applied = ctx.Features.Get<HeadlessTenancyResolutionApplied>() is not null;
-                        return Results.Json(new FeatureCheckResponse(t.Id, t.IsAvailable, applied));
-                    }
-                )
+            app.MapGet("/skip-feature-check", (HttpContext ctx, ICurrentTenant t) =>
+                {
+                    var applied = ctx.Features.Get<HeadlessTenancyResolutionApplied>() is not null;
+                    return Results.Json(new FeatureCheckResponse(t.Id, t.IsAvailable, applied));
+                })
                 .SkipTenantResolution();
 
             app.MapControllers();

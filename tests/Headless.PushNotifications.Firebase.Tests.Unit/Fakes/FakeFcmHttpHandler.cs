@@ -174,8 +174,7 @@ internal sealed class FakeFcmHttpHandler(TimeProvider timeProvider) : HttpMessag
         var json = await request.Content!.ReadAsStringAsync(cancellationToken);
         var body = JsonNode.Parse(json)!.AsObject();
         var message = body["message"]!.AsObject();
-        var target =
-            (string?)message["fid"]
+        var target = (string?)message["fid"]
             ?? (string?)message["token"]
             ?? (string?)message["topic"]
             ?? (string?)message["condition"]

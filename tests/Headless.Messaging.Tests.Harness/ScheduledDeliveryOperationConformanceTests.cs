@@ -107,9 +107,7 @@ public abstract class ScheduledDeliveryOperationConformanceTests : TestBase
         result.Lane.Should().Be(MessageLane.Bus);
 
         // Row is deleted from listing
-        (await _QueryByIdAsync(operations, stored.StorageId))
-            .Items.Should()
-            .BeEmpty();
+        (await _QueryByIdAsync(operations, stored.StorageId)).Items.Should().BeEmpty();
 
         // Replay of identical request returns same result flagged as replay
         var replay = await operations.RevokeAsync(request, AbortToken);
@@ -187,9 +185,7 @@ public abstract class ScheduledDeliveryOperationConformanceTests : TestBase
         );
 
         // Lease the row
-        (await storage.LeasePublishAsync(stored, TimeSpan.FromMinutes(10), AbortToken))
-            .Should()
-            .BeTrue();
+        (await storage.LeasePublishAsync(stored, TimeSpan.FromMinutes(10), AbortToken)).Should().BeTrue();
 
         var view = (await _QueryByIdAsync(operations, stored.StorageId)).Items.Single();
         view.IsLeased.Should().BeTrue();
@@ -244,9 +240,7 @@ public abstract class ScheduledDeliveryOperationConformanceTests : TestBase
         result.Outcome.Should().Be(InboxOperationOutcome.StateConflict);
 
         // Row is still there
-        (await _QueryByIdAsync(operations, stored.StorageId))
-            .Items.Should()
-            .ContainSingle();
+        (await _QueryByIdAsync(operations, stored.StorageId)).Items.Should().ContainSingle();
     }
 
     [Fact]
@@ -311,9 +305,7 @@ public abstract class ScheduledDeliveryOperationConformanceTests : TestBase
         var cutoffs = await storage.GetInboxHistoryRetentionCutoffsAsync(AbortToken);
 
         // Scheduled audit should be deleted, then scheduled receipt becomes eligible for deletion
-        (await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 10, AbortToken))
-            .Should()
-            .BeGreaterThanOrEqualTo(1);
+        (await storage.DeleteExpiredInboxAuditsAsync(cutoffs, 10, AbortToken)).Should().BeGreaterThanOrEqualTo(1);
         (await storage.DeleteExpiredInboxReceiptsAsync(cutoffs, 10, AbortToken)).Should().BeGreaterThanOrEqualTo(1);
     }
 

@@ -51,9 +51,7 @@ public sealed class HybridCacheBackgroundDistributedOperationsTests : HybridCach
         }
 
         // then — caller returned and L1 holds the value while the L2 write is still parked
-        (await l1.GetAsync<int>(key, AbortToken))
-            .Value.Should()
-            .Be(value);
+        (await l1.GetAsync<int>(key, AbortToken)).Value.Should().Be(value);
         await (viaFactory ? l2.WriteStarted : l2.UpsertStarted).Task.Bounded();
         (await l2.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse("the gated L2 write has not run yet");
 
@@ -62,9 +60,7 @@ public sealed class HybridCacheBackgroundDistributedOperationsTests : HybridCach
         await (viaFactory ? l2.WriteCompleted : l2.UpsertCompleted).Task.Bounded();
 
         // then
-        (await l2.GetAsync<int>(key, AbortToken))
-            .Value.Should()
-            .Be(value);
+        (await l2.GetAsync<int>(key, AbortToken)).Value.Should().Be(value);
     }
 
     [Fact]
@@ -93,9 +89,7 @@ public sealed class HybridCacheBackgroundDistributedOperationsTests : HybridCach
         await l2.UpsertCompleted.Task.Bounded();
 
         // then
-        (await l2.GetAsync<int>("b", AbortToken))
-            .Value.Should()
-            .Be(2);
+        (await l2.GetAsync<int>("b", AbortToken)).Value.Should().Be(2);
     }
 
     [Fact]
@@ -127,9 +121,7 @@ public sealed class HybridCacheBackgroundDistributedOperationsTests : HybridCach
         await cache.RecoveryQueue.ProcessAsync(AbortToken);
 
         // then
-        (await l2.GetAsync<int>(key, AbortToken))
-            .Value.Should()
-            .Be(value);
+        (await l2.GetAsync<int>(key, AbortToken)).Value.Should().Be(value);
         cache.RecoveryQueue.Count.Should().Be(0);
         await publisher
             .Received()

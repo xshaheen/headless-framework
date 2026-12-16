@@ -271,12 +271,10 @@ public sealed class RouteTenantIdentifierSourceTests : TestBase
         // The route pattern uses the configured route value name for the leading segment.
         var pattern = $"/{{{routeValueName}}}/orders";
 
-        app.MapGet(
-            pattern,
-            (ICurrentTenant currentTenant) =>
-                Results.Json(
-                    new RouteTenantCatalogResponse(currentTenant.Id, currentTenant.IsAvailable, currentTenant.Name)
-                )
+        app.MapGet(pattern, (ICurrentTenant currentTenant) =>
+            Results.Json(
+                new RouteTenantCatalogResponse(currentTenant.Id, currentTenant.IsAvailable, currentTenant.Name)
+            )
         );
 
         await app.StartAsync(AbortToken);

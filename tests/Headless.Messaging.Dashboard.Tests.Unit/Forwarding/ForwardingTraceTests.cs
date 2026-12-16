@@ -151,10 +151,8 @@ public sealed class ForwardingTraceTests : TestBase
         // given: node A and node B read one store
         await using var nodeA = await _StartNodeAAsync();
         var shared = nodeA.Services.GetRequiredService<IDataStorage>();
-        await using var nodeB = await _StartPeerAsync(
-            "node-b",
-            new StaticDiscovery(),
-            services => services.AddSingleton(shared)
+        await using var nodeB = await _StartPeerAsync("node-b", new StaticDiscovery(), services =>
+            services.AddSingleton(shared)
         );
 
         for (var i = 0; i < 300; i++)

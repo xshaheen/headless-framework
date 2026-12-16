@@ -98,16 +98,12 @@ public sealed class BatchConsumerPipelineTests : TestBase
         var clients = new ConcurrentQueue<DispatcherThreadClient>();
         _executor.Behavior = static (_, cancellationToken) =>
             new(new TaskCompletionSource().Task.WaitAsync(cancellationToken));
-        var host = await _StartAsync(
-            maxSize: 2,
-            maxWait: TimeSpan.FromSeconds(2),
-            wrapClient: inner =>
-            {
-                var client = new DispatcherThreadClient(inner);
-                clients.Enqueue(client);
-                return client;
-            }
-        );
+        var host = await _StartAsync(maxSize: 2, maxWait: TimeSpan.FromSeconds(2), wrapClient: inner =>
+        {
+            var client = new DispatcherThreadClient(inner);
+            clients.Enqueue(client);
+            return client;
+        });
 
         try
         {

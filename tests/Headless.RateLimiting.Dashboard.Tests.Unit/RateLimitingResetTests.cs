@@ -138,11 +138,8 @@ public sealed class RateLimitingResetTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns(true);
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services => services.AddSingleton(limiter)
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddSingleton(limiter)
         );
         using var client = RateLimitingHost.Client(app);
         var cookie = await RateLimitingHost.SignInAsync(client, "ops", AbortToken);
@@ -167,11 +164,8 @@ public sealed class RateLimitingResetTests : TestBase
         // given
         const string purpose = "tenant:acme:sign-in";
         var quota = new AttemptQuota(3, TimeSpan.FromMinutes(10));
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            limiter: options => options.Purposes[purpose] = quota
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, limiter: options =>
+            options.Purposes[purpose] = quota
         );
         var limiter = app.Services.GetRequiredService<IAttemptLimiter>();
         await limiter.AcquireAsync(purpose, _Subject, quota, AbortToken);
@@ -467,11 +461,8 @@ public sealed class RateLimitingResetTests : TestBase
             .ReturnsForAnyArgs<ValueTask<bool>>(_ =>
                 throw new AttemptLimiterUnavailableException(RateLimitingHost.Purpose, new TimeoutException())
             );
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services => services.AddSingleton(limiter)
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddSingleton(limiter)
         );
         using var client = RateLimitingHost.Client(app);
         var cookie = await RateLimitingHost.SignInAsync(client, "ops", AbortToken);
@@ -505,11 +496,8 @@ public sealed class RateLimitingResetTests : TestBase
         // given
         var current = new AttemptQuota(3, TimeSpan.FromMinutes(1));
         var catalog = new MutablePurposeCatalog { [RateLimitingHost.Purpose] = RateLimitingHost.FivePerFifteenMinutes };
-        await using var app = await RateLimitingHost.StartAsync(
-            _time,
-            _log,
-            AbortToken,
-            configure: services => services.AddSingleton<IAttemptPurposeCatalog>(catalog)
+        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddSingleton<IAttemptPurposeCatalog>(catalog)
         );
         catalog[RateLimitingHost.Purpose] = current;
         var limiter = app.Services.GetRequiredService<IAttemptLimiter>();

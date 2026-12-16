@@ -75,14 +75,11 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         // given
         var factory = new RecordingFactory();
         var storage = new StorageCallLog();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services =>
-            {
-                services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>());
-                _Decorate<IDataStorage>(services, inner => StorageRecorder.Wrap(inner, storage));
-            }
-        );
+        await using var provider = _BuildHost(factory, configure: services =>
+        {
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>());
+            _Decorate<IDataStorage>(services, inner => StorageRecorder.Wrap(inner, storage));
+        });
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
 
@@ -115,14 +112,11 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         var storage = new StorageCallLog();
         var outcomes = new ConcurrentBag<string>();
         using var listener = _ListenToEveryInstanceOutcomes(PriceCache.Identity, outcomes);
-        await using var provider = _BuildHost(
-            factory,
-            configure: services =>
-            {
-                services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>());
-                _Decorate<IDataStorage>(services, inner => StorageRecorder.Wrap(inner, storage));
-            }
-        );
+        await using var provider = _BuildHost(factory, configure: services =>
+        {
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>());
+            _Decorate<IDataStorage>(services, inner => StorageRecorder.Wrap(inner, storage));
+        });
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
         var bus = provider.GetRequiredService<IBus>();
@@ -153,9 +147,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         var factory = new RecordingFactory();
         var outcomes = new ConcurrentBag<string>();
         using var listener = _ListenToEveryInstanceOutcomes(PriceCache.Identity, outcomes);
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -191,10 +184,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         var factory = new RecordingFactory();
         var outcomes = new ConcurrentBag<string>();
         using var listener = _ListenToEveryInstanceOutcomes(PriceCache.Identity, outcomes);
-        await using var provider = _BuildHost(
-            factory,
-            configure: services =>
-                services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>()).AddSingleton<TimeProvider>(clock)
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>()).AddSingleton<TimeProvider>(clock)
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -225,20 +216,17 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         var outcomes = new ConcurrentBag<string>();
         using var logs = new RecordingLoggerProvider();
         using var listener = _ListenToEveryInstanceOutcomes(PriceCache.Identity, outcomes);
-        await using var provider = _BuildHost(
-            factory,
-            configure: services =>
-                services
-                    .ConfigureMessaging(m =>
-                    {
-                        m.AddModule<PriceCacheModule>();
-                        m.Tune(
-                            PriceCache.Identity,
-                            c => c.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromMilliseconds(250)))
-                        );
-                    })
-                    .AddSingleton<TimeProvider>(clock)
-                    .AddSingleton<ILoggerProvider>(logs)
+        await using var provider = _BuildHost(factory, configure: services =>
+            services
+                .ConfigureMessaging(m =>
+                {
+                    m.AddModule<PriceCacheModule>();
+                    m.Tune(PriceCache.Identity, c =>
+                        c.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromMilliseconds(250)))
+                    );
+                })
+                .AddSingleton<TimeProvider>(clock)
+                .AddSingleton<ILoggerProvider>(logs)
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -299,9 +287,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<AttachingPriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<AttachingPriceCacheModule>())
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -331,9 +318,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<AttachingPriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<AttachingPriceCacheModule>())
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -377,10 +363,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given: the hand-written declaration carries no hook and registers before the generated-style one
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services =>
-                services.ConfigureMessaging(m => m.AddModule<HooklessPriceCacheModule>().AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<HooklessPriceCacheModule>().AddModule<PriceCacheModule>())
         );
 
         // when
@@ -395,9 +379,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -430,9 +413,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -467,9 +449,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
@@ -495,14 +476,11 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services =>
-            {
-                services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>());
-                _DeclareTransportWithoutEveryInstance(services);
-            }
-        );
+        await using var provider = _BuildHost(factory, configure: services =>
+        {
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>());
+            _DeclareTransportWithoutEveryInstance(services);
+        });
 
         // when
         var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
@@ -575,9 +553,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         // given
         var factory = new RecordingFactory();
         var storage = new StorageCallLog();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => _Decorate<IDataStorage>(services, inner => StorageRecorder.Wrap(inner, storage))
+        await using var provider = _BuildHost(factory, configure: services =>
+            _Decorate<IDataStorage>(services, inner => StorageRecorder.Wrap(inner, storage))
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         var received = new ConcurrentQueue<string>();
@@ -613,9 +590,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
         );
         var probe = provider.GetRequiredService<EveryInstanceProbe>();
 
@@ -658,9 +634,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     {
         // given
         var factory = new RecordingFactory();
-        await using var provider = _BuildHost(
-            factory,
-            configure: services => services.ConfigureMessaging(m => m.AddModule<CompetingPriceCacheModule>())
+        await using var provider = _BuildHost(factory, configure: services =>
+            services.ConfigureMessaging(m => m.AddModule<CompetingPriceCacheModule>())
         );
 
         // when

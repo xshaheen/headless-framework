@@ -121,9 +121,7 @@ public abstract class S3CapabilityProbeTestsBase : TestBase
         );
 
         // then
-        (await GetAsync(key))
-            .Should()
-            .Equal([.. parts[0], .. parts[2]]);
+        (await GetAsync(key)).Should().Equal([.. parts[0], .. parts[2]]);
     }
 
     [Fact]
@@ -169,9 +167,7 @@ public abstract class S3CapabilityProbeTestsBase : TestBase
         );
 
         // then
-        (await GetAsync(key))
-            .Should()
-            .Equal([.. source.AsSpan(rangeStart, MinPartSize), .. tail]);
+        (await GetAsync(key)).Should().Equal([.. source.AsSpan(rangeStart, MinPartSize), .. tail]);
     }
 
     /// <summary>Creates the client and the test's own bucket.</summary>

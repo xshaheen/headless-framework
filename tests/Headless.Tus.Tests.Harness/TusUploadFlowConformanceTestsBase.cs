@@ -42,9 +42,7 @@ public abstract class TusUploadFlowConformanceTestsBase<TStore>(ITusConformanceB
         }
 
         // and verify content matches
-        (await ReadContentAsync(fileId))
-            .Should()
-            .BeEquivalentTo(content);
+        (await ReadContentAsync(fileId)).Should().BeEquivalentTo(content);
 
         // and verify upload is complete
         var offset = await Store.GetUploadOffsetAsync(fileId, AbortToken);
@@ -87,9 +85,7 @@ public abstract class TusUploadFlowConformanceTestsBase<TStore>(ITusConformanceB
         }
 
         // and verify complete file content
-        (await ReadContentAsync(fileId))
-            .Should()
-            .BeEquivalentTo(fullContent);
+        (await ReadContentAsync(fileId)).Should().BeEquivalentTo(fullContent);
 
         // and verify final offset equals upload length
         var finalOffset = await Store.GetUploadOffsetAsync(fileId, AbortToken);
@@ -173,9 +169,7 @@ public abstract class TusUploadFlowConformanceTestsBase<TStore>(ITusConformanceB
         totalBytesWritten.Should().Be(fullContent.Length);
 
         // and verify final content integrity
-        (await ReadContentAsync(fileId))
-            .Should()
-            .BeEquivalentTo(fullContent);
+        (await ReadContentAsync(fileId)).Should().BeEquivalentTo(fullContent);
 
         // and verify upload is complete
         var finalOffset = await Store.GetUploadOffsetAsync(fileId, AbortToken);

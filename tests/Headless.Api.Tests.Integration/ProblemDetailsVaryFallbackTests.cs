@@ -59,14 +59,11 @@ public sealed class ProblemDetailsVaryFallbackTests : TestBase
         request.Content = new StringContent(string.Empty);
 
         // when
-        using var response = await _SendAsync(
-            request,
-            services =>
-            {
-                services.RemoveAll<IProblemDetailsWriter>();
-                services.AddSingleton<IProblemDetailsWriter, DecliningProblemDetailsWriter>();
-            }
-        );
+        using var response = await _SendAsync(request, services =>
+        {
+            services.RemoveAll<IProblemDetailsWriter>();
+            services.AddSingleton<IProblemDetailsWriter, DecliningProblemDetailsWriter>();
+        });
 
         // then
         response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);

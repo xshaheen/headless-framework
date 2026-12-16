@@ -69,17 +69,13 @@ internal sealed class CaptchaTestHost
 
             builder.Services.AddHeadlessCaptcha(setup =>
             {
-                setup.RegisterDefault(
-                    CaptchaConstants.TurnstileProvider,
-                    s =>
-                    {
-                        s.AddKeyedSingleton(CaptchaConstants.TurnstileProvider, defaultVerifier);
-                        s.TryAddSingleton(defaultVerifier);
-                    }
-                );
-                setup.AddNamed(
-                    NamedProvider,
-                    instance => instance.RegisterProvider(s => s.AddKeyedSingleton(NamedProvider, namedVerifier))
+                setup.RegisterDefault(CaptchaConstants.TurnstileProvider, s =>
+                {
+                    s.AddKeyedSingleton(CaptchaConstants.TurnstileProvider, defaultVerifier);
+                    s.TryAddSingleton(defaultVerifier);
+                });
+                setup.AddNamed(NamedProvider, instance =>
+                    instance.RegisterProvider(s => s.AddKeyedSingleton(NamedProvider, namedVerifier))
                 );
             });
         }

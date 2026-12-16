@@ -190,9 +190,7 @@ public sealed class HeadlessRedisScriptsLoaderTests : TestBase
         var result = await sut.EvaluateAsync(db, customScript, parameters: null, cancellationToken: AbortToken);
 
         // then
-        ((int)result)
-            .Should()
-            .Be(1);
+        ((int)result).Should().Be(1);
         await server.Received(1).ScriptLoadAsync(Arg.Any<string>(), Arg.Any<CommandFlags>());
         await db.Received(1).ScriptEvaluateAsync(Arg.Any<LoadedLuaScript>(), Arg.Any<object>());
     }

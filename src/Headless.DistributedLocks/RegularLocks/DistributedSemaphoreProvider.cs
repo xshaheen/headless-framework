@@ -131,11 +131,10 @@ internal sealed class DistributedSemaphoreProvider(
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        var timeUntilExpires =
-            DistributedLockCoreHelpers.NormalizeTimeUntilExpires(
-                acquireOptions.TimeUntilExpires,
-                DefaultTimeUntilExpires
-            ) ?? DefaultTimeUntilExpires;
+        var timeUntilExpires = DistributedLockCoreHelpers.NormalizeTimeUntilExpires(
+            acquireOptions.TimeUntilExpires,
+            DefaultTimeUntilExpires
+        ) ?? DefaultTimeUntilExpires;
         var monitorLease = acquireOptions.Monitoring != LockMonitoringMode.None;
         var autoExtend = acquireOptions.Monitoring == LockMonitoringMode.AutoExtend;
         var leaseDuration = DistributedLockCoreHelpers.RequireFiniteLeaseDuration(timeUntilExpires, monitorLease);
@@ -332,8 +331,7 @@ internal sealed class DistributedSemaphoreProvider(
     {
         _ValidateResource(resource);
         Argument.IsNotNullOrWhiteSpace(leaseId);
-        var ttl =
-            DistributedLockCoreHelpers.NormalizeTimeUntilExpires(timeUntilExpires, DefaultTimeUntilExpires)
+        var ttl = DistributedLockCoreHelpers.NormalizeTimeUntilExpires(timeUntilExpires, DefaultTimeUntilExpires)
             ?? DefaultTimeUntilExpires;
 
         return storage.TryExtendAsync(_StorageResource(resource), leaseId, ttl, cancellationToken).AsTask();

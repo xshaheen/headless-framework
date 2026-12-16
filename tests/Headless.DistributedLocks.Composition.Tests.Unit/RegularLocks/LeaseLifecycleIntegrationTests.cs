@@ -478,8 +478,8 @@ public sealed class LeaseLifecycleIntegrationTests : TestBase
     {
         _guidGenerator.Create().Returns(_ => Guid.NewGuid());
         var effectiveTimeProvider = timeProvider ?? _timeProvider;
-        var effectiveStorage =
-            storage ?? (timeProvider is null ? _storage : new InMemoryDistributedLockStorage(effectiveTimeProvider));
+        var effectiveStorage = storage
+            ?? (timeProvider is null ? _storage : new InMemoryDistributedLockStorage(effectiveTimeProvider));
 
         return new DistributedLock(
             effectiveStorage,

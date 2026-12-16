@@ -54,9 +54,7 @@ public sealed class RedisDeliveryBudgetTests(RedisMessagingFixture fixture) : Te
         await session.StartAsync(cancellationToken: AbortToken);
 
         // when
-        (await session.PublishAsync(_Message(destination), AbortToken))
-            .Succeeded.Should()
-            .BeTrue();
+        (await session.PublishAsync(_Message(destination), AbortToken)).Succeeded.Should().BeTrue();
         await exhausted.Task.Bounded(TimeSpan.FromSeconds(60));
 
         // then: three deliveries, then the entry is settled and reported once, yet still in the stream
@@ -98,15 +96,11 @@ public sealed class RedisDeliveryBudgetTests(RedisMessagingFixture fixture) : Te
         await session.StartAsync(cancellationToken: AbortToken);
 
         // when
-        (await session.PublishAsync(_Message(destination), AbortToken))
-            .Succeeded.Should()
-            .BeTrue();
+        (await session.PublishAsync(_Message(destination), AbortToken)).Succeeded.Should().BeTrue();
         await fifthAttempt.Task.Bounded(TimeSpan.FromSeconds(60));
 
         // then: past any default budget, the entry is still pending for the next claim
-        (await database.StreamPendingAsync(stream, destination))
-            .PendingMessageCount.Should()
-            .Be(1);
+        (await database.StreamPendingAsync(stream, destination)).PendingMessageCount.Should().Be(1);
     }
 
     [Fact]

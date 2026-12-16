@@ -536,8 +536,7 @@ internal sealed class EfAuditChangeCapture(
                 break;
 
             case SensitiveDataStrategy.Transform:
-                var transformer =
-                    opts.SensitiveValueTransformer
+                var transformer = opts.SensitiveValueTransformer
                     ?? throw new OptionsValidationException(
                         nameof(AuditLogOptions),
                         typeof(AuditLogOptions),

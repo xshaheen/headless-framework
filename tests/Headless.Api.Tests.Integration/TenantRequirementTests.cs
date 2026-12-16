@@ -309,12 +309,8 @@ public sealed class TenantRequirementTests : TestBase
                     .AddRequirements(new TenantRequirement())
                     .Build()
             )
-            .AddPolicy(
-                "TenantAndDenied",
-                policy =>
-                    policy
-                        .RequireAuthenticatedUser()
-                        .AddRequirements(new TenantRequirement(), new AlwaysFailRequirement())
+            .AddPolicy("TenantAndDenied", policy =>
+                policy.RequireAuthenticatedUser().AddRequirements(new TenantRequirement(), new AlwaysFailRequirement())
             );
 
         if (registerCustomAuthResultHandler)
@@ -340,9 +336,8 @@ public sealed class TenantRequirementTests : TestBase
         app.UseHeadlessTenancy();
         app.UseAuthorization();
 
-        app.MapGet(
-            "/tenant-required",
-            (ICurrentTenant currentTenant) => Results.Json(new TenantRequiredResponse(currentTenant.Id))
+        app.MapGet("/tenant-required", (ICurrentTenant currentTenant) =>
+            Results.Json(new TenantRequiredResponse(currentTenant.Id))
         );
         app.MapGet("/minimal-allow-missing", () => Results.Ok()).AllowMissingTenant();
         var allowMissingGroup = app.MapGroup("/tenant-requirement-group").AllowMissingTenant();

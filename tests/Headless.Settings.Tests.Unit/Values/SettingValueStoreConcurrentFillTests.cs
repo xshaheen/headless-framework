@@ -78,9 +78,7 @@ public sealed class SettingValueStoreConcurrentFillTests : TestBase
         await reader;
 
         // then the next read sees the write, not the reader's pre-write load
-        (await _sut.GetOrDefaultAsync(_Setting, _ProviderName, _ProviderKey, AbortToken))
-            .Should()
-            .Be("light");
+        (await _sut.GetOrDefaultAsync(_Setting, _ProviderName, _ProviderKey, AbortToken)).Should().Be("light");
     }
 
     [Fact]
@@ -109,9 +107,7 @@ public sealed class SettingValueStoreConcurrentFillTests : TestBase
         await reader;
 
         // then the next read sees the delete
-        (await _sut.GetOrDefaultAsync(_Setting, _ProviderName, _ProviderKey, AbortToken))
-            .Should()
-            .BeNull();
+        (await _sut.GetOrDefaultAsync(_Setting, _ProviderName, _ProviderKey, AbortToken)).Should().BeNull();
     }
 
     [Fact]

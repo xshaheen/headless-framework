@@ -111,14 +111,12 @@ public static class SetupCoordinationRedis
 
     private static void _AddRedisCoordinationProviderCore(IServiceCollection services)
     {
-        services.TryAddKeyedSingleton(
-            RedisCoordinationServiceKeys.ScriptsLoader,
-            (sp, _) =>
-                new HeadlessRedisScriptsLoader(
-                    sp.GetRequiredService<IConnectionMultiplexer>(),
-                    sp.GetService<TimeProvider>(),
-                    sp.GetService<ILogger<HeadlessRedisScriptsLoader>>()
-                )
+        services.TryAddKeyedSingleton(RedisCoordinationServiceKeys.ScriptsLoader, (sp, _) =>
+            new HeadlessRedisScriptsLoader(
+                sp.GetRequiredService<IConnectionMultiplexer>(),
+                sp.GetService<TimeProvider>(),
+                sp.GetService<ILogger<HeadlessRedisScriptsLoader>>()
+            )
         );
 
         services.AddWarmup<RedisCoordinationScriptsWarmup>();

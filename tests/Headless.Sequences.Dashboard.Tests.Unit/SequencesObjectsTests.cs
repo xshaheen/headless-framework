@@ -97,19 +97,15 @@ public sealed class SequencesObjectsTests : TestBase
         var resolve = () => module.ResolveAsync(new() { Query = id, User = _User }, AbortToken);
 
         // then
-        (await resolve.Should().NotThrowAsync())
-            .Subject.Should()
-            .BeEmpty();
+        (await resolve.Should().NotThrowAsync()).Subject.Should().BeEmpty();
     }
 
     [Fact]
     public async Task should_refuse_every_read_and_hide_the_count_from_a_viewer_the_module_policy_refuses()
     {
         // given: the shell admits viewers, the module only operators
-        await using var host = await SequencesHost.StartAsync(
-            AbortToken,
-            addModule: static dashboard =>
-                dashboard.AddSequences(static options => options.ViewPolicy = SequencesHost.OperatorsPolicy)
+        await using var host = await SequencesHost.StartAsync(AbortToken, addModule: static dashboard =>
+            dashboard.AddSequences(static options => options.ViewPolicy = SequencesHost.OperatorsPolicy)
         );
         await host.IssueGapFreeAsync("acme", "invoice", 1, AbortToken);
         var viewer = await host.SignInAsync("viewer", AbortToken);

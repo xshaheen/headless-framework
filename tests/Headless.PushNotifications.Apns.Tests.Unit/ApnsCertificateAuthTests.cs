@@ -177,10 +177,8 @@ public sealed class ApnsCertificateAuthTests(ApnsCertificateFixture certificates
     public async Task should_send_the_push_types_a_certificate_allows(ApnsNotification notification, bool voip)
     {
         // given
-        await using var provider = _server.CreateCertificateProvider(
-            _clientPkcs12,
-            _Password,
-            o => o.PushType = voip ? ApnsPushType.Voip : ApnsPushType.Alert
+        await using var provider = _server.CreateCertificateProvider(_clientPkcs12, _Password, o =>
+            o.PushType = voip ? ApnsPushType.Voip : ApnsPushType.Alert
         );
         var service = provider.GetRequiredService<IApnsPushNotificationService>();
 
@@ -350,9 +348,7 @@ public sealed class ApnsCertificateAuthTests(ApnsCertificateFixture certificates
         var act = async () => await check.StartAsync(AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Message.Should()
-            .Contain("expired");
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("expired");
     }
 
     [Fact]

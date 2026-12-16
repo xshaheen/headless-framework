@@ -95,10 +95,7 @@ public sealed class RabbitMqReplyTransportTests : TestBase
         var act = () => transport.SendAsync(address, _Reply(), AbortToken).AsTask();
 
         // then
-        ((IReplyTransport)transport)
-            .IsReplyAddress(address)
-            .Should()
-            .BeFalse();
+        ((IReplyTransport)transport).IsReplyAddress(address).Should().BeFalse();
         await act.Should().ThrowAsync<ArgumentException>().WithParameterName(nameof(address));
         _pool
             .ReceivedCalls()

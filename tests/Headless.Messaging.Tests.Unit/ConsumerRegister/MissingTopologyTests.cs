@@ -83,11 +83,8 @@ public sealed class MissingTopologyTests : TestBase
         var probe = new PipelineProbe();
 
         // when
-        await using var host = await LedgerHosts.StartAsync(
-            probe,
-            AbortToken,
-            arrangeClients: factory =>
-                factory.WrapClients(inner => new TopologyCheckingClient(inner, topology, reportedWhenReadingNames))
+        await using var host = await LedgerHosts.StartAsync(probe, AbortToken, arrangeClients: factory =>
+            factory.WrapClients(inner => new TopologyCheckingClient(inner, topology, reportedWhenReadingNames))
         );
 
         // then: the host started and the other subscription consumes, while the register reports the missing one
@@ -123,9 +120,8 @@ public sealed class MissingTopologyTests : TestBase
             configureServices: static services =>
             {
                 services.AddHeadlessDistributedLocks(static setup => setup.UseInMemory());
-                services.AddKeyedSingleton<IDistributedLock>(
-                    MessagingKeys.LockProvider,
-                    static (provider, _) => provider.GetRequiredService<IDistributedLock>()
+                services.AddKeyedSingleton<IDistributedLock>(MessagingKeys.LockProvider, static (provider, _) =>
+                    provider.GetRequiredService<IDistributedLock>()
                 );
             },
             arrangeClients: factory =>
@@ -167,11 +163,8 @@ public sealed class MissingTopologyTests : TestBase
         // given: a started host whose registered subscriptions exist, and a runtime subscription whose client creates
         // its own topology yet still finds it missing, as a NATS durable bound to a stream that does not exist does
         var topology = new SimulatedTopology(_RuntimeMessage);
-        await using var host = await LedgerHosts.StartAsync(
-            new PipelineProbe(),
-            AbortToken,
-            arrangeClients: factory =>
-                factory.WrapClients(inner => new TopologyCheckingClient(inner, topology, reportedWhenReadingNames))
+        await using var host = await LedgerHosts.StartAsync(new PipelineProbe(), AbortToken, arrangeClients: factory =>
+            factory.WrapClients(inner => new TopologyCheckingClient(inner, topology, reportedWhenReadingNames))
         );
 
         // when: no deploy step creates a runtime subscription's topology, so nothing would ever rebuild it

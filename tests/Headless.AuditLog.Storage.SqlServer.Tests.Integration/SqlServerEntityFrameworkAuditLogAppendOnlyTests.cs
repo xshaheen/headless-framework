@@ -36,9 +36,7 @@ public sealed class SqlServerEntityFrameworkAuditLogAppendOnlyTests(SqlServerAud
         var act = () => _ExecuteAsync(statement);
 
         // then
-        (await act.Should().ThrowAsync<SqlException>())
-            .Which.Message.Should()
-            .Contain("append-only");
+        (await act.Should().ThrowAsync<SqlException>()).Which.Message.Should().Contain("append-only");
         (await _ActionsAsync()).Should().Equal("entity.created");
     }
 
@@ -79,16 +77,13 @@ public sealed class SqlServerEntityFrameworkAuditLogAppendOnlyTests(SqlServerAud
         services.AddLogging();
         services.AddSingleton(TimeProvider.System);
         services.AddDbContextFactory<AuditDbContext>(options =>
-            options.UseSqlServer(
-                fixture.ConnectionString,
-                sqlServer =>
+            options.UseSqlServer(fixture.ConnectionString, sqlServer =>
+            {
+                if (retryOnFailure)
                 {
-                    if (retryOnFailure)
-                    {
-                        sqlServer.EnableRetryOnFailure();
-                    }
+                    sqlServer.EnableRetryOnFailure();
                 }
-            )
+            })
         );
         services.AddHeadlessAuditLog(setup =>
         {

@@ -322,9 +322,7 @@ public sealed class AdditionalOutboxRelayTests : TestBase
         var act = () => sut.ReclaimAsync(["node@5"], AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<TimeoutException>())
-            .Which.Should()
-            .BeSameAs(failure);
+        (await act.Should().ThrowAsync<TimeoutException>()).Which.Should().BeSameAs(failure);
         await _primary
             .Received(1)
             .ReclaimDeadPublishedOwnersAsync(Arg.Any<IReadOnlyCollection<string>>(), CancellationToken.None);

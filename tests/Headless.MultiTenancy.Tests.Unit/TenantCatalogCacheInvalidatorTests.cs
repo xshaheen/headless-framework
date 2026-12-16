@@ -165,9 +165,7 @@ public sealed class TenantCatalogCacheInvalidatorTests : TestBase
         await _sut.InvalidateIdentifierAsync("acme-new", AbortToken);
 
         // then
-        (await _service.ResolveAsync("acme", AbortToken))
-            .Kind.Should()
-            .Be(TenantResolutionKind.Unknown);
+        (await _service.ResolveAsync("acme", AbortToken)).Kind.Should().Be(TenantResolutionKind.Unknown);
         var resolved = await _service.ResolveAsync("acme-new", AbortToken);
         resolved.Tenant!.Id.Should().Be("ten_1");
         (await _service.FindByIdAsync("ten_1", AbortToken))!.Identifier.Should().Be("acme-new");

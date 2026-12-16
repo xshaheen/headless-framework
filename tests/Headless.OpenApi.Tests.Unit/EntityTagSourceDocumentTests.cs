@@ -249,9 +249,8 @@ public sealed class EntityTagSourceDocumentTests : TestBase
                         );
                     });
                 builder.Services.AddHeadlessOpenApi("v1", options => options.ShouldInclude = _ => true);
-                builder.Services.AddHeadlessOpenApi(
-                    "limited",
-                    options => options.ShouldInclude = description => description.GroupName is null
+                builder.Services.AddHeadlessOpenApi("limited", options =>
+                    options.ShouldInclude = description => description.GroupName is null
                 );
             },
             app =>

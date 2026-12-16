@@ -53,9 +53,7 @@ public sealed class SiblingContextReplayTests : TestBase
             );
 
         // then
-        (await act.Should().ThrowAsync<DbUpdateConcurrencyException>())
-            .Which.Should()
-            .BeSameAs(conflict);
+        (await act.Should().ThrowAsync<DbUpdateConcurrencyException>()).Which.Should().BeSameAs(conflict);
         blockRuns.Should().Be(1, "a replay would save the failed attempt's row the sibling still tracks");
         sibling.Database.CurrentTransaction.Should().BeNull("registering for the replay decision adopts nothing");
         (await harness.CountRowsAsync()).Should().Be(0);
@@ -169,9 +167,7 @@ public sealed class SiblingContextReplayTests : TestBase
             );
 
         // then: the sibling is known to the new unit, not only to the one it served before
-        (await act.Should().ThrowAsync<DbUpdateConcurrencyException>())
-            .Which.Should()
-            .BeSameAs(conflict);
+        (await act.Should().ThrowAsync<DbUpdateConcurrencyException>()).Which.Should().BeSameAs(conflict);
         blockRuns.Should().Be(1);
         (await harness.CountRowsAsync()).Should().Be(1, "only the first unit committed");
     }

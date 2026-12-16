@@ -98,10 +98,8 @@ internal sealed partial class UnitOfWork(IUnitOfWorkResource? resource, ILogger?
     {
         Argument.IsNotNull(factory);
 
-        return GetOrAdd<TState, Func<IUnitOfWork, TState>>(
-            view,
-            factory,
-            static (unitOfWork, create) => create(unitOfWork)
+        return GetOrAdd<TState, Func<IUnitOfWork, TState>>(view, factory, static (unitOfWork, create) =>
+            create(unitOfWork)
         );
     }
 

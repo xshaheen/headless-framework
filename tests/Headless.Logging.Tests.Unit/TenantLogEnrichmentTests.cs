@@ -82,9 +82,8 @@ public sealed partial class TenantLogEnrichmentTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var host = _Build(
-            sink,
-            services => services.Configure<TenantTelemetryOptions>(options => options.EnrichLogs = false)
+        using var host = _Build(sink, services =>
+            services.Configure<TenantTelemetryOptions>(options => options.EnrichLogs = false)
         );
 
         // when
@@ -102,9 +101,8 @@ public sealed partial class TenantLogEnrichmentTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var host = _Build(
-            sink,
-            services => services.Configure<TenantTelemetryOptions>(options => options.LogAttributeName = "Tenant")
+        using var host = _Build(sink, services =>
+            services.Configure<TenantTelemetryOptions>(options => options.LogAttributeName = "Tenant")
         );
 
         // when

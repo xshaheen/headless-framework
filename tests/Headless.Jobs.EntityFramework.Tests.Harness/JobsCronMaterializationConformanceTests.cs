@@ -90,9 +90,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
         candidates.Should().OnlyContain(row => row.Function == "stale-caller");
         (await _LoadOccurrencesAsync(factory)).Should().BeEmpty();
         // A subsequent write to the fenced definition must succeed after the failed transaction rolls back.
-        (await factory.Store.InsertCronJobOccurrencesAsync([candidates[0]], AbortToken))
-            .Should()
-            .Be(1);
+        (await factory.Store.InsertCronJobOccurrencesAsync([candidates[0]], AbortToken)).Should().Be(1);
     }
 
     public virtual async Task retry_rebuilds_context_candidates_and_definition_snapshots()

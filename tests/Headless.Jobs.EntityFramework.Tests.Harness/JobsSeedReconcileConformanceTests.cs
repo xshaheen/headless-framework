@@ -361,10 +361,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     public virtual async Task seed_restores_a_declarations_zone_an_operator_changed()
     {
         var declared = _UsDeclaration(timeZoneId: "America/New_York");
-        var (beforeSeed, reseeded) = await _ReseedAfterEditAsync(
-            "seed-declaration-zone",
-            declared,
-            x => x.TimeZoneId = "Europe/Berlin"
+        var (beforeSeed, reseeded) = await _ReseedAfterEditAsync("seed-declaration-zone", declared, x =>
+            x.TimeZoneId = "Europe/Berlin"
         );
 
         reseeded.TimeZoneId.Should().Be("America/New_York", "code wins on the zone");
@@ -375,10 +373,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     [Fact]
     public virtual async Task seed_restores_the_declared_job_and_arguments_of_a_repointed_row()
     {
-        var (beforeSeed, reseeded) = await _ReseedAfterEditAsync(
-            "seed-declaration-repointed",
-            _UsDeclaration(),
-            x => x.Function = "seed.other"
+        var (beforeSeed, reseeded) = await _ReseedAfterEditAsync("seed-declaration-repointed", _UsDeclaration(), x =>
+            x.Function = "seed.other"
         );
 
         beforeSeed.Function.Should().Be("seed.other");
@@ -425,15 +421,11 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     {
         var declared = _UsDeclaration();
         // A dashboard form posts the definition without the seed marker.
-        var (_, reseeded) = await _ReseedAfterEditAsync(
-            "seed-runtime-update-marker",
-            declared,
-            edited =>
-            {
-                edited.InitIdentifier = null;
-                edited.Retries = 4;
-            }
-        );
+        var (_, reseeded) = await _ReseedAfterEditAsync("seed-runtime-update-marker", declared, edited =>
+        {
+            edited.InitIdentifier = null;
+            edited.Retries = 4;
+        });
 
         reseeded.InitIdentifier.Should().Be(declared.Marker, "the seed marker belongs to the seed");
         reseeded.Retries.Should().Be(4, "the operator's edit still applies");
@@ -549,10 +541,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     [Fact]
     public virtual async Task a_stored_payload_that_is_not_json_is_overwritten_without_failing_the_seed()
     {
-        var (beforeSeed, restored) = await _ReseedAfterEditAsync(
-            "seed-declaration-corrupt",
-            _UsDeclaration(),
-            x => x.Request = [0x7b, 0xff, 0x00]
+        var (beforeSeed, restored) = await _ReseedAfterEditAsync("seed-declaration-corrupt", _UsDeclaration(), x =>
+            x.Request = [0x7b, 0xff, 0x00]
         );
 
         restored.Request.Should().Equal(_UsRequest);

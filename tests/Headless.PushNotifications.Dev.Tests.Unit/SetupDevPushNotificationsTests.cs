@@ -46,13 +46,11 @@ public sealed class SetupDevPushNotificationsTests : TestBase
         services.AddHeadlessPushNotifications(setup =>
         {
             setup.UseDevelopment(static options => options.CaptureCapacity = 5);
-            setup.AddNamed(
-                "ios",
-                static instance => instance.UseDevelopment((options, _) => options.CaptureCapacity = 25)
+            setup.AddNamed("ios", static instance =>
+                instance.UseDevelopment((options, _) => options.CaptureCapacity = 25)
             );
-            setup.AddNamed(
-                "android",
-                static instance => instance.UseDevelopment(static options => options.CaptureCapacity = 1)
+            setup.AddNamed("android", static instance =>
+                instance.UseDevelopment(static options => options.CaptureCapacity = 1)
             );
         });
         using var provider = services.BuildServiceProvider();

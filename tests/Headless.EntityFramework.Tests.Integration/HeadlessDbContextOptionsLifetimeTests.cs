@@ -151,9 +151,7 @@ public sealed class HeadlessDbContextOptionsLifetimeTests : TestBase
         await using var db = new OptionsDbContext(options);
 
         // then: the context resolves its collaborators from the request scope, not from a private one
-        ((IHeadlessDbContext)db)
-            .ServiceProvider.Should()
-            .BeSameAs(scope.ServiceProvider);
+        ((IHeadlessDbContext)db).ServiceProvider.Should().BeSameAs(scope.ServiceProvider);
     }
 
     [Fact]

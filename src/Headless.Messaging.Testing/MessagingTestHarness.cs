@@ -1704,28 +1704,22 @@ public sealed class MessagingTestHarness : IAsyncDisposable
 
     private static bool _DecorateBusTransport(IServiceCollection services, MessageObservationStore store)
     {
-        return _DecorateLast<IBusTransport>(
-            services,
-            sp =>
-            {
-                var serializer = sp.GetRequiredService<IMessageSerializer>();
-                var logger = sp.GetService<ILogger<RecordingBusTransport>>();
-                return inner => new RecordingBusTransport(inner, store, serializer, logger);
-            }
-        );
+        return _DecorateLast<IBusTransport>(services, sp =>
+        {
+            var serializer = sp.GetRequiredService<IMessageSerializer>();
+            var logger = sp.GetService<ILogger<RecordingBusTransport>>();
+            return inner => new RecordingBusTransport(inner, store, serializer, logger);
+        });
     }
 
     private static bool _DecorateQueueTransport(IServiceCollection services, MessageObservationStore store)
     {
-        return _DecorateLast<IQueueTransport>(
-            services,
-            sp =>
-            {
-                var serializer = sp.GetRequiredService<IMessageSerializer>();
-                var logger = sp.GetService<ILogger<RecordingQueueTransport>>();
-                return inner => new RecordingQueueTransport(inner, store, serializer, logger);
-            }
-        );
+        return _DecorateLast<IQueueTransport>(services, sp =>
+        {
+            var serializer = sp.GetRequiredService<IMessageSerializer>();
+            var logger = sp.GetService<ILogger<RecordingQueueTransport>>();
+            return inner => new RecordingQueueTransport(inner, store, serializer, logger);
+        });
     }
 
     /// <summary>Resolves a service from a captured keyed <see cref="ServiceDescriptor"/>.</summary>

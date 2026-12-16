@@ -130,20 +130,17 @@ public sealed class EveryInstanceContractTests : TestBase
             setup.UseInMemory();
             setup.UseProcessLocalInMemoryStorage();
             setup.AddModule<PriceCacheModule>();
-            setup.Tune(
-                PriceCache.Identity,
-                consumer =>
+            setup.Tune(PriceCache.Identity, consumer =>
+            {
+                if (conflict is EveryInstanceConflict.InboxRetention)
                 {
-                    if (conflict is EveryInstanceConflict.InboxRetention)
-                    {
-                        consumer.InboxRetention(TimeSpan.FromDays(1));
-                    }
-                    else
-                    {
-                        consumer.CircuitBreaker(options => options.FailureThreshold = 3);
-                    }
+                    consumer.InboxRetention(TimeSpan.FromDays(1));
                 }
-            );
+                else
+                {
+                    consumer.CircuitBreaker(options => options.FailureThreshold = 3);
+                }
+            });
         });
         using var provider = services.BuildServiceProvider();
 

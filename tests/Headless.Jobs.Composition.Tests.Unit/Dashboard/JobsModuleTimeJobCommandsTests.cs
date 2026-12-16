@@ -90,9 +90,8 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? store = null;
         RowLeaseSnapshot lease = default;
         Guid job = default;
-        await using var node = _CreateInterceptedNode(
-            nameof(IJobsDashboardWriter.ForceDeleteTimeJobAsync),
-            () => _CompleteAsync(store!, job, lease).GetAwaiter().GetResult()
+        await using var node = _CreateInterceptedNode(nameof(IJobsDashboardWriter.ForceDeleteTimeJobAsync), () =>
+            _CompleteAsync(store!, job, lease).GetAwaiter().GetResult()
         );
         store = node.Store;
         (job, lease) = await _StartAsync(store, cancel: true);
@@ -154,9 +153,8 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         // given: no occurrence runs when the rules read the job, and one starts before the delete lands
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? store = null;
         var cronJob = JobsModuleNode.CronJob();
-        await using var node = _CreateInterceptedNode(
-            nameof(IJobsDashboardWriter.DeleteCronJobAsync),
-            () => _AddOccurrencesAsync(store!, cronJob.Id, JobStatus.InProgress, 1).GetAwaiter().GetResult()
+        await using var node = _CreateInterceptedNode(nameof(IJobsDashboardWriter.DeleteCronJobAsync), () =>
+            _AddOccurrencesAsync(store!, cronJob.Id, JobStatus.InProgress, 1).GetAwaiter().GetResult()
         );
         store = node.Store;
         await store.InsertCronJobsAsync([cronJob], AbortToken);
@@ -455,21 +453,16 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
     }
 
     private JobsModuleNode _CreateInterceptedNode(string interceptedMethod, Action beforeProceed) =>
-        JobsModuleNode.Create(
-            _time,
-            backend: inner =>
-                InterceptedJobsDashboardBackend.Wrap(
-                    inner,
-                    (method, _, proceed) =>
-                    {
-                        if (string.Equals(method, interceptedMethod, StringComparison.Ordinal))
-                        {
-                            beforeProceed();
-                        }
+        JobsModuleNode.Create(_time, backend: inner =>
+            InterceptedJobsDashboardBackend.Wrap(inner, (method, _, proceed) =>
+            {
+                if (string.Equals(method, interceptedMethod, StringComparison.Ordinal))
+                {
+                    beforeProceed();
+                }
 
-                        return proceed();
-                    }
-                )
+                return proceed();
+            })
         );
 
     private async Task<Guid> _AddChainStepAsync(

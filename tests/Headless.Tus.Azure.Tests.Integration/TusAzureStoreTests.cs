@@ -70,9 +70,7 @@ public sealed class TusAzureStoreTests(TusAzureFixture fixture) : TusStoreConfor
 
         // the -1 sentinel must not be persisted: tusdotnet decides between "Upload-Length" and
         // "Upload-Defer-Length: 1" in HEAD responses based on GetUploadLengthAsync being null
-        (await Store.GetUploadLengthAsync(fileId, AbortToken))
-            .Should()
-            .BeNull();
+        (await Store.GetUploadLengthAsync(fileId, AbortToken)).Should().BeNull();
 
         // when
         await Store.SetUploadLengthAsync(fileId, newUploadLength, CancellationToken.None);

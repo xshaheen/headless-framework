@@ -234,8 +234,7 @@ internal sealed class FakePartitionLog
     }
 
     private TaskCompletionSource _StoreSignal(long offset) =>
-        _storeSignals.GetOrAdd(
-            offset,
-            static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        );
+        _storeSignals.GetOrAdd(offset, static _ => new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        ));
 }

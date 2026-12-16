@@ -39,16 +39,12 @@ public sealed partial class LogRedactionTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            services =>
-                services.AddHeadlessRedaction(setup =>
-                    setup.ConfigureRedaction(redaction =>
-                        redaction.SetRedactor<StarRedactor>(
-                            new DataClassificationSet(HeadlessDataClassifications.Private)
-                        )
-                    )
+        using var provider = _Build(sink, services =>
+            services.AddHeadlessRedaction(setup =>
+                setup.ConfigureRedaction(redaction =>
+                    redaction.SetRedactor<StarRedactor>(new DataClassificationSet(HeadlessDataClassifications.Private))
                 )
+            )
         );
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
 
@@ -99,9 +95,8 @@ public sealed partial class LogRedactionTests : TestBase
     {
         // given: the hosting layer names the path RequestPath in its scope and Path in its request lines
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            services => services.AddSingleton<ILogPathRedactor>(new PrefixPathRedactor("/files"))
+        using var provider = _Build(sink, services =>
+            services.AddSingleton<ILogPathRedactor>(new PrefixPathRedactor("/files"))
         );
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger(_HostingCategory);
 
@@ -184,12 +179,8 @@ public sealed partial class LogRedactionTests : TestBase
         var values = new LogValues(("Path", "/search"), ("QueryString", "?sk_live_abc123"));
 
         // when
-        logger.Log(
-            LogLevel.Information,
-            default,
-            values,
-            exception: null,
-            (_, _) => "Request starting /search?sk_live_abc123"
+        logger.Log(LogLevel.Information, default, values, exception: null, (_, _) =>
+            "Request starting /search?sk_live_abc123"
         );
 
         // then
@@ -203,9 +194,8 @@ public sealed partial class LogRedactionTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            services => services.AddSingleton<ILogPathRedactor>(new PrefixPathRedactor("/files"))
+        using var provider = _Build(sink, services =>
+            services.AddSingleton<ILogPathRedactor>(new PrefixPathRedactor("/files"))
         );
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger(_HostingCategory);
 
@@ -232,9 +222,8 @@ public sealed partial class LogRedactionTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            services => services.AddSingleton<ILogPathRedactor>(new PrefixPathRedactor("/files"))
+        using var provider = _Build(sink, services =>
+            services.AddSingleton<ILogPathRedactor>(new PrefixPathRedactor("/files"))
         );
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger(_HostingCategory);
 
@@ -265,9 +254,8 @@ public sealed partial class LogRedactionTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            services => services.AddSingleton<ILogPathRedactor>(new PrefixPathRedactor("/files"))
+        using var provider = _Build(sink, services =>
+            services.AddSingleton<ILogPathRedactor>(new PrefixPathRedactor("/files"))
         );
         var factory = provider.GetRequiredService<ILoggerFactory>();
 
@@ -288,14 +276,11 @@ public sealed partial class LogRedactionTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            services =>
-            {
-                services.AddHeadlessRedaction();
-                services.AddHeadlessRedaction();
-            }
-        );
+        using var provider = _Build(sink, services =>
+        {
+            services.AddHeadlessRedaction();
+            services.AddHeadlessRedaction();
+        });
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
 
         // when
@@ -394,18 +379,16 @@ public sealed partial class LogRedactionTests : TestBase
     {
         // given: an HMAC key, so both paths pseudonymize
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            static services =>
-                services.AddHeadlessRedaction(static setup =>
-                    setup
-                        .UseHmac(static hmac =>
-                        {
-                            hmac.Key = Convert.ToBase64String(new byte[32]);
-                            hmac.KeyId = 1;
-                        })
-                        .ClassifyProperty("Email", HeadlessDataClassifications.Private)
-                )
+        using var provider = _Build(sink, static services =>
+            services.AddHeadlessRedaction(static setup =>
+                setup
+                    .UseHmac(static hmac =>
+                    {
+                        hmac.Key = Convert.ToBase64String(new byte[32]);
+                        hmac.KeyId = 1;
+                    })
+                    .ClassifyProperty("Email", HeadlessDataClassifications.Private)
+            )
         );
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
 
@@ -483,18 +466,16 @@ public sealed partial class LogRedactionTests : TestBase
     {
         // given
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            static services =>
-                services.AddHeadlessRedaction(static setup =>
-                    setup
-                        .ConfigureRedaction(static redaction =>
-                            redaction.SetRedactor<StarRedactor>(
-                                new DataClassificationSet(HeadlessDataClassifications.Private)
-                            )
+        using var provider = _Build(sink, static services =>
+            services.AddHeadlessRedaction(static setup =>
+                setup
+                    .ConfigureRedaction(static redaction =>
+                        redaction.SetRedactor<StarRedactor>(
+                            new DataClassificationSet(HeadlessDataClassifications.Private)
                         )
-                        .ClassifyProperty("OrderId", HeadlessDataClassifications.Private)
-                )
+                    )
+                    .ClassifyProperty("OrderId", HeadlessDataClassifications.Private)
+            )
         );
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
 
@@ -654,12 +635,8 @@ public sealed partial class LogRedactionTests : TestBase
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
 
         // when
-        logger.Log(
-            LogLevel.Information,
-            default,
-            new LogValues(("Age", "17")),
-            exception: null,
-            (_, _) => "Member since 2017, age 17"
+        logger.Log(LogLevel.Information, default, new LogValues(("Age", "17")), exception: null, (_, _) =>
+            "Member since 2017, age 17"
         );
 
         // then: the text loses readability rather than risk the raw value surviving
@@ -673,14 +650,12 @@ public sealed partial class LogRedactionTests : TestBase
     {
         // given: a generated message with no classified parameter, so only the names classify its values
         using var sink = new CapturingProvider();
-        using var provider = _Build(
-            sink,
-            static services =>
-                services.AddHeadlessRedaction(static setup =>
-                {
-                    _StarPrivate("Birthday")(setup);
-                    setup.ClassifyProperty("Age", HeadlessDataClassifications.Private);
-                })
+        using var provider = _Build(sink, static services =>
+            services.AddHeadlessRedaction(static setup =>
+            {
+                _StarPrivate("Birthday")(setup);
+                setup.ClassifyProperty("Age", HeadlessDataClassifications.Private);
+            })
         );
         var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
 

@@ -52,12 +52,8 @@ internal sealed partial class InMemoryDataStorage
         var inScope = _OperationScopePredicate(scope);
 
         return ValueTask.FromResult(
-            _ReadScopeChunk(
-                ReceivedMessages,
-                inScope,
-                afterId,
-                chunkSize,
-                static message => message.InboxGeneration!.IncarnationId
+            _ReadScopeChunk(ReceivedMessages, inScope, afterId, chunkSize, static message =>
+                message.InboxGeneration!.IncarnationId
             )
         );
     }

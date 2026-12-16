@@ -16,19 +16,15 @@ public sealed class IdempotencyStoreTests : TestBase
     public async Task should_describe_the_in_memory_store_with_its_configured_defaults_and_no_location()
     {
         // given
-        await using var app = await IdempotencyHost.StartAsync(
-            _time,
-            AbortToken,
-            options: static options =>
-            {
-                options.DefaultRetention = TimeSpan.FromHours(12);
-                options.DefaultLeaseDuration = TimeSpan.FromMinutes(3);
-                options.MinimumLeaseDuration = TimeSpan.FromSeconds(2);
-                options.MaximumLeaseDuration = TimeSpan.FromHours(2);
-                options.PurgeInterval = TimeSpan.FromMinutes(30);
-                options.PurgeBatchSize = 250;
-            }
-        );
+        await using var app = await IdempotencyHost.StartAsync(_time, AbortToken, options: static options =>
+        {
+            options.DefaultRetention = TimeSpan.FromHours(12);
+            options.DefaultLeaseDuration = TimeSpan.FromMinutes(3);
+            options.MinimumLeaseDuration = TimeSpan.FromSeconds(2);
+            options.MaximumLeaseDuration = TimeSpan.FromHours(2);
+            options.PurgeInterval = TimeSpan.FromMinutes(30);
+            options.PurgeBatchSize = 250;
+        });
         using var client = IdempotencyHost.Client(app);
         var cookie = await IdempotencyHost.SignInAsync(client, "viewer", AbortToken);
 

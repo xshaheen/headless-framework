@@ -31,14 +31,11 @@ public sealed class TusCorsDefaultsTests : TestBase
             options.ExposedHeaders.AddRange(["upload-offset", "X-Custom"]);
             options.AllowedMethods.Add("GET");
         });
-        services.AddHeadlessCors(
-            "private",
-            options =>
-            {
-                options.AllowedOrigins.Add("https://example.com");
-                options.ExposeFrameworkHeaders = false;
-            }
-        );
+        services.AddHeadlessCors("private", options =>
+        {
+            options.AllowedOrigins.Add("https://example.com");
+            options.ExposeFrameworkHeaders = false;
+        });
         services.AddCors(options => options.AddPolicy("raw", policy => policy.AllowAnyOrigin()));
         if (!tusFirst)
         {

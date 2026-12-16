@@ -34,9 +34,7 @@ public sealed class SqliteSchemaRunnerHistoryVisibilityTests : TestBase
         }
 
         // Another replica applies the step and records it.
-        (await _Runner(unpooled).ApplyAsync(AbortToken))
-            .AppliedSteps.Should()
-            .ContainSingle();
+        (await _Runner(unpooled).ApplyAsync(AbortToken)).AppliedSteps.Should().ContainSingle();
 
         // A writer holds the database while the verify reads.
         await using var writer = new SqliteConnection(unpooled);

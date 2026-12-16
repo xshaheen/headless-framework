@@ -405,9 +405,7 @@ public sealed class DistributedSemaphoreProviderTests : TestBase
         _timeProvider.Advance(TimeSpan.FromSeconds(DistributedLockTestSupport.NonBlockingAcquireDeadlineSeconds + 1));
         // Parked wait (not a busy spin): the safety CTS fired by Advance cancels the hung storage
         // call, so the acquire completes promptly. WaitAsync fails fast if it ever hangs.
-        (await acquireTask.WaitAsync(TimeSpan.FromSeconds(30), AbortToken))
-            .Should()
-            .BeNull();
+        (await acquireTask.WaitAsync(TimeSpan.FromSeconds(30), AbortToken)).Should().BeNull();
 
         // then — log EventId proves the signal fires (isolated capturing logger); the metric
         // assertion is Contain-only because `headless.semaphore.failed` is process-wide.

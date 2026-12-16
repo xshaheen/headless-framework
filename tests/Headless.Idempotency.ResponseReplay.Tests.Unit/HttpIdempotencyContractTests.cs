@@ -103,16 +103,14 @@ public sealed class HttpIdempotencyContractTests : TestBase
         var endpoint = _CreateEndpoint(HttpMethods.Post, options => options.HeaderName = "X-Request-Key");
 
         // when
-        _ApplyConventions(
-            endpoint,
-            builder =>
-                builder
-                    .WithIdempotency(options =>
-                    {
-                        options.HeaderName = "Ignored";
-                        options.MismatchStatusCode = StatusCodes.Status409Conflict;
-                    })
-                    .RequireIdempotencyKey()
+        _ApplyConventions(endpoint, builder =>
+            builder
+                .WithIdempotency(options =>
+                {
+                    options.HeaderName = "Ignored";
+                    options.MismatchStatusCode = StatusCodes.Status409Conflict;
+                })
+                .RequireIdempotencyKey()
         );
 
         // then

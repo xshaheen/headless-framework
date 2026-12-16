@@ -34,9 +34,7 @@ public sealed class TusProtocolTests(TusAzureFixture fixture) : TusProtocolConfo
         using var patched = await PatchAsync(client, location, content, offset: 0, checksum: wrongDigest);
 
         // then - 460 (checksum mismatch) and the chunk was not applied
-        ((int)patched.StatusCode)
-            .Should()
-            .Be(460);
+        ((int)patched.StatusCode).Should().Be(460);
 
         using var head = await HeadAsync(client, location);
         head.Headers.GetValues("Upload-Offset").Should().ContainSingle().Which.Should().Be("0");
@@ -105,9 +103,7 @@ public sealed class TusProtocolTests(TusAzureFixture fixture) : TusProtocolConfo
         using var patched = await PatchAsync(client, location, content, offset: 0, checksum: wrongDigest);
 
         // then - 460 (checksum mismatch); the deferred block is left uncommitted, so the offset stays 0
-        ((int)patched.StatusCode)
-            .Should()
-            .Be(460);
+        ((int)patched.StatusCode).Should().Be(460);
         (await _GetCommittedBlockCountAsync(location)).Should().Be(0);
 
         using var head = await HeadAsync(client, location);
@@ -128,9 +124,7 @@ public sealed class TusProtocolTests(TusAzureFixture fixture) : TusProtocolConfo
 
         // then - tusdotnet rejects it up front (413, Upload-Offset + body > Upload-Length) before the
         // store buffers anything, and nothing is committed
-        ((int)patched.StatusCode)
-            .Should()
-            .Be(413);
+        ((int)patched.StatusCode).Should().Be(413);
         (await _GetCommittedBlockCountAsync(location)).Should().Be(0);
 
         using var head = await HeadAsync(client, location);
@@ -159,9 +153,7 @@ public sealed class TusProtocolTests(TusAzureFixture fixture) : TusProtocolConfo
         using var patched = await PatchAsync(client, location, Faker.Random.Bytes(8192), offset: 0);
 
         // then - the store rejects it (400) with nothing committed and the offset unchanged
-        ((int)patched.StatusCode)
-            .Should()
-            .Be(400);
+        ((int)patched.StatusCode).Should().Be(400);
         (await _GetCommittedBlockCountAsync(location)).Should().Be(0);
 
         using var head = await HeadAsync(client, location);

@@ -110,9 +110,7 @@ public sealed class TenantResolutionDocumentTests : TestBase
 
         var notFound = responses["404"]!;
         // The standard 404 is already documented, so it keeps its description and the tenant example joins its own.
-        ((string?)notFound["description"])
-            .Should()
-            .Be("Not Found - The requested resource does not exist.");
+        ((string?)notFound["description"]).Should().Be("Not Found - The requested resource does not exist.");
         notFound["headers"]!.ShouldBeJson(_CacheControl);
         _Examples(notFound)!
             ["tenantResolutionFailed"]
