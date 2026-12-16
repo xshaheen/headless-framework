@@ -132,6 +132,41 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
     }
 
     [Fact]
+    public async Task should_enforce_the_host_policy_when_the_public_consumer_registry_is_replaced()
+    {
+        await using var host = _BuildHost(configureServices: services =>
+            services.Replace(ServiceDescriptor.Singleton(Substitute.For<IConsumerRegistry>()))
+        );
+        var bus = host.GetRequiredService<IBus>();
+        var publish = () =>
+            bus.PublishAsync(
+                new QueueOnlyWorker("w1"),
+                new PublishOptions { MessageName = "other.name", DeliveryMode = DeliveryMode.Durable },
+                AbortToken
+            );
+
+        await publish.Should().ThrowAsync<InvalidOperationException>().WithMessage("*QueueOnlyWorker*Bus*Queue*");
+        (await _PublishedRowsAsync(host)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_keep_reserved_names_when_the_public_consumer_registry_is_replaced()
+    {
+        await using var host = _BuildHost(configureServices: services =>
+            services.Replace(ServiceDescriptor.Singleton(Substitute.For<IConsumerRegistry>()))
+        );
+        var registry = host.GetRequiredService<IRuntimeConsumerRegistry>();
+        var subscribe = () =>
+            registry.Register<UnrestrictedOrder>(
+                (_, _, _) => ValueTask.CompletedTask,
+                new RuntimeSubscriptionOptions { HandlerId = "runtime.alias", MessageName = _QueueOnlyName }
+            );
+
+        subscribe.Should().Throw<InvalidOperationException>().WithMessage("*acme.workers.run*Bus*Queue*");
+        registry.GetDescriptors().Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_reject_forbidden_keyed_and_enlisted_sends_before_storage_or_transport()
     {
         // given

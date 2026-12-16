@@ -147,21 +147,6 @@ internal sealed class MessageLanePolicy
         }
     }
 
-    public void EnsureAllowed(Type messageType, string? effectiveMessageName, MessageLane lane, string operation)
-    {
-        if (IsEmpty)
-        {
-            return;
-        }
-
-        EnsureTypeAllowed(messageType, lane, operation);
-
-        if (effectiveMessageName is not null)
-        {
-            EnsureMessageNameAllowed(effectiveMessageName, lane, operation);
-        }
-    }
-
     private static bool _Miss(out MessageLaneRestriction? restriction)
     {
         restriction = null;
