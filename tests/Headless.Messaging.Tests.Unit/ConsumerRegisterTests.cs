@@ -262,11 +262,11 @@ public sealed class ConsumerRegisterTests : TestBase
         using var hostCts = new CancellationTokenSource();
 
         var startTask = register.StartAsync(hostCts.Token).AsTask();
-        await startupClient.WaitUntilListeningEnteredAsync(AbortToken);
+        await startupClient.WaitUntilListeningEnteredAsync(AbortToken).Bounded();
         startTask.IsCompleted.Should().BeFalse("bootstrap readiness should wait for the consumer listener");
 
         startupClient.SignalReady();
-        await startTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await startTask.Bounded();
         await register.DisposeAsync();
     }
 
@@ -1781,9 +1781,9 @@ public sealed class ConsumerRegisterTests : TestBase
     )
     {
         var startTask = register.StartAsync(hostToken).AsTask();
-        await startupClient.WaitUntilListeningEnteredAsync(AbortToken);
+        await startupClient.WaitUntilListeningEnteredAsync(AbortToken).Bounded();
         startupClient.SignalReady();
-        await startTask.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await startTask.Bounded();
     }
 
     private async Task _AssertStartupCancellationAsync(StartupBoundary boundary)
