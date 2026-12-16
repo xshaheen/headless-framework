@@ -35,7 +35,7 @@ services.AddHeadlessMessaging(setup =>
 
 // Opt a lane in: a serialized body over 200 KB on the Queue lane is claimed.
 services.ConfigureMessaging(messaging =>
-    messaging.Message<OrderPlaced>("orders.placed").OnQueue(queue => queue.ClaimCheck(200 * 1024))
+    messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Queue).OnQueue(queue => queue.ClaimCheck(200 * 1024))
 );
 ```
 

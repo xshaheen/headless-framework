@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.ComponentModel;
+using System.Reflection;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
@@ -19,7 +20,9 @@ public sealed class MessageContractTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, "1"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
+        );
         _AddMessagingHost(services);
         services.ConfigureMessaging(messaging =>
         {
@@ -70,8 +73,12 @@ public sealed class MessageContractTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, "1"));
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>("orders.order-placed", "1"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
+        );
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>("orders.order-placed", MessageLanes.Both, "1")
+        );
         _AddMessagingHost(services);
         using var provider = services.BuildServiceProvider();
 
@@ -83,7 +90,7 @@ public sealed class MessageContractTests : TestBase
             .Should()
             .Throw<InvalidOperationException>()
             .WithMessage(
-                $"*{nameof(OrderPlaced)}*conflicting*\"{_OrderPlacedName}\", \"1\"*\"orders.order-placed\", \"1\"*"
+                $"*{nameof(OrderPlaced)}*conflicting*\"{_OrderPlacedName}\", MessageLanes.Both, \"1\"*\"orders.order-placed\", MessageLanes.Both, \"1\"*"
             );
     }
 
@@ -92,8 +99,12 @@ public sealed class MessageContractTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, "1"));
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, "2"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
+        );
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "2")
+        );
         _AddMessagingHost(services);
         using var provider = services.BuildServiceProvider();
 
@@ -104,7 +115,9 @@ public sealed class MessageContractTests : TestBase
         build
             .Should()
             .Throw<InvalidOperationException>()
-            .WithMessage($"*conflicting*\"{_OrderPlacedName}\", \"1\"*\"{_OrderPlacedName}\", \"2\"*");
+            .WithMessage(
+                $"*conflicting*\"{_OrderPlacedName}\", MessageLanes.Both, \"1\"*\"{_OrderPlacedName}\", MessageLanes.Both, \"2\"*"
+            );
     }
 
     [Fact]
@@ -112,10 +125,12 @@ public sealed class MessageContractTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, "1"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
+        );
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderPlaced>(_OrderPlacedName, "1")
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
                 .OnBus(bus => bus.WithDeliveryMode(DeliveryMode.Direct))
         );
         _AddMessagingHost(services);
@@ -138,7 +153,7 @@ public sealed class MessageContractTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderPlaced>(_OrderPlacedName, "1")
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
                 .OnBus(bus => _SetProviderConfig(bus, new PartitionSetting("customer")))
         );
         _AddMessagingHost(services);
@@ -164,7 +179,7 @@ public sealed class MessageContractTests : TestBase
         var services = new ServiceCollection();
         static void declare(MessagingContributionBuilder messaging) =>
             messaging
-                .Message<OrderPlaced>(_OrderPlacedName, "1")
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
                 .OnQueue(queue => _SetProviderConfig(queue, new PartitionSetting("customer")));
 
         services.ConfigureMessaging(declare);
@@ -186,12 +201,12 @@ public sealed class MessageContractTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderPlaced>(_OrderPlacedName, "1")
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
                 .OnQueue(queue => _SetProviderConfig(queue, new PartitionSetting("customer")))
         );
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderPlaced>(_OrderPlacedName, "1")
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
                 .OnQueue(queue => _SetProviderConfig(queue, new PartitionSetting("region")))
         );
         _AddMessagingHost(services);
@@ -214,7 +229,7 @@ public sealed class MessageContractTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderPlaced>(_OrderPlacedName, "1")
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
                 .OnQueue(queue => queue.RequireRoutingAffinity().WithDeliveryMode(DeliveryMode.Direct))
         );
         _AddMessagingHost(services);
@@ -240,7 +255,7 @@ public sealed class MessageContractTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderPlaced>(_OrderPlacedName, "1")
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
                 .OnBus(bus => bus.RequireRoutingAffinity().WithDeliveryMode(DeliveryMode.Direct))
         );
         _AddMessagingHost(services);
@@ -265,7 +280,9 @@ public sealed class MessageContractTests : TestBase
         // given
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderPlaced>(_OrderPlacedName, "2").OnQueue(queue => queue.RawPayload())
+            messaging
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "2")
+                .OnQueue(queue => queue.RawPayload())
         );
         _AddMessagingHost(services);
         using var provider = services.BuildServiceProvider();
@@ -289,9 +306,11 @@ public sealed class MessageContractTests : TestBase
         // given
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderPlaced>(_OrderPlacedName, "1").OnBus(bus => bus.RawPayload())
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1").OnBus(bus => bus.RawPayload())
         );
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, "1"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
+        );
         _AddMessagingHost(services);
         using var provider = services.BuildServiceProvider();
 
@@ -308,10 +327,14 @@ public sealed class MessageContractTests : TestBase
         // given
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderPlaced>(_OrderPlacedName, "1").DeliverWithin(TimeSpan.FromMinutes(2))
+            messaging
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
+                .DeliverWithin(TimeSpan.FromMinutes(2))
         );
         services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderPlaced>(_OrderPlacedName, "1").DeliverWithin(TimeSpan.FromMinutes(5))
+            messaging
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
+                .DeliverWithin(TimeSpan.FromMinutes(5))
         );
         _AddMessagingHost(services);
         using var provider = services.BuildServiceProvider();
@@ -337,7 +360,9 @@ public sealed class MessageContractTests : TestBase
         // when
         var declare = () =>
             services.ConfigureMessaging(messaging =>
-                messaging.Message<OrderPlaced>(_OrderPlacedName).DeliverWithin(TimeSpan.FromSeconds(seconds))
+                messaging
+                    .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Bus)
+                    .DeliverWithin(TimeSpan.FromSeconds(seconds))
             );
 
         // then
@@ -350,7 +375,9 @@ public sealed class MessageContractTests : TestBase
         // given
         var services = new ServiceCollection();
         IMessageContractBuilder<OrderPlaced>? kept = null;
-        services.ConfigureMessaging(messaging => kept = messaging.Message<OrderPlaced>(_OrderPlacedName, "1"));
+        services.ConfigureMessaging(messaging =>
+            kept = messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
+        );
 
         // when
         var configureLate = () => kept!.OnQueue(queue => queue.RequireRoutingAffinity());
@@ -371,7 +398,8 @@ public sealed class MessageContractTests : TestBase
         var services = new ServiceCollection();
 
         // when
-        var declare = () => services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(name, version));
+        var declare = () =>
+            services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(name, MessageLanes.Bus, version));
 
         // then
         declare.Should().Throw<ArgumentException>();
@@ -383,7 +411,7 @@ public sealed class MessageContractTests : TestBase
         // given — a publish that runs before startup, such as one from a hosted service's StartAsync, must already see
         // the declared name rather than cache the convention name.
         var services = new ServiceCollection();
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName));
+        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Bus));
         _AddMessagingHost(services);
         using var provider = services.BuildServiceProvider();
 
@@ -404,8 +432,8 @@ public sealed class MessageContractTests : TestBase
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderPlaced>("orders.same");
-            messaging.Message<OtherOrderPlaced>(otherName);
+            messaging.Message<OrderPlaced>("orders.same", MessageLanes.Bus);
+            messaging.Message<OtherOrderPlaced>(otherName, MessageLanes.Bus);
         });
         _AddMessagingHost(services);
         await using var provider = services.BuildServiceProvider();
@@ -541,11 +569,11 @@ public sealed class MessageContractTests : TestBase
             if (restrictFirst)
             {
                 messaging.RestrictTo<OrderPlaced>(lane);
-                messaging.Message<OrderPlaced>(_OrderPlacedName, "2");
+                messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "2");
             }
             else
             {
-                messaging.Message<OrderPlaced>(_OrderPlacedName, "2");
+                messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "2");
                 messaging.RestrictTo<OrderPlaced>(lane);
             }
         });
@@ -604,7 +632,7 @@ public sealed class MessageContractTests : TestBase
         // provider config) reused on a Queue-only host without claim-check or Bus routing-affinity providers registered
         static void DeclareShared(MessagingContributionBuilder messaging) =>
             messaging
-                .Message<OrderPlaced>(_OrderPlacedName, "2")
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "2")
                 .OnBus(bus =>
                 {
                     bus.RequireRoutingAffinity().WithDeliveryMode(DeliveryMode.Direct).RawPayload();
@@ -643,12 +671,12 @@ public sealed class MessageContractTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderPlaced>(_OrderPlacedName, "1")
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
                 .OnBus(bus => _SetProviderConfig(bus, new PartitionSetting("customer")))
         );
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderPlaced>(_OrderPlacedName, "1")
+                .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
                 .OnBus(bus => _SetProviderConfig(bus, new PartitionSetting("region")))
         );
         _Restrict<OrderPlaced>(services, MessageLane.Queue);
@@ -671,9 +699,11 @@ public sealed class MessageContractTests : TestBase
         // given
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderPlaced>(_OrderPlacedName, "1").OnBus(_ => { }).OnQueue(_ => { })
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1").OnBus(_ => { }).OnQueue(_ => { })
         );
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, "1"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "1")
+        );
         _Restrict<OrderPlaced>(services, MessageLane.Queue);
         _AddMessagingHost(services);
         using var provider = services.BuildServiceProvider();
@@ -682,9 +712,13 @@ public sealed class MessageContractTests : TestBase
         provider.GetRequiredService<ConsumerRegistry>().DeclaredRoutes.Should().ContainSingle();
 
         var nullBus = () =>
-            new ServiceCollection().ConfigureMessaging(m => m.Message<OrderPlaced>(_OrderPlacedName).OnBus(null!));
+            new ServiceCollection().ConfigureMessaging(m =>
+                m.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both).OnBus(null!)
+            );
         var nullQueue = () =>
-            new ServiceCollection().ConfigureMessaging(m => m.Message<OrderPlaced>(_OrderPlacedName).OnQueue(null!));
+            new ServiceCollection().ConfigureMessaging(m =>
+                m.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both).OnQueue(null!)
+            );
 
         nullBus.Should().Throw<ArgumentNullException>();
         nullQueue.Should().Throw<ArgumentNullException>();
@@ -697,7 +731,7 @@ public sealed class MessageContractTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderPlaced>(_OrderPlacedName);
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both);
             messaging.AddConsumer<OrderPlacedBusHandler>();
             messaging.AddConsumer<OrderPlacedQueueHandler>();
         });
@@ -728,7 +762,7 @@ public sealed class MessageContractTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderPlaced>(_OrderPlacedName);
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both);
             messaging.AddConsumer<OrderPlacedQueueHandler>();
         });
         _Restrict<OrderPlaced>(services, MessageLane.Queue);
@@ -771,7 +805,7 @@ public sealed class MessageContractTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderPlaced>(_OrderPlacedName);
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both);
             messaging.AddConsumer<OrderPlacedQueueHandler>();
         });
         _Restrict<OrderPlaced>(services, MessageLane.Queue);
@@ -803,7 +837,7 @@ public sealed class MessageContractTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName));
+        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both));
         _Restrict<OrderPlaced>(services, MessageLane.Queue);
         _AddMessagingHost(services, setup => setup.WithMessageNameMapping<OrderPlaced>(_OrderPlacedName));
         await using var provider = services.BuildServiceProvider();
@@ -835,10 +869,10 @@ public sealed class MessageContractTests : TestBase
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderPlaced>(_OrderPlacedName);
+            messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both);
             if (string.Equals(mechanism, "declaration", StringComparison.Ordinal))
             {
-                messaging.Message<OtherOrderPlaced>(conflictingName);
+                messaging.Message<OtherOrderPlaced>(conflictingName, MessageLanes.Both);
             }
             else if (string.Equals(mechanism, "consumer", StringComparison.Ordinal))
             {
@@ -868,6 +902,269 @@ public sealed class MessageContractTests : TestBase
             .WithMessage($"*{nameof(OrderPlaced)}*{nameof(OtherOrderPlaced)}*Bus*");
     }
 
+    [Fact]
+    public void should_require_explicit_message_lanes_with_no_overload_or_default_hiding_it()
+    {
+        // given / when
+        var messageMethods = typeof(MessagingContributionBuilder)
+            .GetMethods(BindingFlags.Public | BindingFlags.Instance)
+            .Where(static method =>
+                string.Equals(method.Name, nameof(MessagingContributionBuilder.Message), StringComparison.Ordinal)
+            )
+            .ToArray();
+
+        // then
+        var method = messageMethods.Should().ContainSingle().Subject;
+        var parameters = method.GetParameters();
+        parameters.Should().HaveCount(3);
+        parameters[0].Name.Should().Be("name");
+        parameters[0].ParameterType.Should().Be<string>();
+        parameters[0].IsOptional.Should().BeFalse();
+        parameters[1].Name.Should().Be("lanes");
+        parameters[1].ParameterType.Should().Be<MessageLanes>();
+        parameters[1].IsOptional.Should().BeFalse();
+        parameters[1].HasDefaultValue.Should().BeFalse();
+        parameters[2].Name.Should().Be("version");
+        parameters[2].ParameterType.Should().Be<string>();
+        parameters[2].IsOptional.Should().BeTrue();
+        parameters[2].DefaultValue.Should().Be(MessageOptions.InitialContractVersion);
+    }
+
+    [Theory]
+    [InlineData((MessageLanes)0)]
+    [InlineData((MessageLanes)(-1))]
+    [InlineData((MessageLanes)4)]
+    [InlineData((MessageLanes)99)]
+    public void should_reject_invalid_message_lanes_including_default_zero(MessageLanes invalidLanes)
+    {
+        // given
+        var services = new ServiceCollection();
+
+        // when
+        var declare = () =>
+            services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, invalidLanes));
+
+        // then
+        declare.Should().Throw<InvalidEnumArgumentException>();
+    }
+
+    [Theory]
+    [InlineData(MessageLanes.Bus, MessageLanes.Queue)]
+    [InlineData(MessageLanes.Queue, MessageLanes.Both)]
+    [InlineData(MessageLanes.Bus, MessageLanes.Both)]
+    public void should_fail_naming_both_declarations_when_allowed_lanes_differ(
+        MessageLanes firstLanes,
+        MessageLanes secondLanes
+    )
+    {
+        // given
+        var services = new ServiceCollection();
+        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, firstLanes, "1"));
+        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>(_OrderPlacedName, secondLanes, "1"));
+        _AddMessagingHost(services);
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var build = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        build
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage($"*{nameof(OrderPlaced)}*conflicting*MessageLanes.{firstLanes}*MessageLanes.{secondLanes}*");
+    }
+
+    [Theory]
+    [InlineData(MessageLanes.Queue, MessageLane.Queue, true)]
+    [InlineData(MessageLanes.Queue, MessageLane.Queue, false)]
+    [InlineData(MessageLanes.Bus, MessageLane.Bus, true)]
+    [InlineData(MessageLanes.Bus, MessageLane.Bus, false)]
+    public void should_accept_restrict_to_repeating_an_identical_single_lane_in_either_order(
+        MessageLanes declaredLanes,
+        MessageLane restrictedLane,
+        bool restrictFirst
+    )
+    {
+        // given
+        var services = new ServiceCollection();
+        services.ConfigureMessaging(messaging =>
+        {
+            if (restrictFirst)
+            {
+                messaging.RestrictTo<OrderPlaced>(restrictedLane);
+                messaging.Message<OrderPlaced>(_OrderPlacedName, declaredLanes, "2");
+            }
+            else
+            {
+                messaging.Message<OrderPlaced>(_OrderPlacedName, declaredLanes, "2");
+                messaging.RestrictTo<OrderPlaced>(restrictedLane);
+            }
+        });
+        _AddMessagingHost(services);
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var routes = provider.GetRequiredService<IMessageMetadataRegistry>().GetAll();
+
+        // then
+        routes
+            .Select(route => (route.Route.Lane, route.Route.MessageName, route.ContractVersion))
+            .Should()
+            .BeEquivalentTo([(restrictedLane, _OrderPlacedName, "2")]);
+    }
+
+    [Theory]
+    [InlineData(MessageLanes.Queue, MessageLane.Bus, true)]
+    [InlineData(MessageLanes.Queue, MessageLane.Bus, false)]
+    [InlineData(MessageLanes.Bus, MessageLane.Queue, true)]
+    [InlineData(MessageLanes.Bus, MessageLane.Queue, false)]
+    public void should_reject_restrict_to_switching_a_single_lane_contract_in_either_order(
+        MessageLanes declaredLanes,
+        MessageLane conflictingRestriction,
+        bool restrictFirst
+    )
+    {
+        // given
+        var services = new ServiceCollection();
+        services.ConfigureMessaging(messaging =>
+        {
+            if (restrictFirst)
+            {
+                messaging.RestrictTo<OrderPlaced>(conflictingRestriction);
+                messaging.Message<OrderPlaced>(_OrderPlacedName, declaredLanes, "1");
+            }
+            else
+            {
+                messaging.Message<OrderPlaced>(_OrderPlacedName, declaredLanes, "1");
+                messaging.RestrictTo<OrderPlaced>(conflictingRestriction);
+            }
+        });
+        _AddMessagingHost(services);
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var build = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        build
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage($"*{nameof(OrderPlaced)}*MessageLanes.{declaredLanes}*{conflictingRestriction}*");
+    }
+
+    [Theory]
+    [InlineData(MessageLanes.Queue, MessageLane.Queue, MessageLane.Bus)]
+    [InlineData(MessageLanes.Bus, MessageLane.Bus, MessageLane.Queue)]
+    public async Task should_enforce_inline_single_lane_routes_excluded_names_and_inert_settings(
+        MessageLanes declaredLanes,
+        MessageLane allowedLane,
+        MessageLane excludedLane
+    )
+    {
+        // given — inline single-lane contract with no RestrictTo<T>, plus a generic name mapping
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(messaging =>
+            messaging
+                .Message<OrderPlaced>(_OrderPlacedName, declaredLanes, "2")
+                .OnBus(bus =>
+                {
+                    if (excludedLane == MessageLane.Bus)
+                    {
+                        bus.RequireRoutingAffinity().WithDeliveryMode(DeliveryMode.Direct).RawPayload();
+                        _SetProviderConfig(bus, new FakeClaimCheckContract(1024));
+                    }
+                })
+                .OnQueue(queue =>
+                {
+                    if (excludedLane == MessageLane.Queue)
+                    {
+                        queue.RequireRoutingAffinity().WithDeliveryMode(DeliveryMode.Direct).RawPayload();
+                        _SetProviderConfig(queue, new FakeClaimCheckContract(1024));
+                    }
+                })
+        );
+        _AddMessagingHost(services, setup => setup.WithMessageNameMapping<OrderPlaced>(_OrderPlacedName));
+        await using var provider = services.BuildServiceProvider();
+
+        // when — bootstrap succeeds with excluded lane settings staying inert
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+        var registry = provider.GetRequiredService<ConsumerRegistry>();
+        var routes = provider.GetRequiredService<IMessageMetadataRegistry>().GetAll();
+        var gate = provider.GetRequiredService<TransportEnvelopeGate>();
+
+        // then
+        routes
+            .Select(route => (route.Route.Lane, route.Route.MessageName, route.ContractVersion))
+            .Should()
+            .BeEquivalentTo([(allowedLane, _OrderPlacedName, "2")]);
+        registry.TryGetRawMessageName(typeof(OrderPlaced), allowedLane, out var raw).Should().BeTrue();
+        raw.Should().Be(_OrderPlacedName);
+        registry.TryGetRawMessageName(typeof(OrderPlaced), excludedLane, out _).Should().BeFalse();
+        gate.IsRaw(excludedLane, _OrderPlacedName).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_reject_excluded_consumer_middleware_and_name_collision_for_inline_single_lane_contract()
+    {
+        // Consumer on excluded lane (even under ConsumeOnly)
+        {
+            var services = new ServiceCollection();
+            services.ConfigureMessaging(messaging =>
+            {
+                messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Queue);
+                messaging.AddConsumer<OrderPlacedBusHandler>();
+                messaging.AddConsumer<OrderPlacedQueueHandler>();
+            });
+            _AddMessagingHost(services, setup => setup.ConsumeOnly("shipping.order-placed"));
+            await using var provider = services.BuildServiceProvider();
+
+            var build = () => provider.GetRequiredService<ConsumerRegistry>();
+            build
+                .Should()
+                .Throw<InvalidOperationException>()
+                .WithMessage($"*billing.order-placed*{nameof(OrderPlaced)}*Bus*Queue*");
+        }
+
+        // Explicitly lane-targeted middleware on excluded lane
+        {
+            var services = new ServiceCollection();
+            services.ConfigureMessaging(messaging =>
+            {
+                messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Queue);
+                messaging.AddConsumer<OrderPlacedQueueHandler>();
+            });
+            var builder = services.AddHeadlessMessaging(setup =>
+            {
+                setup.UseInMemory();
+                setup.UseProcessLocalInMemoryStorage();
+            });
+            builder.AddPublishMiddlewareFor<OrderPlacedPublishMiddleware, OrderPlaced>(MessageLane.Bus);
+            await using var provider = services.BuildServiceProvider();
+
+            var build = () => provider.GetRequiredService<ConsumerRegistry>();
+            build.Should().Throw<InvalidOperationException>().WithMessage($"*{nameof(OrderPlaced)}*Bus*Queue*");
+        }
+
+        // Second type claiming excluded lane's prefixed name
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.ConfigureMessaging(messaging =>
+            {
+                messaging.Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Queue);
+                messaging.Message<OtherOrderPlaced>("ORDERS.PLACED", MessageLanes.Bus);
+            });
+            _AddMessagingHost(services, setup => setup.Options.MessageNamePrefix = "acme");
+            await using var provider = services.BuildServiceProvider();
+
+            var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+            await act.Should()
+                .ThrowAsync<InvalidOperationException>()
+                .WithMessage($"*{nameof(OrderPlaced)}*{nameof(OtherOrderPlaced)}*Bus*");
+        }
+    }
+
     private static void _Restrict<TMessage>(IServiceCollection services, MessageLane allowedLane)
         where TMessage : class => services.ConfigureMessaging(m => m.RestrictTo<TMessage>(allowedLane));
 
@@ -876,7 +1173,7 @@ public sealed class MessageContractTests : TestBase
     private static void _DeclareOrderContracts(MessagingContributionBuilder messaging)
     {
         messaging
-            .Message<OrderPlaced>(_OrderPlacedName, "2")
+            .Message<OrderPlaced>(_OrderPlacedName, MessageLanes.Both, "2")
             .CorrelateBy(static message => message.OrderId)
             .OnQueue(static queue => queue.RequireRoutingAffinity());
     }

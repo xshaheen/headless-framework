@@ -101,7 +101,7 @@ public sealed class RequestReplyCapabilityTests : TestBase
         // given
         await using var provider = _CreateProvider(
             transport: null,
-            declare: static messaging => messaging.Message<GetQuote>("headless.reply.quotes")
+            declare: static messaging => messaging.Message<GetQuote>("headless.reply.quotes", MessageLanes.Queue)
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 
@@ -142,7 +142,7 @@ public sealed class RequestReplyCapabilityTests : TestBase
         // given
         await using var provider = _CreateProvider(
             transport: null,
-            declare: static messaging => messaging.Message<GetQuote>("headless.replyish.quotes")
+            declare: static messaging => messaging.Message<GetQuote>("headless.replyish.quotes", MessageLanes.Queue)
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 

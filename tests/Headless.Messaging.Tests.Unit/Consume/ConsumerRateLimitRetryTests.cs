@@ -70,7 +70,7 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
             },
             configureServices: static services =>
                 services.ConfigureMessaging(messaging =>
-                    messaging.Message<ThrottledPipelineOrder>(ThrottledPipelineOrder.Name)
+                    messaging.Message<ThrottledPipelineOrder>(ThrottledPipelineOrder.Name, MessageLanes.Both)
                 )
         );
 
@@ -311,7 +311,7 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
     private static void _ConfigureServices(IServiceCollection services)
     {
         services.ConfigureMessaging(messaging =>
-            messaging.Message<ThrottledPipelineOrder>(ThrottledPipelineOrder.Name)
+            messaging.Message<ThrottledPipelineOrder>(ThrottledPipelineOrder.Name, MessageLanes.Both)
         );
     }
 

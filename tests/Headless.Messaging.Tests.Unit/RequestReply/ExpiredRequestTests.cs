@@ -140,8 +140,8 @@ public sealed class ExpiredRequestTests : TestBase
         services.AddSingleton(desk);
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ExpiringQuoteRequest>(ExpiringQuoteRequest.Name);
-            messaging.Message<ExpiringQuote>(ExpiringQuote.Name, ExpiringQuote.Version);
+            messaging.Message<ExpiringQuoteRequest>(ExpiringQuoteRequest.Name, MessageLanes.Queue);
+            messaging.Message<ExpiringQuote>(ExpiringQuote.Name, MessageLanes.Queue, ExpiringQuote.Version);
         });
     }
 }

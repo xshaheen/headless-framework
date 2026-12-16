@@ -324,11 +324,15 @@ public sealed class NatsTopologyProvisionerTests : TestBase
         status[$"{busStream}/{_BusDurable("billing")}"].Should().Be("0 pending, 0 unacknowledged");
     }
 
-    [Fact]
-    public void should_omit_derived_bus_stream_for_queue_only_external_subject_and_keep_bus_only_publisher_stream()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_omit_derived_bus_stream_for_queue_only_external_subject_and_keep_bus_only_publisher_stream(
+        bool useInlineSingleLanes
+    )
     {
-        // given — a real host topology built from a Queue-only external raw contract, a Bus-only publisher, and an
-        // unrestricted contract beside an owned external Bus dispatch stream
+        // given — a real host topology built from a Queue-only external raw contract, a Bus-only publisher, and a
+        // Both contract beside an owned external Bus dispatch stream
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
@@ -342,15 +346,26 @@ public sealed class NatsTopologyProvisionerTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging
-                .Message<QueueOnlyWorker>("acme.worker")
-                .OnQueue(queue => queue.RawPayload().UseNats(nats => nats.ExternalSubject("acme.*.runs.*.result")));
-            messaging.RestrictTo<QueueOnlyWorker>(MessageLane.Queue);
+            if (useInlineSingleLanes)
+            {
+                messaging
+                    .Message<QueueOnlyWorker>("acme.worker", MessageLanes.Queue)
+                    .OnQueue(queue => queue.RawPayload().UseNats(nats => nats.ExternalSubject("acme.*.runs.*.result")));
 
-            messaging.Message<BusOnlyPublisherEvent>("events.announced");
-            messaging.RestrictTo<BusOnlyPublisherEvent>(MessageLane.Bus);
+                messaging.Message<BusOnlyPublisherEvent>("events.announced", MessageLanes.Bus);
+            }
+            else
+            {
+                messaging
+                    .Message<QueueOnlyWorker>("acme.worker", MessageLanes.Both)
+                    .OnQueue(queue => queue.RawPayload().UseNats(nats => nats.ExternalSubject("acme.*.runs.*.result")));
+                messaging.RestrictTo<QueueOnlyWorker>(MessageLane.Queue);
 
-            messaging.Message<UnrestrictedOrder>("orders.placed");
+                messaging.Message<BusOnlyPublisherEvent>("events.announced", MessageLanes.Both);
+                messaging.RestrictTo<BusOnlyPublisherEvent>(MessageLane.Bus);
+            }
+
+            messaging.Message<UnrestrictedOrder>("orders.placed", MessageLanes.Both);
         });
 
         using var provider = services.BuildServiceProvider();

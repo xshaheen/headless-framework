@@ -94,8 +94,8 @@ public abstract partial class MessagingIntegrationTestsBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ReplyOrderingRequest>(requestName);
-            messaging.Message<ReplyOrderingAnswer>($"{requestName}.answer");
+            messaging.Message<ReplyOrderingRequest>(requestName, MessageLanes.Queue);
+            messaging.Message<ReplyOrderingAnswer>($"{requestName}.answer", MessageLanes.Queue);
             messaging.AddModule<ReplyOrderingModule>();
         });
         ConfigureServices(services);

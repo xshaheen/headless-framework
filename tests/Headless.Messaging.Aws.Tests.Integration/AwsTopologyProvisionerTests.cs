@@ -215,9 +215,11 @@ public sealed class AwsTopologyProvisionerTests(LocalStackTestFixture fixture) :
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<Paid>(_name + "-paid", "1").OnBus(bus => bus.RawPayload());
-            messaging.Message<Order>(_name + "-orders", "1").OnQueue(queue => queue.RawPayload());
-            messaging.Message<Invoice>(_name + "-invoices", "1").OnQueue(queue => queue.RawPayload());
+            messaging.Message<Paid>(_name + "-paid", MessageLanes.Bus, "1").OnBus(bus => bus.RawPayload());
+            messaging.Message<Order>(_name + "-orders", MessageLanes.Queue, "1").OnQueue(queue => queue.RawPayload());
+            messaging
+                .Message<Invoice>(_name + "-invoices", MessageLanes.Queue, "1")
+                .OnQueue(queue => queue.RawPayload());
 
             if (consume)
             {

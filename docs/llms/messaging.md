@@ -41,7 +41,9 @@ public static class OrdersMessaging
         services.ConfigureMessaging(messaging =>
         {
             messaging.AddModule<Orders.MessagingModule>(); // generated for the Orders assembly
-            messaging.Message<OrderPlaced>("orders.placed").CorrelateBy(order => order.OrderId.ToString());
+            messaging
+                .Message<OrderPlaced>("orders.placed", MessageLanes.Bus)
+                .CorrelateBy(order => order.OrderId.ToString());
         });
 
         return services;
@@ -87,7 +89,7 @@ Deploy the RabbitMQ topology and the storage tables with `resources provision` b
 - **Treat the consumer identity as durable.** It is at most 200 characters in `owner.name` form, and it keys the Bus subscription, the inbox rows, the circuit breaker, metrics, `Tune`, and configuration. Renaming it starts a new consumer with no inbox history.
 - **Give a message at most one Queue consumer.** A second one fails the build (HM004) in one assembly and fails startup across assemblies. Use `[BusConsumer]` for fan-out.
 - **Contribute with `ConfigureMessaging`, never a second `AddHeadlessMessaging`.** Nothing registers until some call adds the generated module. Adding a module twice registers it once. Conflicting contributions fail startup naming both sources.
-- **Declare a message contract once.** `m.Message<T>(name, version = "1")` sets the name and schema version on both lanes. Share one declaration method between modules. Selectors compare by delegate, so two identical lambdas conflict. A host that uses only one lane can call `m.RestrictTo<T>(MessageLane.Queue)` or `m.RestrictTo<T>(MessageLane.Bus)`. See [Restricting a contract to one lane](messaging/consumers.md#restricting-a-contract-to-one-lane).
+- **Declare a message contract once with explicit lanes.** `m.Message<T>(name, lanes, version = "1")` requires `MessageLanes.Bus`, `MessageLanes.Queue`, or `MessageLanes.Both` (default `0` is rejected). Share one declaration method between modules. Declarations that differ in allowed lanes, name, version, selectors, or lane settings conflict. Selectors compare by delegate, so two identical lambdas conflict. A host that uses only one lane of a shared `MessageLanes.Both` contract can call `m.RestrictTo<T>(MessageLane.Queue)` or `m.RestrictTo<T>(MessageLane.Bus)`. See [Message contracts](messaging/consumers.md#message-contracts) and [Restricting a contract to one lane](messaging/consumers.md#restricting-a-contract-to-one-lane).
 - **Never put a secret in a message payload.** A payload is stored in the published and received tables for the retention window (`SucceedMessageExpiredAfter` one day, `FailedMessageExpiredAfter` 15 days, inbox generations 30 days), re-sent by retries and operator actions, copied to the broker, and shown in full by the dashboard. Send a reference, such as the user ID and the purpose, and let the consumer generate or resolve the secret (a one-time code, a reset token) right before it calls the sender. This covers passwords, one-time codes, reset or invitation tokens, API keys, and connection strings. Messaging has no payload encryption; do not build one for this.
 - **The receiver decides enlistment.** `IBus` and `IQueue` never join a unit of work: their rows survive the caller's rollback. `unit.Outbox.PublishAsync(...)` writes inside the unit's transaction and is discarded on rollback. No option moves a publish between them. See [Delivery Modes](messaging/publishing.md#delivery-modes).
 - **Publish from a consumer through the attempt's unit.** Call `context.GetRequiredUnitOfWork().Outbox.PublishAsync(...)`, so the message commits with the inbox row. An `IBus` publish from a handler that then fails is sent again on the retry. See [Transactional inbox](messaging/storage.md#transactional-inbox).
@@ -205,7 +207,7 @@ A library that ships consumers exposes an `Add{Module}` entry point that adds it
 - `unit.Outbox` (an extension property on `IUnitOfWork`, namespace `Headless.UnitOfWork`) publishes inside the unit's transaction. It throws `InvalidOperationException` naming `AddHeadlessMessaging` when the host registered no messaging. See [Delivery Modes](messaging/publishing.md#delivery-modes).
 - `IMessageRevoker` deletes a scheduled row before its first dispatch. See [Scheduling and revocation](messaging/publishing.md#scheduling-and-revocation).
 - `RawJson` holds a body exactly as produced. See [Consume the body as raw JSON](messaging/foreign-producers.md#consume-the-body-as-raw-json).
-- `services.ConfigureMessaging(...)` with `Message<T>(name, version)`, `AddModule<T>()`, and the generated-module contract `IMessagingModule`. See [Modules and registration](messaging/consumers.md#modules-and-registration).
+- `services.ConfigureMessaging(...)` with `Message<T>(name, lanes, version)`, `RestrictTo<T>(lane)`, `AddModule<T>()`, and the generated-module contract `IMessagingModule`. See [Modules and registration](messaging/consumers.md#modules-and-registration).
 
 Framework-owned headers are reserved: a custom header with a reserved name throws at the publish call. See [Envelope, headers, and correlation](messaging/publishing.md#envelope-headers-and-correlation).
 
@@ -325,8 +327,8 @@ services.AddHeadlessMessaging(setup =>
 
 services.ConfigureMessaging(messaging =>
 {
-    messaging.Message<OrderPlaced>("orders.placed").CorrelateBy(order => order.OrderId.ToString());
-    messaging.Message<FulfilOrderCommand>("orders.fulfil");
+    messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Bus).CorrelateBy(order => order.OrderId.ToString());
+    messaging.Message<FulfilOrderCommand>("orders.fulfil", MessageLanes.Queue);
 });
 ```
 
@@ -345,7 +347,7 @@ services.AddHeadlessMessaging(setup =>
 ### API
 
 - `services.AddHeadlessMessaging(setup => ...)`, called once by the host. `MessagingSetupBuilder` configures the transport, storage, `Options`, `Instrumentation`, conventions (`UseConventions`), `AddModule<TModule>()`, `Tune(identity, ...)`, `ConsumeOnly(...)`, `DefaultFailurePolicy(...)`, `WithMessageNameMapping<T>(name)`, `AddOutbox(name)`, and `AddRequestReply(...)`. It returns the `MessagingBuilder` that registers middleware and `UseDistributedLock(...)`.
-- Message names: `m.Message<T>("name")` is the normal way to name a message. `setup.WithMessageNameMapping<T>("name")` maps a type to a name without a version or lane settings. With neither, `UseConventions(...)` derives the name (the type name by default).
+- Message names: `m.Message<T>("name", MessageLanes.Bus)` (or `Queue` / `Both`) is the normal way to name a message and declare its allowed lanes. `setup.WithMessageNameMapping<T>("name")` maps a type to a name without a version or lane settings. With neither, `UseConventions(...)` derives the name (the type name by default).
 - `IRuntimeSubscriber` attaches a Bus delegate after startup. See [Runtime subscriptions](messaging/consumers.md#runtime-subscriptions).
 - `ICircuitBreakerMonitor` and `IRetryProcessorMonitor` observe and reset consumer circuits and retry back-off. See [Circuit Breaker](messaging/retries.md#circuit-breaker).
 - `IMonitoringApi`, `IInboxOperationsApi`, `IPublishedOperationsApi`, and `IScheduledDeliveryOperationsApi` read and operate on stored messages. See [Operator APIs](messaging/operations.md#operator-apis).

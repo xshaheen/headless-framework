@@ -42,7 +42,8 @@ public sealed record MessageMetadata
         bool requiresRoutingAffinity = false,
         bool rawPayload = false,
         Func<object, string?>? routingAffinityKeySelector = null,
-        TimeSpan? deliverWithin = null
+        TimeSpan? deliverWithin = null,
+        bool isOptional = false
     )
     {
         Route = route;
@@ -54,6 +55,7 @@ public sealed record MessageMetadata
         RawPayload = rawPayload;
         RoutingAffinityKeySelector = routingAffinityKeySelector;
         DeliverWithin = deliverWithin;
+        IsOptional = isOptional;
     }
 
     /// <summary>Gets the route: contract type, resolved message name, and lane.</summary>
@@ -87,6 +89,12 @@ public sealed record MessageMetadata
     /// <see cref="MessageOptions.DeliverWithin" /> applies; <see langword="null" /> when the contract declared none.
     /// </summary>
     public TimeSpan? DeliverWithin { get; }
+
+    /// <summary>
+    /// Gets whether this route came solely from optional framework announcements and may be skipped when the default
+    /// transport does not carry its lane.
+    /// </summary>
+    internal bool IsOptional { get; }
 }
 
 /// <summary>Lane-qualified identity of a declared contract routed by its logical message name.</summary>

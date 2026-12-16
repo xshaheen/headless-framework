@@ -326,7 +326,7 @@ public sealed class BatchConsumerHarnessTests : TestBase
                 services.AddSingleton(_log);
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<BatchOrder>("tests.messaging-testing.batch-order");
+                    messaging.Message<BatchOrder>("tests.messaging-testing.batch-order", MessageLanes.Queue);
                     messaging.AddModule<BatchOrderModule>();
                 });
                 var messaging = services.AddHeadlessMessaging(setup =>

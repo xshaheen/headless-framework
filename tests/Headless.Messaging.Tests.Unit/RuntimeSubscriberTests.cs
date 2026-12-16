@@ -16,7 +16,9 @@ public sealed class RuntimeSubscriberTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<RuntimeMessage>("runtime.message"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<RuntimeMessage>("runtime.message", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();
@@ -212,23 +214,33 @@ public sealed class RuntimeSubscriberTests : TestBase
     }
 
     [Theory]
-    [InlineData(true, null)]
-    [InlineData(true, "unrelated.alias")]
-    [InlineData(false, "workers.run")]
-    [InlineData(false, "WORKERS.RUN")]
+    [InlineData(true, null, false)]
+    [InlineData(true, "unrelated.alias", false)]
+    [InlineData(false, "workers.run", false)]
+    [InlineData(false, "WORKERS.RUN", false)]
+    [InlineData(true, null, true)]
+    [InlineData(false, "workers.run", true)]
     public async Task should_reject_runtime_subscription_on_excluded_bus_lane_before_registry_or_broker_mutation(
         bool useRestrictedType,
-        string? explicitName
+        string? explicitName,
+        bool useInlineSingleLane
     )
     {
-        // given — QueueOnlyRuntimeMessage is restricted to Queue under prefix "acme"
+        // given — QueueOnlyRuntimeMessage is Queue-only under prefix "acme"
         var consumerRegister = Substitute.For<IConsumerRegister>();
         var services = new ServiceCollection();
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<QueueOnlyRuntimeMessage>("workers.run");
-            messaging.RestrictTo<QueueOnlyRuntimeMessage>(MessageLane.Queue);
+            if (useInlineSingleLane)
+            {
+                messaging.Message<QueueOnlyRuntimeMessage>("workers.run", MessageLanes.Queue);
+            }
+            else
+            {
+                messaging.Message<QueueOnlyRuntimeMessage>("workers.run", MessageLanes.Both);
+                messaging.RestrictTo<QueueOnlyRuntimeMessage>(MessageLane.Queue);
+            }
         });
         services.AddHeadlessMessaging(setup =>
         {

@@ -647,7 +647,7 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<InboxRetryBatchMessage>(_BatchFlushMessageName);
+            messaging.Message<InboxRetryBatchMessage>(_BatchFlushMessageName, MessageLanes.Queue);
             messaging.AddModule<InboxRetryBatchModule>();
         });
 

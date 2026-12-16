@@ -434,15 +434,15 @@ internal sealed class Bootstrapper(
 
     /// <summary>
     /// The routes startup validates against the transport and storage: every consumer's route bound to the transport,
-    /// plus, on the default transport, each declared message name (always required when explicitly restricted to one
-    /// lane, and filtered to the lanes the transport carries when unrestricted).
+    /// plus, on the default transport, each declared message name (always required when limited to a single lane on
+    /// this host, and filtered to the lanes the transport carries when declared with <see cref="MessageLanes.Both"/>
+    /// and unrestricted).
     /// </summary>
     /// <remarks>
-    /// An unrestricted message contract or name mapping names the message for both lanes, because it belongs to the
-    /// message schema and a shared contracts package cannot know the host's transport. A lane the transport does not
-    /// carry is left out for unrestricted declarations, so a Queue-only transport accepts them; a contract explicitly
-    /// restricted to one lane requires the default transport to support that lane at startup, and a named transport is
-    /// checked only for consumers bound to it.
+    /// A <see cref="MessageLanes.Both"/> contract without a host restriction, a raw name mapping, or an optional
+    /// framework announcement filters to lanes the default transport carries, so a Queue-only transport accepts it. An
+    /// explicit contract limited to one lane (inline or through <c>RestrictTo&lt;T&gt;</c>) requires the default
+    /// transport to support that lane at startup, while a named transport is checked only for consumers bound to it.
     /// </remarks>
     private HashSet<MessageRouteKey> _GetRegisteredRoutes(MessagingCapabilityModel capabilities, string? transportName)
     {
@@ -506,7 +506,11 @@ internal sealed class Bootstrapper(
         foreach (var (registration, route) in _GetDeclaredRoutes(registry))
         {
             var isExplicitlyRestricted = lanePolicy.TryGetAllowedLane(registration.MessageType, out _);
-            yield return (route, registration.DeclaresMessage && !isExplicitlyRestricted, null);
+            yield return (
+                route,
+                registration.DeclaresMessage && (registration.IsOptional || !isExplicitlyRestricted),
+                null
+            );
         }
 
         foreach (var route in _GetEffectiveMessageNameRoutes(registry))
@@ -684,8 +688,8 @@ internal sealed class Bootstrapper(
                 $"Message name '{collisionName}' on lane {collisionLane} conflicts across message types: "
                     + $"{string.Join(", ", typeNames)}. {restriction.MessageType.FullName ?? restriction.MessageType.Name} "
                     + $"reserves '{restriction.EffectiveMessageName}' on excluded lane {collisionLane} because this host "
-                    + $"restricts it to lane {restriction.AllowedLane}. Choose a different message name or remove the "
-                    + "lane restriction."
+                    + $"allows it only on lane {restriction.AllowedLane}. Choose a different message name or update the "
+                    + "message's declared lanes or host restriction."
             );
         }
 

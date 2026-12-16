@@ -269,7 +269,9 @@ public sealed class RetryConsumerIsolationTests : TestBase
 
     private static void _ConfigureServices(IServiceCollection services)
     {
-        services.ConfigureMessaging(messaging => messaging.Message<IsolatedPipelineOrder>(IsolatedPipelineOrder.Name));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<IsolatedPipelineOrder>(IsolatedPipelineOrder.Name, MessageLanes.Both)
+        );
     }
 
     // The keeper of a queued row passes on this tick, so one pickup per tick gives it every pass it counts to a renewal.

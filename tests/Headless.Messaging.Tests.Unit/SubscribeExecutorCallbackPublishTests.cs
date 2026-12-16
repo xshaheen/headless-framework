@@ -336,10 +336,13 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
     public async Task callback_response_should_fail_without_writing_a_row_when_type_or_name_is_restricted_to_queue(
-        bool restrictByType
+        bool restrictByType,
+        bool useInlineSingleLane
     )
     {
         // given — callbacks publish on Bus; restrict either the callback result type or a contract owning _CallbackName
@@ -348,12 +351,23 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
             {
                 if (restrictByType)
                 {
-                    messaging.Message<CallbackOrderShipped>("callbacks.other");
-                    messaging.RestrictTo<CallbackOrderShipped>(MessageLane.Queue);
+                    if (useInlineSingleLane)
+                    {
+                        messaging.Message<CallbackOrderShipped>("callbacks.other", MessageLanes.Queue);
+                    }
+                    else
+                    {
+                        messaging.Message<CallbackOrderShipped>("callbacks.other", MessageLanes.Both);
+                        messaging.RestrictTo<CallbackOrderShipped>(MessageLane.Queue);
+                    }
+                }
+                else if (useInlineSingleLane)
+                {
+                    messaging.Message<QueueOnlyCallbackTarget>(_CallbackName, MessageLanes.Queue);
                 }
                 else
                 {
-                    messaging.Message<QueueOnlyCallbackTarget>(_CallbackName);
+                    messaging.Message<QueueOnlyCallbackTarget>(_CallbackName, MessageLanes.Both);
                     messaging.RestrictTo<QueueOnlyCallbackTarget>(MessageLane.Queue);
                 }
             })

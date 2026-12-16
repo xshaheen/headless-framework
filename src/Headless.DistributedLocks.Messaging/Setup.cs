@@ -38,7 +38,11 @@ public static class SetupDistributedLocksMessaging
                 // agrees on the topic whatever naming conventions it configures for its own messages.
                 services.ConfigureMessaging(static messaging =>
                 {
-                    messaging.Message<DistributedLockReleased>(DistributedLockReleased.MessageName, "1");
+                    messaging.Message<DistributedLockReleased>(
+                        DistributedLockReleased.MessageName,
+                        MessageLanes.Bus,
+                        "1"
+                    );
                     messaging.AddModule<Messaging.MessagingModule>();
                 });
             });

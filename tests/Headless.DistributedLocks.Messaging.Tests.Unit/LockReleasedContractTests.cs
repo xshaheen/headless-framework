@@ -58,4 +58,54 @@ public sealed class LockReleasedContractTests : TestBase
             .Which.MessageContractVersion.Should()
             .Be("1");
     }
+
+    [Fact]
+    public async Task should_still_fail_startup_on_a_queue_only_default_transport()
+    {
+        // given — lock release signal requires Bus delivery and is never skipped on a Queue-only default
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDistributedLocks(static setup => setup.UseInMemory().UseMessagingReleaseSignal());
+        services.AddHeadlessMessaging(static setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+        });
+
+        foreach (
+            var descriptor in services
+                .Where(static d =>
+                    !d.IsKeyedService
+                    && (
+                        d.ServiceType == typeof(IBusTransport)
+                        || (
+                            d.ServiceType == typeof(MessagingProviderCapabilities)
+                            && d.ImplementationInstance
+                                is MessagingProviderCapabilities { Role: MessagingProviderRole.Transport }
+                        )
+                    )
+                )
+                .ToList()
+        )
+        {
+            services.Remove(descriptor);
+        }
+
+        services.AddMessagingProviderCapabilities(
+            MessagingProviderCapabilities.Transport(
+                "QueueOnly",
+                [MessageLane.Queue],
+                supportsIndependentLaneTopology: false
+            )
+        );
+
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<MessagingConfigurationException>().WithMessage("*Bus*QueueOnly*");
+    }
 }

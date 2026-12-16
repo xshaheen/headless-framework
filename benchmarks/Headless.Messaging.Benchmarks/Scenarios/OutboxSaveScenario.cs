@@ -86,7 +86,9 @@ internal static class OutboxSaveScenario
                 setup.UseSqlServer(connectionString);
             }
         });
-        services.ConfigureMessaging(messaging => messaging.Message<OrderPlaced>("orders.placed", "1"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Bus, "1")
+        );
         services.AddDbContext<SaveBenchmarkDbContext>(options =>
         {
             if (provider is Provider.PostgreSql)

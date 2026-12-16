@@ -364,11 +364,84 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
         sent.Headers["x-legacy-trace"].Should().Be("trace-42");
     }
 
+    [Fact]
+    public async Task should_enforce_inline_single_lane_contracts_identically_across_sends_middleware_and_historical_relay()
+    {
+        // given — inline MessageLanes.Queue / MessageLanes.Bus with no RestrictTo<T>
+        var middleware = new RecordingMiddleware();
+        await using var defaultBusTransport = new RecordingTransport(MessageLane.Bus);
+        await using var host = _BuildHost(
+            defaultBusTransport,
+            middleware: middleware,
+            useInlineSingleLanes: true,
+            configureBuilder: builder =>
+            {
+                builder.AddBusPublishMiddleware<RecordingMiddleware>();
+                builder.AddQueuePublishMiddleware<RecordingMiddleware>();
+            }
+        );
+        var bus = host.GetRequiredService<IBus>();
+        var queue = host.GetRequiredService<IQueue>();
+
+        // when / then — Bus send of inline Queue contract and Queue send of inline Bus contract fail before middleware
+        var busSend = () => bus.PublishAsync(new QueueOnlyWorker("w1"), AbortToken);
+        var queueSend = () => queue.EnqueueAsync(new BusOnlyAnnouncement("a1"), AbortToken);
+        var busAlias = () =>
+            bus.PublishAsync(
+                new UnrestrictedOrder("o1"),
+                new PublishOptions { MessageName = "WORKERS.RUN" },
+                AbortToken
+            );
+
+        await busSend
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage($"*{nameof(QueueOnlyWorker)}*Bus*Queue*");
+        await queueSend
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage($"*{nameof(BusOnlyAnnouncement)}*Queue*Bus*");
+        await busAlias
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage($"*{_Prefix}.{_QueueOnlyName}*Bus*");
+        middleware.Invocations.Should().Be(0);
+        defaultBusTransport.Sent.Should().BeEmpty();
+        (await _PublishedRowsAsync(host)).Should().BeEmpty();
+
+        // and historical outbox relay still delivers a stored Bus row for the now-Queue-only contract
+        var storage = host.GetRequiredService<IDataStorage>();
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageId] = Guid.NewGuid().ToString("D"),
+            [Headers.MessageName] = $"{_Prefix}.{_QueueOnlyName}",
+            [Headers.ContractVersion] = "2",
+            [Headers.Intent] = MessageLaneCompatibility.ToWireValue(MessageLane.Bus),
+        };
+        var stored = await storage.StoreMessageAsync(
+            $"{_Prefix}.{_QueueOnlyName}",
+            new MediumMessage
+            {
+                StorageId = Guid.Empty,
+                Origin = new Message(headers, new QueueOnlyWorker("historical")),
+                Content = string.Empty,
+                Lane = MessageLane.Bus,
+            },
+            transaction: null,
+            cancellationToken: AbortToken
+        );
+
+        var relayResult = await host.GetRequiredService<IMessageSender>().SendAsync(stored);
+        relayResult.Succeeded.Should().BeTrue();
+        defaultBusTransport.Sent.Should().ContainSingle();
+    }
+
     private static ServiceProvider _BuildHost(
         RecordingTransport? defaultBusTransport = null,
         RecordingTransport? partnerBusTransport = null,
         RecordingMiddleware? middleware = null,
         bool addNamedPartnerTransport = false,
+        bool useInlineSingleLanes = false,
         Action<MessagingOptions>? configureOptions = null,
         Action<MessagingBuilder>? configureBuilder = null,
         Action<IServiceCollection>? configureServices = null
@@ -387,13 +460,21 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
 
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<QueueOnlyWorker>(_QueueOnlyName, "2");
-            messaging.RestrictTo<QueueOnlyWorker>(MessageLane.Queue);
+            if (useInlineSingleLanes)
+            {
+                messaging.Message<QueueOnlyWorker>(_QueueOnlyName, MessageLanes.Queue, "2");
+                messaging.Message<BusOnlyAnnouncement>(_BusOnlyName, MessageLanes.Bus, "1");
+            }
+            else
+            {
+                messaging.Message<QueueOnlyWorker>(_QueueOnlyName, MessageLanes.Both, "2");
+                messaging.RestrictTo<QueueOnlyWorker>(MessageLane.Queue);
 
-            messaging.Message<BusOnlyAnnouncement>(_BusOnlyName, "1");
-            messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
+                messaging.Message<BusOnlyAnnouncement>(_BusOnlyName, MessageLanes.Both, "1");
+                messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
+            }
 
-            messaging.Message<UnrestrictedOrder>(_UnrestrictedName, "1");
+            messaging.Message<UnrestrictedOrder>(_UnrestrictedName, MessageLanes.Both, "1");
         });
 
         var builder = services.AddHeadlessMessaging(setup =>

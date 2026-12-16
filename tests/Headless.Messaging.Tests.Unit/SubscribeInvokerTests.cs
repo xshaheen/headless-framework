@@ -319,7 +319,9 @@ public sealed class SubscribeInvokerTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<InvokerTestMessage>(_MessageName));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<InvokerTestMessage>(_MessageName, MessageLanes.Both)
+        );
         services.AddHeadlessMessaging(setup =>
         {
             setup.AddConsumer<TConsumer>();

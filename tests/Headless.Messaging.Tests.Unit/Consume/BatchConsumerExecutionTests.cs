@@ -383,7 +383,7 @@ public sealed class BatchConsumerExecutionTests : TestBase
                 services.AddSingleton<SettledBatchSignal>();
                 services.AddSingleton<IConsumeBatchExecutor>(static sp => sp.GetRequiredService<SettledBatchSignal>());
                 services.ConfigureMessaging(messaging =>
-                    messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name)
+                    messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
                 );
                 configureServices?.Invoke(services);
             },

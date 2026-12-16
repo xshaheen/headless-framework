@@ -34,7 +34,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("direct-test-messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("direct-test-messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
@@ -67,7 +69,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("custom-messageName-name"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("custom-messageName-name", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
@@ -99,7 +103,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("multi-group-test"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("multi-group-test", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
@@ -134,7 +140,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("prefixed-test"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("prefixed-test", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();
@@ -166,7 +174,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("header-test-messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("header-test-messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumerWithHeaders>();
@@ -211,7 +221,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("tenant-test-messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("tenant-test-messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumerWithHeaders>();
@@ -250,7 +262,9 @@ public sealed class IBusIntegrationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("tenant-unset-messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("tenant-unset-messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumerWithHeaders>();
@@ -287,7 +301,9 @@ public sealed class IBusIntegrationTests : TestBase
 
         var services = new ServiceCollection();
         services.AddLogging(x => x.AddProvider(LoggerProvider));
-        services.ConfigureMessaging(messaging => messaging.Message<DirectTestMessage>("sequential-test"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<DirectTestMessage>("sequential-test", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<DirectTestConsumer>();

@@ -187,7 +187,7 @@ public sealed class DefaultDeliveryModeTests : TestBase
         var act = () =>
             new ServiceCollection().ConfigureMessaging(messaging =>
                 messaging
-                    .Message<TestMessage>("test.default-mode")
+                    .Message<TestMessage>("test.default-mode", MessageLanes.Bus)
                     .OnBus(route => route.WithDeliveryMode((DeliveryMode)mode))
             );
 
@@ -225,7 +225,7 @@ public sealed class DefaultDeliveryModeTests : TestBase
         var services = new ServiceCollection();
         services.ConfigureMessaging(messaging =>
         {
-            var declared = messaging.Message<TestMessage>("test.default-mode");
+            var declared = messaging.Message<TestMessage>("test.default-mode", MessageLanes.Both);
             contract?.Invoke(declared);
         });
 

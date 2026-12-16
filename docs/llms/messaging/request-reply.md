@@ -69,8 +69,8 @@ builder.Services.AddHeadlessMessaging(setup =>
 
 builder.Services.ConfigureMessaging(messaging =>
 {
-    messaging.Message<GetQuote>("pricing.get-quote");
-    messaging.Message<Quote>("pricing.quote");
+    messaging.Message<GetQuote>("pricing.get-quote", MessageLanes.Queue);
+    messaging.Message<Quote>("pricing.quote", MessageLanes.Queue);
 });
 ```
 
@@ -93,8 +93,8 @@ builder.Services.AddHeadlessMessaging(setup =>
 
 builder.Services.ConfigureMessaging(messaging =>
 {
-    messaging.Message<GetQuote>("pricing.get-quote");
-    messaging.Message<Quote>("pricing.quote");
+    messaging.Message<GetQuote>("pricing.get-quote", MessageLanes.Queue);
+    messaging.Message<Quote>("pricing.quote", MessageLanes.Queue);
 });
 
 public sealed class CheckoutPricing(IRequestClient requests)
@@ -243,7 +243,7 @@ public sealed class Checkout(IRequestClient requests)
 }
 ```
 
-- **Name the contract on the base.** Register `messaging.Message<StockReservation>("inventory.stock-reservation")`, not the subtypes. The reply carries the contract of the responder's declared `TResponse`, and the caller accepts only the contract of its own `TResponse`.
+- **Name the contract on the base.** Register `messaging.Message<StockReservation>("inventory.stock-reservation", MessageLanes.Queue)`, not the subtypes. The reply carries the contract of the responder's declared `TResponse`, and the caller accepts only the contract of its own `TResponse`.
 - **List every subtype on the base, in both services.** The serializer writes and reads the `$type` discriminator from the `[JsonDerivedType]` list. A reply whose discriminator the caller's list lacks fails the call with `MessageDeserializationException`, after the responder's work ran. When you add an outcome, deploy the callers that know the new subtype before the responder returns it.
 - **Return only a listed subtype.** A responder that returns a subtype its base does not list cannot serialize the reply. The caller gets a `response_not_sent` fault (`RequestFaultedException`), and the responder logs `ReplyBuildFailed` (EventId 117) as a warning.
 

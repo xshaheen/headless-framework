@@ -71,7 +71,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         services.ConfigureMessaging(messaging =>
         {
             messaging
-                .Message<RawJson>(scope.MessageName)
+                .Message<RawJson>(scope.MessageName, MessageLanes.Queue)
                 .OnQueue(queue =>
                     queue
                         .RawPayload()
@@ -221,8 +221,12 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         await lookup.Should().ThrowAsync<NatsJSApiException>();
     }
 
-    [Fact]
-    public async Task should_provision_verify_and_consume_queue_only_raw_worker_alongside_owned_bus_dispatch_stream_without_derived_bus_stream()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_provision_verify_and_consume_queue_only_raw_worker_alongside_owned_bus_dispatch_stream_without_derived_bus_stream(
+        bool useInlineSingleLane
+    )
     {
         // given: a Queue-only raw worker whose first name segment matches an explicitly owned Bus dispatch stream
         var scope = TestScope.Create();
@@ -249,14 +253,28 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging
-                .Message<RawJson>(messageName)
-                .OnQueue(queue =>
-                    queue
-                        .RawPayload()
-                        .UseNats(nats => nats.ExternalSubject(scope.Filter, s => s.TenantFromSubjectToken(1)))
-                );
-            messaging.RestrictTo<RawJson>(MessageLane.Queue);
+            if (useInlineSingleLane)
+            {
+                messaging
+                    .Message<RawJson>(messageName, MessageLanes.Queue)
+                    .OnQueue(queue =>
+                        queue
+                            .RawPayload()
+                            .UseNats(nats => nats.ExternalSubject(scope.Filter, s => s.TenantFromSubjectToken(1)))
+                    );
+            }
+            else
+            {
+                messaging
+                    .Message<RawJson>(messageName, MessageLanes.Both)
+                    .OnQueue(queue =>
+                        queue
+                            .RawPayload()
+                            .UseNats(nats => nats.ExternalSubject(scope.Filter, s => s.TenantFromSubjectToken(1)))
+                    );
+                messaging.RestrictTo<RawJson>(MessageLane.Queue);
+            }
+
             messaging.AddModule<RawRunModule>();
         });
 
@@ -436,22 +454,16 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         services.ConfigureMessaging(messaging =>
         {
             messaging
-                .Message<RawJson>(messageName)
+                .Message<RawJson>(messageName, restrictWorkerToQueue ? MessageLanes.Queue : MessageLanes.Both)
                 .OnQueue(queue =>
                     queue
                         .RawPayload()
                         .UseNats(nats => nats.ExternalSubject(scope.Filter, s => s.TenantFromSubjectToken(1)))
                 );
 
-            if (restrictWorkerToQueue)
-            {
-                messaging.RestrictTo<RawJson>(MessageLane.Queue);
-            }
-
             if (addSiblingBusRoute)
             {
-                messaging.Message<SiblingBusEvent>($"{key}.events.audit");
-                messaging.RestrictTo<SiblingBusEvent>(MessageLane.Bus);
+                messaging.Message<SiblingBusEvent>($"{key}.events.audit", MessageLanes.Bus);
             }
 
             messaging.AddModule<RawRunModule>();
@@ -517,7 +529,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         services.ConfigureMessaging(messaging =>
         {
             messaging
-                .Message<ExternalRun>(scope.MessageName, "1")
+                .Message<ExternalRun>(scope.MessageName, MessageLanes.Queue, "1")
                 .OnQueue(queue =>
                     queue
                         .RawPayload()

@@ -178,8 +178,8 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<Order>(queue, "1");
-            messaging.Message<Shipment>(queue + ".bus", "1");
+            messaging.Message<Order>(queue, MessageLanes.Queue, "1");
+            messaging.Message<Shipment>(queue + ".bus", MessageLanes.Bus, "1");
             messaging.AddModule<OrderModule>();
         });
 

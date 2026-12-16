@@ -29,7 +29,7 @@ setup.UseNats(options =>
 
 services.ConfigureMessaging(messaging =>
     messaging
-        .Message<OrderPlaced>("orders.placed")
+        .Message<OrderPlaced>("orders.placed", MessageLanes.Bus)
         .OnBus(bus => bus.UseNats(nats => nats.SubjectShard(order => order.CustomerId.ToString())))
 );
 
@@ -110,7 +110,7 @@ When a worker in another language, a hand-declared stream, or a NATS CLI subscri
 | --- | --- |
 | `Root` | `headless`, or `{prefix}.headless` under a host prefix |
 | `LaneRoot(lane)` | `{root}.bus` or `{root}.queue`. Append `.>` for every message the host publishes on the lane, or more tokens and `*` for a narrower filter |
-| `Subject<TMessage>(lane)` | The subject of a contract declared with `Message<TMessage>(name)`, `MessageNamePrefix` included. Throws `InvalidOperationException` when the contract is not declared on the lane |
+| `Subject<TMessage>(lane)` | The subject of a contract declared with `Message<TMessage>(name, lanes)`, `MessageNamePrefix` included. Throws `InvalidOperationException` when the contract is not declared on the lane |
 | `Subject(lane, messageName)` | The subject of an effective message name (with `MessageNamePrefix` already applied) |
 | `Subject(lane, messageName, shard)` | The subject one shard publishes to: `{subject}.{shard}`. Subscribe to `{subject}.>` for every shard |
 
@@ -184,8 +184,7 @@ services.AddHeadlessMessaging(setup =>
 });
 
 services.ConfigureMessaging(m =>
-{
-    m.Message<RunResult>("runs.result")
+    m.Message<RunResult>("runs.result", MessageLanes.Queue)
         .OnQueue(queue =>
             queue
                 .RawPayload()
@@ -195,16 +194,15 @@ services.ConfigureMessaging(m =>
                         subject => subject.PublishTo(run => $"acme.{run.TenantId}.runs.{run.RunId}.result").TenantFromSubjectToken(1)
                     )
                 )
-        );
-    m.RestrictTo<RunResult>(MessageLane.Queue);
-});
+        )
+);
 
 public sealed record RunResult(string TenantId, string RunId);
 ```
 
 **Verify:** a message published on a matching subject reaches the consumer, and a misconfigured filter fails startup naming the contract, lane, and filter (checks below).
 
-- **Stream ownership across hosts.** A Queue binding leaves the default Bus route active. If no stream covers that route, the planner derives `headless-bus-{key}` with subject `headless.bus.{key}.>`. JetStream rejects it with error `10065` if another stream owns an overlapping subject such as `headless.bus.{key}.*.runs.*.dispatch`. Check `describe` and the topology plan on every host that provisions into the account. [Restrict Queue-only contracts](consumers.md#restricting-a-contract-to-one-lane) with `m.RestrictTo<T>(MessageLane.Queue)`. Cover genuine Bus routes with explicit, non-overlapping `Streams.Own(...)` or `Streams.Bind(...)` declarations. One uncovered Bus route can bring back the wildcard. Run `resources provision` separately from startup verification and check live stream ownership before removing placeholder streams.
+- **Stream ownership across hosts.** A `MessageLanes.Both` contract with a Queue binding leaves the Bus route active. If no stream covers that route, the planner derives `headless-bus-{key}` with subject `headless.bus.{key}.>`. JetStream rejects it with error `10065` if another stream owns an overlapping subject such as `headless.bus.{key}.*.runs.*.dispatch`. Check `describe` and the topology plan on every host that provisions into the account. Declare Queue-only contracts with `MessageLanes.Queue`, or [narrow shared `MessageLanes.Both` contracts](consumers.md#restricting-a-contract-to-one-lane) with `m.RestrictTo<T>(MessageLane.Queue)`. Cover genuine Bus routes with explicit, non-overlapping `Streams.Own(...)` or `Streams.Bind(...)` declarations. One uncovered Bus route can bring back the wildcard. Run `resources provision` separately from startup verification and check live stream ownership before removing placeholder streams.
 - **Consume.** The lane gets one durable on the covering stream with the filter as its subject filter. An every-instance Bus consumer opens a core subscription on the filter. The subject is the routing authority: a `headless-msg-name` header naming another contract makes the delivery malformed. `ExternalSubject` does not imply `RawPayload()`, so a binding whose producer sends Headless headers can stay strict; see [Foreign producers and raw payloads](foreign-producers.md#foreign-producers-and-raw-payloads).
 - **Publish.** `PublishTo` computes each message's subject when the publish is created and stores it with the outbox row, so a retry publishes to the same subject. A computed subject that is not literal or does not match the filter throws `InvalidOperationException` before anything is stored. Without `PublishTo`, a literal filter is the publish subject, and a wildcard filter makes the lane consume-only. A publish with a null payload cannot run `PublishTo`: with a wildcard filter it throws `InvalidOperationException`, and with a literal filter it publishes to the filter.
 - **Tenant.** `TenantFromSubjectToken(i)` reads zero-based token `i` of the arrival subject into `ConsumeContext.TenantId` and the inbox key. A missing token, one longer than 200 characters, or a `headless-tenant-id` header that differs from it makes the delivery malformed. Prefer the subject when producers' headers cannot be trusted: NATS permissions can restrict which subjects a user publishes to, not which header values it writes.

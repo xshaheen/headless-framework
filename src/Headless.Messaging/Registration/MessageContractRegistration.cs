@@ -21,7 +21,8 @@ internal static class MessageContractRegistration
             DeliveryMode: settings.DeliveryMode,
             RawPayload: settings.RawPayload,
             RoutingAffinityKeySelector: contract.RoutingAffinityKeySelector,
-            DeliverWithin: contract.DeliverWithin
+            DeliverWithin: contract.DeliverWithin,
+            IsOptional: contract.IsOptional
         );
     }
 }

@@ -29,7 +29,9 @@ public sealed class SetupTests : TestBase
             });
         });
         services.ConfigureMessaging(messaging =>
-            messaging.Message<AffinityContract>("orders").OnQueue(queue => queue.RequireRoutingAffinity())
+            messaging
+                .Message<AffinityContract>("orders", MessageLanes.Queue)
+                .OnQueue(queue => queue.RequireRoutingAffinity())
         );
         services.AddSingleton<IAzureServiceBusClientPool>(_ =>
         {

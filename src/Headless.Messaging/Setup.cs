@@ -326,6 +326,9 @@ public static class SetupMessaging
         // active unit of work is the unit-of-work outbox's job, reached from the unit itself.
         services.TryAddSingleton<IBus>(sp => new Bus(sp.GetRequiredService<MessagePublisher>()));
         services.TryAddSingleton<IQueue>(sp => new Queue(sp.GetRequiredService<MessagePublisher>()));
+        // Optional framework announcements check this gate before resolving IBus so a Queue-only default transport
+        // skips sends without opening broker connections or pulling a named Bus transport into default announcements.
+        services.TryAddSingleton<IOptionalBusAnnouncementGate>(static sp => new OptionalBusAnnouncementGate(sp));
 
         // A named transport's IBus and IQueue are keyed by its name, so [FromKeyedServices("partner")] picks the broker;
         // the unkeyed ones above stay the default transport's.
@@ -451,6 +454,16 @@ public static class SetupMessaging
             middleware,
             lanePolicy
         );
+        // Keep the name, version and lane policy for consumers and keyed sends, but don't advertise a default
+        // announcement route to providers with no Bus. Their capability factories may themselves read this registry.
+        if (!_HasDefaultBusTransport(provider) && declarations.Routes.Any(static r => r.IsOptional))
+        {
+            declarations = declarations with
+            {
+                Routes = [.. declarations.Routes.Where(static r => !r.IsOptional || r.Lane != MessageLane.Bus)],
+            };
+        }
+
         registry.Complete(declarations, consumeFilter, lanePolicy);
 
         return registry;
@@ -462,8 +475,8 @@ public static class SetupMessaging
     /// </summary>
     /// <remarks>
     /// A generated consumer carries no message-level settings, so it takes its message's contract version from the
-    /// registration that declares the message on that lane, such as a <c>Message&lt;T&gt;(name, version)</c> contract,
-    /// and the initial version when nothing declares it.
+    /// registration that declares the message on that lane, such as a <c>Message&lt;T&gt;(name, lanes, version)</c>
+    /// contract, and the initial version when nothing declares it.
     /// </remarks>
     internal static IEnumerable<MessageRegistration> CreateModuleRegistrations(
         IEnumerable<MessagingModuleContribution> modules,
@@ -553,8 +566,9 @@ public static class SetupMessaging
                             + $"({consumer.ConsumerType.FullName ?? consumer.ConsumerType.Name} in "
                             + $"{_DescribeSource(consumer.DeclaringModule)}) consumes message type "
                             + $"{registration.MessageType.FullName ?? registration.MessageType.Name} on lane "
-                            + $"{registration.Lane}, but this host restricts it to lane {allowedLane}. Remove the "
-                            + $"consumer, consume it on lane {allowedLane}, or remove the lane restriction."
+                            + $"{registration.Lane}, but this host allows it only on lane {allowedLane}. Remove the "
+                            + $"consumer, consume it on lane {allowedLane}, or update the message's declared lanes or "
+                            + "host restriction."
                     );
                 }
 
@@ -590,9 +604,9 @@ public static class SetupMessaging
                             + $"{_DescribeSource(resolved.DeclaringModule)}) consumes message name "
                             + $"'{resolved.MessageName}' (type {resolved.MessageType.FullName ?? resolved.MessageType.Name}) "
                             + $"on lane {resolved.Lane}, which is reserved by "
-                            + $"{restriction.MessageType.FullName ?? restriction.MessageType.Name} (restricted to lane "
-                            + $"{restriction.AllowedLane}). Use a different message name, remove the consumer, or remove "
-                            + "the lane restriction."
+                            + $"{restriction.MessageType.FullName ?? restriction.MessageType.Name} (allowed only on "
+                            + $"lane {restriction.AllowedLane}). Use a different message name, remove the consumer, or "
+                            + "update the message's declared lanes or host restriction."
                     );
                 }
 
@@ -703,8 +717,9 @@ public static class SetupMessaging
                 throw new InvalidOperationException(
                     $"Middleware {descriptor.MiddlewareType.FullName ?? descriptor.MiddlewareType.Name} "
                         + $"({descriptor.Direction}) targets message type {messageType.FullName ?? messageType.Name} "
-                        + $"on lane {descriptor.Lane}, but this host restricts it to lane {allowedLane}. Register it "
-                        + $"for lane {allowedLane}, remove it, or remove the lane restriction."
+                        + $"on lane {descriptor.Lane}, but this host allows it only on lane {allowedLane}. Register it "
+                        + $"for lane {allowedLane}, remove it, or update the message's declared lanes or host "
+                        + "restriction."
                 );
             }
         }
@@ -1004,4 +1019,22 @@ public static class SetupMessaging
         Type ConsumerType,
         string? Source
     );
+
+    // A named transport cannot supply the unkeyed Bus. Containers without service introspection defer to capabilities.
+    private static bool _HasDefaultBusTransport(IServiceProvider provider) =>
+        provider.GetService<IServiceProviderIsService>()?.IsService(typeof(IBusTransport)) ?? true;
+
+    private sealed class OptionalBusAnnouncementGate(IServiceProvider serviceProvider) : IOptionalBusAnnouncementGate
+    {
+        private readonly Lazy<bool> _isDefaultBusSupported = new(
+            () =>
+                _HasDefaultBusTransport(serviceProvider)
+                && serviceProvider
+                    .GetRequiredService<IMessagingCapabilityModel>()
+                    .Supports(MessageLane.Bus, MessagingProviderRole.Transport),
+            LazyThreadSafetyMode.ExecutionAndPublication
+        );
+
+        public bool IsDefaultBusSupported => _isDefaultBusSupported.Value;
+    }
 }

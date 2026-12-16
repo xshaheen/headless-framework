@@ -21,7 +21,9 @@ public sealed class AwsRoutingAffinitySetupTests : TestBase
             setup.UseAws(options => options.Region = Amazon.RegionEndpoint.USEast1);
         });
         services.ConfigureMessaging(messaging =>
-            messaging.Message<AffinityContract>(destination).OnQueue(queue => queue.RequireRoutingAffinity())
+            messaging
+                .Message<AffinityContract>(destination, MessageLanes.Queue)
+                .OnQueue(queue => queue.RequireRoutingAffinity())
         );
         services.AddSingleton<IQueueTransport>(_ =>
         {

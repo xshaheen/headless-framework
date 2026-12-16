@@ -1840,11 +1840,11 @@ public sealed class ConsumerRegisterTests : TestBase
                 {
                     if (contractVersion is not null)
                     {
-                        messaging.Message<BootstrapReadyMessage>(_ReadyMessageName, contractVersion);
+                        messaging.Message<BootstrapReadyMessage>(_ReadyMessageName, MessageLanes.Both, contractVersion);
                     }
                     else
                     {
-                        messaging.Message<BootstrapReadyMessage>(_ReadyMessageName);
+                        messaging.Message<BootstrapReadyMessage>(_ReadyMessageName, MessageLanes.Both);
                     }
                 });
                 services.AddSingleton<BootstrapReadyConsumer>();

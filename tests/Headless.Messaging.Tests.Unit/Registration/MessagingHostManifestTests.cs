@@ -88,8 +88,8 @@ public sealed class MessagingHostManifestTests : TestBase
             configureServices: services =>
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<DescribedOrderPlaced>(_OrderPlaced, "2");
-                    messaging.Message<DescribedOrderCancelled>(_OrderCancelled, "1");
+                    messaging.Message<DescribedOrderPlaced>(_OrderPlaced, MessageLanes.Bus, "2");
+                    messaging.Message<DescribedOrderCancelled>(_OrderCancelled, MessageLanes.Bus, "1");
                 })
         );
 
@@ -339,7 +339,7 @@ public sealed class MessagingHostManifestTests : TestBase
             configureServices: services =>
                 services.ConfigureMessaging(messaging =>
                     messaging
-                        .Message<DescribedOrderPlaced>(_OrderPlaced, "2")
+                        .Message<DescribedOrderPlaced>(_OrderPlaced, MessageLanes.Both, "2")
                         .OnBus(bus => bus.WithDeliveryMode(DeliveryMode.Direct))
                 )
         );
@@ -361,22 +361,34 @@ public sealed class MessagingHostManifestTests : TestBase
         section.GetProperty("outboxes").GetArrayLength().Should().Be(0, "a host without storage has no outbox");
     }
 
-    [Fact]
-    public async Task should_describe_exact_active_lanes_for_queue_only_bus_only_and_unrestricted_contracts()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_describe_exact_active_lanes_for_queue_only_bus_only_and_unrestricted_contracts(
+        bool useInlineSingleLanes
+    )
     {
-        // given — Queue-only, Bus-only publisher (zero consumers), and unrestricted contracts
+        // given — Queue-only, Bus-only publisher (zero consumers), and Both contracts
         await using var provider = _BuildProvider(
             setup => setup.UseInMemory(),
             configureServices: services =>
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<DescribedShipOrder>("workers.ship", "1");
-                    messaging.RestrictTo<DescribedShipOrder>(MessageLane.Queue);
+                    if (useInlineSingleLanes)
+                    {
+                        messaging.Message<DescribedShipOrder>("workers.ship", MessageLanes.Queue, "1");
+                        messaging.Message<DescribedOrderCancelled>("events.cancelled", MessageLanes.Bus, "2");
+                    }
+                    else
+                    {
+                        messaging.Message<DescribedShipOrder>("workers.ship", MessageLanes.Both, "1");
+                        messaging.RestrictTo<DescribedShipOrder>(MessageLane.Queue);
 
-                    messaging.Message<DescribedOrderCancelled>("events.cancelled", "2");
-                    messaging.RestrictTo<DescribedOrderCancelled>(MessageLane.Bus);
+                        messaging.Message<DescribedOrderCancelled>("events.cancelled", MessageLanes.Both, "2");
+                        messaging.RestrictTo<DescribedOrderCancelled>(MessageLane.Bus);
+                    }
 
-                    messaging.Message<DescribedOrderPlaced>(_OrderPlaced, "3");
+                    messaging.Message<DescribedOrderPlaced>(_OrderPlaced, MessageLanes.Both, "3");
                 })
         );
 

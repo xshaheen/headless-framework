@@ -263,7 +263,7 @@ public sealed class ClaimCheckBatchTests : TestBase
                     services.AddSingleton<IMessageClaimCheck>(_claimCheck);
                     services.ConfigureMessaging(messaging =>
                         messaging
-                            .Message<BatchExecutionOrder>(BatchExecutionOrder.Name)
+                            .Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
                             .OnQueue(static queue =>
                                 ((IMessageProviderConfigBuilder<BatchExecutionOrder>)queue).SetMessageProviderConfig(
                                     new TestClaimCheckLane(1)
@@ -274,7 +274,7 @@ public sealed class ClaimCheckBatchTests : TestBase
                 else
                 {
                     services.ConfigureMessaging(messaging =>
-                        messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name)
+                        messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
                     );
                 }
             },

@@ -168,10 +168,12 @@ public sealed class RabbitMqTopologyProvisionerTests : TestBase
             );
     }
 
-    [Fact]
-    public void should_plan_only_allowed_queue_routes_from_restricted_host_declarations()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_plan_only_allowed_queue_routes_from_restricted_host_declarations(bool useInlineSingleLanes)
     {
-        // given — Queue-only worker, Bus-only publisher, and unrestricted order declared on a RabbitMQ host
+        // given — Queue-only worker, Bus-only publisher, and Both order declared on a RabbitMQ host
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
@@ -185,13 +187,21 @@ public sealed class RabbitMqTopologyProvisionerTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<QueueOnlyTask>("workers.run");
-            messaging.RestrictTo<QueueOnlyTask>(MessageLane.Queue);
+            if (useInlineSingleLanes)
+            {
+                messaging.Message<QueueOnlyTask>("workers.run", MessageLanes.Queue);
+                messaging.Message<BusOnlyNotice>("events.announced", MessageLanes.Bus);
+            }
+            else
+            {
+                messaging.Message<QueueOnlyTask>("workers.run", MessageLanes.Both);
+                messaging.RestrictTo<QueueOnlyTask>(MessageLane.Queue);
 
-            messaging.Message<BusOnlyNotice>("events.announced");
-            messaging.RestrictTo<BusOnlyNotice>(MessageLane.Bus);
+                messaging.Message<BusOnlyNotice>("events.announced", MessageLanes.Both);
+                messaging.RestrictTo<BusOnlyNotice>(MessageLane.Bus);
+            }
 
-            messaging.Message<UnrestrictedOrder>("orders.placed");
+            messaging.Message<UnrestrictedOrder>("orders.placed", MessageLanes.Both);
         });
 
         using var provider = services.BuildServiceProvider();

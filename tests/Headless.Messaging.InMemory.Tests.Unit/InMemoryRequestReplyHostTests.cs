@@ -136,9 +136,9 @@ public sealed class InMemoryRequestReplyHostTests : TestBase
 
     private static void _NameContracts(MessagingContributionBuilder messaging, string legacyQuoteVersion)
     {
-        messaging.Message<GetQuote>("pricing.get-quote");
-        messaging.Message<GetLegacyQuote>("pricing.get-legacy-quote", legacyQuoteVersion);
-        messaging.Message<Quote>("pricing.quote");
+        messaging.Message<GetQuote>("pricing.get-quote", MessageLanes.Queue);
+        messaging.Message<GetLegacyQuote>("pricing.get-legacy-quote", MessageLanes.Queue, legacyQuoteVersion);
+        messaging.Message<Quote>("pricing.quote", MessageLanes.Queue);
     }
 
     private sealed class LogEventSignal(string eventName) : ILoggerProvider, ILogger

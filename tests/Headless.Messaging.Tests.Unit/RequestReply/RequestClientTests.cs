@@ -206,16 +206,27 @@ public sealed class RequestClientTests : TestBase
             .Be(startedAt.AddSeconds(7));
     }
 
-    [Fact]
-    public async Task should_reject_an_excluded_queue_request_before_waiting_for_listener_or_registering_pending()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_reject_an_excluded_queue_request_before_waiting_for_listener_or_registering_pending(
+        bool useInlineSingleLane
+    )
     {
-        // given — PriceQuoteRequest is restricted to Bus (Queue excluded), PriceQuote is allowed, and the host is NOT
+        // given — PriceQuoteRequest is Bus-only (Queue excluded), PriceQuote is allowed, and the host is NOT
         // started so the reply listener is never ready (a wait would time out or hang instead of failing immediately)
         await using var provider = _BuildHost(configureServices: services =>
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<PriceQuoteRequest>("pricing.quote-request", "1");
-                messaging.RestrictTo<PriceQuoteRequest>(MessageLane.Bus);
+                if (useInlineSingleLane)
+                {
+                    messaging.Message<PriceQuoteRequest>("pricing.quote-request", MessageLanes.Bus, "1");
+                }
+                else
+                {
+                    messaging.Message<PriceQuoteRequest>("pricing.quote-request", MessageLanes.Both, "1");
+                    messaging.RestrictTo<PriceQuoteRequest>(MessageLane.Bus);
+                }
             })
         );
 
@@ -237,19 +248,29 @@ public sealed class RequestClientTests : TestBase
         _responder.Sent.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task should_preserve_prefixed_versioned_schema_for_a_bus_only_reply_contract()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_preserve_prefixed_versioned_schema_for_a_bus_only_reply_contract(bool useInlineSingleLane)
     {
         // given — request is Queue-only, reply is a versioned Bus-only contract ("tests.quote", "2") under prefix "acme"
         await using var provider = await _StartHostAsync(
             configureServices: services =>
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<PriceQuoteRequest>("pricing.quote-request", "1");
-                    messaging.RestrictTo<PriceQuoteRequest>(MessageLane.Queue);
-                    messaging.RestrictTo<PriceQuote>(MessageLane.Bus);
+                    if (useInlineSingleLane)
+                    {
+                        messaging.Message<PriceQuoteRequest>("pricing.quote-request", MessageLanes.Queue, "1");
+                    }
+                    else
+                    {
+                        messaging.Message<PriceQuoteRequest>("pricing.quote-request", MessageLanes.Both, "1");
+                        messaging.RestrictTo<PriceQuoteRequest>(MessageLane.Queue);
+                        messaging.RestrictTo<PriceQuote>(MessageLane.Bus);
+                    }
                 }),
-            configureOptions: options => options.MessageNamePrefix = "acme"
+            configureOptions: options => options.MessageNamePrefix = "acme",
+            priceQuoteLanes: useInlineSingleLane ? MessageLanes.Bus : MessageLanes.Both
         );
 
         // First prove the caller expects ("acme.tests.quote", "2") rather than falling back to version "1".
@@ -1107,14 +1128,17 @@ public sealed class RequestClientTests : TestBase
         Action<IServiceCollection>? configureServices = null,
         IServiceCollection? services = null,
         bool requests = true,
-        Action<MessagingOptions>? configureOptions = null
+        Action<MessagingOptions>? configureOptions = null,
+        MessageLanes priceQuoteLanes = MessageLanes.Both
     )
     {
         services ??= new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<TimeProvider>(_time);
         services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, _time);
-        services.ConfigureMessaging(m => m.Message<PriceQuote>(PriceQuoteContract.Name, PriceQuoteContract.Version));
+        services.ConfigureMessaging(m =>
+            m.Message<PriceQuote>(PriceQuoteContract.Name, priceQuoteLanes, PriceQuoteContract.Version)
+        );
         configureServices?.Invoke(services);
 
         var messaging = services.AddHeadlessMessaging(setup =>
@@ -1142,7 +1166,8 @@ public sealed class RequestClientTests : TestBase
         Action<RequestReplyOptions>? configureRequests = null,
         IServiceCollection? services = null,
         bool requests = true,
-        Action<MessagingOptions>? configureOptions = null
+        Action<MessagingOptions>? configureOptions = null,
+        MessageLanes priceQuoteLanes = MessageLanes.Both
     )
     {
         var provider = _BuildHost(
@@ -1151,7 +1176,8 @@ public sealed class RequestClientTests : TestBase
             configureServices,
             services,
             requests,
-            configureOptions
+            configureOptions,
+            priceQuoteLanes
         );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
         return provider;
@@ -1160,7 +1186,9 @@ public sealed class RequestClientTests : TestBase
     private static IRequestClient _Client(IServiceProvider provider) => provider.GetRequiredService<IRequestClient>();
 
     private static void _DeclarePriceLookup(IServiceCollection services) =>
-        services.ConfigureMessaging(m => m.Message<PriceLookup>(PriceLookupContract.Name, PriceLookupContract.Version));
+        services.ConfigureMessaging(m =>
+            m.Message<PriceLookup>(PriceLookupContract.Name, MessageLanes.Queue, PriceLookupContract.Version)
+        );
 
     private static PendingRequests _Pending(IServiceProvider provider) =>
         provider.GetRequiredService<PendingRequests>();

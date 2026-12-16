@@ -26,7 +26,9 @@ public sealed class RouteByAffinityKeyTests : TestBase
             setup.UseProcessLocalInMemoryStorage();
         });
         services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderUpdated>(_OrderUpdatedName).RouteBy(static m => $"order:{m.OrderId}")
+            messaging
+                .Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both)
+                .RouteBy(static m => $"order:{m.OrderId}")
         );
 
         await using var provider = services.BuildServiceProvider();
@@ -64,7 +66,9 @@ public sealed class RouteByAffinityKeyTests : TestBase
             setup.UseInMemory();
             setup.UseProcessLocalInMemoryStorage();
         });
-        services.ConfigureMessaging(messaging => messaging.Message<OrderUpdated>(_OrderUpdatedName).RouteBy(_ => key));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both).RouteBy(_ => key)
+        );
 
         await using var provider = services.BuildServiceProvider();
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
@@ -87,7 +91,7 @@ public sealed class RouteByAffinityKeyTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderUpdated>(_OrderUpdatedName)
+                .Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both)
                 .RouteBy(static _ => throw new InvalidOperationException("boom"))
         );
 
@@ -115,7 +119,9 @@ public sealed class RouteByAffinityKeyTests : TestBase
             setup.UseProcessLocalInMemoryStorage();
         });
         services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderUpdated>(_OrderUpdatedName).RouteBy(static m => $"order:\n{m.OrderId}")
+            messaging
+                .Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both)
+                .RouteBy(static m => $"order:\n{m.OrderId}")
         );
 
         await using var provider = services.BuildServiceProvider();
@@ -161,10 +167,10 @@ public sealed class RouteByAffinityKeyTests : TestBase
             setup.UseProcessLocalInMemoryStorage();
         });
         conflicting.ConfigureMessaging(messaging =>
-            messaging.Message<OrderUpdated>(_OrderUpdatedName).RouteBy(static m => $"a:{m.OrderId}")
+            messaging.Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both).RouteBy(static m => $"a:{m.OrderId}")
         );
         conflicting.ConfigureMessaging(messaging =>
-            messaging.Message<OrderUpdated>(_OrderUpdatedName).RouteBy(static m => $"b:{m.OrderId}")
+            messaging.Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both).RouteBy(static m => $"b:{m.OrderId}")
         );
 
         await using var conflictingProvider = conflicting.BuildServiceProvider();
@@ -180,7 +186,7 @@ public sealed class RouteByAffinityKeyTests : TestBase
 
         services.ConfigureMessaging(messaging =>
         {
-            captured = messaging.Message<OrderUpdated>(_OrderUpdatedName);
+            captured = messaging.Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both);
             var nullAct = () => captured.RouteBy(null!);
             nullAct.Should().Throw<ArgumentNullException>().WithParameterName("selector");
         });
@@ -234,7 +240,7 @@ public sealed class RouteByAffinityKeyTests : TestBase
 
     private static void _DeclareOrderUpdated(MessagingContributionBuilder messaging)
     {
-        messaging.Message<OrderUpdated>(_OrderUpdatedName).RouteBy(static m => $"order:{m.OrderId}");
+        messaging.Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both).RouteBy(static m => $"order:{m.OrderId}");
     }
 
     public sealed record OrderUpdated(string OrderId);

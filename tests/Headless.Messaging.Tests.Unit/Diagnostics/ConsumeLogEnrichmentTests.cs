@@ -267,8 +267,8 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
         builder.Services.AddSingleton<ConsumeRecorder>();
         builder.Services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<BusProbe>("tests.consume-log.bus-probe");
-            messaging.Message<QueueProbe>("tests.consume-log.queue-probe");
+            messaging.Message<BusProbe>("tests.consume-log.bus-probe", MessageLanes.Bus);
+            messaging.Message<QueueProbe>("tests.consume-log.queue-probe", MessageLanes.Queue);
         });
         builder.Services.AddHeadlessMessaging(messaging =>
         {

@@ -22,7 +22,7 @@ setup.UseAzureServiceBus(options => options.ConnectionString = connectionString)
 
 services.ConfigureMessaging(messaging =>
     messaging
-        .Message<OrderPlaced>("orders.placed")
+        .Message<OrderPlaced>("orders.placed", MessageLanes.Bus)
         .OnBus(bus => bus.UseAzureServiceBus(asb => asb.PartitionKey(order => order.CustomerId.ToString())))
 );
 ```

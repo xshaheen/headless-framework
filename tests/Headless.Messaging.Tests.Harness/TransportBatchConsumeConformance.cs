@@ -112,8 +112,8 @@ public static class TransportBatchConsumeConformance
 
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<SizedBatchOrder>(destinations.Size);
-            messaging.Message<TimedBatchOrder>(destinations.Time);
+            messaging.Message<SizedBatchOrder>(destinations.Size, MessageLanes.Queue);
+            messaging.Message<TimedBatchOrder>(destinations.Time, MessageLanes.Queue);
             messaging.AddModule<BatchConsumeConformanceModule>();
         });
         services.AddHeadlessMessaging(setup =>

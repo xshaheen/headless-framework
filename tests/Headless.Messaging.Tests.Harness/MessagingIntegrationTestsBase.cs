@@ -147,24 +147,24 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<TestMessage>("test-message");
-            messaging.Message<FailingTestMessage>("failing-message");
-            messaging.Message<CallbackRequestMessage>("callback-request");
-            messaging.Message<CallbackQueueRequestMessage>("callback-queue-request");
-            messaging.Message<CallbackFailureRequestMessage>("callback-failure-request");
-            messaging.Message<FanOutRequestMessage>("fanout-request");
-            messaging.Message<IsolationRequestMessage>("isolation-request");
-            messaging.Message<ChainRequestMessage>("chain-request");
-            messaging.Message<CallbackResponse>("callback-response");
-            messaging.Message<ConcreteCallbackResponse>("callback-contract-response");
-            messaging.Message<RewrittenCallbackResponse>("rewritten-callback-response");
-            messaging.Message<FanOutResponse>("fanout-response");
-            messaging.Message<IsolationKeepResponse>("isolation-callback");
-            messaging.Message<IsolationRewriteResponse>("isolation-rewritten-callback");
-            messaging.Message<ChainIntermediateResponse>("chain-intermediate-callback");
-            messaging.Message<ChainFinalResponse>("chain-final-callback");
-            messaging.Message<BacklogMessage>("backlog-message");
-            messaging.Message<TerminalFailureMessage>("terminal-failure");
+            messaging.Message<TestMessage>("test-message", MessageLanes.Both);
+            messaging.Message<FailingTestMessage>("failing-message", MessageLanes.Both);
+            messaging.Message<CallbackRequestMessage>("callback-request", MessageLanes.Both);
+            messaging.Message<CallbackQueueRequestMessage>("callback-queue-request", MessageLanes.Both);
+            messaging.Message<CallbackFailureRequestMessage>("callback-failure-request", MessageLanes.Both);
+            messaging.Message<FanOutRequestMessage>("fanout-request", MessageLanes.Both);
+            messaging.Message<IsolationRequestMessage>("isolation-request", MessageLanes.Both);
+            messaging.Message<ChainRequestMessage>("chain-request", MessageLanes.Both);
+            messaging.Message<CallbackResponse>("callback-response", MessageLanes.Both);
+            messaging.Message<ConcreteCallbackResponse>("callback-contract-response", MessageLanes.Both);
+            messaging.Message<RewrittenCallbackResponse>("rewritten-callback-response", MessageLanes.Both);
+            messaging.Message<FanOutResponse>("fanout-response", MessageLanes.Both);
+            messaging.Message<IsolationKeepResponse>("isolation-callback", MessageLanes.Both);
+            messaging.Message<IsolationRewriteResponse>("isolation-rewritten-callback", MessageLanes.Both);
+            messaging.Message<ChainIntermediateResponse>("chain-intermediate-callback", MessageLanes.Both);
+            messaging.Message<ChainFinalResponse>("chain-final-callback", MessageLanes.Both);
+            messaging.Message<BacklogMessage>("backlog-message", MessageLanes.Both);
+            messaging.Message<TerminalFailureMessage>("terminal-failure", MessageLanes.Both);
 
             if (Lane == MessageLane.Bus)
             {

@@ -260,7 +260,7 @@ public sealed class MessagingStorageInspectorTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderCreatedEvent>("orders.created");
+            messaging.Message<OrderCreatedEvent>("orders.created", MessageLanes.Both);
             messaging.AddModule<OrderCreatedModule>();
         });
     }

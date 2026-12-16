@@ -390,9 +390,9 @@ public sealed class ChaosRun : IAsyncDisposable
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ChaosWork>(ChaosModule.WorkName);
-            messaging.Message<ChaosRequest>(ChaosModule.RequestName);
-            messaging.Message<ChaosReply>(ChaosModule.ReplyName);
+            messaging.Message<ChaosWork>(ChaosModule.WorkName, MessageLanes.Queue);
+            messaging.Message<ChaosRequest>(ChaosModule.RequestName, MessageLanes.Queue);
+            messaging.Message<ChaosReply>(ChaosModule.ReplyName, MessageLanes.Queue);
             messaging.AddModule<ChaosModule>();
         });
 

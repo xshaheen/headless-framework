@@ -15,7 +15,9 @@ public sealed class ConsumerServiceSelectorTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>("test.messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<SelectorTestMessage>("test.messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<SelectorTestConsumer>();
@@ -47,7 +49,9 @@ public sealed class ConsumerServiceSelectorTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>("test.messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<SelectorTestMessage>("test.messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<SelectorTestConsumer>();
@@ -72,8 +76,12 @@ public sealed class ConsumerServiceSelectorTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>("orders.placed"));
-        services.ConfigureMessaging(messaging => messaging.Message<AnotherSelectorTestMessage>("orders.cancelled"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<SelectorTestMessage>("orders.placed", MessageLanes.Bus)
+        );
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<AnotherSelectorTestMessage>("orders.cancelled", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<SelectorTestConsumer>();
@@ -100,7 +108,9 @@ public sealed class ConsumerServiceSelectorTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>("orders.placed"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<SelectorTestMessage>("orders.placed", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<SelectorTestConsumer>();
@@ -246,7 +256,9 @@ public sealed class ConsumerServiceSelectorTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>("orders.placed"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<SelectorTestMessage>("orders.placed", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<SelectorTestConsumer>();
@@ -274,7 +286,9 @@ public sealed class ConsumerServiceSelectorTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>("test.messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<SelectorTestMessage>("test.messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<SelectorTestConsumer>();
@@ -320,7 +334,9 @@ public sealed class ConsumerServiceSelectorTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>("test.messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<SelectorTestMessage>("test.messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<SelectorTestConsumer>();
@@ -345,7 +361,9 @@ public sealed class ConsumerServiceSelectorTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>("test.messageName"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<SelectorTestMessage>("test.messageName", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<SelectorTestConsumer>();

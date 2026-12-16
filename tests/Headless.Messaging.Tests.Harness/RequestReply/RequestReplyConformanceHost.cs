@@ -251,14 +251,14 @@ internal sealed class RequestReplyConformanceContracts
 
     public void Name(MessagingContributionBuilder messaging)
     {
-        messaging.Message<ConformanceQuoteRequest>(_Name("quote"));
-        messaging.Message<ConformanceFailingRequest>(_Name("failing"));
-        messaging.Message<ConformanceHeldRequest>(_Name("held"));
-        messaging.Message<ConformancePlainRequest>(_Name("plain"));
-        messaging.Message<ConformanceAuditMessage>(Audit);
-        messaging.Message<ConformanceQuote>(_Name("response"));
-        messaging.Message<ConformanceStockRequest>(_Name("stock"));
-        messaging.Message<ConformanceStock>(_Name("stock-response"));
+        messaging.Message<ConformanceQuoteRequest>(_Name("quote"), MessageLanes.Queue);
+        messaging.Message<ConformanceFailingRequest>(_Name("failing"), MessageLanes.Queue);
+        messaging.Message<ConformanceHeldRequest>(_Name("held"), MessageLanes.Queue);
+        messaging.Message<ConformancePlainRequest>(_Name("plain"), MessageLanes.Queue);
+        messaging.Message<ConformanceAuditMessage>(Audit, MessageLanes.Queue);
+        messaging.Message<ConformanceQuote>(_Name("response"), MessageLanes.Queue);
+        messaging.Message<ConformanceStockRequest>(_Name("stock"), MessageLanes.Queue);
+        messaging.Message<ConformanceStock>(_Name("stock-response"), MessageLanes.Queue);
     }
 
     private string _Name(string suffix)

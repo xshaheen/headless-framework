@@ -174,8 +174,8 @@ public sealed class NatsReplyTransportTests(NatsFixture fixture) : TestBase
         services.ConfigureMessaging(messaging =>
         {
             // A stream key of its own, so no stream another test provisioned on the shared server matches it.
-            messaging.Message<UncapturedRequest>($"uncaptured-{run}.request");
-            messaging.Message<UncapturedResponse>($"uncaptured-{run}.response");
+            messaging.Message<UncapturedRequest>($"uncaptured-{run}.request", MessageLanes.Queue);
+            messaging.Message<UncapturedResponse>($"uncaptured-{run}.response", MessageLanes.Queue);
         });
         services.AddHeadlessMessaging(setup =>
         {

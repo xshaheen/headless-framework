@@ -33,7 +33,7 @@ public sealed partial class OutboxBridgeIntegrationTests
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<InboxJobsMessage>("tests.inbox-jobs");
+            messaging.Message<InboxJobsMessage>("tests.inbox-jobs", MessageLanes.Bus);
             messaging.AddModule<InboxJobsModule>();
         });
         _RegisterJobs(services);

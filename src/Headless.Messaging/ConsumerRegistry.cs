@@ -414,8 +414,8 @@ internal sealed class ConsumerRegistry : IConsumerRegistry
                         throw new InvalidOperationException(
                             $"Consumer {_Describe(consumer)} consumes message type "
                                 + $"{consumer.MessageType.FullName ?? consumer.MessageType.Name} on lane {consumer.Lane}, "
-                                + $"but this host restricts it to lane {allowedLane}. Remove the consumer, consume it on "
-                                + $"lane {allowedLane}, or remove the lane restriction."
+                                + $"but this host allows it only on lane {allowedLane}. Remove the consumer, consume it "
+                                + $"on lane {allowedLane}, or update the message's declared lanes or host restriction."
                         );
                     }
 
@@ -431,9 +431,9 @@ internal sealed class ConsumerRegistry : IConsumerRegistry
                             $"Consumer {_Describe(consumer)} consumes message name '{consumer.MessageName}' "
                                 + $"(type {consumer.MessageType.FullName ?? consumer.MessageType.Name}) on lane "
                                 + $"{consumer.Lane}, which is reserved by "
-                                + $"{restriction.MessageType.FullName ?? restriction.MessageType.Name} (restricted to "
+                                + $"{restriction.MessageType.FullName ?? restriction.MessageType.Name} (allowed only on "
                                 + $"lane {restriction.AllowedLane}). Use a different message name, remove the consumer, "
-                                + "or remove the lane restriction."
+                                + "or update the message's declared lanes or host restriction."
                         );
                     }
                 }

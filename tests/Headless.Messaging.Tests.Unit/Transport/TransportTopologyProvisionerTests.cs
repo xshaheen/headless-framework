@@ -113,10 +113,14 @@ public sealed class TransportTopologyProvisionerTests : TestBase
             .Equal(expected);
     }
 
-    [Fact]
-    public async Task should_plan_only_allowed_default_routes_and_keep_named_transport_topology_subscription_only()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_plan_only_allowed_default_routes_and_keep_named_transport_topology_subscription_only(
+        bool useInlineSingleLanes
+    )
     {
-        // given — Queue-only, Bus-only publisher (zero consumers), and unrestricted contracts, plus a named transport
+        // given — Queue-only, Bus-only publisher (zero consumers), and Both contracts, plus a named transport
         // with one bound consumer and its own topology provisioner
         var defaultProvisioner = new RecordingProvisioner();
         var namedProvisioner = new RecordingProvisioner();
@@ -126,13 +130,21 @@ public sealed class TransportTopologyProvisionerTests : TestBase
         services.TryAddEnumerable(ServiceDescriptor.Singleton<ITransportTopologyProvisioner>(defaultProvisioner));
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<QueueOnlyWork>("workers.run");
-            messaging.RestrictTo<QueueOnlyWork>(MessageLane.Queue);
+            if (useInlineSingleLanes)
+            {
+                messaging.Message<QueueOnlyWork>("workers.run", MessageLanes.Queue);
+                messaging.Message<BusOnlyAnnouncement>("events.announced", MessageLanes.Bus);
+            }
+            else
+            {
+                messaging.Message<QueueOnlyWork>("workers.run", MessageLanes.Both);
+                messaging.RestrictTo<QueueOnlyWork>(MessageLane.Queue);
 
-            messaging.Message<BusOnlyAnnouncement>("events.announced");
-            messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
+                messaging.Message<BusOnlyAnnouncement>("events.announced", MessageLanes.Both);
+                messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
+            }
 
-            messaging.Message<UnrestrictedEvent>("orders.placed");
+            messaging.Message<UnrestrictedEvent>("orders.placed", MessageLanes.Both);
             messaging.AddModule<BillingModule>();
         });
         services.AddHeadlessMessaging(setup =>
@@ -175,16 +187,27 @@ public sealed class TransportTopologyProvisionerTests : TestBase
             .Be(TestConsumers.InvoiceProjection);
     }
 
-    [Fact]
-    public async Task should_fail_startup_when_default_transport_lacks_explicitly_selected_lane_even_with_named_dual_lane_transport()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_fail_startup_when_default_transport_lacks_explicitly_selected_lane_even_with_named_dual_lane_transport(
+        bool useInlineSingleLane
+    )
     {
         // given — Queue-only default transport (Kafka-shaped) beside a dual-lane named transport, with a Bus-only contract
         var services = new ServiceCollection();
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<BusOnlyAnnouncement>("events.announced");
-            messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
+            if (useInlineSingleLane)
+            {
+                messaging.Message<BusOnlyAnnouncement>("events.announced", MessageLanes.Bus);
+            }
+            else
+            {
+                messaging.Message<BusOnlyAnnouncement>("events.announced", MessageLanes.Both);
+                messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
+            }
         });
         services.AddHeadlessMessaging(setup =>
         {
@@ -203,18 +226,30 @@ public sealed class TransportTopologyProvisionerTests : TestBase
         await act.Should().ThrowAsync<MessagingConfigurationException>().WithMessage("*Bus*Kafka*");
     }
 
-    [Fact]
-    public async Task should_allow_unrestricted_contract_on_queue_only_default_and_not_fail_unrelated_queue_only_named_transport()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_allow_unrestricted_contract_on_queue_only_default_and_not_fail_unrelated_queue_only_named_transport(
+        bool useInlineSingleLane
+    )
     {
         // given — dual-lane default transport + Queue-only named transport ("kafka"), with a Bus-only contract
-        // (zero consumers on "kafka") and an unrestricted contract
+        // (zero consumers on "kafka") and an explicit Both contract
         var services = new ServiceCollection();
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<BusOnlyAnnouncement>("events.announced");
-            messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
-            messaging.Message<UnrestrictedEvent>("orders.placed");
+            if (useInlineSingleLane)
+            {
+                messaging.Message<BusOnlyAnnouncement>("events.announced", MessageLanes.Bus);
+            }
+            else
+            {
+                messaging.Message<BusOnlyAnnouncement>("events.announced", MessageLanes.Both);
+                messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
+            }
+
+            messaging.Message<UnrestrictedEvent>("orders.placed", MessageLanes.Both);
         });
         services.AddHeadlessMessaging(setup =>
         {
@@ -270,10 +305,12 @@ public sealed class TransportTopologyProvisionerTests : TestBase
     [Fact]
     public async Task should_allow_unrestricted_contracts_on_a_queue_only_default_transport()
     {
-        // given — Queue-only default transport with an unrestricted contract (no RestrictTo)
+        // given — Queue-only default transport with an explicit Both contract (no RestrictTo)
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<UnrestrictedEvent>("orders.placed"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<UnrestrictedEvent>("orders.placed", MessageLanes.Both)
+        );
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();

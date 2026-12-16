@@ -35,7 +35,10 @@ public static class TransportRoutingAffinityConformance
         });
         services.ConfigureMessaging(messaging =>
         {
-            var contract = messaging.Message<RoutingAffinityProbe>(destination);
+            var contract = messaging.Message<RoutingAffinityProbe>(
+                destination,
+                lane == MessageLane.Queue ? MessageLanes.Queue : MessageLanes.Bus
+            );
             if (lane == MessageLane.Queue)
             {
                 contract.OnQueue(queue => queue.RequireRoutingAffinity());

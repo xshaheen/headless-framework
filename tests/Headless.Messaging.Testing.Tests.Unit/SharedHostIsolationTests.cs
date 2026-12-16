@@ -97,10 +97,10 @@ public sealed class SharedHarnessFixture : IAsyncLifetime
             });
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<AlphaEvent>("alpha-messageName");
-                messaging.Message<BetaEvent>("beta-messageName");
-                messaging.Message<GammaEvent>("gamma-messageName");
-                messaging.Message<DeltaEvent>("delta-messageName");
+                messaging.Message<AlphaEvent>("alpha-messageName", MessageLanes.Bus);
+                messaging.Message<BetaEvent>("beta-messageName", MessageLanes.Bus);
+                messaging.Message<GammaEvent>("gamma-messageName", MessageLanes.Bus);
+                messaging.Message<DeltaEvent>("delta-messageName", MessageLanes.Bus);
                 messaging.AddModule<SharedHostModule>();
             });
         });

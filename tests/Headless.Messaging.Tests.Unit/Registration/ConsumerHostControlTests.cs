@@ -57,8 +57,8 @@ public sealed class ConsumerHostControlTests : TestBase
                 services.ConfigureMessaging(messaging =>
                 {
                     messaging.AddModule<Fixture.MessagingModule>();
-                    messaging.Message<Fixture.LedgerEntryPosted>("fixture.ledger-entry-posted");
-                    messaging.Message<Fixture.LedgerEntryReversed>("fixture.ledger-entry-reversed");
+                    messaging.Message<Fixture.LedgerEntryPosted>("fixture.ledger-entry-posted", MessageLanes.Bus);
+                    messaging.Message<Fixture.LedgerEntryReversed>("fixture.ledger-entry-reversed", MessageLanes.Bus);
                 });
             }
         );
@@ -346,8 +346,8 @@ public sealed class ConsumerHostControlTests : TestBase
                 services.ConfigureMessaging(messaging =>
                 {
                     messaging.AddModule<BillingModule>().AddModule<OrdersModule>();
-                    messaging.Message<InvoiceIssued>("billing.invoice-issued");
-                    messaging.Message<OrderShipped>("orders.order-shipped");
+                    messaging.Message<InvoiceIssued>("billing.invoice-issued", MessageLanes.Bus);
+                    messaging.Message<OrderShipped>("orders.order-shipped", MessageLanes.Bus);
                 }),
             setup => setup.ConsumeOnly("orders.*")
         );
@@ -390,9 +390,9 @@ public sealed class ConsumerHostControlTests : TestBase
                 services.ConfigureMessaging(messaging =>
                 {
                     messaging.AddModule<BillingModule>().AddModule<OrdersModule>().AddModule<BillingPriceCacheModule>();
-                    messaging.Message<InvoiceIssued>("billing.invoice-issued");
-                    messaging.Message<OrderShipped>("orders.order-shipped");
-                    messaging.Message<PriceChanged>("billing.price-changed");
+                    messaging.Message<InvoiceIssued>("billing.invoice-issued", MessageLanes.Bus);
+                    messaging.Message<OrderShipped>("orders.order-shipped", MessageLanes.Bus);
+                    messaging.Message<PriceChanged>("billing.price-changed", MessageLanes.Bus);
                 }),
             setup => setup.ConsumeOnly("orders.*")
         );

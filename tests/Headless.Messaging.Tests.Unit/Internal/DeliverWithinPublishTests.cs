@@ -388,7 +388,7 @@ public sealed class DeliverWithinPublishTests : TestBase
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderPlaced>("orders.placed").DeliverWithin(deliverWithin)
+            messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Both).DeliverWithin(deliverWithin)
         );
         services.AddHeadlessMessaging(setup =>
         {

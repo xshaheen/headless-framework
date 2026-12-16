@@ -5,8 +5,9 @@ using Headless.Checks;
 namespace Headless.Messaging;
 
 /// <summary>
-/// Immutable per-host snapshot of declared lane restrictions, frozen with <see cref="ConsumerRegistry"/> so
-/// registration validation, startup collision checks, and runtime intent guards all consult one source of truth.
+/// Immutable per-host snapshot of single-lane contract policies (both inline single-lane declarations and host-local
+/// <c>RestrictTo&lt;T&gt;</c> narrowings), frozen with <see cref="ConsumerRegistry"/> so registration validation,
+/// startup collision checks, and runtime intent guards all consult one source of truth.
 /// </summary>
 internal sealed class MessageLanePolicy
 {
@@ -129,7 +130,8 @@ internal sealed class MessageLanePolicy
         {
             throw new InvalidOperationException(
                 $"Cannot {operation} message type {messageType.FullName ?? messageType.Name} on lane {lane} because "
-                    + $"this host restricts it to lane {allowedLane}. Use lane {allowedLane}, or remove the lane restriction."
+                    + $"it is allowed only on lane {allowedLane} on this host. Use lane {allowedLane}, or update the "
+                    + "message's declared lanes or host restriction."
             );
         }
     }
@@ -140,9 +142,9 @@ internal sealed class MessageLanePolicy
         {
             throw new InvalidOperationException(
                 $"Cannot {operation} message name '{effectiveMessageName}' on lane {lane} because message type "
-                    + $"{restriction.MessageType.FullName ?? restriction.MessageType.Name} is restricted to lane "
+                    + $"{restriction.MessageType.FullName ?? restriction.MessageType.Name} is allowed only on lane "
                     + $"{restriction.AllowedLane} on this host. Use lane {restriction.AllowedLane}, choose a different "
-                    + "message name, or remove the lane restriction."
+                    + "message name, or update the message's declared lanes or host restriction."
             );
         }
     }
@@ -154,8 +156,8 @@ internal sealed class MessageLanePolicy
     }
 }
 
-/// <summary>One excluded lane reserved by a host-restricted message contract.</summary>
-/// <param name="MessageType">The restricted message type.</param>
+/// <summary>One excluded lane reserved by a single-lane message contract on this host.</summary>
+/// <param name="MessageType">The single-lane message type.</param>
 /// <param name="EffectiveMessageName">The contract's effective logical name, with any host prefix applied.</param>
 /// <param name="AllowedLane">The single lane the contract may use on this host.</param>
 /// <param name="ExcludedLane">The lane excluded on this host.</param>

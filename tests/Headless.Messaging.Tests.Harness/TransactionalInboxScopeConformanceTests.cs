@@ -84,8 +84,8 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
         messagingBuilder.AddQueueConsumeMiddleware<InboxScopeMiddleware>();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<InboxScopeMessage>("tests.inbox-scope");
-            messaging.Message<InboxScopeOutput>("tests.inbox-scope.output");
+            messaging.Message<InboxScopeMessage>("tests.inbox-scope", MessageLanes.Both);
+            messaging.Message<InboxScopeOutput>("tests.inbox-scope.output", MessageLanes.Both);
             if (lane is MessageLane.Queue)
             {
                 messaging.AddModule<InboxScopeQueueModule>();

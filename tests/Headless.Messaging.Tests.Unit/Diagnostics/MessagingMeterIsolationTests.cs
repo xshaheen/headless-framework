@@ -17,7 +17,7 @@ public sealed class MessagingMeterIsolationTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<Probe>("metrics.probe"));
+        services.ConfigureMessaging(messaging => messaging.Message<Probe>("metrics.probe", MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();

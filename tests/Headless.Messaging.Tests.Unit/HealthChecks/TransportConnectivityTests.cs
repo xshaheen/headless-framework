@@ -267,7 +267,9 @@ public sealed class TransportConnectivityTests : TestBase
                 logging.AddProvider(loggerProvider);
             }
         });
-        services.ConfigureMessaging(messaging => messaging.Message<ConnectivityProbe>("connectivity-probe"));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<ConnectivityProbe>("connectivity-probe", MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();

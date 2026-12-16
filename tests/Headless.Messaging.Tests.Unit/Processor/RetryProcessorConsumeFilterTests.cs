@@ -189,8 +189,8 @@ public sealed class RetryProcessorConsumeFilterTests : TestBase
         services.ConfigureMessaging(messaging =>
         {
             messaging.AddModule<BillingModule>().AddModule<OrdersModule>();
-            messaging.Message<InvoiceIssued>("billing.invoice-issued");
-            messaging.Message<OrderShipped>("orders.order-shipped");
+            messaging.Message<InvoiceIssued>("billing.invoice-issued", MessageLanes.Bus);
+            messaging.Message<OrderShipped>("orders.order-shipped", MessageLanes.Bus);
         });
         services.AddHeadlessMessaging(setup =>
         {

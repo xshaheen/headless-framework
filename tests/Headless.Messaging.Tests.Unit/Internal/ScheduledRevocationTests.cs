@@ -19,7 +19,7 @@ public sealed class ScheduledRevocationTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<Reminder>("test.revocation"));
+        services.ConfigureMessaging(messaging => messaging.Message<Reminder>("test.revocation", MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();

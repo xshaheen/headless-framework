@@ -145,7 +145,7 @@ For a typed value bound from Global settings, use a [settings snapshot](#setting
 
 After each successful `SetAsync` or `DeleteAsync`, `ISettingManager` publishes one `SettingChangedMessage` over `IBus`, listing every name that call changed. The state a consumer refreshes lives in each process, so consume the message with an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery). Delivery is at most once, so reload after a gap in the subscription too.
 
-`AddHeadlessSettings` declares the message as `headless.settings.changed`, contract version `1` (`SettingChangedMessage.MessageName`), so your consumer needs no `Message<T>` declaration. The host's naming conventions (`UseConventions`) do not rename it. Only `MessagingOptions.MessageNamePrefix` applies, as it does to every message.
+`AddHeadlessSettings` declares the message as `headless.settings.changed` on `MessageLanes.Bus`, contract version `1` (`SettingChangedMessage.MessageName`), so your consumer needs no `Message<T>` declaration. The host's naming conventions (`UseConventions`) do not rename it. Only `MessagingOptions.MessageNamePrefix` applies, as it does to every message.
 
 ```csharp
 [BusConsumer("app.reload-limits", EveryInstance = true)]
@@ -180,7 +180,7 @@ public sealed class ReloadLimits(MyPolicyCache cache) : IConsume<SettingChangedM
 
 - **Contents.** The message carries `SettingNames`, `ProviderName`, `ProviderKey`, and `OriginHostName`, never values. Values would put the plaintext of an encrypted setting on the broker. A receiver re-reads instead, which works in any delivery order.
 - **Origin.** `OriginHostName` is for logs and telemetry. Do not filter on it. The writing process holds copies too, so it must re-read like every other instance.
-- **Without a bus.** `IBus` is optional. A host that never calls `AddHeadlessMessaging` publishes nothing. A failed publish is logged and never fails the write. In both cases a peer keeps its copy until it re-reads, so a consumer that must converge without a bus needs a periodic refresh.
+- **Messaging is optional.** Without a Bus, writes still work. With a Queue-only default such as Kafka, the host skips `SettingChangedMessage`. It publishes nothing for these changes and creates no queue, even with a named Bus. Explicit Bus-only declarations and Bus consumers on the default transport still require Bus support. This includes the consumer added by `AddSettingsSnapshot<T>`. A failed publish is logged and the write stays committed. Refresh periodically to recover from missed changes.
 - **After the commit.** An `ISettingManager` write commits before it returns, even inside a caller's `RunAsync(db, …)`, and the message goes out after that commit. A `unit.Settings` write publishes after its unit commits, under the tenant that made the write. A unit that rolls back publishes nothing. A crash between the commit and the publish loses the announcement.
 - **Cache order.** With a hybrid cache, a peer can receive `SettingChangedMessage` before the cache invalidation, re-read, and get the old value from its local tier. If the first re-read shows no change, re-read again a few seconds later, or rely on a periodic refresh.
 

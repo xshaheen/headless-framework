@@ -84,7 +84,7 @@ public sealed class RawJsonConsumeTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<RawJson>(_MessageName));
+        services.ConfigureMessaging(messaging => messaging.Message<RawJson>(_MessageName, MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
         {
             setup.AddConsumer<RawJsonTestConsumer>();

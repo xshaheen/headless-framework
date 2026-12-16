@@ -182,7 +182,7 @@ public sealed class NatsTopologyProvisionerTests(NatsFixture fixture) : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<Order>(name, "1").OnQueue(queue => queue.RawPayload());
+            messaging.Message<Order>(name, MessageLanes.Queue, "1").OnQueue(queue => queue.RawPayload());
             messaging.AddModule<OrderModule>();
         });
 

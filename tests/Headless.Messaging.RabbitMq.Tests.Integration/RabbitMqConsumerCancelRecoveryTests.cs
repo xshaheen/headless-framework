@@ -169,8 +169,8 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<CancelledRun>(cancelledName);
-            messaging.Message<SurvivorRun>(survivorName);
+            messaging.Message<CancelledRun>(cancelledName, MessageLanes.Queue);
+            messaging.Message<SurvivorRun>(survivorName, MessageLanes.Queue);
             messaging.AddModule<CancelRecoveryModule>();
         });
 

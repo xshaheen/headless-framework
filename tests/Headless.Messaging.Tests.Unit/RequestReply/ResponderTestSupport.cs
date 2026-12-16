@@ -158,8 +158,8 @@ internal sealed class ResponderExecutorHost : IAsyncDisposable
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<PriceQuoteRequest>(MessageName);
-            messaging.Message<PriceQuote>(PriceQuoteContract.Name, PriceQuoteContract.Version);
+            messaging.Message<PriceQuoteRequest>(MessageName, MessageLanes.Queue);
+            messaging.Message<PriceQuote>(PriceQuoteContract.Name, MessageLanes.Queue, PriceQuoteContract.Version);
         });
         services.AddHeadlessMessaging(setup =>
         {
