@@ -133,9 +133,7 @@ internal static class HostLeakHost
     )
     {
         var otlp = new OtlpCapture();
-#pragma warning disable CA2000 // False positive: AddProcessor hands the processor to the tracer provider, which disposes it with the host.
         var serverSpanEnded = new ServerSpanEnded();
-#pragma warning restore CA2000
         var builder = WebApplication.CreateSlimBuilder(
             new WebApplicationOptions { EnvironmentName = Environments.Production }
         );

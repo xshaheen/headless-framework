@@ -194,7 +194,6 @@ public sealed class RedisHybridCacheBackplaneTests(RedisCacheFixture fixture) : 
         return (Task)method!.Invoke(cache, parameters: null)!;
     }
 
-#pragma warning disable REFL009 // The private storage field differs on the base revision used for regression proof.
     private static int _GetTagMarkerCount(InMemoryCache cache)
     {
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -204,7 +203,6 @@ public sealed class RedisHybridCacheBackplaneTests(RedisCacheFixture fixture) : 
             ?? typeof(InMemoryCache).GetField("_tagMarkers", flags)!.GetValue(cache)!;
         return (int)markers.GetType().GetProperty("Count")!.GetValue(markers)!;
     }
-#pragma warning restore REFL009
 
     private async Task<BackplaneHost> _StartHostAsync(string keyPrefix, TimeProvider? timeProvider = null)
     {

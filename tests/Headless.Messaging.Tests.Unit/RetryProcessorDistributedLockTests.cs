@@ -208,7 +208,6 @@ public sealed class RetryProcessorDistributedLockTests : TestBase
         await using var publishedLease = new TrackingLock();
         await using var receivedLease = new TrackingLock(canObserveLoss: true);
         var lockProvider = Substitute.For<IDistributedLock>();
-#pragma warning disable AsyncFixer04 // Substitute setup returns leases owned by this awaited test scope.
         lockProvider
             .TryAcquireAsync(default!, default, AbortToken)
             .ReturnsForAnyArgs(call =>
@@ -231,7 +230,6 @@ public sealed class RetryProcessorDistributedLockTests : TestBase
                     }
                 )
             );
-#pragma warning restore AsyncFixer04
 
         var receivedCallStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var storageBlocker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -882,10 +882,8 @@ public sealed class CircuitBreakerStateManagerTests : TestBase
         var groupsValue = typeof(CircuitBreakerStateManager)
             .GetField("_circuits", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
             .GetValue(h.Manager)!;
-#pragma warning disable REFL009 // Both members live on runtime types the analyzer only sees as object.
         var state = groupsValue.GetType().GetProperty("Item")!.GetValue(groupsValue, [_Group]);
         state!.GetType().GetProperty("CurrentEpoch")!.SetValue(state, 999L);
-#pragma warning restore REFL009
 
         h.TimeProvider.Advance(TimeSpan.FromMinutes(1));
 

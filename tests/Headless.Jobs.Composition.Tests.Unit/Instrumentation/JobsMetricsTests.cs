@@ -831,7 +831,6 @@ public sealed class JobsMetricsTests : TestBase
         ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
 
         return new FallbackServiceHarness(
-#pragma warning disable CA2000 // FallbackServiceHarness takes ownership of the service and disposes it with the scheduler and provider.
             new JobsFallbackBackgroundService(
                 manager,
                 new SchedulerOptionsBuilder { FallbackIntervalChecker = TimeSpan.FromHours(1) },
@@ -845,7 +844,6 @@ public sealed class JobsMetricsTests : TestBase
                 logger,
                 membership
             ),
-#pragma warning restore CA2000
             taskScheduler,
             serviceProvider
         );

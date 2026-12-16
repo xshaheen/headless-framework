@@ -1177,9 +1177,9 @@ internal sealed class Dispatcher
                     continue;
                 }
 
-#pragma warning disable AsyncFixer04, CA2025 // False positive: the finally block re-acquires every slot, so no send outlives the semaphore.
+#pragma warning disable CA2025 // False positive: the finally block re-acquires every slot, so no send outlives the semaphore.
                 _ = _SendInWindowAsync(work, window);
-#pragma warning restore AsyncFixer04, CA2025
+#pragma warning restore CA2025
             }
         }
         finally

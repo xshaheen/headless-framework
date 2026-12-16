@@ -156,9 +156,7 @@ public static class HeadlessTaskExtensions
         // Furthermore, doing this also makes the method flexible enough to
         // case whether the input Task<T> is actually an instance of some
         // runtime-specific type that inherits from Task<T>.
-#pragma warning disable REFL009 // The runtime type may be Task<T>; a missing Result property is handled by the null check below.
         var propertyInfo = task.GetType().GetProperty("Result");
-#pragma warning restore REFL009
 
         // Return the result, if possible
         return propertyInfo?.GetValue(task);
@@ -369,9 +367,9 @@ public static class HeadlessTaskExtensions
 
             for (var i = 0; i < tasks.Length; i++)
             {
-#pragma warning disable CA2025, AsyncFixer04 // False positive: Task.WhenAll below completes every task before gate is disposed.
+#pragma warning disable CA2025 // False positive: Task.WhenAll below completes every task before gate is disposed.
                 tasks[i] = runAsync(operations[i], gate);
-#pragma warning restore CA2025, AsyncFixer04
+#pragma warning restore CA2025
             }
 
             return await Task.WhenAll(tasks).ConfigureAwait(false);

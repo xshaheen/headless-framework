@@ -7,7 +7,6 @@ using Headless.Testing.Tests;
 using k8s;
 using k8s.Models;
 
-#pragma warning disable REFL009 // The referenced member is not known to exist
 namespace Tests;
 
 public sealed class K8sNodeDiscoveryProviderTests : TestBase

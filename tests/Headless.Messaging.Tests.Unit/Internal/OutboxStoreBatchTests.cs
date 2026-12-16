@@ -400,7 +400,6 @@ public sealed class OutboxStoreBatchTests : TestBase
         var provider = services.BuildServiceProvider();
         var pipeline = new PublishMiddlewarePipeline(provider, provider.GetService<IMiddlewareDescriptorRegistry>());
 
-#pragma warning disable CA2000 // The dispatcher and transaction own nothing to release; the harness record holds them for the test's lifetime.
         var dispatcher = new RecordingCommittedDispatcher();
         var optionsAccessor = Options.Create(new MessagingOptions());
         var workObserver = new RecordingWorkObserver();
@@ -469,7 +468,6 @@ public sealed class OutboxStoreBatchTests : TestBase
         );
 
         var transaction = new TestDbTransaction();
-#pragma warning restore CA2000
 
         return new Harness(publisher, dispatcher, transaction, log, batchedRows, batchedTransactions, workObserver);
     }
@@ -501,9 +499,7 @@ public sealed class OutboxStoreBatchTests : TestBase
             var resource = Substitute.For<IRelationalUnitOfWorkResource>();
             if (transactionPerRead)
             {
-#pragma warning disable CA2000 // The fake transaction owns nothing to release.
                 resource.Transaction.Returns(_ => new TestDbTransaction());
-#pragma warning restore CA2000
             }
             else
             {

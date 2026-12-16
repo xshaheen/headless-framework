@@ -79,9 +79,7 @@ public sealed class NatsBrokerFaultTests(NatsFixture fixture) : BrokerFaultTests
     {
         // A server of its own behind a port forwarder: a restart must not disturb the collection's server, and the
         // session must find the restarted server at the address it already holds.
-#pragma warning disable CA2000 // Ownership moves to the returned session, or the catch disposes it.
         var broker = new FixedPortNatsFixture();
-#pragma warning restore CA2000
 
         try
         {

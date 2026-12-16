@@ -461,12 +461,10 @@ public sealed class FormLimitProblemDetailsTests : TestBase
             return new FormUrlEncodedContent([new("name", "a"), new("note", "b"), new("extra", "c")]);
         }
 
-#pragma warning disable CA2000 // False positive: the multipart content owns its part and disposes it with itself.
         return new MultipartFormDataContent
         {
             { new ByteArrayContent(new byte[_MultipartBodyLengthLimit * 4]), "file", "file.bin" },
         };
-#pragma warning restore CA2000
     }
 
     private async Task<WebApplication> _CreateAppAsync(

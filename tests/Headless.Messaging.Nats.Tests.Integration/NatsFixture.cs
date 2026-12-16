@@ -463,7 +463,6 @@ public sealed class NatsFixture : HeadlessNatsFixture
                 return [];
             };
         }
-#pragma warning disable CA2000 // Ownership transfers to the returned conformance session or the catch cleanup path.
         var pool = new Headless.Messaging.Nats.NatsConnectionPool(
             NullLogger<Headless.Messaging.Nats.NatsConnectionPool>.Instance,
             options
@@ -474,14 +473,12 @@ public sealed class NatsFixture : HeadlessNatsFixture
             new Headless.Messaging.Nats.NatsStreamProvisioner(options),
             lane
         );
-#pragma warning restore CA2000
         IConsumerClient? consumer = null;
 
         try
         {
             if (request is null)
             {
-#pragma warning disable CA2000 // False positive: the client transfers to consumer, which the session or the catch disposes.
                 var client = new NatsConsumerClient(
                     group,
                     sessionOptions.Concurrency,
@@ -492,7 +489,6 @@ public sealed class NatsFixture : HeadlessNatsFixture
                     // the session provisioned the topology first and binds it as a registered subscription does.
                     provisionsTopology: provisionsTopology
                 );
-#pragma warning restore CA2000
                 consumer = client;
                 await client.ConnectAsync(cancellationToken);
             }

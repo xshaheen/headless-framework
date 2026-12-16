@@ -197,9 +197,7 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
                 _CreateXmlWithByteLength(BlobStorageDataProtectionXmlRepository.MaxXmlBlobSizeBytes + 1)
             )
         );
-#pragma warning disable CA2000 // Ownership is transferred to the repository and disposal is asserted below.
         var oversizedDownload = new BlobDownloadResult(oversizedStream, "oversized.xml");
-#pragma warning restore CA2000
         storage
             .OpenReadStreamAsync(
                 Arg.Is<BlobLocation>(location => location.Path == "oversized.xml"),
@@ -634,9 +632,7 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     {
         var stream = new MemoryStream(Encoding.UTF8.GetBytes(xmlContent));
 
-#pragma warning disable CA2000 // Dispose objects before losing scope
         var blobDownloadResult = new BlobDownloadResult(stream, "test.xml");
-#pragma warning restore CA2000
 
         return ValueTask.FromResult<BlobDownloadResult?>(blobDownloadResult);
     }

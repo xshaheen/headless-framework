@@ -951,9 +951,9 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     // Shaped like an EF Core entity that takes the lazy-loading delegate through its constructor.
     public sealed class LazyOrder
     {
-#pragma warning disable CA1823, RCS1213 // Never called: it marks the entity the way EF Core's constructor injection does.
+#pragma warning disable CA1823 // Never called: it marks the entity the way EF Core's constructor injection does.
         private readonly Action<object, string> _lazyLoader = static (_, _) => { };
-#pragma warning restore CA1823, RCS1213
+#pragma warning restore CA1823
 
         public int Loads { get; private set; }
 

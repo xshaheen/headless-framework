@@ -140,9 +140,7 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         var cancelledName = $"cancel-x-{Guid.NewGuid():N}";
         var survivorName = $"cancel-y-{Guid.NewGuid():N}";
         var exchange = $"cancel-{Guid.NewGuid():N}";
-#pragma warning disable CA2000 // The logger factory owns every provider it is given and disposes it with the host.
         var log = new RecordingLoggerProvider();
-#pragma warning restore CA2000
         var services = new ServiceCollection();
         services.AddLogging(builder =>
         {

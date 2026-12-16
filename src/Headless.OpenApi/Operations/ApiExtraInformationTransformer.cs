@@ -60,9 +60,7 @@ internal sealed class ApiExtraInformationTransformer : IOpenApiOperationTransfor
             return false;
         }
 
-#pragma warning disable RCS1130 // False positive: Asp.Versioning combines its mapping values (1 and 2) as flags without the attribute.
         var model = versionMetadata.Map(ApiVersionMapping.Explicit | ApiVersionMapping.Implicit);
-#pragma warning restore RCS1130
 
         // The versioned API Explorer records the version each description belongs to; without it, any deprecation counts.
         return description.Properties.TryGetValue(typeof(ApiVersion), out var value) && value is ApiVersion version

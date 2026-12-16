@@ -259,8 +259,6 @@ public sealed class TelemetryRecorderTests : TestBase
     )
         where TInstrument : Instrument
     {
-#pragma warning disable CA2000 // False positive: the IMeterFactory owns the meters it creates and disposes them with the provider.
         return create(host.GetRequiredService<IMeterFactory>().Create(meterName));
-#pragma warning restore CA2000
     }
 }

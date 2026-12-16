@@ -5,7 +5,6 @@ using Headless.Checks;
 
 namespace System.Reflection;
 
-#pragma warning disable RCS1047 // Remove Async suffix.
 /// <summary>
 /// Extension methods over <see cref="MethodInfo"/>.
 /// </summary>

@@ -821,9 +821,7 @@ public sealed class CircuitBreakerIntegrationTests : TestBase
         var handleType = typeof(ConsumerRegister).GetNestedType("SubscriptionHandle", BindingFlags.NonPublic)!;
         var handle = Activator.CreateInstance(handleType, nonPublic: true)!;
         handleType.GetProperty("Logger")!.SetValue(handle, NullLogger<ConsumerRegister>.Instance);
-#pragma warning disable CA2000 // The GroupHandle owns the source once it is assigned.
         handleType.GetProperty("Cts")!.SetValue(handle, new CancellationTokenSource());
-#pragma warning restore CA2000
         handleType.GetProperty("SubscriptionName")!.SetValue(handle, groupName);
         handleType.GetProperty("ConsumerTasks")!.SetValue(handle, new ConcurrentBag<Task>());
         await (ValueTask)handleType.GetMethod("AddClientAsync")!.Invoke(handle, [client])!;

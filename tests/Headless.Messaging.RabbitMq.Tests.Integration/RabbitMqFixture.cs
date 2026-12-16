@@ -319,14 +319,12 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
 
         _Apply(options, rabbitOptions.Value);
 
-#pragma warning disable CA2000 // Ownership transfers to the returned conformance session or the catch cleanup path.
         var pool = new ConnectionChannelPool(
             NullLogger<ConnectionChannelPool>.Instance,
             messagingOptions,
             rabbitOptions
         );
         var producer = new RabbitMqTransport(NullLogger<RabbitMqTransport>.Instance, pool, lane);
-#pragma warning restore CA2000
         IConsumerClient? consumer = null;
 
         try
@@ -337,7 +335,6 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
                 cancellationToken
             );
 
-#pragma warning disable CA2000 // False positive: consumer transfers to the returned session or the catch disposes it.
             consumer = request is null
                 ? new RabbitMqConsumerClient(
                     group,
@@ -356,7 +353,6 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
                     },
                     cancellationToken
                 );
-#pragma warning restore CA2000
             await consumer.SubscribeAsync([destination], cancellationToken);
 
             return new TransportConsumerConformanceSession(

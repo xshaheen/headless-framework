@@ -80,9 +80,7 @@ public sealed class JobsShutdownWriteOutcomeTests : TestBase
             }
         );
         using var stopping = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-#pragma warning disable AsyncFixer04 // False positive: the run is awaited below, before either resource is disposed.
         var execution = fixture.Handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: stopping.Token);
-#pragma warning restore AsyncFixer04
         await started.Task.WaitAsync(_RunBound, AbortToken);
 
         // when

@@ -98,9 +98,7 @@ public sealed class HeadlessDbContextPoolingTests : TestBase
 
         var first = await factory.CreateDbContextAsync(AbortToken);
         await using var forgottenTransaction = await first.Database.BeginTransactionAsync(AbortToken);
-#pragma warning disable CA2000 // Not a leak to fix: the forgotten handle is the scenario under test.
         unitOfWorkFactory.Enlist(first, forgottenTransaction);
-#pragma warning restore CA2000
         await first.DisposeAsync();
 
         // when

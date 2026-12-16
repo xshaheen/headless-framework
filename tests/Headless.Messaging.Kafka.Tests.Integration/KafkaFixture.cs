@@ -64,11 +64,9 @@ public sealed class KafkaFixture : HeadlessKafkaFixture
             cancellationToken
         );
 
-#pragma warning disable CA2000 // Ownership transfers to the returned conformance session or the catch cleanup path.
         var producers = new KafkaProducerProvider(NullLogger<KafkaProducerProvider>.Instance, options);
         var producer = new KafkaTransport(NullLogger<KafkaTransport>.Instance, producers);
         var consumer = new KafkaConsumerClient(group, concurrency, options, services);
-#pragma warning restore CA2000
 
         try
         {

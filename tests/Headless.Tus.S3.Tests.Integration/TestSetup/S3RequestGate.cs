@@ -23,10 +23,8 @@ internal sealed class S3RequestGate : DelegatingHandler
     private volatile Func<HttpRequestMessage, bool>? _landThenReject;
     private int _total;
 
-#pragma warning disable CA2000 // False positive: DelegatingHandler disposes its inner handler when it is disposed.
     public S3RequestGate()
         : base(new SocketsHttpHandler()) { }
-#pragma warning restore CA2000
 
     /// <summary>The number of requests sent through this gate since the last <see cref="Reset" />.</summary>
     public int TotalRequests => Volatile.Read(ref _total);

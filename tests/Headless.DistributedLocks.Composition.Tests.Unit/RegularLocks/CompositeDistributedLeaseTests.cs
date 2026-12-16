@@ -195,7 +195,6 @@ public sealed class CompositeDistributedLeaseTests : TestBase
     [Fact]
     public async Task should_not_throw_but_still_attempt_every_child_when_dispose_cleanup_fails()
     {
-#pragma warning disable CA2000 // This test deliberately verifies the composite's failed child-disposal behavior.
         // Disposal must never throw, matching every other IDistributedLease. `await using` lowers to try/finally,
         // and an exception from a finally block REPLACES the one already in flight — so throwing here would destroy
         // the caller's real exception whenever a release happened to fail. The failure is logged instead, and
@@ -213,7 +212,6 @@ public sealed class CompositeDistributedLeaseTests : TestBase
         second.ReleaseCalls.Should().Be(1);
         first.DisposeCalls.Should().Be(1);
         second.DisposeCalls.Should().Be(1);
-#pragma warning restore CA2000
     }
 
     [Fact]

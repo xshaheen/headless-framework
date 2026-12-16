@@ -33,9 +33,7 @@ public sealed class S3BlobStorageTests(S3BlobStorageFixture fixture) : BlobStora
 
     protected override IBlobStorage GetStorage()
     {
-#pragma warning disable CA2000 // Disposed by S3BlobStorage on its own DisposeAsync.
         var amazonS3Client = _CreateClient();
-#pragma warning restore CA2000
 
         var options = new OptionsWrapper<S3BlobStorageOptions>(new S3BlobStorageOptions());
 
@@ -52,9 +50,7 @@ public sealed class S3BlobStorageTests(S3BlobStorageFixture fixture) : BlobStora
     // LocalStack endpoint, so the manager is constructed from a per-test S3 client + the AWS normalizer and cached.
     protected override IBlobContainerManager GetContainerManager()
     {
-#pragma warning disable CA2000 // Owned + disposed by the S3BlobContainerManager, released in DisposeAsyncCore.
         return _manager ??= new S3BlobContainerManager(_CreateClient(), new S3BlobNamingNormalizer());
-#pragma warning restore CA2000
     }
 
     // Mixed-case container that the AWS normalizer lowercases onto ContainerName's backing bucket ("storage"), so the

@@ -130,18 +130,22 @@ internal static class CatalogEmitter
                 : null;
 
         var matchingCatalogs = catalogs
-            .Where(c => c.Errors is not null)
             .Where(c =>
             {
+                if (c.Errors is null)
+                {
+                    return false;
+                }
+
                 if (selectedSet is null)
                 {
                     return true;
                 }
 
                 var fullName = string.IsNullOrEmpty(c.Namespace)
-                    ? c.Errors!.ClassName
-                    : $"{c.Namespace}.{c.Errors!.ClassName}";
-                return selectedSet.Contains(fullName) || selectedSet.Contains("*" + c.Errors!.ClassName);
+                    ? c.Errors.ClassName
+                    : $"{c.Namespace}.{c.Errors.ClassName}";
+                return selectedSet.Contains(fullName) || selectedSet.Contains("*" + c.Errors.ClassName);
             })
             .ToList();
 

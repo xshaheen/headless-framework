@@ -258,7 +258,6 @@ public sealed class BaggageFilteringTests : TestBase
         }
     }
 
-#pragma warning disable CA2000 // False positive: the activity is returned to the caller, which disposes it.
     private static Activity _StartWithBaggage(params (string Key, string Value)[] items)
     {
         var activity = new Activity("outgoing");
@@ -271,7 +270,6 @@ public sealed class BaggageFilteringTests : TestBase
 
         return activity.Start();
     }
-#pragma warning restore CA2000
 
     private static Dictionary<string, string> _InjectRuntime(Activity activity)
     {

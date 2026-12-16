@@ -27,9 +27,7 @@ public sealed class AzureServiceBusEmulatorNetworkFaultTests(AzureServiceBusEmul
         // Read before the proxy starts, so a run without the license opt-in skips before any container starts.
         var amqpHostPort = fixture.AmqpHostPort;
 
-#pragma warning disable CA2000 // Ownership moves to the returned session, or the catch disposes it.
         var toxiproxy = new ToxiproxyServer();
-#pragma warning restore CA2000
 
         try
         {

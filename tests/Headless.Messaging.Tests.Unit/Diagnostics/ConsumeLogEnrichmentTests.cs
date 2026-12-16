@@ -227,9 +227,7 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
     private static Activity _StartRequest(string name)
     {
         // Stands in for the ASP.NET Core request activity: a W3C span that is current while the request publishes.
-#pragma warning disable CA2000 // False positive: the started activity is returned, and every caller disposes it.
         var request = new Activity(name);
-#pragma warning restore CA2000
         request.SetIdFormat(ActivityIdFormat.W3C);
         return request.Start();
     }

@@ -343,9 +343,7 @@ public sealed class SequentialActiveHostTests : TestBase
 
         public async Task<IDistributedLease> LoseAsync(string resource)
         {
-#pragma warning disable CA2000 // False positive: the host that acquired the lease owns it and disposes it.
             _leases.TryRemove(resource, out var held).Should().BeTrue("a host holds the lock");
-#pragma warning restore CA2000
             await held!.Inner.ReleaseAsync();
             var thief = await inner.TryAcquireAsync(
                 resource,

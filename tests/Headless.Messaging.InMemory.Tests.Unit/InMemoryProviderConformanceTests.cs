@@ -162,14 +162,12 @@ public sealed class InMemoryProviderConformanceTests : TransportRequestReplyConf
             CancellationToken cancellationToken
         )
         {
-#pragma warning disable CA2000 // Ownership transfers to the returned conformance session.
             ITransport producer = endpoint.Lane switch
             {
                 MessageLane.Bus => new InMemoryBusTransport(queue, NullLogger<InMemoryBusTransport>.Instance),
                 MessageLane.Queue => new InMemoryQueueTransport(queue, NullLogger<InMemoryQueueTransport>.Instance),
                 _ => throw new ArgumentOutOfRangeException(nameof(endpoint), endpoint.Lane, null),
             };
-#pragma warning restore CA2000
             var consumer = await new InMemoryConsumerClientFactory(queue, _FastClock).CreateAsync(
                 endpoint.ToRequest(concurrency),
                 cancellationToken

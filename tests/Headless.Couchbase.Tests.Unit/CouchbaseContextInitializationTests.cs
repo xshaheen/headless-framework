@@ -11,7 +11,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-#pragma warning disable CA2000 // CouchbaseTestFactory returns substitutes and a cleanup-disabled Transactions; none owns a resource.
 namespace Tests;
 
 public sealed class CouchbaseContextInitializationTests : TestBase

@@ -193,7 +193,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         var first = Guid.NewGuid();
         var second = Guid.NewGuid();
 
-#pragma warning disable AsyncFixer04, CA2025 // Each caller awaits admission, and the scheduler drains before the gate is disposed.
+#pragma warning disable CA2025 // Each caller awaits admission, and the scheduler drains before the gate is disposed.
         Task queueClaim(Guid id, long generation, int marker) =>
             scheduler.QueueAsync(
                 _ =>
@@ -213,7 +213,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
                     ClaimGeneration = generation,
                 }
             );
-#pragma warning restore AsyncFixer04, CA2025
+#pragma warning restore CA2025
 
         await scheduler.QueueAsync(
             _ =>

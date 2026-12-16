@@ -1195,9 +1195,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         var descriptor = h.WithRateLimited();
         await h.RateLimiters.WaitAsync(descriptor, Guid.NewGuid(), AbortToken);
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-#pragma warning disable AsyncFixer04 // False positive: the task is started to observe it while it waits, and is awaited before the using scope ends.
         var delivery = h.RateLimiters.WaitAsync(descriptor, limited.StorageId, shutdown.Token).AsTask();
-#pragma warning restore AsyncFixer04
         h.WithReceived(limited);
         h.WithDeferralAccepted();
 
