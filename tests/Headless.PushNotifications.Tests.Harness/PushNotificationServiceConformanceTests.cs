@@ -44,6 +44,16 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
     /// <param name="unregisteredClientIdentifier">The identifier the backend must report as unregistered.</param>
     protected abstract IPushNotificationService CreateServiceReportingUnregistered(string unregisteredClientIdentifier);
 
+    /// <summary>
+    /// Creates a provider-valid client identifier for the logical device <paramref name="name"/>. Providers whose
+    /// client identifiers have structured syntax (such as Web Push's JSON subscription) override this to supply
+    /// distinct valid identifiers per device name.
+    /// </summary>
+    protected virtual string CreateClientIdentifier(string name)
+    {
+        return name;
+    }
+
     [Fact]
     public virtual async Task should_reject_a_null_client_identifier()
     {
@@ -79,7 +89,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
     {
         var service = CreateAcceptingService();
 
-        var act = async () => await service.SendToDeviceAsync("device-1", null!, AbortToken);
+        var act = async () => await service.SendToDeviceAsync(CreateClientIdentifier("device-1"), null!, AbortToken);
 
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
@@ -90,7 +100,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         var service = CreateAcceptingService();
         var request = PushNotificationRequests.Valid(title: "   ");
 
-        var act = async () => await service.SendToDeviceAsync("device-1", request, AbortToken);
+        var act = async () => await service.SendToDeviceAsync(CreateClientIdentifier("device-1"), request, AbortToken);
 
         await act.Should().ThrowAsync<ArgumentException>();
     }
@@ -101,7 +111,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         var service = CreateAcceptingService();
         var request = PushNotificationRequests.Valid(body: "   ");
 
-        var act = async () => await service.SendToDeviceAsync("device-1", request, AbortToken);
+        var act = async () => await service.SendToDeviceAsync(CreateClientIdentifier("device-1"), request, AbortToken);
 
         await act.Should().ThrowAsync<ArgumentException>();
     }
@@ -152,13 +162,14 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
     public virtual async Task should_reject_a_time_to_live_over_28_days()
     {
         var service = CreateAcceptingService();
+        var device = CreateClientIdentifier("device-1");
         var request = PushNotificationRequests.Valid() with
         {
             TimeToLive = TimeSpan.FromDays(28) + TimeSpan.FromTicks(1),
         };
 
-        var single = async () => await service.SendToDeviceAsync("device-1", request, AbortToken);
-        var multicast = async () => await service.SendMulticastAsync(["device-1"], request, AbortToken);
+        var single = async () => await service.SendToDeviceAsync(device, request, AbortToken);
+        var multicast = async () => await service.SendMulticastAsync([device], request, AbortToken);
 
         await single.Should().ThrowAsync<ArgumentOutOfRangeException>().WithMessage("*28 days*");
         await multicast.Should().ThrowAsync<ArgumentOutOfRangeException>().WithMessage("*28 days*");
@@ -170,7 +181,7 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         var service = CreateAcceptingService();
         var request = PushNotificationRequests.Valid() with { TimeToLive = TimeSpan.FromDays(28) };
 
-        var response = await service.SendToDeviceAsync("device-1", request, AbortToken);
+        var response = await service.SendToDeviceAsync(CreateClientIdentifier("device-1"), request, AbortToken);
 
         response.IsSucceeded().Should().BeTrue();
     }
@@ -179,11 +190,12 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
     public virtual async Task should_succeed_for_a_data_only_request()
     {
         var service = CreateAcceptingService();
+        var device = CreateClientIdentifier("device-1");
 
-        var response = await service.SendToDeviceAsync("device-1", PushNotificationRequests.DataOnly(), AbortToken);
+        var response = await service.SendToDeviceAsync(device, PushNotificationRequests.DataOnly(), AbortToken);
 
         response.IsSucceeded().Should().BeTrue();
-        response.ClientIdentifier.Should().Be("device-1");
+        response.ClientIdentifier.Should().Be(device);
     }
 
     [Fact]
@@ -200,11 +212,12 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
     public virtual async Task should_succeed_for_a_single_device()
     {
         var service = CreateAcceptingService();
+        var device = CreateClientIdentifier("device-1");
 
-        var response = await service.SendToDeviceAsync("device-1", PushNotificationRequests.Valid(), AbortToken);
+        var response = await service.SendToDeviceAsync(device, PushNotificationRequests.Valid(), AbortToken);
 
         response.IsSucceeded().Should().BeTrue();
-        response.ClientIdentifier.Should().Be("device-1");
+        response.ClientIdentifier.Should().Be(device);
         response.MessageId.Should().NotBeNullOrWhiteSpace();
     }
 
@@ -212,7 +225,12 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
     public virtual async Task should_succeed_for_every_device_of_a_multicast_in_input_order()
     {
         var service = CreateAcceptingService();
-        string[] devices = ["device-1", "device-2", "device-3"];
+        string[] devices =
+        [
+            CreateClientIdentifier("device-1"),
+            CreateClientIdentifier("device-2"),
+            CreateClientIdentifier("device-3"),
+        ];
 
         var result = await service.SendMulticastAsync(devices, PushNotificationRequests.Valid(), AbortToken);
 
@@ -225,8 +243,11 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
     [Fact]
     public virtual async Task should_report_an_unregistered_device_of_a_multicast_in_input_order()
     {
-        var service = CreateServiceReportingUnregistered("device-2");
-        string[] devices = ["device-1", "device-2", "device-3"];
+        var device1 = CreateClientIdentifier("device-1");
+        var device2 = CreateClientIdentifier("device-2");
+        var device3 = CreateClientIdentifier("device-3");
+        var service = CreateServiceReportingUnregistered(device2);
+        string[] devices = [device1, device2, device3];
 
         var result = await service.SendMulticastAsync(devices, PushNotificationRequests.Valid(), AbortToken);
 
@@ -245,7 +266,12 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
-        var act = async () => await service.SendToDeviceAsync("device-1", PushNotificationRequests.Valid(), cts.Token);
+        var act = async () =>
+            await service.SendToDeviceAsync(
+                CreateClientIdentifier("device-1"),
+                PushNotificationRequests.Valid(),
+                cts.Token
+            );
 
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
@@ -253,9 +279,10 @@ public abstract class PushNotificationServiceConformanceTests : TestBase
     private async Task _ShouldReject(PushNotificationRequest request)
     {
         var service = CreateAcceptingService();
+        var device = CreateClientIdentifier("device-1");
 
-        var single = async () => await service.SendToDeviceAsync("device-1", request, AbortToken);
-        var multicast = async () => await service.SendMulticastAsync(["device-1"], request, AbortToken);
+        var single = async () => await service.SendToDeviceAsync(device, request, AbortToken);
+        var multicast = async () => await service.SendMulticastAsync([device], request, AbortToken);
 
         await single.Should().ThrowAsync<ArgumentException>();
         await multicast.Should().ThrowAsync<ArgumentException>();
