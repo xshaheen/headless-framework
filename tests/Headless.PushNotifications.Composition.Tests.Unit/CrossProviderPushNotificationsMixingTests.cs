@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers.Text;
 using System.Security.Cryptography;
 using Headless.PushNotifications;
 using Headless.PushNotifications.Apns;
@@ -11,8 +12,8 @@ namespace Tests;
 /// Cross-cutting test that a single <c>AddHeadlessPushNotifications</c> call can compose a default service with
 /// named instances from different providers — each owning its own keyed backend and options — without DI
 /// collisions. Firebase creates its app lazily on first send, so a named Firebase instance resolves offline
-/// (no credentials or network) as long as its options validate. APNs likewise opens no connection until the first
-/// send, so a named APNs instance with a locally generated key resolves offline too.
+/// (no credentials or network) as long as its options validate. APNs and Web Push likewise open no connection
+/// until the first send, so named instances with locally generated keys resolve offline too.
 /// </summary>
 public sealed class CrossProviderPushNotificationsMixingTests
 {
@@ -25,8 +26,11 @@ public sealed class CrossProviderPushNotificationsMixingTests
 
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var privateKey = key.ExportPkcs8PrivateKeyPem();
+        var vapidParams = key.ExportParameters(includePrivateParameters: true);
+        var vapidPublicKey = Base64Url.EncodeToString([0x04, .. vapidParams.Q.X!, .. vapidParams.Q.Y!]);
+        var vapidPrivateKey = Base64Url.EncodeToString(vapidParams.D!);
 
-        // when - a default Noop plus named Noop, Firebase, and APNs instances, all in a single call.
+        // when - a default Noop plus named Noop, Firebase, APNs, and WebPush instances, all in a single call.
         services.AddHeadlessPushNotifications(setup =>
         {
             setup.UseNoop();
@@ -39,6 +43,14 @@ public sealed class CrossProviderPushNotificationsMixingTests
                     o.TeamId = "TEAM123456";
                     o.PrivateKey = privateKey;
                     o.BundleId = "com.example.app";
+                })
+            );
+            setup.AddNamed("web", instance =>
+                instance.UseWebPush(o =>
+                {
+                    o.Subject = "mailto:ops@example.com";
+                    o.PublicKey = vapidPublicKey;
+                    o.PrivateKey = vapidPrivateKey;
                 })
             );
         });
@@ -55,9 +67,10 @@ public sealed class CrossProviderPushNotificationsMixingTests
         serviceProvider.GetService("audit").GetType().Name.Should().Be("NoopPushNotificationService");
         serviceProvider.GetService("marketing").GetType().Name.Should().Be("FcmPushNotificationService");
         serviceProvider.GetService("ios").GetType().Name.Should().Be("ApnsPushNotificationService");
+        serviceProvider.GetService("web").GetType().Name.Should().Be("WebPushNotificationService");
 
         // keyed resolution stays in sync with the factory for every name.
-        foreach (var name in (string[])["audit", "marketing", "ios"])
+        foreach (var name in (string[])["audit", "marketing", "ios", "web"])
         {
             provider
                 .GetRequiredKeyedService<IPushNotificationService>(name)
@@ -65,7 +78,7 @@ public sealed class CrossProviderPushNotificationsMixingTests
                 .BeSameAs(serviceProvider.GetService(name));
         }
 
-        serviceProvider.RegisteredNames.Should().BeEquivalentTo(["audit", "marketing", "ios"]);
+        serviceProvider.RegisteredNames.Should().BeEquivalentTo(["audit", "marketing", "ios", "web"]);
     }
 
     [Fact]

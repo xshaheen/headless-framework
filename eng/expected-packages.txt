@@ -179,6 +179,7 @@ Headless.PushNotifications.Abstractions
 Headless.PushNotifications.Apns
 Headless.PushNotifications.Dev
 Headless.PushNotifications.Firebase
+Headless.PushNotifications.WebPush
 Headless.RateLimiting
 Headless.RateLimiting.Dashboard
 Headless.Redis
