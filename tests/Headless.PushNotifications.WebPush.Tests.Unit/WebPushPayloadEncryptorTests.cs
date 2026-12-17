@@ -134,4 +134,29 @@ public sealed class WebPushPayloadEncryptorTests : TestBase
     {
         WebPushBase64Url.TryDecode(input, out _).Should().Be(expectedValid);
     }
+
+    [Theory]
+    [InlineData("+/8=", true, new byte[] { 0xFB, 0xFF })]
+    [InlineData("+/8", true, new byte[] { 0xFB, 0xFF })]
+    [InlineData("-_8=", true, new byte[] { 0xFB, 0xFF })]
+    [InlineData("-_8", true, new byte[] { 0xFB, 0xFF })]
+    [InlineData("+ /8=", false, new byte[0])]
+    [InlineData("+/8 ", false, new byte[0])]
+    [InlineData("+/8==", false, new byte[0])]
+    [InlineData("+$8=", false, new byte[0])]
+    public void should_decode_standard_and_url_base64_tolerantly_while_rejecting_whitespace(
+        string input,
+        bool expectedValid,
+        byte[] expectedBytes
+    )
+    {
+        var ok = WebPushBase64Url.TryDecodeTolerant(input, out var decoded);
+
+        ok.Should().Be(expectedValid);
+
+        if (expectedValid)
+        {
+            decoded.Should().Equal(expectedBytes);
+        }
+    }
 }

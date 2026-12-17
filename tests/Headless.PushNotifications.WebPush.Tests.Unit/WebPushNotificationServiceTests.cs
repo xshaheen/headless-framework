@@ -677,6 +677,61 @@ public sealed class WebPushNotificationServiceTests : TestBase
         healthy.IsSucceeded().Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_accept_standard_base64_encoded_subscription_keys_and_encrypt_interoperably()
+    {
+        using var subscription = WebPushTestRig.CreateSubscription("https://push.example.test/std-b64");
+        // Force bytes containing 0xFB/0xFF so Convert.ToBase64String definitely contains '+' and '/' plus '=' padding.
+        byte[] authBytes =
+        [
+            0xFB,
+            0xFF,
+            0xFE,
+            0x01,
+            0x02,
+            0x03,
+            0x04,
+            0x05,
+            0x06,
+            0x07,
+            0x08,
+            0x09,
+            0x0A,
+            0x0B,
+            0x0C,
+            0x0D,
+        ];
+        var standardP256dh = Convert.ToBase64String(subscription.PublicKeyBytes);
+        var standardAuth = Convert.ToBase64String(authBytes);
+        standardAuth.Should().Contain("+").And.Contain("/").And.EndWith("==");
+
+        var standardJson = JsonSerializer.Serialize(
+            new { endpoint = subscription.Endpoint, keys = new { p256dh = standardP256dh, auth = standardAuth } }
+        );
+
+        var handler = new FakeWebPushHttpHandler(static _ => new HttpResponseMessage(HttpStatusCode.Created));
+        await using var provider = WebPushTestRig.CreateServiceProvider(handler);
+        var service = provider.GetRequiredService<IPushNotificationService>();
+
+        var response = await service.SendToDeviceAsync(
+            standardJson,
+            new PushNotificationRequest { Title = "StdBase64", Body = "Works" },
+            AbortToken
+        );
+
+        response.IsSucceeded().Should().BeTrue();
+
+        var decrypted = WebPushTestRig.DecryptAes128Gcm(
+            handler.Requests.Single().Body,
+            subscription.UserAgentKey,
+            subscription.PublicKeyBytes,
+            authBytes
+        );
+        using var doc = JsonDocument.Parse(decrypted);
+        doc.RootElement.GetProperty("title").GetString().Should().Be("StdBase64");
+        doc.RootElement.GetProperty("body").GetString().Should().Be("Works");
+    }
+
     private sealed class ThrowingHttpContent : HttpContent
     {
         protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)

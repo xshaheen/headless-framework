@@ -17,20 +17,20 @@ public sealed class WebPushOptions
     /// Gets or sets the VAPID <c>sub</c> claim identifying the application server operator: a <c>mailto:</c> or
     /// <c>https:</c> URI (RFC 8292 Section 2.1).
     /// </summary>
-    public required string Subject { get; set; }
+    public string Subject { get; set; } = string.Empty;
 
     /// <summary>
     /// Gets or sets the base64url-encoded 65-byte uncompressed NIST P-256 VAPID public key
     /// (<c>0x04 || X(32) || Y(32)</c>).
     /// </summary>
-    public required string PublicKey { get; set; }
+    public string PublicKey { get; set; } = string.Empty;
 
     /// <summary>
     /// Gets or sets the base64url-encoded 32-byte NIST P-256 VAPID private scalar.
     /// </summary>
     /// <remarks>Contains sensitive private key data; do not log or serialize it.</remarks>
     [JsonIgnore]
-    public required string PrivateKey { get; set; }
+    public string PrivateKey { get; set; } = string.Empty;
 
     /// <summary>
     /// Gets or sets the default RFC 8030 <c>TTL</c> header applied when a <see cref="PushNotificationRequest"/>

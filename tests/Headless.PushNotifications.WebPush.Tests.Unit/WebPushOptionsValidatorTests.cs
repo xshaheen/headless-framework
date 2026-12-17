@@ -142,5 +142,38 @@ public sealed class WebPushOptionsValidatorTests : TestBase
         text.Should().Contain("PrivateKey = [REDACTED]");
         text.Should().NotContain(options.PublicKey);
         text.Should().NotContain(options.PrivateKey);
+
+        var json = System.Text.Json.JsonSerializer.Serialize(options);
+        json.Should().NotContain(options.PrivateKey);
+    }
+
+    [Fact]
+    public void should_generate_valid_fixed_width_vapid_key_pairs_with_redacted_string_and_ignored_private_json()
+    {
+        for (var i = 0; i < 200; i++)
+        {
+            var generated = WebPushVapidKeyPair.Generate();
+
+            var publicBytes = Base64Url.DecodeFromChars(generated.PublicKey);
+            var privateBytes = Base64Url.DecodeFromChars(generated.PrivateKey);
+
+            publicBytes.Should().HaveCount(65);
+            publicBytes[0].Should().Be(0x04);
+            privateBytes.Should().HaveCount(32);
+
+            var options = new WebPushOptions
+            {
+                Subject = "mailto:ops@example.com",
+                PublicKey = generated.PublicKey,
+                PrivateKey = generated.PrivateKey,
+            };
+            _validator.Validate(options).IsValid.Should().BeTrue();
+        }
+
+        var sample = WebPushVapidKeyPair.Generate();
+        sample.ToString().Should().NotContain(sample.PublicKey).And.NotContain(sample.PrivateKey);
+
+        var json = System.Text.Json.JsonSerializer.Serialize(sample);
+        json.Should().Contain(sample.PublicKey).And.NotContain(sample.PrivateKey);
     }
 }

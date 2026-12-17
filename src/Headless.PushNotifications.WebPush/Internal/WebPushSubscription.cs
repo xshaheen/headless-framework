@@ -103,22 +103,22 @@ internal sealed class WebPushSubscription
         }
 
         if (
-            !WebPushBase64Url.TryDecode(payload.Keys.P256dh, out var p256dh)
+            !WebPushBase64Url.TryDecodeTolerant(payload.Keys.P256dh, out var p256dh)
             || p256dh.Length != _P256dhLength
             || p256dh[0] != _UncompressedPointPrefix
             || !_IsValidP256Point(p256dh)
         )
         {
             throw new ArgumentException(
-                "The Web Push subscription p256dh key must be a valid base64url-encoded 65-byte uncompressed P-256 public key.",
+                "The Web Push subscription p256dh key must be a valid base64url- or base64-encoded 65-byte uncompressed P-256 public key.",
                 paramName
             );
         }
 
-        if (!WebPushBase64Url.TryDecode(payload.Keys.Auth, out var auth) || auth.Length != _AuthLength)
+        if (!WebPushBase64Url.TryDecodeTolerant(payload.Keys.Auth, out var auth) || auth.Length != _AuthLength)
         {
             throw new ArgumentException(
-                "The Web Push subscription auth secret must be a valid base64url-encoded 16-byte value.",
+                "The Web Push subscription auth secret must be a valid base64url- or base64-encoded 16-byte value.",
                 paramName
             );
         }
