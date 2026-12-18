@@ -652,7 +652,7 @@ public sealed class ProcessOrderJob(IOrderService orders) : IJob&lt;ProcessOrder
         await jobs.EnqueueAsync(new ProcessOrderArgs(orderId), ct);
         await jobs.ScheduleAsync(new SendReminderArgs(orderId), remindAt, ct);
 
-        var chain = JobChain.Start(new ChargeCard(orderId));
+        var chain = JobWorkflow.Start(new ChargeCard(orderId));
         chain.Root.Then(new SendReceipt(orderId)); // on success
         chain.Root.Catch(new RefundPayment(orderId)); // on failure
 

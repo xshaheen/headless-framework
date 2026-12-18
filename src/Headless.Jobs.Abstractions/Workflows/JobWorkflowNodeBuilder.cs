@@ -5,18 +5,18 @@ using Headless.Checks;
 namespace Headless.Jobs;
 
 /// <summary>
-/// A mutable handle to a single node while a <see cref="JobChain"/> is being authored. Use <see cref="Then{TRequest}(TRequest, JobOptions?)"/>
+/// A mutable handle to a single node while a <see cref="JobWorkflow"/> is being authored. Use <see cref="Then{TRequest}(TRequest, JobOptions?)"/>
 /// / <see cref="Catch{TRequest}(TRequest, JobOptions?)"/> to attach a single on-success / on-failure continuation; each returns the new child
-/// handle so the branch can be extended further. Once <see cref="JobChainBuilder.Build"/> has been called the owning
+/// handle so the branch can be extended further. Once <see cref="JobWorkflowBuilder.Build"/> has been called the owning
 /// chain is frozen and every authoring method on its handles throws.
 /// </summary>
 [PublicAPI]
-public sealed class JobChainNodeBuilder
+public sealed class JobWorkflowNodeBuilder
 {
-    private readonly JobChainBuilder _owner;
+    private readonly JobWorkflowBuilder _owner;
 
-    internal JobChainNodeBuilder(
-        JobChainBuilder owner,
+    internal JobWorkflowNodeBuilder(
+        JobWorkflowBuilder owner,
         Type? jobType,
         object? payload,
         Type? payloadType,
@@ -44,7 +44,7 @@ public sealed class JobChainNodeBuilder
     /// <exception cref="InvalidOperationException">
     /// A success edge already exists on this node, or the owning chain has already been built.
     /// </exception>
-    public JobChainNodeBuilder Then<TRequest>(TRequest payload, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Then<TRequest>(TRequest payload, JobOptions? options = null)
         where TRequest : notnull
     {
         Argument.IsNotNull(payload);
@@ -53,7 +53,7 @@ public sealed class JobChainNodeBuilder
     }
 
     /// <summary>Authors this step at an explicit execution instant.</summary>
-    public JobChainNodeBuilder Then<TRequest>(
+    public JobWorkflowNodeBuilder Then<TRequest>(
         TRequest payload,
         DateTimeOffset executionTime,
         JobOptions? options = null
@@ -71,7 +71,7 @@ public sealed class JobChainNodeBuilder
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public JobChainNodeBuilder Then<TRequest>(TRequest payload, DateTime executionTime, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Then<TRequest>(TRequest payload, DateTime executionTime, JobOptions? options = null)
         where TRequest : notnull =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -84,14 +84,14 @@ public sealed class JobChainNodeBuilder
     /// <exception cref="InvalidOperationException">
     /// A success edge already exists on this node, or the owning chain has already been built.
     /// </exception>
-    public JobChainNodeBuilder Then<TJob>(JobOptions? options = null)
+    public JobWorkflowNodeBuilder Then<TJob>(JobOptions? options = null)
         where TJob : IJob
     {
         return _AddSuccess(typeof(TJob), payload: null, payloadType: null, options, executionTime: null);
     }
 
     /// <summary>Authors this step at an explicit execution instant.</summary>
-    public JobChainNodeBuilder Then<TJob>(DateTimeOffset executionTime, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Then<TJob>(DateTimeOffset executionTime, JobOptions? options = null)
         where TJob : IJob
     {
         return _AddSuccess(typeof(TJob), payload: null, payloadType: null, options, executionTime);
@@ -103,7 +103,7 @@ public sealed class JobChainNodeBuilder
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public JobChainNodeBuilder Then<TJob>(DateTime executionTime, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Then<TJob>(DateTime executionTime, JobOptions? options = null)
         where TJob : IJob =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -121,7 +121,7 @@ public sealed class JobChainNodeBuilder
     /// <exception cref="InvalidOperationException">
     /// A failure edge already exists on this node, or the owning chain has already been built.
     /// </exception>
-    public JobChainNodeBuilder Catch<TRequest>(TRequest payload, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Catch<TRequest>(TRequest payload, JobOptions? options = null)
         where TRequest : notnull
     {
         Argument.IsNotNull(payload);
@@ -130,7 +130,7 @@ public sealed class JobChainNodeBuilder
     }
 
     /// <summary>Authors this step at an explicit execution instant.</summary>
-    public JobChainNodeBuilder Catch<TRequest>(
+    public JobWorkflowNodeBuilder Catch<TRequest>(
         TRequest payload,
         DateTimeOffset executionTime,
         JobOptions? options = null
@@ -148,7 +148,7 @@ public sealed class JobChainNodeBuilder
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public JobChainNodeBuilder Catch<TRequest>(TRequest payload, DateTime executionTime, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Catch<TRequest>(TRequest payload, DateTime executionTime, JobOptions? options = null)
         where TRequest : notnull =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -161,14 +161,14 @@ public sealed class JobChainNodeBuilder
     /// <exception cref="InvalidOperationException">
     /// A failure edge already exists on this node, or the owning chain has already been built.
     /// </exception>
-    public JobChainNodeBuilder Catch<TJob>(JobOptions? options = null)
+    public JobWorkflowNodeBuilder Catch<TJob>(JobOptions? options = null)
         where TJob : IJob
     {
         return _AddFailure(typeof(TJob), payload: null, payloadType: null, options, executionTime: null);
     }
 
     /// <summary>Authors this step at an explicit execution instant.</summary>
-    public JobChainNodeBuilder Catch<TJob>(DateTimeOffset executionTime, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Catch<TJob>(DateTimeOffset executionTime, JobOptions? options = null)
         where TJob : IJob
     {
         return _AddFailure(typeof(TJob), payload: null, payloadType: null, options, executionTime);
@@ -180,7 +180,7 @@ public sealed class JobChainNodeBuilder
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public JobChainNodeBuilder Catch<TJob>(DateTime executionTime, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Catch<TJob>(DateTime executionTime, JobOptions? options = null)
         where TJob : IJob =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -196,11 +196,11 @@ public sealed class JobChainNodeBuilder
 
     internal DateTimeOffset? ExecutionTime { get; }
 
-    internal JobChainNodeBuilder? OnSuccessNode { get; private set; }
+    internal JobWorkflowNodeBuilder? OnSuccessNode { get; private set; }
 
-    internal JobChainNodeBuilder? OnFailureNode { get; private set; }
+    internal JobWorkflowNodeBuilder? OnFailureNode { get; private set; }
 
-    private JobChainNodeBuilder _AddSuccess(
+    private JobWorkflowNodeBuilder _AddSuccess(
         Type? jobType,
         object? payload,
         Type? payloadType,
@@ -217,13 +217,13 @@ public sealed class JobChainNodeBuilder
             );
         }
 
-        var child = new JobChainNodeBuilder(_owner, jobType, payload, payloadType, options, executionTime);
+        var child = new JobWorkflowNodeBuilder(_owner, jobType, payload, payloadType, options, executionTime);
         OnSuccessNode = child;
 
         return child;
     }
 
-    private JobChainNodeBuilder _AddFailure(
+    private JobWorkflowNodeBuilder _AddFailure(
         Type? jobType,
         object? payload,
         Type? payloadType,
@@ -240,7 +240,7 @@ public sealed class JobChainNodeBuilder
             );
         }
 
-        var child = new JobChainNodeBuilder(_owner, jobType, payload, payloadType, options, executionTime);
+        var child = new JobWorkflowNodeBuilder(_owner, jobType, payload, payloadType, options, executionTime);
         OnFailureNode = child;
 
         return child;

@@ -271,7 +271,7 @@ public sealed class TimedDescendantGatingProviderTests : TestBase
 
     /// <summary>
     /// The immediate-dispatch path (a chain root with no <c>ExecutionTime</c> — the default for
-    /// <c>IJobScheduler.EnqueueAsync(JobChain)</c>) must lease the non-timed subtree, not just the root. The executor
+    /// <c>IJobScheduler.EnqueueAsync(JobWorkflow)</c>) must lease the non-timed subtree, not just the root. The executor
     /// assumes it ("descendants are pre-leased with the root claim") and fences every child on lease renewal before
     /// running it, so a hydrated-but-unleased child fails that fence and is stranded Idle forever.
     /// </summary>

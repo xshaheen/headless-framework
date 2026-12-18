@@ -468,7 +468,11 @@ public sealed class JobSchedulerTests : TestBase
         AssertSingleArgMethod<Task<bool>>(nameof(IJobScheduler.ResumeCronAsync), typeof(Guid));
         AssertSingleArgMethod<Task<JobRequeueOutcome>>(nameof(IJobScheduler.RequeueAsync), typeof(Guid));
         AssertSingleArgMethod<Task<JobRequeueOutcome>>(nameof(IJobScheduler.RequeueOccurrenceAsync), typeof(Guid));
-        AssertSingleArgMethod<Task<Guid>>(nameof(IJobScheduler.EnqueueAsync), typeof(JobChain), nonGenericOnly: true);
+        AssertSingleArgMethod<Task<Guid>>(
+            nameof(IJobScheduler.EnqueueAsync),
+            typeof(JobWorkflow),
+            nonGenericOnly: true
+        );
 
         bool[] modes = [true, false];
         foreach (var argumentTyped in modes)

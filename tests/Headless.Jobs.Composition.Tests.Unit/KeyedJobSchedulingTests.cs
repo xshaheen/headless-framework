@@ -35,7 +35,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
                 futureParent,
                 cancellationToken: AbortToken
             );
-        await adoptChildren.Should().ThrowAsync<NotSupportedException>().WithMessage("*JobChain*");
+        await adoptChildren.Should().ThrowAsync<NotSupportedException>().WithMessage("*JobWorkflow*");
         (await store.GetTimeJobByIdAsync(futureParent.Id, AbortToken)).Should().BeNull();
         (await store.GetTimeJobByIdAsync(orphan.Id, AbortToken)).Should().NotBeNull();
         await JobsKeyedSchedulingScenarios.RunClaimRacesAsync(
@@ -258,7 +258,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
     {
         await using var provider = _Services().BuildServiceProvider();
         var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var chain = JobChain.Start(new ChainRequest()).Build();
+        var chain = JobWorkflow.Start(new ChainRequest()).Build();
         var schedule = async () =>
             await scheduler.ScheduleKeyedAsync(
                 new JobKey("chain"),
@@ -266,7 +266,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
                 new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero),
                 cancellationToken: AbortToken
             );
-        await schedule.Should().ThrowAsync<NotSupportedException>().WithMessage("*JobChain*");
+        await schedule.Should().ThrowAsync<NotSupportedException>().WithMessage("*JobWorkflow*");
         var replace = async () =>
             await scheduler.ReplaceKeyedAsync(
                 new JobKey("chain"),
@@ -275,7 +275,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
                 new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero),
                 cancellationToken: AbortToken
             );
-        await replace.Should().ThrowAsync<NotSupportedException>().WithMessage("*JobChain*");
+        await replace.Should().ThrowAsync<NotSupportedException>().WithMessage("*JobWorkflow*");
     }
 
     [Fact]

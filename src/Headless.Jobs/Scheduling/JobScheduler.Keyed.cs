@@ -124,10 +124,10 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
 
     private JobFunctionDescriptor _GetKeyedDescriptor<TArgs>()
     {
-        if (typeof(TArgs) == typeof(JobChain))
+        if (typeof(TArgs) == typeof(JobWorkflow))
         {
             throw new NotSupportedException(
-                "Keyed JobChain scheduling and control are unsupported. A JobChain is a static conditional continuation tree."
+                "Keyed JobWorkflow scheduling and control are unsupported. A JobWorkflow is a static conditional continuation tree."
             );
         }
 

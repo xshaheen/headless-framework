@@ -298,8 +298,8 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
             public static void Run(IJobScheduler scheduler, Request request,
                 {{timeType}} executionTime, CancellationToken ct, Action<JobOptionsBuilder> configure)
             {
-                var node = JobChain.Start(request).Root;
-                _ = JobChain.Start<CleanupJob>(options: null);
+                var node = JobWorkflow.Start(request).Root;
+                _ = JobWorkflow.Start<CleanupJob>(options: null);
                 _ = node.Then(request, options: null);
                 _ = node.Catch<CleanupJob>();
                 _ = scheduler.ScheduleAsync(request, executionTime, ct);
@@ -309,8 +309,8 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
                 _ = scheduler.ReplaceKeyedAsync(new JobKey("key"), 1, request, executionTime, ct);
                 _ = scheduler.ReplaceKeyedAsync(new JobKey("key"), 1, request, executionTime, new JobOptions(), ct);
                 _ = scheduler.ScheduleAsync(request, executionTime, configure, ct);
-                _ = JobChain.Start(request, executionTime);
-                _ = JobChain.Start(request, executionTime: executionTime, options: new JobOptions());
+                _ = JobWorkflow.Start(request, executionTime);
+                _ = JobWorkflow.Start(request, executionTime: executionTime, options: new JobOptions());
                 _ = node.Then(request, executionTime);
                 _ = node.Then(request, executionTime: executionTime, options: new JobOptions());
                 _ = node.Catch(request, executionTime);
@@ -322,8 +322,8 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
                 _ = scheduler.ReplaceKeyedAsync<CleanupJob>(new JobKey("key"), 1, executionTime, ct);
                 _ = scheduler.ReplaceKeyedAsync<CleanupJob>(new JobKey("key"), 1, executionTime, new JobOptions(), ct);
                 _ = scheduler.ScheduleAsync<CleanupJob>(executionTime, configure, ct);
-                _ = JobChain.Start<CleanupJob>(executionTime);
-                _ = JobChain.Start<CleanupJob>(executionTime: executionTime, options: new JobOptions());
+                _ = JobWorkflow.Start<CleanupJob>(executionTime);
+                _ = JobWorkflow.Start<CleanupJob>(executionTime: executionTime, options: new JobOptions());
                 _ = node.Then<CleanupJob>(executionTime);
                 _ = node.Then<CleanupJob>(executionTime: executionTime, options: new JobOptions());
                 _ = node.Catch<CleanupJob>(executionTime);

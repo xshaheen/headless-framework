@@ -214,7 +214,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
                 AbortToken
             );
 
-        var chain = JobChain.Start(new Request());
+        var chain = JobWorkflow.Start(new Request());
         chain.Root.Then<RequestlessJob>();
         await h.Scheduler.EnqueueAsync(chain.Build(), AbortToken);
         var root = h.LastTimeJob!;
@@ -629,7 +629,9 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         h.LastTimeJob!.ExecutionTime.Should().Be(instant.UtcDateTime);
         h.LastTimeJob.ExecutionTime.Value.Kind.Should().Be(DateTimeKind.Utc);
 
-        var chain = requestless ? JobChain.Start<RequestlessJob>(instant) : JobChain.Start(new Request(), instant);
+        var chain = requestless
+            ? JobWorkflow.Start<RequestlessJob>(instant)
+            : JobWorkflow.Start(new Request(), instant);
         if (requestless)
         {
             chain.Root.Then<RequestlessJob>(instant);

@@ -944,7 +944,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         // root's id and reads its stored deadline, so no clock is read here. OUTPUT returns the leased ids and
         // generations so the caller prunes the hydrated tree to the claimed set and fences each node. No kit shape
         // walks a tree, so the statement stays hand-written. MAXRECURSION is sized from maxChainDepth (bounded by
-        // JobChain.MaxStructuralDepth = 64, well under the 32767 ceiling). SQL structure contains only
+        // JobWorkflow.MaxStructuralDepth = 64, well under the 32767 ceiling). SQL structure contains only
         // provider-delimited EF metadata identifiers and fixed clauses; every runtime value remains a command
         // parameter.
         var rootDeadline =

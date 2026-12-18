@@ -166,13 +166,13 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         );
     }
 
-    public async Task<Guid> EnqueueAsync(JobChain chain, CancellationToken cancellationToken = default)
+    public async Task<Guid> EnqueueAsync(JobWorkflow chain, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNull(chain);
 
         // Validate the whole tree first (depth, then per-node descriptor resolution) so nothing is persisted when any
         // node is invalid — the manager's add path validates only the root, so per-node resolution closes that gap.
-        // Depth was computed once when the builder froze the chain (JobChainBuilder.Build); read it instead of walking.
+        // Depth was computed once when the builder froze the chain (JobWorkflowBuilder.Build); read it instead of walking.
         var depth = chain.Depth;
         if (depth > _maxChainDepth)
         {
@@ -411,7 +411,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return persisted.Id;
     }
 
-    private TTimeJob _BuildChainEntity(JobChainNode node, RunCondition? runCondition)
+    private TTimeJob _BuildChainEntity(JobWorkflowNode node, RunCondition? runCondition)
     {
         var descriptor = _ResolveNodeDescriptor(node);
         var options = _policies.Resolve(descriptor, node.Options);
@@ -457,7 +457,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return entity;
     }
 
-    private JobFunctionDescriptor _ResolveNodeDescriptor(JobChainNode node)
+    private JobFunctionDescriptor _ResolveNodeDescriptor(JobWorkflowNode node)
     {
         if (node.JobType is not null)
         {

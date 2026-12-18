@@ -4,7 +4,7 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// Determines when a child time job is eligible to run relative to its parent's terminal status.
-/// Set on <c>TimeJobEntity.RunCondition</c> when a <see cref="JobChain"/> is persisted —
+/// Set on <c>TimeJobEntity.RunCondition</c> when a <see cref="JobWorkflow"/> is persisted —
 /// <c>Then</c> maps to <see cref="OnSuccess"/> and <c>Catch</c> to <see cref="OnFailure"/>.
 /// </summary>
 /// <remarks>

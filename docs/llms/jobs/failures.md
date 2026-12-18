@@ -262,8 +262,8 @@ await scheduler.EnqueueAsync(
     ct
 );
 
-// Per node in a typed JobChain
-var chain = JobChain.Start(
+// Per node in a typed JobWorkflow
+var chain = JobWorkflow.Start(
     new ChargeCard(orderId),
     new JobOptions { OnNodeDeath = NodeDeathPolicy.MarkFailed }
 );
