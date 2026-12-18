@@ -210,11 +210,11 @@ public interface IJobScheduler
     Task<Guid> EnqueueAsync<TArgs>(TArgs request, JobOptions? options, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Enqueues a typed <see cref="JobChain"/>: resolves every node's generated descriptor, enforces the configured
+    /// Enqueues a typed <see cref="JobWorkflow"/>: resolves every node's generated descriptor, enforces the configured
     /// maximum chain depth, and persists the root together with its whole descendant tree atomically through the
     /// existing manager add path. Returns the persisted root job identifier.
     /// </summary>
-    /// <param name="chain">The immutable chain produced by <c>JobChainBuilder.Build()</c>.</param>
+    /// <param name="chain">The immutable chain produced by <c>JobWorkflowBuilder.Build()</c>.</param>
     /// <param name="cancellationToken">Cancels the enqueue operation.</param>
     /// <returns>The persisted identifier of the chain's root job.</returns>
     /// <remarks>
@@ -224,7 +224,7 @@ public interface IJobScheduler
     /// </remarks>
     /// <exception cref="InvalidOperationException">The chain is deeper than the configured maximum chain depth.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
-    Task<Guid> EnqueueAsync(JobChain chain, CancellationToken cancellationToken = default);
+    Task<Guid> EnqueueAsync(JobWorkflow chain, CancellationToken cancellationToken = default);
 
     /// <summary>Schedules a typed one-shot job and returns its persisted entity identifier.</summary>
     Task<Guid> ScheduleAsync<TArgs>(

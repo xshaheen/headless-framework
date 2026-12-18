@@ -3,15 +3,15 @@
 namespace Headless.Jobs;
 
 /// <summary>
-/// The mutable authoring surface for a <see cref="JobChain"/>, returned by the <see cref="JobChain.Start{TRequest}(TRequest, JobOptions?)"/>
+/// The mutable authoring surface for a <see cref="JobWorkflow"/>, returned by the <see cref="JobWorkflow.Start{TRequest}(TRequest, JobOptions?)"/>
 /// factories. Extend the tree through <see cref="Root"/> (and the child handles it returns), then call
-/// <see cref="Build"/> once to freeze it into an immutable <see cref="JobChain"/>. After <see cref="Build"/> the
+/// <see cref="Build"/> once to freeze it into an immutable <see cref="JobWorkflow"/>. After <see cref="Build"/> the
 /// builder and all of its node handles reject further authoring.
 /// </summary>
 [PublicAPI]
-public sealed class JobChainBuilder
+public sealed class JobWorkflowBuilder
 {
-    internal JobChainBuilder(
+    internal JobWorkflowBuilder(
         Type? jobType,
         object? payload,
         Type? payloadType,
@@ -19,47 +19,47 @@ public sealed class JobChainBuilder
         DateTimeOffset? executionTime
     )
     {
-        Root = new JobChainNodeBuilder(this, jobType, payload, payloadType, options, executionTime);
+        Root = new JobWorkflowNodeBuilder(this, jobType, payload, payloadType, options, executionTime);
     }
 
     /// <summary>The handle to the root step; attach continuations to it with <c>Then</c> / <c>Catch</c>.</summary>
-    public JobChainNodeBuilder Root { get; }
+    public JobWorkflowNodeBuilder Root { get; }
 
     internal bool IsBuilt { get; private set; }
 
     /// <summary>
-    /// Validates the authored tree and freezes it into an immutable <see cref="JobChain"/>. Each builder produces a
+    /// Validates the authored tree and freezes it into an immutable <see cref="JobWorkflow"/>. Each builder produces a
     /// single chain: after the first successful call the builder and its handles are immutable.
     /// </summary>
     /// <returns>The immutable chain consumed by the scheduler's chain enqueue path.</returns>
     /// <exception cref="InvalidOperationException">
     /// The builder has already been built, or the longest root-to-leaf path (counting on-success and on-failure edges
-    /// alike) exceeds <see cref="JobChain.MaxStructuralDepth"/>.
+    /// alike) exceeds <see cref="JobWorkflow.MaxStructuralDepth"/>.
     /// </exception>
-    public JobChain Build()
+    public JobWorkflow Build()
     {
         if (IsBuilt)
         {
             throw new InvalidOperationException(
-                "This chain builder has already been built; each builder produces a single immutable JobChain."
+                "This chain builder has already been built; each builder produces a single immutable JobWorkflow."
             );
         }
 
         var depth = _MaxDepth(Root);
 
-        if (depth > JobChain.MaxStructuralDepth)
+        if (depth > JobWorkflow.MaxStructuralDepth)
         {
             throw new InvalidOperationException(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"The chain has a depth of {depth} nodes, which exceeds the maximum structural depth of {JobChain.MaxStructuralDepth} nodes (on-success and on-failure edges both count toward depth)."
+                    $"The chain has a depth of {depth} nodes, which exceeds the maximum structural depth of {JobWorkflow.MaxStructuralDepth} nodes (on-success and on-failure edges both count toward depth)."
                 )
             );
         }
 
         IsBuilt = true;
 
-        return new JobChain(_Freeze(Root), depth);
+        return new JobWorkflow(_Freeze(Root), depth);
     }
 
     internal void EnsureNotBuilt()
@@ -72,7 +72,7 @@ public sealed class JobChainBuilder
         }
     }
 
-    private static int _MaxDepth(JobChainNodeBuilder node)
+    private static int _MaxDepth(JobWorkflowNodeBuilder node)
     {
         var success = node.OnSuccessNode is null ? 0 : _MaxDepth(node.OnSuccessNode);
         var failure = node.OnFailureNode is null ? 0 : _MaxDepth(node.OnFailureNode);
@@ -80,12 +80,12 @@ public sealed class JobChainBuilder
         return 1 + Math.Max(success, failure);
     }
 
-    private static JobChainNode _Freeze(JobChainNodeBuilder node)
+    private static JobWorkflowNode _Freeze(JobWorkflowNodeBuilder node)
     {
         var onSuccess = node.OnSuccessNode is null ? null : _Freeze(node.OnSuccessNode);
         var onFailure = node.OnFailureNode is null ? null : _Freeze(node.OnFailureNode);
 
-        return new JobChainNode(
+        return new JobWorkflowNode(
             node.JobType,
             node.Payload,
             node.PayloadType,

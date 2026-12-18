@@ -13,7 +13,7 @@ namespace Tests.Chains;
 /// configured <c>MaxChainDepth</c> guard, mapping onto the <see cref="TimeJobEntity"/> tree shape (per-node options,
 /// serialized request, <c>RunCondition</c> edges) and the single atomic add into the existing manager path.
 /// </summary>
-public sealed class JobChainEnqueueTests : TestBase
+public sealed class JobWorkflowEnqueueTests : TestBase
 {
     private static readonly JobFunctionDescriptor _Order = new(
         "order",
@@ -76,7 +76,7 @@ public sealed class JobChainEnqueueTests : TestBase
     public async Task a_chain_deeper_than_the_default_limit_is_rejected_naming_the_configured_limit()
     {
         var (scheduler, timeManager) = _CreateScheduler();
-        var builder = JobChain.Start(new OrderRequest(0));
+        var builder = JobWorkflow.Start(new OrderRequest(0));
         var node = builder.Root;
         // Root is node 1; ten Then children make the longest path eleven nodes, one past the default limit of ten.
         for (var i = 1; i <= 10; i++)
@@ -96,7 +96,7 @@ public sealed class JobChainEnqueueTests : TestBase
     public async Task a_lower_configured_limit_rejects_a_shallower_chain_naming_that_limit()
     {
         var (scheduler, timeManager) = _CreateScheduler(maxChainDepth: 3);
-        var builder = JobChain.Start(new OrderRequest(0));
+        var builder = JobWorkflow.Start(new OrderRequest(0));
         var node = builder.Root;
         // Root plus three Then children is four nodes deep, one past the configured limit of three.
         for (var i = 1; i <= 3; i++)
@@ -117,7 +117,7 @@ public sealed class JobChainEnqueueTests : TestBase
     {
         var (scheduler, timeManager) = _CreateScheduler(maxChainDepth: 3);
         var adds = _CaptureAdds(timeManager);
-        var builder = JobChain.Start(new OrderRequest(0));
+        var builder = JobWorkflow.Start(new OrderRequest(0));
         var node = builder.Root;
         for (var i = 1; i < 3; i++)
         {
@@ -147,7 +147,7 @@ public sealed class JobChainEnqueueTests : TestBase
     {
         var act = () =>
             new ServiceCollection().AddHeadlessJobs(options =>
-                options.ConfigureScheduler(scheduler => scheduler.MaxChainDepth = JobChain.MaxStructuralDepth + 1)
+                options.ConfigureScheduler(scheduler => scheduler.MaxChainDepth = JobWorkflow.MaxStructuralDepth + 1)
             );
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*MaxChainDepth*");
@@ -162,7 +162,7 @@ public sealed class JobChainEnqueueTests : TestBase
             );
         var atCeiling = () =>
             new ServiceCollection().AddHeadlessJobs(options =>
-                options.ConfigureScheduler(scheduler => scheduler.MaxChainDepth = JobChain.MaxStructuralDepth)
+                options.ConfigureScheduler(scheduler => scheduler.MaxChainDepth = JobWorkflow.MaxStructuralDepth)
             );
 
         atFloor.Should().NotThrow();
@@ -173,7 +173,7 @@ public sealed class JobChainEnqueueTests : TestBase
     public async Task an_unmapped_payload_on_a_descendant_throws_before_the_manager_is_called()
     {
         var (scheduler, timeManager) = _CreateScheduler();
-        var builder = JobChain.Start(new OrderRequest(1));
+        var builder = JobWorkflow.Start(new OrderRequest(1));
         builder.Root.Then(new UnknownRequest());
         var chain = builder.Build();
 
@@ -187,7 +187,7 @@ public sealed class JobChainEnqueueTests : TestBase
     public async Task a_step_without_arguments_resolving_to_a_job_with_arguments_throws_actionably_before_persistence()
     {
         var (scheduler, timeManager) = _CreateScheduler();
-        var chain = JobChain.Start<MisregisteredOrderJob>().Build();
+        var chain = JobWorkflow.Start<MisregisteredOrderJob>().Build();
 
         var act = async () => await scheduler.EnqueueAsync(chain, AbortToken);
 
@@ -201,7 +201,7 @@ public sealed class JobChainEnqueueTests : TestBase
         var (scheduler, timeManager) = _CreateScheduler();
         var sentinel = new InvalidOperationException("storage boom");
         timeManager.AddAsync(Arg.Any<TimeJobEntity>(), Arg.Any<CancellationToken>()).ThrowsAsync(sentinel);
-        var builder = JobChain.Start(new OrderRequest(1));
+        var builder = JobWorkflow.Start(new OrderRequest(1));
         builder.Root.Then(new ChargeRequest(2)).Then(new ReceiptRequest(3));
         var chain = builder.Build();
 
@@ -216,7 +216,7 @@ public sealed class JobChainEnqueueTests : TestBase
     {
         var (scheduler, timeManager) = _CreateScheduler();
         var adds = _CaptureAdds(timeManager);
-        var builder = JobChain.Start(new OrderRequest(1));
+        var builder = JobWorkflow.Start(new OrderRequest(1));
         var charge = builder.Root.Then(new ChargeRequest(2));
         charge.Then(new ReceiptRequest(3));
         charge.Catch(new RefundRequest(4));
@@ -238,7 +238,7 @@ public sealed class JobChainEnqueueTests : TestBase
     {
         var (scheduler, timeManager) = _CreateScheduler();
         var adds = _CaptureAdds(timeManager);
-        var builder = JobChain.Start(new OrderRequest(1));
+        var builder = JobWorkflow.Start(new OrderRequest(1));
         builder.Root.Then(new ChargeRequest(2));
         builder.Root.Catch(new RefundRequest(3));
         var chain = builder.Build();
@@ -258,7 +258,7 @@ public sealed class JobChainEnqueueTests : TestBase
     {
         var (scheduler, timeManager) = _CreateScheduler();
         var adds = _CaptureAdds(timeManager);
-        var builder = JobChain.Start(new OrderRequest(1));
+        var builder = JobWorkflow.Start(new OrderRequest(1));
         builder.Root.Then(new ChargeRequest(2));
         var chain = builder.Build();
 
@@ -288,7 +288,7 @@ public sealed class JobChainEnqueueTests : TestBase
         };
         var chargeTime = new DateTimeOffset(2030, 3, 4, 5, 6, 7, TimeSpan.FromHours(3));
         var orderRequest = new OrderRequest(7);
-        var builder = JobChain.Start(orderRequest, rootOptions);
+        var builder = JobWorkflow.Start(orderRequest, rootOptions);
         builder.Root.Then(new ChargeRequest(8), chargeTime, chargeOptions);
         builder.Root.Catch<CleanupJob>();
         var chain = builder.Build();

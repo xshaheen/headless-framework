@@ -18,7 +18,7 @@ internal static class JobIntentFingerprint
         if (job.ParentId is not null || job.Children.Count != 0 || job.RunCondition is not null)
         {
             throw new NotSupportedException(
-                "Keyed JobChain scheduling and control are unsupported. A JobChain is a static conditional continuation tree; schedule keyed work as a standalone time job."
+                "Keyed JobWorkflow scheduling and control are unsupported. A JobWorkflow is a static conditional continuation tree; schedule keyed work as a standalone time job."
             );
         }
 

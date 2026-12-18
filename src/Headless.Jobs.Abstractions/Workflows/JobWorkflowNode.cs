@@ -3,7 +3,7 @@
 namespace Headless.Jobs;
 
 /// <summary>
-/// An immutable node in a built <see cref="JobChain"/>. Each node is one step of the chain: it identifies its work
+/// An immutable node in a built <see cref="JobWorkflow"/>. Each node is one step of the chain: it identifies its work
 /// either by its <see cref="JobType"/> (a step without arguments) or by a captured <see cref="Payload"/> and its
 /// <see cref="PayloadType"/>; both resolve to the generated descriptor at enqueue. It also
 /// carries the per-step options and optional execution time, plus the on-success and on-failure continuation edges.
@@ -11,19 +11,19 @@ namespace Headless.Jobs;
 /// <remarks>
 /// Exactly one identity is set: <see cref="JobType"/> is non-<see langword="null"/> for steps without arguments, and
 /// <see cref="Payload"/>/<see cref="PayloadType"/> are non-<see langword="null"/> for payload steps. Nodes are
-/// produced by <see cref="JobChainBuilder.Build"/> and never mutate afterward.
+/// produced by <see cref="JobWorkflowBuilder.Build"/> and never mutate afterward.
 /// </remarks>
 [PublicAPI]
-public sealed class JobChainNode
+public sealed class JobWorkflowNode
 {
-    internal JobChainNode(
+    internal JobWorkflowNode(
         Type? jobType,
         object? payload,
         Type? payloadType,
         JobOptions? options,
         DateTimeOffset? executionTime,
-        JobChainNode? onSuccess,
-        JobChainNode? onFailure
+        JobWorkflowNode? onSuccess,
+        JobWorkflowNode? onFailure
     )
     {
         JobType = jobType;
@@ -59,8 +59,8 @@ public sealed class JobChainNode
     public DateTimeOffset? ExecutionTime { get; }
 
     /// <summary>The child that becomes eligible when this node reaches a success terminal state, or <see langword="null"/>.</summary>
-    public JobChainNode? OnSuccess { get; }
+    public JobWorkflowNode? OnSuccess { get; }
 
     /// <summary>The child that becomes eligible when this node reaches a failure terminal state, or <see langword="null"/>.</summary>
-    public JobChainNode? OnFailure { get; }
+    public JobWorkflowNode? OnFailure { get; }
 }

@@ -61,7 +61,7 @@ The default path:
 | A recurring job a user creates | `ScheduleRecurringAsync` | A seeded declaration |
 | Deduplicate repeated enqueues for a while | `JobOptions.IdempotencyKey` plus `IdempotencyTtl` | A keyed schedule |
 | One deadline per business key, replaceable | `ScheduleKeyedAsync`, `ReplaceKeyedAsync`, `CancelKeyedAsync` | An idempotency key |
-| Run step B after A succeeds or fails | `JobChain` with `Then` and `Catch` | Scheduling B from inside A |
+| Run step B after A succeeds or fails | `JobWorkflow` with `Then` and `Catch` | Scheduling B from inside A |
 | Bring back a failed run | `RequeueAsync` or `RequeueOccurrenceAsync` | Re-enqueueing a copy |
 | Stop without retrying | `throw new TerminateExecutionException(...)` | Swallowing the exception and returning |
 
@@ -146,7 +146,7 @@ builder.Services.AddHeadlessJobs(options =>
         scheduler.SchedulerTimeZone = TimeZoneInfo.Utc; // default: UTC; must be an IANA zone, the same on every node
         scheduler.DeadNodeReconcileInterval = null; // durable store; null → coordination DeadRetentionWindow / 2 (15s)
         scheduler.StartMode = JobsStartMode.Immediate; // or Manual
-        scheduler.MaxChainDepth = 10; // default: 10; range 1..JobChain.MaxStructuralDepth (64)
+        scheduler.MaxChainDepth = 10; // default: 10; range 1..JobWorkflow.MaxStructuralDepth (64)
         scheduler.NodeId = "my-node"; // in-memory store only; the durable store uses the coordination owner tag
     });
 

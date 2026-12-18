@@ -16,13 +16,13 @@ using Microsoft.Extensions.Time.Testing;
 namespace Tests;
 
 /// <summary>
-/// Provider-neutral conformance for typed <see cref="JobChain"/> runtime semantics on every relational backend
+/// Provider-neutral conformance for typed <see cref="JobWorkflow"/> runtime semantics on every relational backend
 /// (Postgres, SQL Server). Proves the storage-visible behaviors the native SQL introduced for deep claim/hydration
 /// via recursive CTEs and the timed-descendant claim gate plus the set-based release/skip reconcile, plus the
 /// atomic-persistence contract for the whole tree.
 /// <para>
 /// These scenarios drive the <b>public</b> provider surface (<see cref="IJobPersistenceProvider{TTimeJob,TCronJob}" />
-/// claim/reconcile members and <see cref="IJobScheduler.EnqueueAsync(JobChain,System.Threading.CancellationToken)" />)
+/// claim/reconcile members and <see cref="IJobScheduler.EnqueueAsync(JobWorkflow,System.Threading.CancellationToken)" />)
 /// and assert the resulting durable row transitions — the same "storage-visible transitions are the contract" style as
 /// <see cref="JobsCoordinationConformanceTests{TFixture}" /> and <see cref="JobsClaimConformanceTests{TFixture}" />. The
 /// in-process executor recursion and the non-timed run/skip cascade are provider-agnostic C# (the executor is internal)
@@ -47,7 +47,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("chain-persist", ct);
 
         // charge.Then(receipt); charge.Catch(refund); refund.Then(notify) — both edge kinds, depth 3 on the catch arm.
-        var builder = JobChain.Start(_Payload("charge"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
+        var builder = JobWorkflow.Start(_Payload("charge"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
         builder.Root.Then(_Payload("receipt"));
         var refund = builder.Root.Catch(_Payload("refund"));
         refund.Then(_Payload("notify"));
@@ -85,7 +85,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete", ct);
 
-        var builder = JobChain.Start(_Payload("n1"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
+        var builder = JobWorkflow.Start(_Payload("n1"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
         var n2 = builder.Root.Then(_Payload("n2"));
         var n3 = n2.Then(_Payload("n3"));
         n3.Then(_Payload("n4"));
@@ -112,7 +112,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             timeProvider: useFakeAppClock ? new FakeTimeProvider(DateTimeOffset.UtcNow) : null,
             cancellationToken: ct
         );
-        var builder = JobChain.Start(_Payload("append-root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
+        var builder = JobWorkflow.Start(_Payload("append-root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
         var child = builder.Root.Then(_Payload("append-child"));
         var grandchild = child.Then(_Payload("append-grandchild"));
         grandchild.Then(_Payload("append-great-grandchild"));
@@ -165,7 +165,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-append-after-delete", ct);
-        var builder = JobChain.Start(_Payload("stale-root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
+        var builder = JobWorkflow.Start(_Payload("stale-root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
         var child = builder.Root.Then(_Payload("stale-child"));
         child.Then(_Payload("stale-grandchild"));
 
@@ -188,12 +188,12 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete-batch-append", ct);
-        var firstBuilder = JobChain.Start(
+        var firstBuilder = JobWorkflow.Start(
             _Payload("batch-first-root"),
             executionTime: DateTimeOffset.UtcNow.AddHours(1)
         );
         firstBuilder.Root.Then(_Payload("batch-first-child")).Then(_Payload("batch-first-grandchild"));
-        var secondBuilder = JobChain.Start(
+        var secondBuilder = JobWorkflow.Start(
             _Payload("batch-second-root"),
             executionTime: DateTimeOffset.UtcNow.AddHours(1)
         );
@@ -224,7 +224,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete-root-append", ct);
-        var builder = JobChain.Start(_Payload("root-append-root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
+        var builder = JobWorkflow.Start(_Payload("root-append-root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
         var child = builder.Root.Then(_Payload("root-append-child"));
         child.Then(_Payload("root-append-grandchild")).Then(_Payload("root-append-great-grandchild"));
         child.Catch(_Payload("root-append-catch"));
@@ -252,7 +252,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete-mid-append", ct);
-        var builder = JobChain.Start(_Payload("mid-root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
+        var builder = JobWorkflow.Start(_Payload("mid-root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
         builder.Root.Then(_Payload("mid-subtree")).Then(_Payload("mid-grandchild"));
         builder.Root.Catch(_Payload("mid-sibling"));
 
@@ -286,7 +286,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-deep", ct);
 
-        var builder = JobChain.Start(_Payload("n1"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
+        var builder = JobWorkflow.Start(_Payload("n1"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
         var n2 = builder.Root.Then(_Payload("n2"));
         var n3 = n2.Then(_Payload("n3"));
         n3.Then(_Payload("n4")).Then(_Payload("n5"));
@@ -416,7 +416,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-gate", ct);
 
-        var builder = JobChain.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
+        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
         builder.Root.Then(_Payload("timed"), executionTime: DateTimeOffset.UtcNow.AddMinutes(-2)); // due (past) timed child
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
         var timedId = (await _ChildrenAsync(rootId, ct)).Single().Id;
@@ -447,7 +447,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             cancellationToken: ct
         );
         var pastDue = DateTime.UtcNow.AddMinutes(-2);
-        var builder = JobChain.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
+        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
         builder.Root.Then(_Payload("on-success"), executionTime: new DateTimeOffset(pastDue));
         builder.Root.Catch(_Payload("on-failure"), executionTime: new DateTimeOffset(pastDue));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
@@ -490,7 +490,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-future", ct);
         var future = DateTime.UtcNow.AddSeconds(3);
-        var builder = JobChain.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
+        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
         builder.Root.Then(_Payload("future-child"), executionTime: new DateTimeOffset(future));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
         var childId = (await _ChildrenAsync(rootId, ct)).Single().Id;
@@ -533,7 +533,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             cancellationToken: ct
         );
         var pastDue = DateTime.UtcNow.AddMinutes(-2);
-        var builder = JobChain.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
+        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
         var onSuccess = builder.Root.Then(_Payload("on-success"), executionTime: new DateTimeOffset(pastDue));
         onSuccess.Then(_Payload("grandchild")); // non-timed descendant of the timed child, proves subtree cascade
         builder.Root.Catch(_Payload("on-failure"), executionTime: new DateTimeOffset(pastDue));
@@ -575,7 +575,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             fastMembership: true,
             cancellationToken: ct
         );
-        var builder = JobChain.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
+        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
         builder.Root.Then(_Payload("child")).Then(_Payload("grandchild"));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
         var childId = (await _ChildrenAsync(rootId, ct)).Single().Id;
@@ -606,7 +606,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     /// <summary>
     /// The immediate-dispatch path — a chain root with NO execution time, which is the default for
-    /// <see cref="IJobScheduler.EnqueueAsync(JobChain,System.Threading.CancellationToken)" /> — must lease the whole
+    /// <see cref="IJobScheduler.EnqueueAsync(JobWorkflow,System.Threading.CancellationToken)" /> — must lease the whole
     /// non-timed subtree, not just the root.
     /// </summary>
     [Fact]
@@ -616,7 +616,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("chain-immediate", ct);
 
         // No executionTime anywhere: the root is immediately due and every descendant is a non-timed continuation.
-        var builder = JobChain.Start(_Payload("root"));
+        var builder = JobWorkflow.Start(_Payload("root"));
         builder.Root.Then(_Payload("child")).Then(_Payload("grandchild"));
 
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
@@ -653,11 +653,11 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("chain-immediate-batch", ct);
 
         // Root A is two levels deep, root B is three — so level 2 of the walk carries only root B.
-        var builderA = JobChain.Start(_Payload("a-root"));
+        var builderA = JobWorkflow.Start(_Payload("a-root"));
         builderA.Root.Then(_Payload("a-child"));
         var rootAId = await host.Scheduler.EnqueueAsync(builderA.Build(), ct);
 
-        var builderB = JobChain.Start(_Payload("b-root"));
+        var builderB = JobWorkflow.Start(_Payload("b-root"));
         builderB.Root.Then(_Payload("b-child")).Then(_Payload("b-grandchild"));
         var rootBId = await host.Scheduler.EnqueueAsync(builderB.Build(), ct);
 
@@ -1313,9 +1313,9 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     // ----- helpers -------------------------------------------------------------------------------------------------
 
-    private static JobChain _BuildFourNodeChain()
+    private static JobWorkflow _BuildFourNodeChain()
     {
-        var builder = JobChain.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
+        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
         builder.Root.Then(_Payload("child")).Then(_Payload("grandchild"));
         builder.Root.Catch(_Payload("catch"));
         return builder.Build();

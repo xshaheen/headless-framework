@@ -276,9 +276,9 @@ public static class SandboxScenarios
         return ids;
     }
 
-    private static JobChain _FailedMiddleChain()
+    private static JobWorkflow _FailedMiddleChain()
     {
-        var chain = JobChain.Start(new ChainStepArgs("reserve stock", Fails: false), _NoRetries);
+        var chain = JobWorkflow.Start(new ChainStepArgs("reserve stock", Fails: false), _NoRetries);
         chain
             .Root.Then(new ChainStepArgs("charge card", Fails: true), _NoRetries)
             .Then(new ChainStepArgs("ship order", Fails: false), _NoRetries);

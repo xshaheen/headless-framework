@@ -6,19 +6,19 @@ using Headless.Jobs;
 namespace Tests.Chains;
 
 /// <summary>
-/// Pins the authoring contract for the typed <see cref="JobChain"/> model (issue #311): payload/job-type
+/// Pins the authoring contract for the typed <see cref="JobWorkflow"/> model (issue #311): payload/job-type
 /// step capture, single-success/single-failure edges, per-step options, structural-depth validation, and immutability
-/// after <see cref="JobChainBuilder.Build"/>. Descriptor resolution and persistence belong to later units — this suite
+/// after <see cref="JobWorkflowBuilder.Build"/>. Descriptor resolution and persistence belong to later units — this suite
 /// only proves the pure authoring/validation logic with no registry or DI access.
 /// </summary>
-public sealed class JobChainTests
+public sealed class JobWorkflowTests
 {
     [Fact]
     public void start_with_payload_captures_the_payload_and_its_type()
     {
         var payload = new OrderRequest(42);
 
-        var chain = JobChain.Start(payload).Build();
+        var chain = JobWorkflow.Start(payload).Build();
 
         chain.Root.Payload.Should().BeSameAs(payload);
         chain.Root.PayloadType.Should().Be<OrderRequest>();
@@ -28,7 +28,7 @@ public sealed class JobChainTests
     [Fact]
     public void start_with_a_job_type_captures_the_job_type_and_not_a_payload()
     {
-        var chain = JobChain.Start<CleanupJob>().Build();
+        var chain = JobWorkflow.Start<CleanupJob>().Build();
 
         chain.Root.JobType.Should().Be<CleanupJob>();
         chain.Root.Payload.Should().BeNull();
@@ -38,7 +38,7 @@ public sealed class JobChainTests
     [Fact]
     public void a_root_only_chain_builds_with_no_children()
     {
-        var chain = JobChain.Start(new OrderRequest(1)).Build();
+        var chain = JobWorkflow.Start(new OrderRequest(1)).Build();
 
         chain.Root.OnSuccess.Should().BeNull();
         chain.Root.OnFailure.Should().BeNull();
@@ -47,7 +47,7 @@ public sealed class JobChainTests
     [Fact]
     public void then_maps_to_the_on_success_child_and_catch_maps_to_the_on_failure_child()
     {
-        var builder = JobChain.Start(new OrderRequest(1));
+        var builder = JobWorkflow.Start(new OrderRequest(1));
         builder.Root.Then(new ChargeRequest(2));
         builder.Root.Catch(new RefundRequest(3));
 
@@ -60,7 +60,7 @@ public sealed class JobChainTests
     [Fact]
     public void then_returns_the_child_handle_which_extends_that_branch()
     {
-        var builder = JobChain.Start(new OrderRequest(1));
+        var builder = JobWorkflow.Start(new OrderRequest(1));
         var charge = builder.Root.Then(new ChargeRequest(2));
         charge.Then(new ReceiptRequest(3));
 
@@ -72,7 +72,7 @@ public sealed class JobChainTests
     [Fact]
     public void catch_returns_the_child_handle_which_extends_that_branch()
     {
-        var builder = JobChain.Start(new OrderRequest(1));
+        var builder = JobWorkflow.Start(new OrderRequest(1));
         var refund = builder.Root.Catch(new RefundRequest(2));
         refund.Then(new NotifyRequest(3));
 
@@ -84,7 +84,7 @@ public sealed class JobChainTests
     [Fact]
     public void a_second_success_edge_on_the_same_node_throws()
     {
-        var builder = JobChain.Start(new OrderRequest(1));
+        var builder = JobWorkflow.Start(new OrderRequest(1));
         builder.Root.Then(new ChargeRequest(2));
 
         var act = () => builder.Root.Then(new ReceiptRequest(3));
@@ -95,7 +95,7 @@ public sealed class JobChainTests
     [Fact]
     public void a_second_failure_edge_on_the_same_node_throws()
     {
-        var builder = JobChain.Start(new OrderRequest(1));
+        var builder = JobWorkflow.Start(new OrderRequest(1));
         builder.Root.Catch(new RefundRequest(2));
 
         var act = () => builder.Root.Catch(new NotifyRequest(3));
@@ -116,7 +116,7 @@ public sealed class JobChainTests
         };
         var childTime = new DateTimeOffset(2030, 1, 2, 3, 4, 5, TimeSpan.FromHours(3));
 
-        var builder = JobChain.Start(new OrderRequest(1), rootOptions);
+        var builder = JobWorkflow.Start(new OrderRequest(1), rootOptions);
         builder.Root.Then(new ChargeRequest(2), childTime, childOptions);
 
         var chain = builder.Build();
@@ -130,11 +130,11 @@ public sealed class JobChainTests
     [Fact]
     public void builds_a_chain_at_the_structural_depth_limit()
     {
-        var builder = JobChain.Start(new OrderRequest(0));
+        var builder = JobWorkflow.Start(new OrderRequest(0));
         var node = builder.Root;
 
         // Root is node 1; adding (limit - 1) Then children makes the longest path exactly the limit.
-        for (var i = 1; i < JobChain.MaxStructuralDepth; i++)
+        for (var i = 1; i < JobWorkflow.MaxStructuralDepth; i++)
         {
             node = node.Then(new OrderRequest(i));
         }
@@ -147,39 +147,39 @@ public sealed class JobChainTests
     [Fact]
     public void throws_when_a_then_chain_exceeds_the_structural_depth()
     {
-        var builder = JobChain.Start(new OrderRequest(0));
+        var builder = JobWorkflow.Start(new OrderRequest(0));
         var node = builder.Root;
 
-        for (var i = 1; i <= JobChain.MaxStructuralDepth; i++)
+        for (var i = 1; i <= JobWorkflow.MaxStructuralDepth; i++)
         {
             node = node.Then(new OrderRequest(i));
         }
 
         var act = () => builder.Build();
 
-        act.Should().Throw<InvalidOperationException>().WithMessage($"*{JobChain.MaxStructuralDepth}*");
+        act.Should().Throw<InvalidOperationException>().WithMessage($"*{JobWorkflow.MaxStructuralDepth}*");
     }
 
     [Fact]
     public void catch_branches_count_toward_the_structural_depth()
     {
-        var builder = JobChain.Start(new OrderRequest(0));
+        var builder = JobWorkflow.Start(new OrderRequest(0));
         var node = builder.Root;
 
-        for (var i = 1; i <= JobChain.MaxStructuralDepth; i++)
+        for (var i = 1; i <= JobWorkflow.MaxStructuralDepth; i++)
         {
             node = node.Catch(new OrderRequest(i));
         }
 
         var act = () => builder.Build();
 
-        act.Should().Throw<InvalidOperationException>().WithMessage($"*{JobChain.MaxStructuralDepth}*");
+        act.Should().Throw<InvalidOperationException>().WithMessage($"*{JobWorkflow.MaxStructuralDepth}*");
     }
 
     [Fact]
     public void a_built_chain_is_immutable_and_further_authoring_throws()
     {
-        var builder = JobChain.Start(new OrderRequest(1));
+        var builder = JobWorkflow.Start(new OrderRequest(1));
         var charge = builder.Root.Then(new ChargeRequest(2));
         builder.Build();
 
@@ -197,16 +197,16 @@ public sealed class JobChainTests
     [Fact]
     public void the_chain_public_surface_takes_no_handler_instances()
     {
-        var chainTypes = typeof(JobChain)
+        var chainTypes = typeof(JobWorkflow)
             .Assembly.GetExportedTypes()
             .Where(t =>
                 string.Equals(t.Namespace, "Headless.Jobs", StringComparison.Ordinal)
-                && t.Name.StartsWith("JobChain", StringComparison.Ordinal)
+                && t.Name.StartsWith("JobWorkflow", StringComparison.Ordinal)
             )
             .ToList();
 
-        chainTypes.Should().Contain(typeof(JobChain));
-        chainTypes.Should().Contain(typeof(JobChainNode));
+        chainTypes.Should().Contain(typeof(JobWorkflow));
+        chainTypes.Should().Contain(typeof(JobWorkflowNode));
 
         var genericParameterNames = new List<string>();
         var signatureTypeNames = new List<string>();

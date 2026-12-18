@@ -9,7 +9,7 @@ packages: Jobs.Abstractions
 
 ## Headless.Jobs.Abstractions
 
-The contracts application code calls: `IJob`, `IJob<TArgs>`, `JobAttribute`, `JobContext`, `IJobScheduler`, `JobOptions`, `JobChain`, the managers, the entity types, and the exceptions. `Headless.Jobs` references it, so install it directly only for a library that targets the Jobs interfaces without the scheduler implementation:
+The contracts application code calls: `IJob`, `IJob<TArgs>`, `JobAttribute`, `JobContext`, `IJobScheduler`, `JobOptions`, `JobWorkflow`, the managers, the entity types, and the exceptions. `Headless.Jobs` references it, so install it directly only for a library that targets the Jobs interfaces without the scheduler implementation:
 
 ```bash
 dotnet add package Headless.Jobs.Abstractions
@@ -80,7 +80,7 @@ Claims decide whether a row is due on the store's clock, so the store also sets 
 
 | Due time | Who sets `ExecutionTime` |
 | --- | --- |
-| Run now (`EnqueueAsync`, a `JobChain`, `ITimeJobManager.AddAsync` with `ExecutionTime` null) | The store, at its instant when it writes the row |
+| Run now (`EnqueueAsync`, a `JobWorkflow`, `ITimeJobManager.AddAsync` with `ExecutionTime` null) | The store, at its instant when it writes the row |
 | Delay (`ScheduleAfterAsync`, `ITimeJobManager.AddAsync(entity, delay)`, `AddIdempotentAsync(entity, key, ttl, delay)`) | The store, at its instant when it writes the row, plus the delay |
 | Retry parked by a graceful stop | The store, at its instant when it settles the row, plus the part of the retry wait still owed |
 | Dashboard cron "Run now" occurrence | The store, at its instant when it writes the occurrence |
@@ -210,13 +210,13 @@ Cancel a time job by id with `IJobScheduler.CancelAsync(jobId, ct)`, or from ins
 
 ### Typed job chains
 
-A job chain composes one root time job with conditional continuation steps into one tree that the scheduler persists atomically. Author it with `JobChain`. Each step names its job by argument type, or by job class for a step without arguments (`Start<TJob>()`, `Then<TJob>()`, `Catch<TJob>()`).
+A job chain composes one root time job with conditional continuation steps into one tree that the scheduler persists atomically. Author it with `JobWorkflow`. Each step names its job by argument type, or by job class for a step without arguments (`Start<TJob>()`, `Then<TJob>()`, `Catch<TJob>()`).
 
 ```csharp
 using Headless.Jobs;
 
 // processOrder → chargeCard; on success send a receipt, on failure refund.
-var chain = JobChain.Start(new ProcessOrder(orderId));
+var chain = JobWorkflow.Start(new ProcessOrder(orderId));
 var chargeCard = chain.Root.Then(new ChargeCard(orderId)); // runs when ProcessOrder succeeds
 chargeCard.Then(new SendReceipt(orderId)); // runs when ChargeCard succeeds
 chargeCard.Catch(new RefundPayment(orderId)); // runs when ChargeCard fails
@@ -224,13 +224,13 @@ chargeCard.Catch(new RefundPayment(orderId)); // runs when ChargeCard fails
 var rootJobId = await scheduler.EnqueueAsync(chain.Build(), ct);
 ```
 
-- **Start.** `JobChain.Start(payload, options?)` or `JobChain.Start<TJob>(options?)` starts an immediate root and returns a `JobChainBuilder`. `builder.Root` is the root's handle. A timed root uses `Start(payload, executionTime, options?)` or `Start<TJob>(executionTime, options?)` with a `DateTimeOffset`. Timed `Then` and `Catch` take the same arguments.
+- **Start.** `JobWorkflow.Start(payload, options?)` or `JobWorkflow.Start<TJob>(options?)` starts an immediate root and returns a `JobWorkflowBuilder`. `builder.Root` is the root's handle. A timed root uses `Start(payload, executionTime, options?)` or `Start<TJob>(executionTime, options?)` with a `DateTimeOffset`. Timed `Then` and `Catch` take the same arguments.
 - **Edges.** `Then(...)` attaches the one on-success child and `Catch(...)` the one on-failure child. Each returns the child's handle. A second `Then` or `Catch` on one node throws `InvalidOperationException`. There is no parallel fan-out. A root-only chain is valid.
 - **Catch does not recover.** A caught parent stays `Failed`. A failing catch step is another failed job, whose own continuations follow the same rules.
 - **Per-step options.** Each step carries `JobOptions` (description, retries, retry intervals, node-death policy) and an optional execution time. Priority comes from the job's declaration.
-- **Build.** `Build()` returns an immutable `JobChain`. Each `EnqueueAsync` writes a fresh tree, so enqueueing one built chain twice gives two independent trees.
-- **Atomic write.** `EnqueueAsync(JobChain, ct)` writes the root and every descendant in one write and returns the root's id. Through `unit.Jobs` the tree commits with the unit. Through the injected scheduler it commits in the store's own transaction, so a failure leaves no partial chain.
-- **Depth.** `SchedulerOptionsBuilder.MaxChainDepth` (default 10) bounds the longest root-to-leaf path. `EnqueueAsync` rejects a deeper chain before writing, naming the limit. `JobChain.MaxStructuralDepth` (64) is the hard bound, and `MaxChainDepth` cannot exceed it.
+- **Build.** `Build()` returns an immutable `JobWorkflow`. Each `EnqueueAsync` writes a fresh tree, so enqueueing one built chain twice gives two independent trees.
+- **Atomic write.** `EnqueueAsync(JobWorkflow, ct)` writes the root and every descendant in one write and returns the root's id. Through `unit.Jobs` the tree commits with the unit. Through the injected scheduler it commits in the store's own transaction, so a failure leaves no partial chain.
+- **Depth.** `SchedulerOptionsBuilder.MaxChainDepth` (default 10) bounds the longest root-to-leaf path. `EnqueueAsync` rejects a deeper chain before writing, naming the limit. `JobWorkflow.MaxStructuralDepth` (64) is the hard bound, and `MaxChainDepth` cannot exceed it.
 - **No keyed control.** A chain has no keyed identity, signals, joins, waits, or compensation.
 
 Timed and run-condition behavior:

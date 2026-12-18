@@ -848,10 +848,10 @@ public sealed class SchedulerOptionsBuilder
     public const int DefaultMaxChainDepth = 10;
 
     /// <summary>
-    /// The maximum number of nodes allowed on any single root-to-leaf path of an enqueued <c>JobChain</c>
-    /// (on-success and on-failure edges both count). Enforced by <c>IJobScheduler.EnqueueAsync(JobChain, …)</c>
+    /// The maximum number of nodes allowed on any single root-to-leaf path of an enqueued <c>JobWorkflow</c>
+    /// (on-success and on-failure edges both count). Enforced by <c>IJobScheduler.EnqueueAsync(JobWorkflow, …)</c>
     /// before persistence — an over-deep chain is rejected naming this limit. Must be at least <c>1</c> and no more
-    /// than <c>JobChain.MaxStructuralDepth</c> (the structural ceiling <c>JobChainBuilder.Build()</c> enforces); the
+    /// than <c>JobWorkflow.MaxStructuralDepth</c> (the structural ceiling <c>JobWorkflowBuilder.Build()</c> enforces); the
     /// registration guard rejects an out-of-range value so the two limits can never contradict. Defaults to
     /// <see cref="DefaultMaxChainDepth"/>.
     /// </summary>

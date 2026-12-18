@@ -174,7 +174,7 @@ public static class JobsKeyedSchedulingScenarios
         chain.Children.Add(Candidate());
         var chainSchedule = async () =>
             await store.ScheduleKeyedTimeJobAsync(new JobKey("chain"), chain, cancellationToken: cancellationToken);
-        await chainSchedule.Should().ThrowAsync<NotSupportedException>().WithMessage("*JobChain*");
+        await chainSchedule.Should().ThrowAsync<NotSupportedException>().WithMessage("*JobWorkflow*");
     }
 
     public static async Task RunParentAttachmentRejectionsAsync(

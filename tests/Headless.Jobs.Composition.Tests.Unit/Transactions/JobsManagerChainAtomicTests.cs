@@ -96,10 +96,10 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
     private static bool _IsWholeChain(TimeJobEntity[] jobs) =>
         jobs is [{ Children.Count: 2 } root] && root.Children.All(child => child.ParentId == root.Id);
 
-    private static (IJobScheduler Facade, JobChain Chain) _ChainFacade(Sut sut)
+    private static (IJobScheduler Facade, JobWorkflow Chain) _ChainFacade(Sut sut)
     {
         var registry = _BuildRegistry();
-        var builder = JobChain.Start<RoutingJob>(DateTimeOffset.UtcNow.AddHours(1));
+        var builder = JobWorkflow.Start<RoutingJob>(DateTimeOffset.UtcNow.AddHours(1));
         builder.Root.Then<RoutingJob>();
         builder.Root.Catch<RoutingJob>();
         var facade = new JobScheduler<TimeJobEntity, CronJobEntity>(

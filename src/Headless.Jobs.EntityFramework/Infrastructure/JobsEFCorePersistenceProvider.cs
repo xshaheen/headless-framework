@@ -706,7 +706,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         )
         {
             throw new InvalidOperationException(
-                "An ordinary job cannot attach to a retained keyed parent. Keyed JobChain scheduling is unsupported."
+                "An ordinary job cannot attach to a retained keyed parent. Keyed JobWorkflow scheduling is unsupported."
             );
         }
     }

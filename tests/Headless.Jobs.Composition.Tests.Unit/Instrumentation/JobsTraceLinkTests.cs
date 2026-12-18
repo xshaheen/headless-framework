@@ -249,7 +249,7 @@ public sealed class JobsTraceLinkTests : TestBase
         // given
         using var recorder = SpanRecorder.All();
         await using var harness = Harness.Create();
-        var chain = JobChain.Start<TraceJob>();
+        var chain = JobWorkflow.Start<TraceJob>();
         chain.Root.Then<TraceJob>();
 
         using (_Requests.StartActivity("request"))

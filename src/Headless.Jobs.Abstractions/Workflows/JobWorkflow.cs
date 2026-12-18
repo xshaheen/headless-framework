@@ -11,34 +11,34 @@ namespace Headless.Jobs;
 /// </summary>
 /// <remarks>
 /// Author a chain with the <see cref="Start{TRequest}(TRequest, JobOptions?)"/> factories, extend it
-/// through the returned <see cref="JobChainBuilder"/>, then call <see cref="JobChainBuilder.Build"/> to obtain an
+/// through the returned <see cref="JobWorkflowBuilder"/>, then call <see cref="JobWorkflowBuilder.Build"/> to obtain an
 /// immutable instance. A step that takes arguments is identified by its payload type, and a step without arguments
 /// by its <c>[Job]</c> class; both resolve to the generated descriptor at enqueue.
 /// Keyed scheduling/control, signals, joins, waits, compensation, mutable definitions, process state, and stream
 /// coordinates are not supported by this continuation-tree model.
 /// </remarks>
 [PublicAPI]
-public sealed class JobChain
+public sealed class JobWorkflow
 {
     /// <summary>
     /// The maximum number of nodes allowed on any single root-to-leaf path (on-success and on-failure edges both
-    /// count). Enforced by <see cref="JobChainBuilder.Build"/> as a hard structural guard; it is well above the default
+    /// count). Enforced by <see cref="JobWorkflowBuilder.Build"/> as a hard structural guard; it is well above the default
     /// configured chain-depth limit and doubles as the ceiling that limit may be configured to.
     /// </summary>
     public const int MaxStructuralDepth = 64;
 
-    internal JobChain(JobChainNode root, int depth)
+    internal JobWorkflow(JobWorkflowNode root, int depth)
     {
         Root = root;
         Depth = depth;
     }
 
     /// <summary>The immutable root step of the chain.</summary>
-    public JobChainNode Root { get; }
+    public JobWorkflowNode Root { get; }
 
     /// <summary>
     /// The number of nodes on the longest root-to-leaf path (on-success and on-failure edges both count). Computed once
-    /// when <see cref="JobChainBuilder.Build"/> freezes the tree; the scheduler reads it instead of re-walking the tree.
+    /// when <see cref="JobWorkflowBuilder.Build"/> freezes the tree; the scheduler reads it instead of re-walking the tree.
     /// </summary>
     public int Depth { get; }
 
@@ -46,18 +46,24 @@ public sealed class JobChain
     /// <typeparam name="TRequest">The request payload type used to resolve the generated descriptor.</typeparam>
     /// <param name="payload">The request payload for the root step.</param>
     /// <param name="options">Optional per-step options.</param>
-    /// <returns>A mutable builder positioned at the root; extend it and call <see cref="JobChainBuilder.Build"/>.</returns>
+    /// <returns>A mutable builder positioned at the root; extend it and call <see cref="JobWorkflowBuilder.Build"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="payload"/> is <see langword="null"/>.</exception>
-    public static JobChainBuilder Start<TRequest>(TRequest payload, JobOptions? options = null)
+    public static JobWorkflowBuilder Start<TRequest>(TRequest payload, JobOptions? options = null)
         where TRequest : notnull
     {
         Argument.IsNotNull(payload);
 
-        return new JobChainBuilder(jobType: null, payload, payloadType: typeof(TRequest), options, executionTime: null);
+        return new JobWorkflowBuilder(
+            jobType: null,
+            payload,
+            payloadType: typeof(TRequest),
+            options,
+            executionTime: null
+        );
     }
 
     /// <summary>Authors this step at an explicit execution instant.</summary>
-    public static JobChainBuilder Start<TRequest>(
+    public static JobWorkflowBuilder Start<TRequest>(
         TRequest payload,
         DateTimeOffset executionTime,
         JobOptions? options = null
@@ -66,7 +72,7 @@ public sealed class JobChain
     {
         Argument.IsNotNull(payload);
 
-        return new JobChainBuilder(jobType: null, payload, payloadType: typeof(TRequest), options, executionTime);
+        return new JobWorkflowBuilder(jobType: null, payload, payloadType: typeof(TRequest), options, executionTime);
     }
 
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
@@ -75,7 +81,11 @@ public sealed class JobChain
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public static JobChainBuilder Start<TRequest>(TRequest payload, DateTime executionTime, JobOptions? options = null)
+    public static JobWorkflowBuilder Start<TRequest>(
+        TRequest payload,
+        DateTime executionTime,
+        JobOptions? options = null
+    )
         where TRequest : notnull =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -84,18 +94,18 @@ public sealed class JobChain
     /// <summary>Starts a chain whose root runs a job that takes no arguments.</summary>
     /// <typeparam name="TJob">The <c>[Job]</c> class of the root step.</typeparam>
     /// <param name="options">Optional per-step options.</param>
-    /// <returns>A mutable builder positioned at the root; extend it and call <see cref="JobChainBuilder.Build"/>.</returns>
-    public static JobChainBuilder Start<TJob>(JobOptions? options = null)
+    /// <returns>A mutable builder positioned at the root; extend it and call <see cref="JobWorkflowBuilder.Build"/>.</returns>
+    public static JobWorkflowBuilder Start<TJob>(JobOptions? options = null)
         where TJob : IJob
     {
-        return new JobChainBuilder(typeof(TJob), payload: null, payloadType: null, options, executionTime: null);
+        return new JobWorkflowBuilder(typeof(TJob), payload: null, payloadType: null, options, executionTime: null);
     }
 
     /// <summary>Authors this step at an explicit execution instant.</summary>
-    public static JobChainBuilder Start<TJob>(DateTimeOffset executionTime, JobOptions? options = null)
+    public static JobWorkflowBuilder Start<TJob>(DateTimeOffset executionTime, JobOptions? options = null)
         where TJob : IJob
     {
-        return new JobChainBuilder(typeof(TJob), payload: null, payloadType: null, options, executionTime);
+        return new JobWorkflowBuilder(typeof(TJob), payload: null, payloadType: null, options, executionTime);
     }
 
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
@@ -104,7 +114,7 @@ public sealed class JobChain
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public static JobChainBuilder Start<TJob>(DateTime executionTime, JobOptions? options = null)
+    public static JobWorkflowBuilder Start<TJob>(DateTime executionTime, JobOptions? options = null)
         where TJob : IJob =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
