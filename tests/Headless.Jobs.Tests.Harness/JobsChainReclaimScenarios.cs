@@ -107,6 +107,89 @@ public static class JobsChainReclaimScenarios
         (await _ReadAsync(backend, chain.Child, cancellationToken)).Status.Should().Be(JobStatus.Succeeded);
     }
 
+    /// <summary>
+    /// The root itself is running when it ends outside the executor: a dead-node or stalled-lease reclaim, or a
+    /// graceful stop, applies its <see cref="NodeDeathPolicy.MarkFailed" /> or <see cref="NodeDeathPolicy.Skip" />
+    /// policy. Its untimed children had no claim of their own, so the store must hand each one to the run-condition
+    /// reconcile or skip it, never leave it idle with no due time.
+    /// </summary>
+    public static async Task RootEndedOutsideExecutorSettlesUntimedChildrenAsync(
+        IChainReclaimScenarioBackend backend,
+        ChainRootEndPath path,
+        NodeDeathPolicy policy,
+        CancellationToken cancellationToken
+    )
+    {
+        // given: root -> Then(child), root -> Catch(refund), and a sidecar that runs only while the root runs; the
+        // root is running under its claim
+        var child = _NewJob("chain-ended-child", RunCondition.OnSuccess);
+        var refund = _NewJob("chain-ended-refund", RunCondition.OnFailure);
+        var sidecar = _NewJob("chain-ended-sidecar", RunCondition.InProgress);
+        var root = _NewJob("chain-ended-root", runCondition: null, child, refund, sidecar);
+        root.OnNodeDeath = policy;
+        await backend.DeadNode.AddTimeJobsAsync([root], cancellationToken);
+
+        var acquired = await backend.DeadNode.AcquireImmediateTimeJobsAsync([root.Id], cancellationToken);
+        var claimedRoot = acquired.Should().ContainSingle(x => x.Id == root.Id).Subject;
+        var owner = claimedRoot.Lease.Holder!;
+        (await _ReadAsync(backend, root.Id, cancellationToken))
+            .Status.Should()
+            .Be(JobStatus.InProgress, "the immediate acquire starts the root it claims");
+
+        // when: the root ends on the given path
+        switch (path)
+        {
+            case ChainRootEndPath.DeadNode:
+                await backend.LapseLeasesAsync([root.Id, child.Id, refund.Id, sidecar.Id], cancellationToken);
+                await backend.LiveNode.ReleaseDeadNodeTimeJobResourcesAsync(owner, cancellationToken);
+                break;
+            case ChainRootEndPath.StalledLease:
+                await backend.LapseLeasesAsync([root.Id, child.Id, refund.Id, sidecar.Id], cancellationToken);
+                await backend.LiveNode.ReclaimStalledTimeJobsAsync(cancellationToken);
+                break;
+            case ChainRootEndPath.GracefulStop:
+                (
+                    await backend.DeadNode.SettleInterruptedTimeJobAsync(
+                        JobsLeaseTables.TimeJob(root.Id, claimedRoot.Lease.Generation),
+                        "interrupted by host shutdown",
+                        retryAfter: null,
+                        cancellationToken
+                    )
+                )
+                    .Should()
+                    .Be(1, "the stopping node still holds the root");
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(path), path, null);
+        }
+
+        // and the survivor runs its reconcile and its stranded-child safety net, as after every reclaim
+        await backend.LiveNode.ApplyParentTerminalRunConditionsAsync(parentId: null, cancellationToken);
+        await backend.LiveNode.SkipStrandedTimedChildrenAsync(cancellationToken);
+
+        // then: the root ended as its policy says
+        var expectedRoot = policy == NodeDeathPolicy.MarkFailed ? JobStatus.Failed : JobStatus.Skipped;
+        (await _ReadAsync(backend, root.Id, cancellationToken)).Status.Should().Be(expectedRoot);
+
+        // and the children the root's end rejects are skipped
+        (await _ReadAsync(backend, child.Id, cancellationToken)).Status.Should().Be(JobStatus.Skipped);
+        (await _ReadAsync(backend, sidecar.Id, cancellationToken))
+            .Status.Should()
+            .Be(JobStatus.Skipped, "a child that runs only beside its parent cannot run after the parent ended");
+
+        if (policy == NodeDeathPolicy.Skip)
+        {
+            (await _ReadAsync(backend, refund.Id, cancellationToken)).Status.Should().Be(JobStatus.Skipped);
+
+            return;
+        }
+
+        // and a failed root's on-failure child runs on another node
+        var claimedRefund = await _ClaimThroughPeekAsync(backend.LiveNode, root.Id, refund.Id, cancellationToken);
+        await _SettleAsync(backend.LiveNode, claimedRefund, JobStatus.Succeeded, cancellationToken);
+        (await _ReadAsync(backend, refund.Id, cancellationToken)).Status.Should().Be(JobStatus.Succeeded);
+    }
+
     private static async Task<_Chain> _StartChildAfterRootSucceedsAsync(
         IChainReclaimScenarioBackend backend,
         CancellationToken cancellationToken
@@ -232,4 +315,17 @@ public static class JobsChainReclaimScenarios
     }
 
     private sealed record _Chain(Guid Root, Guid Child, Guid Grandchild, Guid Refund, string Owner);
+}
+
+/// <summary>How a running chain root ends outside the executor.</summary>
+public enum ChainRootEndPath
+{
+    /// <summary>The cluster declares the root's node dead and reclaims what it held.</summary>
+    DeadNode,
+
+    /// <summary>The root's lease lapses and the stalled-lease sweep reclaims it.</summary>
+    StalledLease,
+
+    /// <summary>The root's node stops gracefully and settles the run it holds.</summary>
+    GracefulStop,
 }

@@ -1241,6 +1241,91 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         );
     }
 
+    /// <summary>
+    /// A running root ends outside the executor: a dead-node or stalled-lease reclaim, or a graceful stop, applies its
+    /// failing or skipping node-death policy. Each untimed child is handed to the run-condition reconcile or skipped.
+    /// </summary>
+    [Theory]
+    [InlineData(ChainRootEndPath.DeadNode, NodeDeathPolicy.MarkFailed)]
+    [InlineData(ChainRootEndPath.DeadNode, NodeDeathPolicy.Skip)]
+    [InlineData(ChainRootEndPath.StalledLease, NodeDeathPolicy.MarkFailed)]
+    [InlineData(ChainRootEndPath.StalledLease, NodeDeathPolicy.Skip)]
+    [InlineData(ChainRootEndPath.GracefulStop, NodeDeathPolicy.MarkFailed)]
+    [InlineData(ChainRootEndPath.GracefulStop, NodeDeathPolicy.Skip)]
+    public virtual async Task root_ended_outside_the_executor_settles_its_untimed_children(
+        ChainRootEndPath path,
+        NodeDeathPolicy policy
+    )
+    {
+        var ct = AbortToken;
+        await using var deadHost = await fixture.StartHostAsync(
+            "chain-ended-a",
+            waitForStampOwner: true,
+            cancellationToken: ct
+        );
+        await using var liveHost = await fixture.StartPeerHostAsync(
+            "chain-ended-b",
+            waitForStampOwner: true,
+            cancellationToken: ct
+        );
+
+        await JobsChainReclaimScenarios.RootEndedOutsideExecutorSettlesUntimedChildrenAsync(
+            new _ChainReclaimBackend(fixture, deadHost, liveHost),
+            path,
+            policy,
+            ct
+        );
+    }
+
+    /// <summary>
+    /// The reconcile reads a terminal parent's timed children more than once. A child whose run condition matched and
+    /// that a node claims between those reads must keep its subtree: only a child the parent's end rejects is skipped.
+    /// </summary>
+    [Fact]
+    public virtual async Task reconcile_keeps_the_subtree_of_a_matching_child_claimed_mid_reconcile()
+    {
+        var ct = AbortToken;
+        var armed = false;
+        var reads = 0;
+        // The reconcile's own reads are the only EF commands that filter on run conditions; the callback runs before
+        // the second one, which is where a claim landing mid-reconcile becomes visible. PostgreSQL maps the column in
+        // snake case.
+        var race = new DbCommandRaceInterceptor(command =>
+            armed
+            && (
+                command.CommandText.Contains("RunCondition", StringComparison.Ordinal)
+                || command.CommandText.Contains("run_condition", StringComparison.Ordinal)
+            )
+            && Interlocked.Increment(ref reads) == 2
+        );
+        await using var host = await fixture.StartHostAsync(
+            "chain-reconcile-race",
+            start: false,
+            interceptor: race,
+            cancellationToken: ct
+        );
+
+        // given: a failed root, its past-due on-failure child, and that child's untimed on-success grandchild
+        var root = _NewJob("race-root", executionTime: null);
+        root.Status = JobStatus.Failed;
+        // A fixed past time is due on any database clock.
+        var child = _NewChild(root.Id, RunCondition.OnFailure, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, executionTime: null);
+        await host.Persistence.AddTimeJobsAsync([root, child, grandchild], ct);
+
+        // when: a node starts the child while the reconcile runs
+        race.Arm(token => _SetStatusAsync(child.Id, JobStatus.InProgress, token));
+        armed = true;
+        await host.Persistence.ApplyParentTerminalRunConditionsAsync(root.Id, ct);
+
+        // then: the child keeps running and its grandchild still waits for it
+        race.Fired.Should().BeTrue("the claim must land between the reconcile's reads");
+        (await _ReadNodeAsync(child.Id, ct)).Status.Should().Be(JobStatus.InProgress);
+        (await _ReadNodeAsync(grandchild.Id, ct))
+            .Status.Should()
+            .Be(JobStatus.Idle, "the child matched its run condition, so nothing below it is skipped");
+    }
+
     // Two hosts on one database are two nodes. A lease is judged on the database clock, so a lapse rewrites the
     // stored deadline into the past instead of moving an application clock.
     private sealed class _ChainReclaimBackend(TFixture fixture, StartedJobsHost deadHost, StartedJobsHost liveHost)

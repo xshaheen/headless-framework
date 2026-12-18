@@ -242,7 +242,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 set.Value(nameof(TimeJobEntity.FailureFingerprint), failureFingerprint);
             }
 
-            return await JobsClaimedWrite
+            var affected = await JobsClaimedWrite
                 .EndInterruptedAsync(
                     JobsLeaseRows.TimeJobs<TTimeJob>(dbContext),
                     dbContext,
@@ -254,6 +254,15 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     ct
                 )
                 .ConfigureAwait(false);
+
+            // The executor keeps a settled row's children for the next owner, but a row settled Failed or Skipped has
+            // none: it is never claimed again.
+            if (affected != 0 && settled is JobStatus.Failed or JobStatus.Skipped)
+            {
+                await _SettleUntimedChildrenOfEndedRowsAsync(dbContext, [row.Key]).ConfigureAwait(false);
+            }
+
+            return affected;
         }
 
         if (closeAttempt is null)
@@ -997,6 +1006,72 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
     }
 
+    private const string _EndedOutsideExecutorReason =
+        "Parent job ended outside the executor and did not satisfy the job run condition.";
+
+    private const string _AncestorEndedOutsideExecutorReason =
+        "Ancestor job was skipped after its parent ended outside the executor.";
+
+    // Settles the untimed children of rows that a reclaim or a shutdown settle ended Failed or Skipped. The executor
+    // runs or skips a parent's untimed children in-process once the parent's terminal write lands, so a parent that
+    // ends any other way leaves them Idle with no due time, which no claim selects. A gated child gets a due time on
+    // the database clock and its lease revoked, so it waits behind the parent-terminal gate as a timed child: the
+    // timed-child reconcile releases it when the parent's state matches its run condition and skips its subtree when
+    // it does not. A child the gate does not hold (no run condition, or one that runs alongside the parent) would run
+    // without waiting, so it is skipped with its subtree, as the executor skips it after a terminal parent.
+    private static async Task _SettleUntimedChildrenOfEndedRowsAsync(TDbContext dbContext, List<Guid> endedIds)
+    {
+        if (endedIds.Count == 0)
+        {
+            return;
+        }
+
+        var jobs = dbContext.Set<TTimeJob>();
+        var untimedChildren = jobs.Where(x =>
+            x.ParentId != null
+            && endedIds.Contains(x.ParentId.Value)
+            && x.Status == JobStatus.Idle
+            && x.ExecutionTime == null
+        );
+
+        await untimedChildren
+            .Where(x =>
+                x.RunCondition == RunCondition.OnSuccess
+                || x.RunCondition == RunCondition.OnFailure
+                || x.RunCondition == RunCondition.OnCancelled
+                || x.RunCondition == RunCondition.OnFailureOrCancelled
+                || x.RunCondition == RunCondition.OnAnyCompletedStatus
+            )
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetChangedAt()
+                        .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                        .EndLease(RowLeaseState.Revoked)
+                        .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+
+        var ungatedIds = await untimedChildren
+            .AsNoTracking()
+            .Where(x => x.RunCondition == null || x.RunCondition == RunCondition.InProgress)
+            .Select(x => x.Id)
+            .ToArrayAsync(CancellationToken.None)
+            .ConfigureAwait(false);
+
+        if (ungatedIds.Length == 0)
+        {
+            return;
+        }
+
+        await _SkipCancellationBranchAsync(jobs, ungatedIds, _EndedOutsideExecutorReason, CancellationToken.None)
+            .ConfigureAwait(false);
+
+        await _CascadeSkipSubtreeAsync(jobs, ungatedIds, _AncestorEndedOutsideExecutorReason, CancellationToken.None)
+            .ConfigureAwait(false);
+    }
+
     // Cascades the Idle-only skip from a set of already-skipped root ids down through their whole subtree, frontier by
     // frontier, tagging each descendant with <paramref name="reason"/>. The root ids themselves are skipped by the
     // caller before invoking this. Returns the number of rows skipped in the cascade.
@@ -1211,31 +1286,25 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             candidates = candidates.Where(x => x.ParentId == target);
         }
 
-        // Children whose parent has reached ANY terminal state — the ones that need reconciling now.
-        var terminalChildIds = await candidates
+        // The children whose parent ended in a state their run condition rejects, selected directly rather than as
+        // "terminal minus matching". A matching child can be claimed, or claimed and handed back, between two reads,
+        // so a difference of reads would count it as rejected and skip the subtree it is about to run. A rejected
+        // child fails the claim gate, so nothing moves it between this read and the skip below.
+        var skipIds = await candidates
             .AsNoTracking()
-            .WhereParentIsTerminal(jobs)
+            .WhereParentTerminalRunConditionMismatched(jobs)
             .Select(x => x.Id)
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        if (terminalChildIds.Length == 0)
-        {
-            return (null, 0);
-        }
-
-        // Among those, the ones whose parent MATCHES their run condition — for a gated timed child the claim gate
-        // reduces to exactly "parent matched".
+        // The children whose parent MATCHES their run condition — for a gated timed child the claim gate reduces to
+        // exactly "parent matched".
         var matchingChildIds = await candidates
             .AsNoTracking()
-            .Where(x => ((IEnumerable<Guid>)terminalChildIds).Contains(x.Id))
             .WhereClaimableUnderParentTerminalGate(jobs)
             .Select(x => x.Id)
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
-
-        var matchingSet = matchingChildIds.ToHashSet();
-        var skipIds = terminalChildIds.Where(id => !matchingSet.Contains(id)).ToArray();
 
         // SKIP the non-matching children and cascade the skip to their subtrees (mirror of the cancellation reconcile).
         var skipped = 0;
@@ -1363,6 +1432,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
                     var released = releasedNotStarted + releasedInterrupted;
 
+                    // The rows the terminal arms end, whose untimed children no executor will run or skip.
+                    List<Guid> ended = [];
+
                     // MarkFailed: non-idempotent job that must not retry on node death — terminal Failed, once the
                     // lease lapsed.
                     var failed = await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
@@ -1387,7 +1459,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 JobAttemptOutcome.Failed,
                                 _NodeNotAliveReason,
                                 JobFailureFingerprints.NodeNotAlive
-                            )
+                            ),
+                            movedIds: ended
                         )
                         .ConfigureAwait(false);
 
@@ -1408,9 +1481,12 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     .SetProperty(x => x.SkippedReason, _NodeNotAliveReason)
                                     .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
                                     .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
-                            _StoreAttemptEnd(JobAttemptOutcome.Skipped, _NodeNotAliveReason)
+                            _StoreAttemptEnd(JobAttemptOutcome.Skipped, _NodeNotAliveReason),
+                            movedIds: ended
                         )
                         .ConfigureAwait(false);
+
+                    await _SettleUntimedChildrenOfEndedRowsAsync(dbContext, ended).ConfigureAwait(false);
 
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 
@@ -1692,6 +1768,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
                     var set = dbContext.Set<TTimeJob>();
 
+                    // The rows the terminal arms end, whose untimed children no executor will run or skip.
+                    List<Guid> ended = [];
+
                     // The reclaim writes run under CancellationToken.None (mirroring the dead-node sweep): a host-stop
                     // racing the sweep must not tear down a per-policy transition mid-statement and revert the whole
                     // transaction. The Retry arm increments RetryCount: an InProgress row with a lapsed lease
@@ -1736,7 +1815,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 JobAttemptOutcome.Failed,
                                 _LeaseLapsedReason,
                                 JobFailureFingerprints.LeaseLapsed
-                            )
+                            ),
+                            movedIds: ended
                         )
                         .ConfigureAwait(false);
 
@@ -1752,9 +1832,12 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     .SetProperty(x => x.SkippedReason, _LeaseLapsedReason)
                                     .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
                                     .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
-                            _StoreAttemptEnd(JobAttemptOutcome.Skipped, _LeaseLapsedReason)
+                            _StoreAttemptEnd(JobAttemptOutcome.Skipped, _LeaseLapsedReason),
+                            movedIds: ended
                         )
                         .ConfigureAwait(false);
+
+                    await _SettleUntimedChildrenOfEndedRowsAsync(dbContext, ended).ConfigureAwait(false);
 
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 

@@ -644,6 +644,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     now
                 );
                 _SyncReconcileCandidate(updated);
+
+                // The executor keeps a settled row's children for the next owner, but a row settled Failed or Skipped
+                // has none: it is never claimed again.
+                if (updated.Status is JobStatus.Failed or JobStatus.Skipped)
+                {
+                    _SettleUntimedChildrenOfEndedRow(row.Key, now);
+                }
+
                 return 1;
             }
         }
@@ -851,6 +859,43 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     private void _ApplyCancelledParentRunConditions(Guid parentId, DateTimeOffset now)
     {
+        _SettleUntimedChildren(
+            parentId,
+            _RunsAfterCancelled,
+            "Parent cancellation did not satisfy the job run condition.",
+            "Ancestor job was skipped after parent cancellation.",
+            now
+        );
+    }
+
+    // Settles the untimed children of a row that a reclaim or a shutdown settle ended Failed or Skipped. The executor
+    // runs or skips a parent's untimed children in-process once the parent's terminal write lands, so a parent that
+    // ends any other way leaves them Idle with no due time, which no claim selects. A gated child gets a due time and
+    // its lease revoked, so it waits behind the parent-terminal gate as a timed child: the timed-child reconcile
+    // releases it when the parent's state matches its run condition and skips its subtree when it does not. A child
+    // the gate does not hold would run without waiting, so it is skipped with its subtree, as the executor skips it
+    // after a terminal parent. Mirrors the EF provider's settle of the same rows.
+    private void _SettleUntimedChildrenOfEndedRow(Guid parentId, DateTimeOffset now)
+    {
+        _SettleUntimedChildren(
+            parentId,
+            ChainRunConditionRules.IsParentTerminalGated,
+            "Parent job ended outside the executor and did not satisfy the job run condition.",
+            "Ancestor job was skipped after its parent ended outside the executor.",
+            now
+        );
+    }
+
+    // Gives each Idle untimed child of parentId whose run condition passes releases a due time of now, and skips every
+    // other one with its subtree.
+    private void _SettleUntimedChildren(
+        Guid parentId,
+        Func<RunCondition?, bool> releases,
+        string skipReason,
+        string cascadeReason,
+        DateTimeOffset now
+    )
+    {
         foreach (var childId in _GetChildrenIds(parentId))
         {
             while (_timeJobs.TryGetValue(childId, out var child))
@@ -860,7 +905,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     break;
                 }
 
-                if (_RunsAfterCancelled(child.RunCondition))
+                if (releases(child.RunCondition))
                 {
                     var released = _CloneTicker(child);
                     released.ExecutionTime = now.UtcDateTime;
@@ -878,13 +923,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     break;
                 }
 
-                _SkipRejectedBranch(
-                    childId,
-                    now,
-                    "Parent cancellation did not satisfy the job run condition.",
-                    "Ancestor job was skipped after parent cancellation.",
-                    requireUnscheduled: true
-                );
+                _SkipRejectedBranch(childId, now, skipReason, cascadeReason, requireUnscheduled: true);
                 break;
             }
         }
@@ -1421,6 +1460,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         }
                     ):
                     failed++;
+                    _SettleUntimedChildrenOfEndedRow(job.Id, now);
                     break;
                 case NodeDeathPolicy.Skip
                     when tryApply(job, _StoreAttemptEnd(JobAttemptOutcome.Skipped, now, _LeaseLapsedReason), t =>
@@ -1431,6 +1471,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         t.ExecutedAt = now;
                     }):
                     skipped++;
+                    _SettleUntimedChildrenOfEndedRow(job.Id, now);
                     break;
             }
         }
@@ -2088,6 +2129,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 )
                 {
                     failed++;
+                    _SettleUntimedChildrenOfEndedRow(job.Id, now);
                 }
             }
             else if (inProgressLapsed && job.OnNodeDeath == NodeDeathPolicy.Skip)
@@ -2101,6 +2143,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     }))
                 {
                     skipped++;
+                    _SettleUntimedChildrenOfEndedRow(job.Id, now);
                 }
             }
         }
