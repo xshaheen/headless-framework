@@ -192,8 +192,19 @@ internal sealed class JobsModuleApi(
                 ? await _reader.GetChildIdsAsync(run.Id, cancellationToken).ConfigureAwait(false)
                 : [];
 
+        // A join shows where each branch of its group stands, which its own status cannot say while it waits.
+        IReadOnlyList<JobsJoinBranchView>? branches = null;
+        if (run.JoinPolicy is not null)
+        {
+            var group = await _reader.GetJoinBranchesAsync(run.Id, cancellationToken).ConfigureAwait(false);
+            branches =
+            [
+                .. group.Select(static branch => new JobsJoinBranchView(branch.Id, branch.Function, branch.Status)),
+            ];
+        }
+
         return TypedResults.Json(
-            new JobsRunDetail(JobsRunView.From(run), children),
+            new JobsRunDetail(JobsRunView.From(run), children, branches),
             JobsDashboardJsonContext.Default.JobsRunDetail
         );
     }

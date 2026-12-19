@@ -411,6 +411,16 @@ public static class HeadlessJobsQueryExtensions
         );
     }
 
+    /// <summary>
+    /// Selects fan-out group rows (a join or a branch) that carry a cancellation request, which a reclaim ends
+    /// <c>Cancelled</c> instead of applying their node-death policy.
+    /// </summary>
+    internal static IQueryable<TTimeJob> WhereCancelledJoinGroupMember<TTimeJob>(this IQueryable<TTimeJob> q)
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return q.Where(e => e.CancelRequested && (e.JoinPolicy != null || e.JoinId != null));
+    }
+
     /// <inheritdoc cref="WhereLeaseExpiredUsingDatabaseClock{TTimeJob}(IQueryable{TTimeJob})"/>
     internal static IQueryable<CronJobOccurrenceEntity<TCronJob>> WhereLeaseExpiredUsingDatabaseClock<TCronJob>(
         this IQueryable<CronJobOccurrenceEntity<TCronJob>> q

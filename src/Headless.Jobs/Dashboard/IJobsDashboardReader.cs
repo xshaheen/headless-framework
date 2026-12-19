@@ -56,6 +56,15 @@ internal interface IJobsDashboardReader
     /// <summary>Returns the ids of a time job's children; empty for a cron occurrence or a job with none.</summary>
     Task<IReadOnlyList<Guid>> GetChildIdsAsync(Guid timeJobId, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Returns a time job's children, read with the job in one store call; empty for a cron occurrence or a job with
+    /// none.
+    /// </summary>
+    Task<IReadOnlyList<JobsChildRun>> GetChildrenAsync(Guid timeJobId, CancellationToken cancellationToken);
+
+    /// <summary>Returns each branch of the fan-out join <paramref name="joinId"/>; empty for any other row.</summary>
+    Task<IReadOnlyList<JobJoinBranch>> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken);
+
     Task<IReadOnlyList<JobAttemptEntity>> GetAttemptsAsync(
         JobRunKind kind,
         Guid id,
@@ -156,3 +165,6 @@ internal sealed record JobsDashboardNode(
 
 /// <summary>A run's stored request: its JSON, and why the host cannot bind it, when it cannot.</summary>
 internal sealed record JobsDashboardRequest(string Json, string? Unsupported);
+
+/// <summary>The fields the dashboard shows for a child of a time job.</summary>
+internal sealed record JobsChildRun(Guid Id, string Function, JobStatus Status, string? TraceParent);

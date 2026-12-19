@@ -1379,7 +1379,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             .ConfigureAwait(false);
         if (!accepted)
         {
-            return false;
+            // A refused single-row cancel may target a fan-out row that already succeeded while its branches and join
+            // still wait or run: cancelling it then cancels that group.
+            return await _RequestJoinGroupCancellationAsync(jobId, cancellationToken).ConfigureAwait(false);
         }
 
         try
@@ -1408,6 +1410,42 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         catch (Exception exception)
         {
             logger.LogTimedChildReconcileAfterCancellationFailed(exception, jobId);
+        }
+
+        return true;
+    }
+
+    private async Task<bool> _RequestJoinGroupCancellationAsync(Guid fanOutId, CancellationToken cancellationToken)
+    {
+        var group = await persistenceProvider
+            .RequestJoinGroupCancellationAsync(fanOutId, cancellationToken)
+            .ConfigureAwait(false);
+        if (!group.Accepted)
+        {
+            return false;
+        }
+
+        foreach (var cancelledId in group.CancelledIds)
+        {
+            try
+            {
+                await notificationHubSender.CanceledJobNotifyAsync(cancelledId).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                logger.LogDurableCancellationNotificationFailed(exception, cancelledId);
+            }
+
+            // Committed already, so a failed follow-up is left to the poll-time and sweep reconcile, as it is after a
+            // single-row cancel.
+            try
+            {
+                await ApplyParentTerminalRunConditionsAsync(cancelledId, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                logger.LogTimedChildReconcileAfterCancellationFailed(exception, cancelledId);
+            }
         }
 
         return true;

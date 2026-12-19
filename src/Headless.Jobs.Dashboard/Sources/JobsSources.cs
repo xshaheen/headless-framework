@@ -329,12 +329,10 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
 
         if (run.Kind == JobRunKind.TimeJob)
         {
-            foreach (var childId in await _reader.GetChildIdsAsync(run.Id, cancellationToken).ConfigureAwait(false))
+            // One read returns every child with its row, so a fan-out of many branches costs one store call.
+            foreach (var child in await _reader.GetChildrenAsync(run.Id, cancellationToken).ConfigureAwait(false))
             {
-                if (await _reader.GetRunAsync(childId, cancellationToken).ConfigureAwait(false) is { } child)
-                {
-                    chain.Add(JobsViews.ToObject(_moduleId, child));
-                }
+                chain.Add(JobsViews.ToObject(_moduleId, child));
             }
         }
 

@@ -204,6 +204,12 @@ public sealed record JobRunSummary
     /// <summary>Gets a chain member's parent.</summary>
     public Guid? ParentId { get; init; }
 
+    /// <summary>Gets the join a fan-out branch belongs to.</summary>
+    public Guid? JoinId { get; init; }
+
+    /// <summary>Gets a fan-out join's policy; <see langword="null"/> for every row that is not a join.</summary>
+    public JoinPolicy? JoinPolicy { get; init; }
+
     /// <summary>Gets a keyed time job's business key.</summary>
     public string? BusinessKey { get; init; }
 

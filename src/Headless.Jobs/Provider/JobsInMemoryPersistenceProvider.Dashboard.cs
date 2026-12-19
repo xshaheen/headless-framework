@@ -622,6 +622,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             TenantId = job.TenantId,
             Description = job.Description,
             ParentId = job.ParentId,
+            JoinId = job.JoinId,
+            JoinPolicy = job.JoinPolicy,
             BusinessKey = job.BusinessKey,
             CancelRequested = job.CancelRequested,
         };

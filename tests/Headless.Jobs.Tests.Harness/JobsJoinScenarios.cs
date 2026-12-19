@@ -206,6 +206,59 @@ public static class JobsJoinScenarios
         }
     }
 
+    /// <summary>
+    /// Cancelling the fan-out node after it succeeded cancels its group: the running branch stops, the join ends
+    /// Cancelled without running, and the join's on-success continuation is skipped. The host must observe durable
+    /// cancellation within the wait budget, so the caller sets a short
+    /// <see cref="SchedulerOptionsBuilder.CancellationObservationInterval"/>.
+    /// </summary>
+    public static async Task CancellingASucceededFanOutCancelsItsGroupAsync(
+        IServiceProvider services,
+        CancellationToken cancellationToken
+    )
+    {
+        var store = _Store(services);
+        var manager = services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+
+        // given: start fans out to a fast branch and a held branch; the join has an on-success continuation
+        var correlation = Guid.NewGuid().ToString("N");
+        var fast = _Node(JoinJobsModule.SucceedingBranch, RunCondition.OnSuccess);
+        var held = _Node(JoinJobsModule.HeldBranch, RunCondition.OnSuccess);
+        var afterJoin = _Node(JoinJobsModule.Compensate, RunCondition.OnSuccess);
+        var join = _Node(JoinJobsModule.Join, RunCondition.OnSuccess, afterJoin);
+        join.JoinPolicy = JoinPolicy.AllCompleted;
+        var start = _Node(JoinJobsModule.Start, runCondition: null, fast, held, join);
+        start.CorrelationId = correlation;
+        var run = JoinJobsModule.Track(correlation);
+
+        try
+        {
+            await manager.AddAsync(start, cancellationToken);
+            await _WaitAsync(run.HeldStarted.Task, "the held branch did not start", store, start.Id, cancellationToken);
+            (await _WaitForTerminalAsync(store, fast.Id, cancellationToken)).Status.Should().Be(JobStatus.Succeeded);
+
+            // when: the succeeded fan-out node is cancelled
+            (await scheduler.CancelAsync(start.Id, cancellationToken))
+                .Should()
+                .BeTrue("a succeeded fan-out node with a live group accepts a cancel");
+
+            // then: the join ends Cancelled at once, and the running branch stops cooperatively
+            (await store.GetTimeJobByIdAsync(join.Id, cancellationToken))!.Status.Should().Be(JobStatus.Cancelled);
+            (await _WaitForTerminalAsync(store, held.Id, cancellationToken)).Status.Should().Be(JobStatus.Cancelled);
+            (await _WaitForTerminalAsync(store, afterJoin.Id, cancellationToken)).Status.Should().Be(JobStatus.Skipped);
+            run.JoinInvocations.Should().Be(0, "a cancelled join never runs its handler");
+            run.CompensateInvocations.Should().Be(0);
+            (await store.GetTimeJobByIdAsync(start.Id, cancellationToken))!.Status.Should().Be(JobStatus.Succeeded);
+            (await scheduler.CancelAsync(start.Id, cancellationToken)).Should().BeFalse("the group already ended");
+        }
+        finally
+        {
+            run.ReleaseHeld.TrySetResult();
+            JoinJobsModule.Forget(correlation);
+        }
+    }
+
     private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IServiceProvider services) =>
         services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
 

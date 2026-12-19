@@ -1271,18 +1271,101 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             .BeEquivalentTo([(branches[0].Id, JobStatus.Failed), (branches[1].Id, JobStatus.Succeeded)]);
     }
 
+    /// <summary>
+    /// Cancelling a fan-out node after it succeeded ends its waiting group rows Cancelled and records a request on the
+    /// claimed ones. A reclaim then ends a cancel-requested group row Cancelled, whatever its node-death policy, on the
+    /// dead-node sweep and the stalled-lease sweep alike.
+    /// </summary>
+    [Fact]
+    public virtual async Task group_cancel_ends_waiting_rows_and_reclaim_ends_requested_ones()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "join-cancel",
+            stopBackgroundRecovery: true,
+            cancellationToken: ct
+        );
+
+        // given: a fan-out of three branches whose node succeeded, with two branches claimed
+        var builder = JobWorkflow.Start(
+            _Payload("start"),
+            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        );
+        builder
+            .Root.FanOut(b => b.Add(_Payload("a")).Add(_Payload("b")).Add(_Payload("c")))
+            .Join(_Payload("join"), JoinPolicy.AllCompleted);
+        var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+        var rows = new List<TimeJobEntity>();
+        foreach (var (id, _) in await _ChildrenAsync(rootId, ct))
+        {
+            rows.Add((await host.Persistence.GetTimeJobByIdAsync(id, ct))!);
+        }
+
+        var join = rows.Single(x => x.JoinPolicy is not null);
+        var branches = rows.Where(x => x.JoinPolicy is null).OrderBy(x => x.Id).ToArray();
+        var claimedRoot = await _ClaimRootAsync(host, rootId, ct);
+        await _MarkTerminalAsync(host.Persistence, rootId, claimedRoot.Lease, JobStatus.Succeeded, ct);
+        await host.Persistence.ApplyParentTerminalRunConditionsAsync(rootId, ct);
+        var queued = await _ClaimOnlyAsync(host, branches[0].Id, ct);
+        var running = await _ClaimOnlyAsync(host, branches[1].Id, ct);
+
+        // when: the succeeded fan-out node's group is cancelled
+        (await host.Persistence.RequestTimeJobCancellationAsync(rootId, ct))
+            .Should()
+            .BeFalse("a succeeded row takes no single-row cancel");
+        var result = await host.Persistence.RequestJoinGroupCancellationAsync(rootId, ct);
+
+        // then: the waiting rows ended Cancelled and the claimed ones carry the request
+        result.Accepted.Should().BeTrue();
+        result.CancelledIds.Should().BeEquivalentTo([join.Id, branches[2].Id]);
+        (await _ReadNodeAsync(join.Id, ct)).Status.Should().Be(JobStatus.Cancelled);
+        (await _ReadNodeAsync(branches[2].Id, ct)).Status.Should().Be(JobStatus.Cancelled);
+        foreach (var claimed in new[] { queued, running })
+        {
+            var stored = (await host.Persistence.GetTimeJobByIdAsync(claimed.Id, ct))!;
+            stored.Status.Should().Be(claimed.Status, "a claimed branch is cancelled cooperatively");
+            stored.CancelRequested.Should().BeTrue();
+        }
+
+        (await host.Persistence.RequestJoinGroupCancellationAsync(rootId, ct))
+            .Accepted.Should()
+            .BeFalse("the join already ended");
+
+        // when: one claimed branch is running with a lapsed lease, and the other's node dies before it starts
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = 'InProgress', \"LeaseExpiresAt\" = @past "
+                + "WHERE \"Id\" = @id;",
+            ct,
+            ("@past", new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero)),
+            ("@id", running.Id)
+        );
+        var stalled = await host.Persistence.ReclaimStalledTimeJobsAsync(ct);
+        var dead = await host.Persistence.ReleaseDeadNodeTimeJobResourcesAsync(queued.Lease.Holder!, ct);
+
+        // then: both end Cancelled instead of following their node-death policy
+        stalled.Cancelled.Should().Be(1);
+        dead.Cancelled.Should().Be(1);
+        (await _ReadNodeAsync(running.Id, ct)).Status.Should().Be(JobStatus.Cancelled);
+        (await _ReadNodeAsync(queued.Id, ct)).Status.Should().Be(JobStatus.Cancelled);
+    }
+
     /// <summary>The fan-out scenarios every store runs, through a host that executes the workflow.</summary>
     [Theory]
     [InlineData(nameof(JobsJoinScenarios.JoinRunsOnceAfterItsLastBranchAsync))]
     [InlineData(nameof(JobsJoinScenarios.UnmetAllSucceededFailsTheJoinAndRunsItsCatchAsync))]
     [InlineData(nameof(JobsJoinScenarios.AllCompletedJoinReadsMixedOutcomesAsync))]
     [InlineData(nameof(JobsJoinScenarios.StoredGroupRefusesShapeChangesAsync))]
+    [InlineData(nameof(JobsJoinScenarios.CancellingASucceededFanOutCancelsItsGroupAsync))]
     public virtual async Task fan_out_runs_its_join_by_the_group_outcome(string scenario)
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             "join-run",
-            configureJobs: jobs => jobs.AddModule<JoinJobsModule>(),
+            configureJobs: jobs =>
+                jobs.AddModule<JoinJobsModule>()
+                    .ConfigureScheduler(scheduler =>
+                        scheduler.CancellationObservationInterval = TimeSpan.FromMilliseconds(50)
+                    ),
             runBackgroundServices: true,
             cancellationToken: ct
         );
@@ -1297,6 +1380,8 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
                 JobsJoinScenarios.AllCompletedJoinReadsMixedOutcomesAsync,
             nameof(JobsJoinScenarios.StoredGroupRefusesShapeChangesAsync) =>
                 JobsJoinScenarios.StoredGroupRefusesShapeChangesAsync,
+            nameof(JobsJoinScenarios.CancellingASucceededFanOutCancelsItsGroupAsync) =>
+                JobsJoinScenarios.CancellingASucceededFanOutCancelsItsGroupAsync,
             _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null),
         };
 
@@ -1686,6 +1771,17 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
                 );
             }
         }
+    }
+
+    // Claims one due row and leaves the other candidates of the same peek unclaimed.
+    private async Task<TimeJobEntity> _ClaimOnlyAsync(StartedJobsHost host, Guid id, CancellationToken ct)
+    {
+        var candidates = await _PeekRootAsync(host, id, ct);
+        var claimed = await host
+            .Persistence.QueueTimeJobsAsync(Array.FindAll(candidates, x => x.Id == id), ct)
+            .ToArrayAsync(ct);
+        return Array.Find(claimed, x => x.Id == id)
+            ?? throw new InvalidOperationException($"Row {id} was not claimed.");
     }
 
     private async Task<TimeJobEntity> _ClaimRootAsync(StartedJobsHost host, Guid rootId, CancellationToken ct)

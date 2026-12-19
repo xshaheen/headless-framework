@@ -31,6 +31,10 @@ export const runStatuses = [
 
 export type RunStatus = (typeof runStatuses)[number]
 
+export const joinPolicies = ['AllSucceeded', 'AllCompleted'] as const
+
+export type JoinPolicy = (typeof joinPolicies)[number]
+
 /** A time job or a cron occurrence, as the runs list, the run page, and a live change's projection carry it. */
 export interface Run {
   id: string
@@ -67,15 +71,28 @@ export interface Run {
   description?: string
   cronJobId?: string
   parentId?: string
+  /** The join a fan-out branch belongs to. */
+  joinId?: string
+  /** Set only on a fan-out join. */
+  joinPolicy?: JoinPolicy
   businessKey?: string
   cancelRequested?: boolean
   version: string
+}
+
+/** One branch of a fan-out join's group. */
+export interface JoinBranch {
+  id: string
+  function: string
+  status: RunStatus
 }
 
 export interface RunDetail {
   run: Run
   /** The chain steps that run after this one. */
   children: string[]
+  /** Each branch of a join's group; the server sends it only for a join. */
+  branches?: JoinBranch[]
 }
 
 export type AttemptOutcome = 'Succeeded' | 'Failed' | 'Cancelled' | 'Lost' | 'Skipped' | 'Released'
@@ -524,10 +541,41 @@ export async function fetchRuns(
  * One run with its chain children. The children sit beside the run's fields, so a live change's projection patches
  * the cached run in place and keeps them.
  */
-export async function fetchRun(api: DashboardApi, id: string): Promise<Run & { children: string[] }> {
+export async function fetchRun(
+  api: DashboardApi,
+  id: string,
+): Promise<Run & { children: string[]; branches?: JoinBranch[] }> {
   const detail = await api.request<RunDetail>({ method: 'GET', path: `jobs/runs/${encodeURIComponent(id)}` })
 
-  return { ...detail.run, children: detail.children }
+  return { ...detail.run, children: detail.children, ...(detail.branches ? { branches: detail.branches } : {}) }
+}
+
+const joinPolicyLabels: Record<JoinPolicy, string> = {
+  AllSucceeded: 'Runs when every branch succeeds',
+  AllCompleted: 'Runs when every branch ends',
+}
+
+export function joinPolicyLabel(policy: JoinPolicy) {
+  return joinPolicyLabels[policy] ?? policy
+}
+
+/**
+ * How far a join's group got: how many branches ended, then the count per status in the order statuses run, so the
+ * operator reads why a join still waits or why it failed.
+ */
+export function branchSummary(branches: readonly JoinBranch[]) {
+  const counts = new Map<RunStatus, number>()
+
+  for (const branch of branches) {
+    counts.set(branch.status, (counts.get(branch.status) ?? 0) + 1)
+  }
+
+  const ended = branches.filter((branch) => isFinished(branch.status)).length
+  const parts = runStatuses
+    .filter((status) => counts.has(status))
+    .map((status) => `${counts.get(status)} ${statusLabel(status)}`)
+
+  return `${ended} of ${branches.length} ended: ${parts.join(', ')}`
 }
 
 export async function fetchAttempts(api: DashboardApi, id: string) {

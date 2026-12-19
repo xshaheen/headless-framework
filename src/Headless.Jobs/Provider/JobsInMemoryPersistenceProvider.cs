@@ -862,6 +862,104 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
+    public Task<JoinGroupCancellation> RequestJoinGroupCancellationAsync(
+        Guid fanOutId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        lock (_keyedOperations)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (
+                !_timeJobs.TryGetValue(fanOutId, out var fanOut)
+                || fanOut.Status is not (JobStatus.Succeeded or JobStatus.DueDone)
+            )
+            {
+                return Task.FromResult(JoinGroupCancellation.Refused);
+            }
+
+            var join = _timeJobs.Values.FirstOrDefault(x => x.ParentId == fanOutId && x.JoinPolicy is not null);
+            if (join is null || join.Status is not (JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress))
+            {
+                return Task.FromResult(JoinGroupCancellation.Refused);
+            }
+
+            var now = _timeProvider.GetUtcNow();
+            var accepted = false;
+            List<Guid> cancelled = [];
+
+            // The join first, then its branches, the order the relational providers lock them in.
+            var members = new[] { join.Id }.Concat(
+                _timeJobs.Values.Where(x => x.JoinId == join.Id).Select(x => x.Id).Order()
+            );
+
+            foreach (var memberId in members)
+            {
+                switch (_RequestGroupMemberCancellation(memberId, now))
+                {
+                    case GroupMemberCancel.Cancelled:
+                        accepted = true;
+                        cancelled.Add(memberId);
+                        _ApplyCancelledParentRunConditions(memberId, now);
+                        break;
+                    case GroupMemberCancel.Requested:
+                        accepted = true;
+                        break;
+                }
+            }
+
+            return Task.FromResult(
+                accepted ? new JoinGroupCancellation { Accepted = true, CancelledIds = cancelled } : default
+            );
+        }
+    }
+
+    private enum GroupMemberCancel
+    {
+        Unchanged,
+        Requested,
+        Cancelled,
+    }
+
+    // The single-row cancel's transition for one group row, retried against a row that changed under the swap.
+    private GroupMemberCancel _RequestGroupMemberCancellation(Guid jobId, DateTimeOffset now)
+    {
+        while (true)
+        {
+            if (
+                !_timeJobs.TryGetValue(jobId, out var job)
+                || job.CancelRequested
+                || job.Status is not (JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress)
+            )
+            {
+                return GroupMemberCancel.Unchanged;
+            }
+
+            var updated = _CloneTicker(job);
+            updated.CancelRequested = true;
+            updated.UpdatedAt = now;
+            updated.ChangedAt = _NextChangeMarker();
+
+            var ends =
+                job.Status == JobStatus.Idle && (job.BusinessKey is null || job.Lease.State != RowLeaseState.Active);
+            if (ends)
+            {
+                updated.Status = JobStatus.Cancelled;
+                updated.ExecutedAt = now;
+                updated.Lease = _Revoked(job.Lease);
+            }
+
+            if (!_TryUpdateTimeJob(jobId, updated, job))
+            {
+                continue;
+            }
+
+            _SyncReconcileCandidate(updated);
+            return ends ? GroupMemberCancel.Cancelled : GroupMemberCancel.Requested;
+        }
+    }
+
     public Task<bool?> IsTimeJobCancellationRequestedAsync(Guid jobId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1431,6 +1529,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var released = 0;
         var failed = 0;
         var skipped = 0;
+        var cancelled = 0;
 
         // Swap against the row the decision was made on, not a fresh read: a terminal write or a lease renewal that
         // lands after the scan replaces the row, so the swap fails and the job is left alone, as the EF reclaim's
@@ -1468,6 +1567,24 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         foreach (var job in stalled)
         {
+            // A cancelled fan-out group must not run again or fail its catch, so its rows end Cancelled whatever their
+            // node-death policy.
+            if (_IsCancelledGroupMember(job))
+            {
+                if (tryApply(job, _StoreAttemptEnd(JobAttemptOutcome.Cancelled, now, _LeaseLapsedReason), t =>
+                    {
+                        t.Status = JobStatus.Cancelled;
+                        t.Lease = _Abandoned(t.Lease, now);
+                        t.ExecutedAt = now;
+                    }))
+                {
+                    cancelled++;
+                    _SettleUntimedChildrenOfEndedRow(job.Id, now);
+                }
+
+                continue;
+            }
+
             // Read after the scan: an open that lands later changes the row, so the swap below refuses it.
             var attemptInFlight = _HasAttemptInFlight(_timeJobAttempts, job.Id, job.Lease.Holder);
 
@@ -1535,9 +1652,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 Released = released,
                 MarkedFailed = failed,
                 Skipped = skipped,
+                Cancelled = cancelled,
             }
         );
     }
+
+    private static bool _IsCancelledGroupMember(TTimeJob job) =>
+        job.CancelRequested && (job.JoinPolicy is not null || job.JoinId is not null);
 
     public Task<TTimeJob?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
@@ -2161,6 +2282,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var released = 0;
         var failed = 0;
         var skipped = 0;
+        var cancelled = 0;
 
         // Swap against the row the decision was made on, not a fresh read: a terminal write or a lease renewal that
         // lands after the scan replaces the row, so the swap fails and the job is left alone, as the EF reclaim's
@@ -2201,6 +2323,31 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         foreach (var job in owned)
         {
             var inProgressLapsed = job.Status == JobStatus.InProgress && !_IsLeaseLive(job.Lease, now);
+
+            // A cancelled fan-out group must not run again or fail its catch, so its rows end Cancelled whatever their
+            // node-death policy. A running row still waits for its lease, as every running row does here.
+            if ((job.Status is JobStatus.Idle or JobStatus.Queued || inProgressLapsed) && _IsCancelledGroupMember(job))
+            {
+                var started = job.Status == JobStatus.InProgress;
+                if (
+                    tryApply(
+                        job,
+                        started ? _StoreAttemptEnd(JobAttemptOutcome.Cancelled, now, _NodeNotAliveReason) : null,
+                        t =>
+                        {
+                            t.Status = JobStatus.Cancelled;
+                            t.Lease = _Revoked(t.Lease);
+                            t.ExecutedAt = now;
+                        }
+                    )
+                )
+                {
+                    cancelled++;
+                    _SettleUntimedChildrenOfEndedRow(job.Id, now);
+                }
+
+                continue;
+            }
 
             var release =
                 job.Status is JobStatus.Idle or JobStatus.Queued
@@ -2281,6 +2428,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 Released = released,
                 MarkedFailed = failed,
                 Skipped = skipped,
+                Cancelled = cancelled,
             }
         );
     }

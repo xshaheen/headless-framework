@@ -737,57 +737,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 {
                     var dbContext = attempt.DbContext;
 
-                    var affected = await dbContext
-                        .Set<TTimeJob>()
-                        .Where(x => x.Id == jobId && !x.CancelRequested)
-                        .Where(x =>
-                            x.Status == JobStatus.Idle
-                            || x.Status == JobStatus.Queued
-                            || x.Status == JobStatus.InProgress
-                        )
-                        .ExecuteUpdateAsync(
-                            setters =>
-                                setters
-                                    .SetChangedAt()
-                                    .SetProperty(x => x.CancelRequested, valueExpression: true)
-                                    .SetProperty(
-                                        x => x.Status,
-                                        x =>
-                                            x.Status == JobStatus.Idle
-                                            && (x.BusinessKey == null || x.Lease.State != RowLeaseState.Active)
-                                                ? JobStatus.Cancelled
-                                                : x.Status
-                                    )
-                                    .SetProperty(
-                                        x => x.ExecutedAt,
-                                        x =>
-                                            x.Status == JobStatus.Idle
-                                            && (x.BusinessKey == null || x.Lease.State != RowLeaseState.Active)
-                                                ? DateTime.UtcNow
-                                                : x.ExecutedAt
-                                    )
-                                    // A cancel that terminalizes the row revokes any lease on it in the same
-                                    // statement, so an attempt still holding it is refused at its next write. Both
-                                    // assignments read the pre-update row, so they judge the same lease.
-                                    .SetProperty(
-                                        x => x.Lease.State,
-                                        x =>
-                                            x.Status == JobStatus.Idle
-                                            && x.BusinessKey == null
-                                            && x.Lease.State == RowLeaseState.Active
-                                                ? RowLeaseState.Revoked
-                                                : x.Lease.State
-                                    )
-                                    .SetProperty(
-                                        x => x.Lease.TakeoverCount,
-                                        x =>
-                                            x.Status == JobStatus.Idle
-                                            && x.BusinessKey == null
-                                            && x.Lease.State == RowLeaseState.Active
-                                                ? 0
-                                                : x.Lease.TakeoverCount
-                                    )
-                                    .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                    var affected = await _RequestCancellationAsync(
+                            dbContext.Set<TTimeJob>().Where(x => x.Id == jobId),
                             cancellationToken
                         )
                         .ConfigureAwait(false);
@@ -818,6 +769,150 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     // released-child scheduler wake (RestartIfNeeded) is threaded through the same path as the
                     // executor/sweep reconcile — and by the poll-time / sweep reconcile as a backstop.
                     return true;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    // The single-row cancel transition: an Idle row ends Cancelled and gives up any lease on it, and a claimed row keeps
+    // its status with the request recorded. Matches only rows still waiting or running with no request recorded.
+    private static Task<int> _RequestCancellationAsync(
+        IQueryable<TTimeJob> rows,
+        CancellationToken cancellationToken
+    ) =>
+        rows.Where(x => !x.CancelRequested)
+            .Where(x => x.Status == JobStatus.Idle || x.Status == JobStatus.Queued || x.Status == JobStatus.InProgress)
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetChangedAt()
+                        .SetProperty(x => x.CancelRequested, valueExpression: true)
+                        .SetProperty(
+                            x => x.Status,
+                            x =>
+                                x.Status == JobStatus.Idle
+                                && (x.BusinessKey == null || x.Lease.State != RowLeaseState.Active)
+                                    ? JobStatus.Cancelled
+                                    : x.Status
+                        )
+                        .SetProperty(
+                            x => x.ExecutedAt,
+                            x =>
+                                x.Status == JobStatus.Idle
+                                && (x.BusinessKey == null || x.Lease.State != RowLeaseState.Active)
+                                    ? DateTime.UtcNow
+                                    : x.ExecutedAt
+                        )
+                        // A cancel that terminalizes the row revokes any lease on it in the same
+                        // statement, so an attempt still holding it is refused at its next write. Both
+                        // assignments read the pre-update row, so they judge the same lease.
+                        .SetProperty(
+                            x => x.Lease.State,
+                            x =>
+                                x.Status == JobStatus.Idle
+                                && x.BusinessKey == null
+                                && x.Lease.State == RowLeaseState.Active
+                                    ? RowLeaseState.Revoked
+                                    : x.Lease.State
+                        )
+                        .SetProperty(
+                            x => x.Lease.TakeoverCount,
+                            x =>
+                                x.Status == JobStatus.Idle
+                                && x.BusinessKey == null
+                                && x.Lease.State == RowLeaseState.Active
+                                    ? 0
+                                    : x.Lease.TakeoverCount
+                        )
+                        .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                cancellationToken
+            );
+
+    public async Task<JoinGroupCancellation> RequestJoinGroupCancellationAsync(
+        Guid fanOutId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return await JobsStoreTransaction
+            .ExecuteAsync<TDbContext, JoinGroupCancellation>(
+                DbContextFactory,
+                async (attempt, _) =>
+                {
+                    var jobs = attempt.DbContext.Set<TTimeJob>();
+
+                    // A succeeded fan-out row is final, so reading it without a lock cannot admit a group the row
+                    // would later refuse.
+                    var fanOutDone = await jobs.AsNoTracking()
+                        .AnyAsync(
+                            x => x.Id == fanOutId && (x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone),
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    if (!fanOutDone)
+                    {
+                        return JoinGroupCancellation.Refused;
+                    }
+
+                    var joinId = await jobs.AsNoTracking()
+                        .Where(x => x.ParentId == fanOutId && x.JoinPolicy != null)
+                        .Select(x => (Guid?)x.Id)
+                        .FirstOrDefaultAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                    if (joinId is not { } join)
+                    {
+                        return JoinGroupCancellation.Refused;
+                    }
+
+                    var joinLive = await jobs.AsNoTracking()
+                        .AnyAsync(
+                            x =>
+                                x.Id == join
+                                && (
+                                    x.Status == JobStatus.Idle
+                                    || x.Status == JobStatus.Queued
+                                    || x.Status == JobStatus.InProgress
+                                ),
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    if (!joinLive)
+                    {
+                        return JoinGroupCancellation.Refused;
+                    }
+
+                    // The rows that may end here. The conditional update re-judges each under its row lock, so one a
+                    // concurrent claim takes in between keeps its new status and is filtered out again below.
+                    var waitingIds = await jobs.AsNoTracking()
+                        .Where(x => (x.Id == join || x.JoinId == join) && x.Status == JobStatus.Idle)
+                        .Where(x => !x.CancelRequested)
+                        .Select(x => x.Id)
+                        .ToArrayAsync(cancellationToken)
+                        .ConfigureAwait(false);
+
+                    // The join's row lock is taken before any branch's, so this never waits on a branch write that
+                    // waits on the join.
+                    var affected = await _RequestCancellationAsync(jobs.Where(x => x.Id == join), cancellationToken)
+                        .ConfigureAwait(false);
+                    affected += await _RequestCancellationAsync(jobs.Where(x => x.JoinId == join), cancellationToken)
+                        .ConfigureAwait(false);
+                    if (affected == 0)
+                    {
+                        return JoinGroupCancellation.Refused;
+                    }
+
+                    var cancelledIds = await jobs.AsNoTracking()
+                        .Where(x => ((IEnumerable<Guid>)waitingIds).Contains(x.Id) && x.Status == JobStatus.Cancelled)
+                        .Select(x => x.Id)
+                        .ToArrayAsync(cancellationToken)
+                        .ConfigureAwait(false);
+
+                    await _ApplyCancelledParentRunConditionsAsync(attempt.DbContext, cancelledIds, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    await attempt.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+                    return new JoinGroupCancellation { Accepted = true, CancelledIds = cancelledIds };
                 },
                 cancellationToken
             )
@@ -948,14 +1043,30 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
     }
 
-    private static async Task _ApplyCancelledParentRunConditionsAsync(
+    private static Task _ApplyCancelledParentRunConditionsAsync(
         TDbContext dbContext,
         Guid parentId,
         CancellationToken cancellationToken
+    ) => _ApplyCancelledParentRunConditionsAsync(dbContext, [parentId], cancellationToken);
+
+    private static async Task _ApplyCancelledParentRunConditionsAsync(
+        TDbContext dbContext,
+        Guid[] parentIds,
+        CancellationToken cancellationToken
     )
     {
+        if (parentIds.Length == 0)
+        {
+            return;
+        }
+
         var jobs = dbContext.Set<TTimeJob>();
-        await jobs.Where(x => x.ParentId == parentId && x.Status == JobStatus.Idle && x.ExecutionTime == null)
+        await jobs.Where(x =>
+                x.ParentId != null
+                && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
+                && x.Status == JobStatus.Idle
+                && x.ExecutionTime == null
+            )
             .Where(x =>
                 x.RunCondition == RunCondition.OnCancelled
                 || x.RunCondition == RunCondition.OnFailureOrCancelled
@@ -973,7 +1084,12 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
 
         var rejectedIds = await jobs.AsNoTracking()
-            .Where(x => x.ParentId == parentId && x.Status == JobStatus.Idle && x.ExecutionTime == null)
+            .Where(x =>
+                x.ParentId != null
+                && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
+                && x.Status == JobStatus.Idle
+                && x.ExecutionTime == null
+            )
             .Where(x =>
                 x.RunCondition == null
                 || (
@@ -1431,6 +1547,64 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     // invoked user code so their budget is untouched, while an InProgress row is a STARTED attempt lost
                     // to node death — it consumes one retry-budget unit, per the NodeDeathPolicy.Retry contract (see
                     // ReclaimStalledTimeJobsAsync for the crash-loop rationale).
+                    // The rows the terminal arms end, whose untimed children no executor will run or skip.
+                    List<Guid> ended = [];
+
+                    // A cancelled fan-out group must not run again or fail its catch, so its rows end Cancelled whatever
+                    // their node-death policy. This arm runs first, so the policy arms below no longer match them.
+                    var cancelled = await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
+                            dbContext,
+                            dbContext
+                                .Set<TTimeJob>()
+                                .WhereOwnedBy(instanceIdentifier)
+                                .Where(x => x.Status == JobStatus.InProgress)
+                                .WhereLeaseExpiredUsingDatabaseClock()
+                                .WhereCancelledJoinGroupMember(),
+                            setter =>
+                                setter
+                                    .SetChangedAt()
+                                    .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                    .EndLease(RowLeaseState.Revoked)
+                                    .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
+                                    .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                            _StoreAttemptEnd(JobAttemptOutcome.Cancelled, _NodeNotAliveReason),
+                            movedIds: ended
+                        )
+                        .ConfigureAwait(false);
+
+                    // A row that never started has no attempt to close.
+                    var notStartedCancelledIds = await dbContext
+                        .Set<TTimeJob>()
+                        .AsNoTracking()
+                        .WhereOwnedBy(instanceIdentifier)
+                        .Where(x => x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
+                        .WhereCancelledJoinGroupMember()
+                        .Select(x => x.Id)
+                        .ToArrayAsync(CancellationToken.None)
+                        .ConfigureAwait(false);
+                    if (notStartedCancelledIds.Length > 0)
+                    {
+                        cancelled += await dbContext
+                            .Set<TTimeJob>()
+                            .Where(x =>
+                                ((IEnumerable<Guid>)notStartedCancelledIds).Contains(x.Id)
+                                && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
+                            )
+                            .WhereOwnedBy(instanceIdentifier)
+                            .ExecuteUpdateAsync(
+                                setter =>
+                                    setter
+                                        .SetChangedAt()
+                                        .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                        .EndLease(RowLeaseState.Revoked)
+                                        .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
+                                        .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                                CancellationToken.None
+                            )
+                            .ConfigureAwait(false);
+                        ended.AddRange(notStartedCancelledIds);
+                    }
+
                     var releasedNotStarted = await dbContext
                         .Set<TTimeJob>()
                         .WhereOwnedBy(instanceIdentifier)
@@ -1467,9 +1641,6 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         .ConfigureAwait(false);
 
                     var released = releasedNotStarted + releasedInterrupted;
-
-                    // The rows the terminal arms end, whose untimed children no executor will run or skip.
-                    List<Guid> ended = [];
 
                     // MarkFailed: non-idempotent job that must not retry on node death — terminal Failed, once the
                     // lease lapsed.
@@ -1531,6 +1702,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         Released = released,
                         MarkedFailed = failed,
                         Skipped = skipped,
+                        Cancelled = cancelled,
                     };
                 },
                 CancellationToken.None
@@ -1808,6 +1980,25 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     // The rows the terminal arms end, whose untimed children no executor will run or skip.
                     List<Guid> ended = [];
 
+                    // A cancelled fan-out group must not run again or fail its catch, so its rows end Cancelled whatever
+                    // their node-death policy. This arm runs first, so the policy arms below no longer match them.
+                    var cancelled = await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
+                            dbContext,
+                            set.WhereLeaseExpiredUsingDatabaseClock()
+                                .Where(x => x.Status == JobStatus.InProgress)
+                                .WhereCancelledJoinGroupMember(),
+                            setter =>
+                                setter
+                                    .SetChangedAt()
+                                    .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                    .EndLease(RowLeaseState.Abandoned)
+                                    .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
+                                    .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                            _StoreAttemptEnd(JobAttemptOutcome.Cancelled, _LeaseLapsedReason),
+                            movedIds: ended
+                        )
+                        .ConfigureAwait(false);
+
                     // The reclaim writes run under CancellationToken.None (mirroring the dead-node sweep): a host-stop
                     // racing the sweep must not tear down a per-policy transition mid-statement and revert the whole
                     // transaction. The Retry arm increments RetryCount: an InProgress row with a lapsed lease
@@ -1883,6 +2074,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         Released = released,
                         MarkedFailed = failed,
                         Skipped = skipped,
+                        Cancelled = cancelled,
                     };
                 },
                 cancellationToken

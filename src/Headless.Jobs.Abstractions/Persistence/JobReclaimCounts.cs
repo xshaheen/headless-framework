@@ -28,8 +28,15 @@ public readonly record struct JobReclaimCounts
     /// <summary>Running rows ended as <c>Skipped</c> under <see cref="NodeDeathPolicy.Skip" />.</summary>
     public int Skipped { get; init; }
 
+    /// <summary>
+    /// Fan-out group rows (a join or one of its branches) with a recorded cancellation request, ended as
+    /// <c>Cancelled</c> whatever their <see cref="NodeDeathPolicy" />: the group was cancelled, so running them again or
+    /// failing them would contradict the request.
+    /// </summary>
+    public int Cancelled { get; init; }
+
     /// <summary>Gets every row the sweep moved.</summary>
-    public int Total => Released + MarkedFailed + Skipped;
+    public int Total => Released + MarkedFailed + Skipped + Cancelled;
 
     /// <summary>Adds two sweeps' counts, action by action.</summary>
     /// <param name="left">The first sweep's counts.</param>
@@ -42,6 +49,7 @@ public readonly record struct JobReclaimCounts
             Released = left.Released + right.Released,
             MarkedFailed = left.MarkedFailed + right.MarkedFailed,
             Skipped = left.Skipped + right.Skipped,
+            Cancelled = left.Cancelled + right.Cancelled,
         };
     }
 

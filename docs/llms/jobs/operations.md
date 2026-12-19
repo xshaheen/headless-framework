@@ -178,7 +178,7 @@ Tag values:
 | `headless.jobs.function` | A job identity this host registers, or `_other` for any other name read from a stored row, so a stray row cannot grow the series without limit |
 | `headless.jobs.outcome` | `succeeded` (including a success the fallback sweep recorded), `failed`, `cancelled`, `skipped`, or `lease_lost`. The first four count once the store holds that status. `lease_lost` is not a status: the run stopped without owning its row, counted once per run, and its `OnNodeDeath` policy settles it on reclaim. A run a graceful stop hands back records nothing |
 | `headless.jobs.reclaim.reason` | `lease_expired` (a lease lapsed), `dead_node` (membership declared the owner dead), or `orphaned_owner` (the owner is absent from membership) |
-| `headless.jobs.reclaim.action` | `released` (back to `Idle`), `marked_failed` (`MarkFailed`), or `skipped` (`Skip`) |
+| `headless.jobs.reclaim.action` | `released` (back to `Idle`), `marked_failed` (`MarkFailed`), `skipped` (`Skip`), or `cancelled` (a fan-out branch or join whose group was cancelled) |
 | `error.type` | Fully qualified type name of the exception behind a `failed` outcome; absent on other outcomes |
 | `headless.jobs.lease_loss.reason` | On `lease_lost` only, the first reason the run lost its row: `renewal_unmatched`, `renewal_timed_out`, `renewal_failed`, `membership_lost`, `row_not_owned`, `retry_write_unmatched`, `completion_rejected`, `release_unmatched`, `release_failed`, or `start_rejected` (the write that starts a chain child matched no row) |
 | `headless.jobs.retry.kind` | `in_process` (the failure policy retried inside the run) or `recovery` (a run claimed with attempts already spent) |

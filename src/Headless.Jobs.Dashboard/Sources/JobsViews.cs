@@ -44,6 +44,15 @@ internal static class JobsViews
             TraceId = TraceIdOf(run.TraceParent),
         };
 
+    public static DashboardObject ToObject(string moduleId, JobsChildRun child) =>
+        new()
+        {
+            Target = Ref(moduleId, RunKind, child.Id.ToString()),
+            Title = child.Function,
+            Status = child.Status.ToString(),
+            TraceId = TraceIdOf(child.TraceParent),
+        };
+
     public static DashboardObject ToObject(string moduleId, CronJobEntity cronJob) =>
         new()
         {
@@ -236,6 +245,8 @@ internal sealed record JobsRunView(
     string? Description,
     Guid? CronJobId,
     Guid? ParentId,
+    Guid? JoinId,
+    JoinPolicy? JoinPolicy,
     string? BusinessKey,
     bool CancelRequested,
     string Version
@@ -274,6 +285,8 @@ internal sealed record JobsRunView(
             run.Description,
             run.CronJobId,
             run.ParentId,
+            run.JoinId,
+            run.JoinPolicy,
             run.BusinessKey,
             run.CancelRequested,
             run.ChangedAt.Ticks.ToString(CultureInfo.InvariantCulture)
@@ -282,7 +295,15 @@ internal sealed record JobsRunView(
 }
 
 /// <summary>A run with its chain children, as the run page shows it.</summary>
-internal sealed record JobsRunDetail(JobsRunView Run, IReadOnlyList<Guid> Children);
+/// <remarks><see cref="Branches"/> is set only for a fan-out join: each branch of its group and where it stands.</remarks>
+internal sealed record JobsRunDetail(
+    JobsRunView Run,
+    IReadOnlyList<Guid> Children,
+    IReadOnlyList<JobsJoinBranchView>? Branches = null
+);
+
+/// <summary>One branch of a fan-out join's group.</summary>
+internal sealed record JobsJoinBranchView(Guid Id, string Function, JobStatus Status);
 
 /// <summary>
 /// One page of runs and the next page's cursor; the first page also carries the count, capped at

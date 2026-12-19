@@ -56,7 +56,9 @@ import {
   attemptTones,
   fetchAttempts,
   fetchRun,
+  branchSummary,
   isFinished,
+  joinPolicyLabel,
   kindLabel,
   markDone,
   runStatusMark,
@@ -65,6 +67,7 @@ import {
   useJobsCommands,
   useModuleNavigate,
   type Attempt,
+  type JoinBranch,
   type Pending,
   type Run,
   type RunStatus,
@@ -748,7 +751,15 @@ export function RunPayload({ runId }: { runId: string }) {
   )
 }
 
-function RunChain({ run, steps }: { run: Pick<Run, 'parentId'>; steps: readonly string[] }) {
+function RunChain({
+  run,
+  steps,
+  branches,
+}: {
+  run: Pick<Run, 'parentId' | 'joinId' | 'joinPolicy'>
+  steps: readonly string[]
+  branches: readonly JoinBranch[] | undefined
+}) {
   const step = (id: string) => (
     <Link key={id} to={`/jobs/runs/${encodeURIComponent(id)}`}>
       <Mono>{id}</Mono>
@@ -761,6 +772,20 @@ function RunChain({ run, steps }: { run: Pick<Run, 'parentId'>; steps: readonly 
         {run.parentId ? step(run.parentId) : 'Nothing: this run starts its chain'}
       </GridField>
       <GridField label="Steps after this run">{steps.length > 0 ? steps.map(step) : 'None'}</GridField>
+      <Optional label="Joins into" span={2} value={run.joinId ? step(run.joinId) : undefined} />
+      <Optional label="Join policy" span={2} value={run.joinPolicy ? joinPolicyLabel(run.joinPolicy) : undefined} />
+      <Optional
+        label="Branches"
+        span={2}
+        value={
+          run.joinPolicy && branches ? (
+            <>
+              {branchSummary(branches)}
+              {branches.map((branch) => step(branch.id))}
+            </>
+          ) : undefined
+        }
+      />
     </FieldGrid>
   )
 }
@@ -830,7 +855,9 @@ export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; p
         {
           id: 'chain',
           label: 'Chain',
-          content: chain ? <RunChain run={run} steps={detail.data?.children ?? []} /> : null,
+          content: chain ? (
+            <RunChain run={run} steps={detail.data?.children ?? []} branches={detail.data?.branches} />
+          ) : null,
         },
       ]}
     />

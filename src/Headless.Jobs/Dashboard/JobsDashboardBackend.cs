@@ -96,9 +96,34 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
 
     public async Task<IReadOnlyList<Guid>> GetChildIdsAsync(Guid timeJobId, CancellationToken cancellationToken)
     {
+        var children = await GetChildrenAsync(timeJobId, cancellationToken).ConfigureAwait(false);
+
+        return [.. children.Select(static child => child.Id)];
+    }
+
+    public async Task<IReadOnlyList<JobsChildRun>> GetChildrenAsync(Guid timeJobId, CancellationToken cancellationToken)
+    {
         var job = await Store.GetTimeJobByIdAsync(timeJobId, cancellationToken).ConfigureAwait(false);
 
-        return job is null ? [] : [.. job.Children.Select(static child => child.Id)];
+        return job is null
+            ? []
+            :
+            [
+                .. job.Children.Select(static child => new JobsChildRun(
+                    child.Id,
+                    child.Function,
+                    child.Status,
+                    child.TraceParent
+                )),
+            ];
+    }
+
+    public async Task<IReadOnlyList<JobJoinBranch>> GetJoinBranchesAsync(
+        Guid joinId,
+        CancellationToken cancellationToken
+    )
+    {
+        return await Store.GetJoinBranchesAsync(joinId, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<JobAttemptEntity>> GetAttemptsAsync(

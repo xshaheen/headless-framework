@@ -141,6 +141,8 @@ internal sealed class JobsMetrics
 
     internal const string ReclaimActionSkipped = "skipped";
 
+    internal const string ReclaimActionCancelled = "cancelled";
+
     internal const string RetryKindInProcess = "in_process";
 
     internal const string RetryKindRecovery = "recovery";
@@ -368,6 +370,7 @@ internal sealed class JobsMetrics
         _AddReclaims(reason, ReclaimActionReleased, counts.Released);
         _AddReclaims(reason, ReclaimActionMarkedFailed, counts.MarkedFailed);
         _AddReclaims(reason, ReclaimActionSkipped, counts.Skipped);
+        _AddReclaims(reason, ReclaimActionCancelled, counts.Cancelled);
     }
 
     private void _AddReclaims(string reason, string action, int count)

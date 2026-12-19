@@ -401,7 +401,17 @@ export function server({
         throw new DashboardApiError(404, 'Not found')
       }
 
-      return { run: row, children: [] }
+      return {
+        run: row,
+        children: [],
+        ...(row.joinPolicy
+          ? {
+              branches: runs
+                .filter((candidate) => candidate.joinId === row.id)
+                .map(({ id, function: fn, status }) => ({ id, function: fn, status })),
+            }
+          : {}),
+      }
     }
 
     if (request.method === 'GET' && request.path === 'jobs/functions') {
