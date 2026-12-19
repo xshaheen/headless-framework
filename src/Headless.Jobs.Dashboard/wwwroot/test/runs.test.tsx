@@ -329,8 +329,12 @@ describe('jobs runs list', () => {
     await actor.click(await within(panel(join.id)).findByRole('tab', { name: 'Chain' }))
     expect(field(panel(join.id), 'Join policy')).toBe('Runs when every branch succeeds')
     await waitFor(() => expect(field(panel(join.id), 'Branches')).toContain('1 of 2 ended'))
-    expect(field(panel(join.id), 'Branches')).toContain(done.id)
-    expect(field(panel(join.id), 'Branches')).toContain(busy.id)
+    expect(
+      within(panel(join.id)).getByRole('link', { name: new RegExp(`^a\\.busy, In progress ${busy.id}$`) }),
+    ).toBeTruthy()
+    expect(
+      within(panel(join.id)).getByRole('link', { name: new RegExp(`^a\\.done, Succeeded ${done.id}$`) }),
+    ).toBeTruthy()
 
     await actor.click(screen.getByRole('row', { name: /a\.busy/ }))
     await actor.click(await within(panel(busy.id)).findByRole('tab', { name: 'Chain' }))

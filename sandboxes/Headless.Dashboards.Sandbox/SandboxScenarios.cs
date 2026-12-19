@@ -63,6 +63,8 @@ public static class SandboxScenarios
             "Five time jobs that fail with the same cause and a different order id in each message: one Needs you item.",
         ["chain-failed-middle"] =
             "Three-step chain whose second step fails: the first succeeds and the third never runs.",
+        ["fan-out-join"] =
+            "Workflow that fans out three branches after its first step: one succeeds, one fails, one reports progress for about 60 s; the join runs once all three end.",
         ["cron-no-overlap-failing"] =
             "Cron definition every 10 s under the skip overlap policy whose occurrences run 15 s, then fail: skipped and failed occurrences.",
         ["cron-paused"] = "Cron definition every 5 minutes, paused as soon as it is created.",
@@ -165,6 +167,7 @@ public static class SandboxScenarios
             ],
             "failures-by-id" => await _EnqueueOrderSyncFailuresAsync(jobs, cancellationToken),
             "chain-failed-middle" => [_Id(await jobs.EnqueueAsync(_FailedMiddleChain(), cancellationToken))],
+            "fan-out-join" => [_Id(await jobs.EnqueueAsync(_FanOutJoin(), cancellationToken))],
             "cron-no-overlap-failing" => [_Id(await _AddNoOverlapFailingCronAsync(cronJobs, cancellationToken))],
             "cron-paused" => [_Id(await _AddPausedCronAsync(jobs, cancellationToken))],
             "cancel-stubborn" => [_Id(await jobs.EnqueueAsync<StubbornJob>(_NoRetries, cancellationToken))],
@@ -284,6 +287,26 @@ public static class SandboxScenarios
             .Then(new ChainStepArgs("ship order", Fails: false), _NoRetries);
 
         return chain.Build();
+    }
+
+    // AllCompleted runs the join whatever the branches end as, so the failed branch shows beside the others while the
+    // slow one keeps the group open for about a minute.
+    private static JobWorkflow _FanOutJoin()
+    {
+        var workflow = JobWorkflow.Start(new ChainStepArgs("plan shipment", Fails: false), _NoRetries);
+        workflow
+            .Root.FanOut(branches =>
+                branches
+                    .Add(new ChainStepArgs("pack items", Fails: false), _NoRetries)
+                    .Add(new ChainStepArgs("charge card", Fails: true), _NoRetries)
+                    .Add(
+                        new ProgressJobArgs(Steps: 120, StepDelayMs: 500, FailAtStep: null, Label: "labels"),
+                        _NoRetries
+                    )
+            )
+            .Join(new ChainStepArgs("ship order", Fails: false), JoinPolicy.AllCompleted, _NoRetries);
+
+        return workflow.Build();
     }
 
     // The scheduler's recurring API takes no overlap policy, so the definition goes through the cron job manager, which

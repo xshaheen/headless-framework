@@ -781,7 +781,12 @@ function RunChain({
           run.joinPolicy && branches ? (
             <>
               {branchSummary(branches)}
-              {branches.map((branch) => step(branch.id))}
+              {branches.map((branch) => (
+                // Every branch of a group often runs the same function, so the status says which one is still open.
+                <Link key={branch.id} to={`/jobs/runs/${encodeURIComponent(branch.id)}`}>
+                  {branch.function}, {statusLabel(branch.status)} <Mono>{branch.id}</Mono>
+                </Link>
+              ))}
             </>
           ) : undefined
         }
