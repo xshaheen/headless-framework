@@ -82,11 +82,85 @@ public sealed class JoinDecisionTests : TestBase
         updates.Should().NotContain(x => x.Status == JobStatus.Succeeded || x.Status == JobStatus.Failed);
     }
 
+    [Fact]
+    public async Task reclaimed_join_with_retries_left_runs_its_handler()
+    {
+        var (handler, _, updates) = _Create([_Branch(JobStatus.Succeeded)], cancelRequested: false);
+        var invoked = 0;
+
+        // A reclaim charged one retry for the lost attempt, which the budget still covers.
+        await handler.ExecuteTaskAsync(
+            _Join(JoinPolicy.AllSucceeded, () => invoked++, retries: 1, retryCount: 1),
+            isDue: false,
+            AbortToken
+        );
+
+        invoked.Should().Be(1);
+        updates.Should().Contain(x => x.Status == JobStatus.Succeeded);
+    }
+
+    [Fact]
+    public async Task reclaimed_join_past_its_retries_fails_without_running()
+    {
+        var (handler, _, updates) = _Create([_Branch(JobStatus.Succeeded)], cancelRequested: false);
+        var invoked = 0;
+
+        await handler.ExecuteTaskAsync(
+            _Join(JoinPolicy.AllSucceeded, () => invoked++, retries: 1, retryCount: 2),
+            isDue: false,
+            AbortToken
+        );
+
+        invoked.Should().Be(0);
+        updates
+            .Should()
+            .ContainSingle(x =>
+                x.Status == JobStatus.Failed
+                && x.FailureFingerprint == JobFailureFingerprints.RetryBudgetExhaustedByRecovery
+            );
+    }
+
+    [Fact]
+    public async Task reclaimed_join_past_its_retries_still_waits_while_a_branch_is_pending()
+    {
+        var (handler, _, updates) = _Create([_Branch(JobStatus.InProgress)], cancelRequested: false);
+        var invoked = 0;
+
+        await handler.ExecuteTaskAsync(
+            _Join(JoinPolicy.AllSucceeded, () => invoked++, retries: 1, retryCount: 2),
+            isDue: false,
+            AbortToken
+        );
+
+        invoked.Should().Be(0);
+        updates.Should().ContainSingle(x => x.Status == JobStatus.Idle && x.ReleaseLock);
+        updates.Should().NotContain(x => x.Status == JobStatus.Failed, "the group decides before the retry budget");
+    }
+
+    [Fact]
+    public async Task reclaimed_join_past_its_retries_with_a_requested_cancel_ends_cancelled()
+    {
+        var (handler, _, updates) = _Create([_Branch(JobStatus.Succeeded)], cancelRequested: true);
+        var invoked = 0;
+
+        await handler.ExecuteTaskAsync(
+            _Join(JoinPolicy.AllSucceeded, () => invoked++, retries: 1, retryCount: 2),
+            isDue: false,
+            AbortToken
+        );
+
+        invoked.Should().Be(0);
+        updates.Should().Contain(x => x.Status == JobStatus.Cancelled);
+        updates.Should().NotContain(x => x.Status == JobStatus.Failed);
+    }
+
     private static JobJoinBranch _Branch(JobStatus status) => new(Guid.NewGuid(), "branch", status);
 
-    private static JobExecutionState _Join(JoinPolicy policy, Action onRun) =>
+    private static JobExecutionState _Join(JoinPolicy policy, Action onRun, int retries = 0, int retryCount = 0) =>
         new()
         {
+            Retries = retries,
+            RetryCount = retryCount,
             JobId = Guid.NewGuid(),
             ParentId = Guid.NewGuid(),
             FunctionName = "join",

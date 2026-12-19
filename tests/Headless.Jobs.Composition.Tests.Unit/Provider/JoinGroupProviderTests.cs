@@ -172,6 +172,38 @@ public sealed class JoinGroupProviderTests : TestBase
             .BeFalse("a second cancel finds nothing left to record");
     }
 
+    [Fact]
+    public async Task group_cancel_records_a_request_on_a_join_a_node_already_claimed()
+    {
+        var provider = _Create();
+        var (fanOut, first, second, join) = _Group(JobStatus.Succeeded, JobStatus.Succeeded);
+        join.Status = JobStatus.Queued;
+        join.Lease = TestLeases.Held("node-b", _Now.AddMinutes(5));
+        await provider.AddTimeJobsAsync([fanOut, first, second, join], AbortToken);
+
+        var result = await provider.RequestJoinGroupCancellationAsync(fanOut.Id, AbortToken);
+
+        result.Accepted.Should().BeTrue();
+        result.CancelledIds.Should().BeEmpty("the claimed join ends when its executor reads the request");
+        var stored = (await provider.GetTimeJobByIdAsync(join.Id, AbortToken))!;
+        stored.Status.Should().Be(JobStatus.Queued);
+        stored.CancelRequested.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task an_overdue_join_whose_release_was_lost_is_taken_by_the_fallback_claim()
+    {
+        var provider = _Create();
+        var (fanOut, first, second, join) = _Group(JobStatus.Succeeded, JobStatus.Failed);
+        join.ExecutionTime = _Now.AddMinutes(-2);
+        await provider.AddTimeJobsAsync([fanOut, first, second, join], AbortToken);
+
+        // No release ran after the last branch, as after a crash right after its terminal write.
+        var claimed = await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken);
+
+        claimed.Should().Contain(x => x.Id == join.Id);
+    }
+
     [Theory]
     [InlineData(JobStatus.Failed)]
     [InlineData(JobStatus.InProgress)]
