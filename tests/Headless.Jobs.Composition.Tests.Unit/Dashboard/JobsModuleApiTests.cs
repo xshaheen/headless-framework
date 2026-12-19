@@ -217,6 +217,43 @@ public sealed class JobsModuleApiTests : TestBase
         attempts.GetProperty("items").ValueKind.Should().Be(JsonValueKind.Array);
     }
 
+    [Fact]
+    public async Task should_answer_a_join_with_its_policy_and_each_branch_of_its_group()
+    {
+        // given: a succeeded fan-out step whose two branches feed one join
+        await using var host = await _StartAsync();
+        var fanOut = JobsModuleNode.IdleJob(_time.GetUtcNow());
+        fanOut.Status = JobStatus.Succeeded;
+        var join = JobsModuleNode.IdleJob(_time.GetUtcNow());
+        join.ParentId = fanOut.Id;
+        join.JoinPolicy = JoinPolicy.AllSucceeded;
+        var done = JobsModuleNode.IdleJob(_time.GetUtcNow());
+        done.ParentId = fanOut.Id;
+        done.JoinId = join.Id;
+        done.Status = JobStatus.Succeeded;
+        var waiting = JobsModuleNode.IdleJob(_time.GetUtcNow());
+        waiting.ParentId = fanOut.Id;
+        waiting.JoinId = join.Id;
+        await host.Store.AddTimeJobsAsync([fanOut, join, done, waiting], AbortToken);
+
+        // when
+        var joinDetail = await host.GetAsync("/runs/" + join.Id);
+        var branchDetail = await host.GetAsync("/runs/" + waiting.Id);
+
+        // then
+        joinDetail.GetProperty("run").GetProperty("joinPolicy").GetString().Should().Be("AllSucceeded");
+        joinDetail
+            .GetProperty("branches")
+            .EnumerateArray()
+            .Select(static branch => (branch.GetProperty("id").GetGuid(), branch.GetProperty("status").GetString()))
+            .Should()
+            .BeEquivalentTo([(done.Id, "Succeeded"), (waiting.Id, "Idle")]);
+        branchDetail.GetProperty("run").GetProperty("joinId").GetGuid().Should().Be(join.Id);
+        (branchDetail.TryGetProperty("branches", out var branches) && branches.ValueKind != JsonValueKind.Null)
+            .Should()
+            .BeFalse();
+    }
+
     [Theory]
     [InlineData("/runs/not-a-guid")]
     [InlineData("/runs/00000000-0000-0000-0000-00000000abcd")]

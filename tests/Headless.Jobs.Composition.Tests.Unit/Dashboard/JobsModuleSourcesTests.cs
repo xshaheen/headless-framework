@@ -412,6 +412,43 @@ public sealed class JobsModuleSourcesTests : TestBase
     }
 
     [Fact]
+    public async Task should_relate_a_fan_out_step_to_every_branch_of_its_group_with_each_state()
+    {
+        // given
+        await using var node = JobsModuleNode.Create(_time);
+        var fanOut = JobsModuleNode.IdleJob(_time.GetUtcNow());
+        fanOut.Status = JobStatus.Succeeded;
+        var first = JobsModuleNode.IdleJob(_time.GetUtcNow());
+        first.ParentId = fanOut.Id;
+        first.Status = JobStatus.Failed;
+        var second = JobsModuleNode.IdleJob(_time.GetUtcNow());
+        second.ParentId = fanOut.Id;
+        await node.Store.AddTimeJobsAsync([fanOut, first, second], AbortToken);
+
+        // when
+        var groups = await node.Module.GetRelatedAsync(
+            new DashboardRelatedRequest
+            {
+                Target = new ObjectRef
+                {
+                    Module = "jobs",
+                    Kind = "run",
+                    Id = fanOut.Id.ToString(),
+                },
+                User = _User,
+            },
+            AbortToken
+        );
+
+        // then
+        var chain = groups.Should().ContainSingle(group => group.Id == "jobs.chain").Subject;
+        chain
+            .Items.Select(static item => (item.Target.Id, item.Status))
+            .Should()
+            .BeEquivalentTo([(first.Id.ToString(), "Failed"), (second.Id.ToString(), "Idle")]);
+    }
+
+    [Fact]
     public async Task should_stamp_an_idle_run_with_its_due_time_and_a_finished_run_with_when_its_window_opened()
     {
         // given
