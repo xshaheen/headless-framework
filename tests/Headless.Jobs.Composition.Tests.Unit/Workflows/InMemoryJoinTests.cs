@@ -26,10 +26,21 @@ public sealed class InMemoryJoinTests : TestBase
     public Task should_refuse_edits_and_deletes_that_change_a_stored_group() =>
         _RunAsync(JobsJoinScenarios.StoredGroupRefusesShapeChangesAsync);
 
+    [Fact]
+    public Task should_cancel_the_group_of_a_succeeded_fan_out() =>
+        _RunAsync(JobsJoinScenarios.CancellingASucceededFanOutCancelsItsGroupAsync);
+
     private async Task _RunAsync(Func<IServiceProvider, CancellationToken, Task> scenario)
     {
         using var host = new HostBuilder()
-            .ConfigureServices(services => services.AddHeadlessJobs(jobs => jobs.AddModule<JoinJobsModule>()))
+            .ConfigureServices(services =>
+                services.AddHeadlessJobs(jobs =>
+                    jobs.AddModule<JoinJobsModule>()
+                        .ConfigureScheduler(scheduler =>
+                            scheduler.CancellationObservationInterval = TimeSpan.FromMilliseconds(50)
+                        )
+                )
+            )
             .Build();
         await host.StartAsync(AbortToken);
 

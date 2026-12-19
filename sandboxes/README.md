@@ -64,6 +64,7 @@ short cadences (progress writes every 500 ms, a 30 s lease, a 5 s fallback poll)
 | `failing` | A time job that fails at once, with no retries | Requeue of one failed run |
 | `failures-by-id` | Five `sandbox.order-sync` runs that fail with one cause and a different order id in each message | One Needs you item for the five failures, and Requeue over the group as an Operation |
 | `chain-failed-middle` | A three-step chain whose second step fails: the first succeeds and the third never runs | Chain steps on the run page |
+| `fan-out-join` | A workflow whose first step fans out three branches into one `AllCompleted` join: one branch succeeds, one fails, and one reports progress for about 60 s | The Chain tab of the join, with its policy and where each branch stands, and of a branch, with the join it feeds; Cancel on the first step while the slow branch runs cancels the group |
 | `cron-progress` | A cron job every 30 s whose occurrences report progress | Occurrences on the cron job page |
 | `cron-no-overlap-failing` | A cron job every 10 s under the skip overlap policy whose occurrences run 15 s, then fail | Skipped and failed occurrences, and Run now refused while one runs |
 | `cron-paused` | A cron job every 5 minutes, paused once created | Resume, and Run now refused while paused |

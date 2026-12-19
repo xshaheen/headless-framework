@@ -886,6 +886,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             TenantId = x.TenantId,
             Description = x.Description,
             ParentId = x.ParentId,
+            JoinId = x.JoinId,
+            JoinPolicy = x.JoinPolicy,
             BusinessKey = x.BusinessKey,
             CancelRequested = x.CancelRequested,
         });

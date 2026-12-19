@@ -317,6 +317,30 @@ describe('jobs runs list', () => {
     expect(field(panel(step.id), 'Runs after')).toBe(quiet.id)
   })
 
+  it('shows a join its policy and where each branch of its group stands, and a branch its join', async () => {
+    const start = run('Succeeded', { function: 'a.start' })
+    const join = run('Idle', { function: 'a.join', parentId: start.id, joinPolicy: 'AllSucceeded' })
+    const done = run('Succeeded', { function: 'a.done', parentId: start.id, joinId: join.id })
+    const busy = run('InProgress', { function: 'a.busy', parentId: start.id, joinId: join.id })
+    const actor = user()
+    list({ runs: [start, join, done, busy] })
+
+    await actor.click(await screen.findByRole('row', { name: /a\.join/ }))
+    await actor.click(await within(panel(join.id)).findByRole('tab', { name: 'Chain' }))
+    expect(field(panel(join.id), 'Join policy')).toBe('Runs when every branch succeeds')
+    await waitFor(() => expect(field(panel(join.id), 'Branches')).toContain('1 of 2 ended'))
+    expect(
+      within(panel(join.id)).getByRole('link', { name: new RegExp(`^a\\.busy, In progress ${busy.id}$`) }),
+    ).toBeTruthy()
+    expect(
+      within(panel(join.id)).getByRole('link', { name: new RegExp(`^a\\.done, Succeeded ${done.id}$`) }),
+    ).toBeTruthy()
+
+    await actor.click(screen.getByRole('row', { name: /a\.busy/ }))
+    await actor.click(await within(panel(busy.id)).findByRole('tab', { name: 'Chain' }))
+    expect(field(panel(busy.id), 'Joins into')).toBe(join.id)
+  })
+
   it('reads Cancelling… on a run with a pending cancel and keeps its stored status until the stream changes it', async () => {
     const running = run('InProgress', { function: 'a.running', cancelRequested: true })
     const view = list({ runs: [running] })

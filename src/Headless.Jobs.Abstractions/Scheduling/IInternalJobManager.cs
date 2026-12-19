@@ -92,7 +92,10 @@ internal interface IInternalJobManager
         CancellationToken cancellationToken = default
     );
 
-    /// <summary>Requests the durable time-job cancellation transition and publishes its post-commit side effects.</summary>
+    /// <summary>
+    /// Requests the durable time-job cancellation transition and publishes its post-commit side effects. A fan-out row
+    /// that already succeeded cancels its live join group instead.
+    /// </summary>
     Task<bool> RequestTimeJobCancellationAsync(Guid jobId, CancellationToken cancellationToken = default);
 
     /// <summary>Applies the durable cron pause transition and publishes its accepted definition update.</summary>

@@ -148,6 +148,12 @@ public interface IJobScheduler
     /// <param name="jobId">The time-job identifier.</param>
     /// <param name="cancellationToken">Cancels only the durable request operation.</param>
     /// <returns><see langword="true"/> only when this call records a new cancellation transition.</returns>
+    /// <remarks>
+    /// Cancelling a workflow fan-out step that already succeeded cancels its group while the join has not finished:
+    /// each branch or join still waiting ends <c>Cancelled</c>, each one already claimed gets a cooperative request,
+    /// and the join never runs its handler. A step that has not finished cancels as one row, and its group is skipped
+    /// with it.
+    /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     Task<bool> CancelAsync(Guid jobId, CancellationToken cancellationToken = default);
 

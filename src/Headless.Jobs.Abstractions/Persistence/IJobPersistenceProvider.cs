@@ -443,6 +443,33 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     Task<bool> RequestTimeJobCancellationAsync(Guid jobId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Cancels the live fan-out group under <paramref name="fanOutId"/> after the fan-out row itself ended
+    /// <c>Succeeded</c> or <c>DueDone</c>, in one transaction that writes the join first and its branches second. Each
+    /// group row that is Idle becomes <c>Cancelled</c>; each Queued or InProgress row keeps its status and gets
+    /// <c>CancelRequested</c>. A row the cancel ends applies the cancelled-parent rule to its untimed children, as
+    /// <see cref="RequestTimeJobCancellationAsync"/> does.
+    /// </summary>
+    /// <param name="fanOutId">Identifier of the fan-out row, the parent of the join and its branches.</param>
+    /// <param name="cancellationToken">Token that aborts the cancellation request itself (not the jobs).</param>
+    /// <returns>
+    /// Whether the call recorded anything, and the group rows it ended <c>Cancelled</c>. Not accepted when the row is
+    /// unknown, did not end <c>Succeeded</c> or <c>DueDone</c>, has no join, or its join already ended or already had a
+    /// cancellation recorded with every branch settled the same way.
+    /// </returns>
+    /// <remarks>
+    /// The manager calls it only after <see cref="RequestTimeJobCancellationAsync"/> refused the same id, so a fan-out
+    /// row that has not finished keeps the single-row cancel, whose cancelled-parent rule skips the whole group. A
+    /// group is live while its join is not terminal. The join is written before the branches so the cancel and a
+    /// branch's terminal write never wait on each other's rows in opposite orders. The manager reconciles the timed
+    /// children of each ended row with <see cref="ApplyParentTerminalRunConditionsAsync"/> after this commits.
+    /// </remarks>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<JoinGroupCancellation> RequestJoinGroupCancellationAsync(
+        Guid fanOutId,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Reads durable cancellation through the provider's current ownership fence. Returns <see langword="true"/> or
     /// <see langword="false"/> only while this node still owns an InProgress row; <see langword="null"/> means the row
     /// is absent, reclaimed, terminal, or owned by another node.

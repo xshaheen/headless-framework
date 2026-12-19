@@ -142,4 +142,98 @@ public sealed class JoinGroupProviderTests : TestBase
         (await provider.GetTimeJobByIdAsync(first.Id, AbortToken)).Should().NotBeNull();
         (await provider.RemoveTimeJobsAsync([fanOut.Id], AbortToken)).Should().Be(4);
     }
+
+    [Fact]
+    public async Task cancelling_a_succeeded_fan_out_cancels_waiting_rows_and_flags_running_ones()
+    {
+        var provider = _Create();
+        var (fanOut, first, second, join) = _Group(JobStatus.Idle, JobStatus.InProgress);
+        var afterJoin = _Child(join.Id, "after-join", JobStatus.Idle);
+        afterJoin.ExecutionTime = null;
+        await provider.AddTimeJobsAsync([fanOut, first, second, join, afterJoin], AbortToken);
+
+        var result = await provider.RequestJoinGroupCancellationAsync(fanOut.Id, AbortToken);
+
+        result.Accepted.Should().BeTrue();
+        result.CancelledIds.Should().BeEquivalentTo([join.Id, first.Id]);
+        var storedJoin = (await provider.GetTimeJobByIdAsync(join.Id, AbortToken))!;
+        storedJoin.Status.Should().Be(JobStatus.Cancelled);
+        (await provider.GetTimeJobByIdAsync(first.Id, AbortToken))!.Status.Should().Be(JobStatus.Cancelled);
+        var running = (await provider.GetTimeJobByIdAsync(second.Id, AbortToken))!;
+        running.Status.Should().Be(JobStatus.InProgress, "a running branch is cancelled cooperatively");
+        running.CancelRequested.Should().BeTrue();
+        (await provider.GetTimeJobByIdAsync(afterJoin.Id, AbortToken))!
+            .Status.Should()
+            .Be(JobStatus.Skipped, "an on-success continuation of a cancelled join never runs");
+        (await provider.GetTimeJobByIdAsync(fanOut.Id, AbortToken))!.Status.Should().Be(JobStatus.Succeeded);
+
+        (await provider.RequestJoinGroupCancellationAsync(fanOut.Id, AbortToken))
+            .Accepted.Should()
+            .BeFalse("a second cancel finds nothing left to record");
+    }
+
+    [Theory]
+    [InlineData(JobStatus.Failed)]
+    [InlineData(JobStatus.InProgress)]
+    public async Task group_cancel_refuses_a_fan_out_that_did_not_succeed(JobStatus fanOutStatus)
+    {
+        var provider = _Create();
+        var (fanOut, first, second, join) = _Group(JobStatus.Idle, JobStatus.Idle);
+        fanOut.Status = fanOutStatus;
+        await provider.AddTimeJobsAsync([fanOut, first, second, join], AbortToken);
+
+        (await provider.RequestJoinGroupCancellationAsync(fanOut.Id, AbortToken)).Accepted.Should().BeFalse();
+        (await provider.GetTimeJobByIdAsync(join.Id, AbortToken))!.Status.Should().Be(JobStatus.Idle);
+    }
+
+    [Fact]
+    public async Task group_cancel_refuses_a_group_whose_join_already_ended()
+    {
+        var provider = _Create();
+        var (fanOut, first, second, join) = _Group(JobStatus.Succeeded, JobStatus.Succeeded);
+        join.Status = JobStatus.Succeeded;
+        await provider.AddTimeJobsAsync([fanOut, first, second, join], AbortToken);
+
+        (await provider.RequestJoinGroupCancellationAsync(fanOut.Id, AbortToken)).Accepted.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(NodeDeathPolicy.Retry)]
+    [InlineData(NodeDeathPolicy.MarkFailed)]
+    public async Task stalled_reclaim_ends_a_cancel_requested_join_cancelled(NodeDeathPolicy policy)
+    {
+        var provider = _Create();
+        var (fanOut, first, second, join) = _Group(JobStatus.Succeeded, JobStatus.Succeeded);
+        join.Status = JobStatus.InProgress;
+        join.CancelRequested = true;
+        join.OnNodeDeath = policy;
+        join.Lease = TestLeases.Held("node-b", _Now.AddMinutes(-1));
+        var unrelated = _Child(fanOut.Id, "unrelated", JobStatus.InProgress);
+        unrelated.CancelRequested = true;
+        unrelated.OnNodeDeath = NodeDeathPolicy.Retry;
+        unrelated.Lease = TestLeases.Held("node-b", _Now.AddMinutes(-1));
+        await provider.AddTimeJobsAsync([fanOut, first, second, join, unrelated], AbortToken);
+
+        var counts = await provider.ReclaimStalledTimeJobsAsync(AbortToken);
+
+        counts.Cancelled.Should().Be(1);
+        counts.Released.Should().Be(1, "a row outside a group keeps its node-death policy");
+        (await provider.GetTimeJobByIdAsync(join.Id, AbortToken))!.Status.Should().Be(JobStatus.Cancelled);
+        (await provider.GetTimeJobByIdAsync(unrelated.Id, AbortToken))!.Status.Should().Be(JobStatus.Idle);
+    }
+
+    [Fact]
+    public async Task dead_node_reclaim_ends_a_cancel_requested_branch_cancelled()
+    {
+        var provider = _Create();
+        var (fanOut, first, second, join) = _Group(JobStatus.Queued, JobStatus.Succeeded);
+        first.CancelRequested = true;
+        first.Lease = TestLeases.Held("node-b", _Now.AddMinutes(5));
+        await provider.AddTimeJobsAsync([fanOut, first, second, join], AbortToken);
+
+        var counts = await provider.ReleaseDeadNodeTimeJobResourcesAsync("node-b", AbortToken);
+
+        counts.Cancelled.Should().Be(1);
+        (await provider.GetTimeJobByIdAsync(first.Id, AbortToken))!.Status.Should().Be(JobStatus.Cancelled);
+    }
 }
