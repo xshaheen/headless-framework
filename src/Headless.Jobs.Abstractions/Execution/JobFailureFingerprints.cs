@@ -61,4 +61,10 @@ public static class JobFailureFingerprints
     /// budget on interrupted attempts.
     /// </summary>
     public const string RetryBudgetExhaustedByRecovery = VersionPrefix + "retry-budget-exhausted-by-recovery";
+
+    /// <summary>
+    /// The executor failed a fan-out's join without running it, because its policy is <c>AllSucceeded</c> and at least
+    /// one branch did not succeed.
+    /// </summary>
+    public const string JoinBranchesNotSucceeded = VersionPrefix + "join-branches-not-succeeded";
 }

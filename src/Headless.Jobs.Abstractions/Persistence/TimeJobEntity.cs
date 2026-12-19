@@ -159,4 +159,16 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// <see langword="null"/> on root jobs; required on child jobs.
     /// </summary>
     public virtual RunCondition? RunCondition { get; set; }
+
+    /// <summary>
+    /// Identifier of the join row this job is a fan-out branch of, or <see langword="null"/> when it is not a branch.
+    /// Derived at enqueue from the sibling that carries <see cref="JoinPolicy"/>, and never changed afterward.
+    /// </summary>
+    public virtual Guid? JoinId { get; internal set; }
+
+    /// <summary>
+    /// The join policy when this job is the join step of a fan-out, or <see langword="null"/> otherwise. Its
+    /// <see cref="RunCondition.OnSuccess"/> siblings are the branches it waits for.
+    /// </summary>
+    public virtual JoinPolicy? JoinPolicy { get; set; }
 }

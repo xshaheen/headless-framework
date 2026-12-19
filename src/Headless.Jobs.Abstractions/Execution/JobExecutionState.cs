@@ -59,6 +59,18 @@ public class JobExecutionState
     /// </summary>
     public Guid? ParentId { get; set; }
 
+    /// <summary>
+    /// Identifier of the join this row is a fan-out branch of, or <see langword="null"/> when it is not a branch. A
+    /// branch's terminal write is followed by a release of its join.
+    /// </summary>
+    public Guid? JoinId { get; set; }
+
+    /// <summary>
+    /// The join policy when this row is the join of a fan-out, or <see langword="null"/> otherwise. The executor reads
+    /// the branch outcomes before it invokes a join.
+    /// </summary>
+    public JoinPolicy? JoinPolicy { get; set; }
+
     /// <summary>Whether this row is a time job or a cron occurrence.</summary>
     public JobType Type { get; set; }
 

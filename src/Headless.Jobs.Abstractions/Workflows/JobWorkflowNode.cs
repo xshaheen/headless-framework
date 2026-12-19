@@ -23,7 +23,9 @@ public sealed class JobWorkflowNode
         JobOptions? options,
         DateTimeOffset? executionTime,
         JobWorkflowNode? onSuccess,
-        JobWorkflowNode? onFailure
+        JobWorkflowNode? onFailure,
+        IReadOnlyList<JobWorkflowNode>? branches = null,
+        JoinPolicy? joinPolicy = null
     )
     {
         JobType = jobType;
@@ -33,6 +35,8 @@ public sealed class JobWorkflowNode
         ExecutionTime = executionTime;
         OnSuccess = onSuccess;
         OnFailure = onFailure;
+        Branches = branches ?? [];
+        JoinPolicy = joinPolicy;
     }
 
     /// <summary>
@@ -63,4 +67,15 @@ public sealed class JobWorkflowNode
 
     /// <summary>The child that becomes eligible when this node reaches a failure terminal state, or <see langword="null"/>.</summary>
     public JobWorkflowNode? OnFailure { get; }
+
+    /// <summary>
+    /// The fan-out branches that run in parallel when this node succeeds, or an empty list when this node does not fan
+    /// out. A fan-out node's <see cref="OnSuccess"/> is its join, which runs once every branch is done.
+    /// </summary>
+    public IReadOnlyList<JobWorkflowNode> Branches { get; }
+
+    /// <summary>
+    /// The join policy when this node is the join of a fan-out, or <see langword="null"/> for any other node.
+    /// </summary>
+    public JoinPolicy? JoinPolicy { get; }
 }

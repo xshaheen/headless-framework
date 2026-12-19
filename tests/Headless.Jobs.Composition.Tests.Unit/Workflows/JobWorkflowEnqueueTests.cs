@@ -323,6 +323,64 @@ public sealed class JobWorkflowEnqueueTests : TestBase
     }
 
     [Fact]
+    public async Task a_fan_out_maps_branches_and_the_join_to_on_success_children_of_the_fan_out_node()
+    {
+        var (scheduler, timeManager) = _CreateScheduler();
+        var adds = _CaptureAdds(timeManager);
+        var builder = JobWorkflow.Start(new OrderRequest(1));
+        builder
+            .Root.FanOut(branches => branches.Add(new ChargeRequest(2)).Add<CleanupJob>())
+            .Join(new ReceiptRequest(3), JoinPolicy.AllCompleted)
+            .Catch(new RefundRequest(4));
+
+        await scheduler.EnqueueAsync(builder.Build(), AbortToken);
+
+        var root = adds.Should().ContainSingle().Subject;
+        root.Children.Should().HaveCount(3);
+        root.Children.Should().OnlyContain(child => child.RunCondition == RunCondition.OnSuccess);
+        var join = root.Children.Should().ContainSingle(child => child.JoinPolicy != null).Subject;
+        join.Function.Should().Be("receipt");
+        join.JoinPolicy.Should().Be(JoinPolicy.AllCompleted);
+        join.Children.Should().ContainSingle().Which.RunCondition.Should().Be(RunCondition.OnFailure);
+        root.Children.Where(child => child.JoinPolicy == null)
+            .Select(child => child.Function)
+            .Should()
+            .BeEquivalentTo("charge", "cleanup");
+    }
+
+    [Fact]
+    public async Task a_fan_out_wider_than_the_configured_limit_is_rejected_naming_the_limit()
+    {
+        var (scheduler, timeManager) = _CreateScheduler(maxFanOutWidth: 2);
+        var builder = JobWorkflow.Start(new OrderRequest(1));
+        builder
+            .Root.FanOut(branches =>
+                branches.Add(new ChargeRequest(2)).Add(new ChargeRequest(3)).Add(new ChargeRequest(4))
+            )
+            .Join(new ReceiptRequest(5));
+
+        var act = async () => await scheduler.EnqueueAsync(builder.Build(), AbortToken);
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*maximum fan-out width of 2*");
+        await timeManager.DidNotReceiveWithAnyArgs().AddAsync(default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task a_fan_out_exactly_at_the_configured_width_is_enqueued()
+    {
+        var (scheduler, timeManager) = _CreateScheduler(maxFanOutWidth: 2);
+        var adds = _CaptureAdds(timeManager);
+        var builder = JobWorkflow.Start(new OrderRequest(1));
+        builder
+            .Root.FanOut(branches => branches.Add(new ChargeRequest(2)).Add(new ChargeRequest(3)))
+            .Join(new ReceiptRequest(4));
+
+        await scheduler.EnqueueAsync(builder.Build(), AbortToken);
+
+        adds.Should().ContainSingle().Which.Children.Should().HaveCount(3);
+    }
+
+    [Fact]
     public void chain_step_options_expose_no_per_step_priority()
     {
         typeof(JobOptions)
@@ -334,7 +392,8 @@ public sealed class JobWorkflowEnqueueTests : TestBase
 
     private static (IJobScheduler Scheduler, ITimeJobManager<TimeJobEntity> TimeManager) _CreateScheduler(
         int maxChainDepth = SchedulerOptionsBuilder.DefaultMaxChainDepth,
-        JobsRequestSerializationOptions? serializationOptions = null
+        JobsRequestSerializationOptions? serializationOptions = null,
+        int maxFanOutWidth = SchedulerOptionsBuilder.DefaultMaxFanOutWidth
     )
     {
         var timeManager = Substitute.For<ITimeJobManager<TimeJobEntity>>();
@@ -348,7 +407,8 @@ public sealed class JobWorkflowEnqueueTests : TestBase
             Substitute.For<IJobsHostScheduler>(),
             descriptorByJobType: _DescriptorsByJobType.GetValueOrDefault,
             serializationOptions: serializationOptions,
-            maxChainDepth: maxChainDepth
+            maxChainDepth: maxChainDepth,
+            maxFanOutWidth: maxFanOutWidth
         );
 
         return (scheduler, timeManager);

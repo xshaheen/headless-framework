@@ -225,13 +225,40 @@ var rootJobId = await scheduler.EnqueueAsync(chain.Build(), ct);
 ```
 
 - **Start.** `JobWorkflow.Start(payload, options?)` or `JobWorkflow.Start<TJob>(options?)` starts an immediate root and returns a `JobWorkflowBuilder`. `builder.Root` is the root's handle. A timed root uses `Start(payload, executionTime, options?)` or `Start<TJob>(executionTime, options?)` with a `DateTimeOffset`. Timed `Then` and `Catch` take the same arguments.
-- **Edges.** `Then(...)` attaches the one on-success child and `Catch(...)` the one on-failure child. Each returns the child's handle. A second `Then` or `Catch` on one node throws `InvalidOperationException`. There is no parallel fan-out. A root-only chain is valid.
+- **Edges.** `Then(...)` attaches the one on-success child and `Catch(...)` the one on-failure child. Each returns the child's handle. A second `Then` or `Catch` on one node throws `InvalidOperationException`. `FanOut(...)` takes the success edge instead of `Then`, so a node has one or the other. A root-only chain is valid.
 - **Catch does not recover.** A caught parent stays `Failed`. A failing catch step is another failed job, whose own continuations follow the same rules.
 - **Per-step options.** Each step carries `JobOptions` (description, retries, retry intervals, node-death policy) and an optional execution time. Priority comes from the job's declaration.
 - **Build.** `Build()` returns an immutable `JobWorkflow`. Each `EnqueueAsync` writes a fresh tree, so enqueueing one built chain twice gives two independent trees.
 - **Atomic write.** `EnqueueAsync(JobWorkflow, ct)` writes the root and every descendant in one write and returns the root's id. Through `unit.Jobs` the tree commits with the unit. Through the injected scheduler it commits in the store's own transaction, so a failure leaves no partial chain.
 - **Depth.** `SchedulerOptionsBuilder.MaxChainDepth` (default 10) bounds the longest root-to-leaf path. `EnqueueAsync` rejects a deeper chain before writing, naming the limit. `JobWorkflow.MaxStructuralDepth` (64) is the hard bound, and `MaxChainDepth` cannot exceed it.
-- **No keyed control.** A chain has no keyed identity, signals, joins, waits, or compensation.
+- **No keyed control.** A chain has no keyed identity, signals, waits, or compensation.
+
+#### Fan out and join
+
+Run steps in parallel after one node succeeds, then continue once they all end. `FanOut(...)` adds the parallel branches, and `Join(...)` adds the step that runs after them. A fan-out without a join throws `InvalidOperationException` at `Build()`.
+
+```csharp
+using Headless.Jobs;
+
+// After ProcessOrder succeeds, reserve stock and charge the card in parallel, then ship once both succeed.
+var workflow = JobWorkflow.Start(new ProcessOrder(orderId));
+var ship = workflow
+    .Root.FanOut(branches => branches.Add(new ReserveStock(orderId)).Add(new ChargeCard(orderId)))
+    .Join(new ShipOrder(orderId));
+ship.Catch(new CancelOrder(orderId)); // runs when a branch did not succeed
+
+await scheduler.EnqueueAsync(workflow.Build(), ct);
+```
+
+- **Branches.** `Add(payload, options?)` or `Add<TJob>(options?)` adds one branch. Each branch is a single step: it takes no `Then`, `Catch`, or nested fan-out. Branches run on any node, each under its own claim, and each keeps its own retries.
+- **Width.** `SchedulerOptionsBuilder.MaxFanOutWidth` (default 100) bounds the branches of one fan-out. `EnqueueAsync` rejects a wider fan-out before writing, naming the limit. Depth counts the branches as one level.
+- **Join policy.** `Join(payload, policy, options?)` takes a `JoinPolicy`. `JoinPolicy.AllSucceeded` (the default) runs the join only when every branch succeeded. When a branch ends `Failed`, `Cancelled`, or `Skipped`, the join ends `Failed` without running its handler, so its `Catch` runs. `JoinPolicy.AllCompleted` runs the join whatever the branches' outcomes.
+- **Read the outcomes.** Inside the join's handler, `context.GetJoinBranchesAsync(ct)` returns one `JobJoinBranch` (`Id`, `Function`, `Status`) per branch. Calling it from a job that is not a join throws `InvalidOperationException`. Use it under `AllCompleted` to decide what to do with partial results.
+- **When the join runs.** The join waits until no branch is still pending or running. A branch's terminal write makes the join due at once, and the scheduler's fallback claim covers a missed wake. If the join is claimed while a branch still runs, it goes back to `Idle` without spending a retry. A cancel requested on the join ends it `Cancelled` before its handler runs.
+- **Timing.** Branches and the join take the fan-out node's execution time when they have none of their own, so each is claimed on its own once its parent succeeded. A branch with its own time waits for it.
+- **Cancellation.** Cancelling the fan-out node before it runs skips the branches and the join. Cancelling one branch ends that branch only: the join then sees it `Cancelled`.
+- **Stored shape.** After enqueue, a branch or join keeps its parent, run condition, and execution time, and the join keeps its policy: an `UpdateAsync` that changes them fails. A job cannot be added under a branch or join. Deleting a branch or join alone fails; delete the fan-out node to remove the whole group.
+- **Tenancy.** A fan-out's branches and join share one tenant, or all run in system scope.
 
 Timed and run-condition behavior:
 

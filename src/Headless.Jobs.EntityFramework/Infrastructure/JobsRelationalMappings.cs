@@ -152,7 +152,10 @@ internal sealed record TimeJobRelationalMapping(
     string ParentId,
     string RunCondition,
     string Function,
-    string ChangedAt
+    string ChangedAt,
+    string JoinId,
+    string JoinPolicy,
+    string? JoinIdIndex
 )
 {
     public static TimeJobRelationalMapping Create<TDbContext, TTimeJob>(TDbContext dbContext)
@@ -187,8 +190,31 @@ internal sealed record TimeJobRelationalMapping(
             Column(nameof(TimeJobEntity.ParentId)),
             Column(nameof(TimeJobEntity.RunCondition)),
             Column(nameof(TimeJobEntity.Function)),
-            Column(nameof(TimeJobEntity.ChangedAt))
+            Column(nameof(TimeJobEntity.ChangedAt)),
+            Column(nameof(TimeJobEntity.JoinId)),
+            Column(nameof(TimeJobEntity.JoinPolicy)),
+            _JoinIdIndex(entity, store, sql)
         );
+    }
+
+    // The filtered JoinId index by its final name, for a dialect that pins the group lookup to it. Null when the model
+    // has no such index, so the lookup runs unhinted rather than naming an index the database does not have.
+    private static string? _JoinIdIndex(IEntityType entity, StoreObjectIdentifier store, ISqlGenerationHelper sql)
+    {
+        var joinId = entity.FindProperty(nameof(TimeJobEntity.JoinId));
+        foreach (var index in entity.GetIndexes())
+        {
+            if (
+                index.Properties.Count == 1
+                && index.Properties[0] == joinId
+                && index.GetDatabaseName(store) is { } name
+            )
+            {
+                return sql.DelimitIdentifier(name);
+            }
+        }
+
+        return null;
     }
 }
 
