@@ -268,38 +268,13 @@ public static class HeadlessJobsQueryExtensions
     }
 
     /// <summary>
-    /// Reconcile helper: keeps only the rows whose parent has reached any terminal state (correlated subquery
-    /// over <paramref name="allJobs"/>). Combined with a base filter to idle timed gated children, this yields the
-    /// children whose parent has settled and therefore need release-or-skip reconciliation.
-    /// </summary>
-    internal static IQueryable<TTimeJob> WhereParentIsTerminal<TTimeJob>(
-        this IQueryable<TTimeJob> q,
-        IQueryable<TTimeJob> allJobs
-    )
-        where TTimeJob : TimeJobEntity<TTimeJob>
-    {
-        return q.Where(e =>
-            allJobs.Any(parent =>
-                parent.Id == e.ParentId
-                && (
-                    parent.Status == JobStatus.Succeeded
-                    || parent.Status == JobStatus.DueDone
-                    || parent.Status == JobStatus.Failed
-                    || parent.Status == JobStatus.Cancelled
-                    || parent.Status == JobStatus.Skipped
-                )
-            )
-        );
-    }
-
-    /// <summary>
     /// Bounded-sweep helper: keeps only the rows the skip-only safety net actually mutates — a gated
     /// timed child whose parent reached a terminal state that does NOT satisfy the child's <c>RunCondition</c>. This
     /// is the exact negation of <see cref="WhereClaimableUnderParentTerminalGate{TTimeJob}"/>'s match arm intersected
     /// with "parent is terminal", so the poll-time sweep can bound its selection to the mismatched set — a page full
     /// of matching (release-side) children, which this skip path never touches, can never starve it. Assumes the
     /// caller already filtered to gated timed idle candidates (the escape arms — null parent / null time / non-gated
-    /// condition — are excluded upstream), matching the <see cref="WhereParentIsTerminal{TTimeJob}"/> precondition.
+    /// condition — are excluded upstream).
     /// A <c>Skipped</c> parent is terminal and matches no run condition, so its children fall here and are skipped.
     /// </summary>
     internal static IQueryable<TTimeJob> WhereParentTerminalRunConditionMismatched<TTimeJob>(

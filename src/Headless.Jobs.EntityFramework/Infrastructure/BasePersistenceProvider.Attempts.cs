@@ -212,13 +212,19 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     /// charge and with no attempt to close (see <see cref="_MoveRunsBetweenAttemptsAsync{TRun, TAttempt}"/>). A model
     /// without attempt history cannot tell the two apart, so it charges every run, as before.
     /// </para>
+    /// <para>
+    /// <paramref name="movedIds"/> collects the ids of the rows no longer running after the arm, so a terminal arm can
+    /// settle what the executor would have settled after them. A run moved between attempts is not collected, so pass
+    /// it only to an arm without <paramref name="chargeAttemptInFlight"/>.
+    /// </para>
     /// </remarks>
     private async Task<int> _MoveRunningRowsAsync<TRun, TAttempt>(
         TDbContext dbContext,
         IQueryable<TRun> rows,
         Action<UpdateSettersBuilder<TRun>> setters,
         JobAttemptEnd end,
-        bool chargeAttemptInFlight = false
+        bool chargeAttemptInFlight = false,
+        List<Guid>? movedIds = null
     )
         where TRun : class
         where TAttempt : JobAttemptEntity, new()
@@ -248,7 +254,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             }
         }
 
-        if (!_AttemptsMapped<TAttempt>())
+        var attemptsMapped = _AttemptsMapped<TAttempt>();
+
+        if (!attemptsMapped && movedIds is null)
         {
             return await rows.ExecuteUpdateAsync(setters, CancellationToken.None).ConfigureAwait(false);
         }
@@ -267,9 +275,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (affected == candidates.Count)
         {
-            await JobsAttemptLedger
-                .CloseAsync<TAttempt>(dbContext, candidates, end, insertWhenMissing: true, CancellationToken.None)
-                .ConfigureAwait(false);
+            movedIds?.AddRange(ids);
+
+            if (attemptsMapped)
+            {
+                await JobsAttemptLedger
+                    .CloseAsync<TAttempt>(dbContext, candidates, end, insertWhenMissing: true, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
         }
         else if (affected > 0)
         {
@@ -284,15 +297,22 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 .ToListAsync(CancellationToken.None)
                 .ConfigureAwait(false);
 
-            await JobsAttemptLedger
-                .CloseAsync<TAttempt>(
-                    dbContext,
-                    moved.ConvertAll(static id => (id, (string?)null)),
-                    end,
-                    insertWhenMissing: false,
-                    CancellationToken.None
-                )
-                .ConfigureAwait(false);
+            // A row another writer moved first is reported too. Settling what follows from its move is idempotent, so
+            // the arm that reports it twice changes nothing the other did not.
+            movedIds?.AddRange(moved);
+
+            if (attemptsMapped)
+            {
+                await JobsAttemptLedger
+                    .CloseAsync<TAttempt>(
+                        dbContext,
+                        moved.ConvertAll(static id => (id, (string?)null)),
+                        end,
+                        insertWhenMissing: false,
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+            }
         }
 
         return affected + movedBetweenAttempts;

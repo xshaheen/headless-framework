@@ -24,6 +24,26 @@ public sealed class InMemoryChainReclaimTests : TestBase
         return JobsChainReclaimScenarios.StalledChildRunsOnAnotherNodeAsync(new _Backend(), AbortToken);
     }
 
+    [Theory]
+    [InlineData(ChainRootEndPath.DeadNode, NodeDeathPolicy.MarkFailed)]
+    [InlineData(ChainRootEndPath.DeadNode, NodeDeathPolicy.Skip)]
+    [InlineData(ChainRootEndPath.StalledLease, NodeDeathPolicy.MarkFailed)]
+    [InlineData(ChainRootEndPath.StalledLease, NodeDeathPolicy.Skip)]
+    [InlineData(ChainRootEndPath.GracefulStop, NodeDeathPolicy.MarkFailed)]
+    [InlineData(ChainRootEndPath.GracefulStop, NodeDeathPolicy.Skip)]
+    public Task should_settle_untimed_children_when_a_running_root_ends_outside_the_executor(
+        ChainRootEndPath path,
+        NodeDeathPolicy policy
+    )
+    {
+        return JobsChainReclaimScenarios.RootEndedOutsideExecutorSettlesUntimedChildrenAsync(
+            new _Backend(),
+            path,
+            policy,
+            AbortToken
+        );
+    }
+
     // One process is the only node an in-memory store has, so it plays both nodes; advancing its clock lapses every lease.
     private sealed class _Backend : IChainReclaimScenarioBackend
     {
