@@ -64,6 +64,42 @@ internal static class TimeJobEditGuard
         where TTimeJob : TimeJobEntity<TTimeJob> =>
         Rules<TTimeJob>.IsCarriedDescendantEditable(row, rootOwnerBeforeEdit);
 
+    /// <summary>
+    /// Whether an edit would change the shape of a fan-out. A branch or a join keeps its parent and run condition and
+    /// stays timed, because the join's claim finds its branches by those columns and an untimed row would run in-tree
+    /// with its parent instead of waiting for the group.
+    /// </summary>
+    internal static bool ChangesFanOutShape<TTimeJob>(TTimeJob stored, TTimeJob edited)
+        where TTimeJob : TimeJobEntity<TTimeJob> =>
+        (stored.JoinId is not null || stored.JoinPolicy is not null)
+        && (
+            edited.ParentId != stored.ParentId
+            || edited.RunCondition != stored.RunCondition
+            || edited.ExecutionTime is null
+        );
+
+    internal static InvalidOperationException FanOutShapeRefused() =>
+        new(
+            "The job cannot be edited: it is a branch or the join of a fan-out, which keeps its parent and run "
+                + "condition and stays timed."
+        );
+
+    /// <summary>
+    /// The error for a write that would attach a row to a stored fan-out branch or join, or add a row to a stored
+    /// fan-out group. A group is written whole at enqueue, and its join waits only for the branches written then.
+    /// </summary>
+    internal static InvalidOperationException FanOutAttachRefused() =>
+        new(
+            "A job cannot be added under a fan-out branch or join, or to a fan-out group, after the group was enqueued."
+        );
+
+    /// <summary>The error for a delete that would remove part of a fan-out group without its fan-out node.</summary>
+    internal static InvalidOperationException FanOutPartialDeleteRefused() =>
+        new(
+            "A fan-out branch or join cannot be deleted on its own; delete the job that fans out, which removes the "
+                + "whole group."
+        );
+
     internal static InvalidOperationException Refused() =>
         new(
             "The job cannot be edited: only a job that is idle and unclaimed, or queued and not yet started, can be "

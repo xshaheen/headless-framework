@@ -45,6 +45,8 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         nameof(TimeJobEntity.Function),
         nameof(TimeJobEntity.ContractVersion),
         nameof(TimeJobEntity.ParentId),
+        nameof(TimeJobEntity.JoinId),
+        nameof(TimeJobEntity.JoinPolicy),
         nameof(TimeJobEntity.Parent),
         nameof(TimeJobEntity.Children),
         nameof(TimeJobEntity.Request),

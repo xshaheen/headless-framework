@@ -161,6 +161,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                           AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now} - INTERVAL '1 second'
                           AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: true)}
                           {TimedChildGateSql.Build(mapping)}
+                          {JoinGroupGateSql.Build(mapping, "")}
                           {_RunnableClause(_runFilter, mapping.Function)}
                         """;
                     var attemptClaim = await _ClaimTreesAsync(
@@ -760,7 +761,9 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         return PostgreSqlDialect.Instance.InTuples([mapping.Id, mapping.UpdatedAt], "requested", _DirectCandidateTypes)
             + " AND "
             + AcquirePredicateSql.Build(mapping.Status, mapping.Lease)
-            + $" AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= {SqlDialectTokens.Now} + INTERVAL '{_DueSlackSeconds} second')";
+            + $" AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= {SqlDialectTokens.Now} + INTERVAL '{_DueSlackSeconds} second')"
+            + " "
+            + JoinGroupGateSql.Build(mapping, "");
     }
 
     // The acquire predicate's @owner is bound by _ClaimRootsAsync, which every root claim runs through.

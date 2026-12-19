@@ -19,7 +19,7 @@ Implementing `IJobPersistenceProvider` is rarely the right choice. The EF store 
 
 Claims decide due-ness on the store's clock, so several members must read the store's current statement clock, never a transaction-start clock:
 
-- `AddTimeJobsAsync(jobs, TimeJobDueTimeSeeder, ct)`, `AddIdempotentTimeJobAsync(job, key, ttl, seeder, ct)`, and the coordinated `ICoordinatedJobWriter.WriteTimeJobsAsync` and `WriteIdempotentTimeJobAsync` read the clock once per write (inside the caller's transaction on the coordinated path), pass that instant to the `TimeJobDueTimeSeeder` for every root, set each root's `ExecutionTime` to every non-null result before inserting, and report the instant (`TimeJobDueTimeSeedResult.StoreUtcNow`, or `JobIdempotencyEnqueueResult.StoreUtcNow` on a creation). A null seeder means every row is absolute and no clock is read. A store with no statement clock may use the host's `TimeProvider`.
+- `AddTimeJobsAsync(jobs, TimeJobDueTimeSeeder, ct)`, `AddIdempotentTimeJobAsync(job, key, ttl, seeder, ct)`, and the coordinated `ICoordinatedJobWriter.WriteTimeJobsAsync` and `WriteIdempotentTimeJobAsync` read the clock once per write (inside the caller's transaction on the coordinated path), pass that instant to the `TimeJobDueTimeSeeder` for every root and every descendant, set each row's `ExecutionTime` to every non-null result before inserting (a fan-out's branches and join are seeded this way), and report the instant (`TimeJobDueTimeSeedResult.StoreUtcNow`, or `JobIdempotencyEnqueueResult.StoreUtcNow` on a creation). A null seeder means every row is absolute and no clock is read. A store with no statement clock may use the host's `TimeProvider`.
 - `InsertRunNowCronJobOccurrenceAsync` ignores the incoming `ExecutionTime`, stamps the dashboard's on-demand occurrence from the store clock inside the write, and returns the stamp.
 - `InsertCronJobsAsync(jobs, CronSchedulePositionSeeder, ct)` reads the current statement clock inside the inserting transaction, hands it to the seeder, persists the result, and returns it. The caller arms its wake from the returned value.
 - `GetEarliestTimeJobsAsync` returns `EarliestTimeJobs`, whose `StoreUtcNow` is read in the same statement as the peek, as `CronDispatchCandidates.StoreUtcNow` is. The peek omits rows this node already holds. `GetEarliestAvailableCronOccurrenceAsync` omits occurrences this node holds under a live lease.
@@ -80,6 +80,16 @@ Do not re-derive the missed-run decision. Snapshot the window `CronRecoveryPlann
 - Re-declaring a retired entry restores the live marker and unpauses the row, even without drift. Any restore bumps the revision, resets the schedule position, and retires pending occurrences. Keep existing policies and an operator's pause on a live row.
 
 `CronSeedDefinition` is positional. Code that deconstructs it must include every member.
+
+## Fan-out groups
+
+A fan-out's branches and its join are timed `OnSuccess` children of the fan-out node. Each branch carries `JoinId`, the join's id, and the join carries `JoinPolicy`. The manager sets both at enqueue; persist them and never change them on update.
+
+- **Group gate.** A join (a row with `JoinPolicy`) is claimable only while the parent gate holds and no row with `JoinId` equal to its id is outside `Succeeded`, `DueDone`, `Failed`, `Cancelled`, and `Skipped`. Apply the gate on every claim path: the peek, `QueueTimeJobsAsync`, `AcquireImmediateTimeJobsAsync`, and the timed-out fallback. Index `JoinId` so the check is a seek.
+- **Reconcile.** `ApplyParentTerminalRunConditionsAsync` with a null parent must not re-stamp a branch or a join. With a parent, it re-stamps a join only when its group is complete.
+- **Release.** `ReleaseCompletedJoinAsync(fanOutId, ct)` runs after each branch's terminal write. It makes the fan-out node's join due on the store clock when its group is complete and returns the join's execution time, so the scheduler can arm its wake, or `null` while the group is incomplete. The default calls `ApplyParentTerminalRunConditionsAsync(fanOutId)`; a store whose reconcile skips incomplete groups needs no override. The fallback claim covers a missed release.
+- **Branch read.** `GetJoinBranchesAsync(joinId, ct)` returns one `JobJoinBranch` (`Id`, `Function`, `Status`) per row whose `JoinId` is `joinId`, ordered by id. It has no default.
+- **Stored shape.** Refuse an update that changes a group row's `ParentId` or `RunCondition` or clears its `ExecutionTime`; keep the stored `JoinId` and `JoinPolicy`. Refuse an insert whose parent is a stored branch or join, or that adds a row to a stored group. Refuse a delete that removes a branch or join without its fan-out node. Each refusal throws `InvalidOperationException`.
 
 ## Other duties
 

@@ -191,7 +191,28 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         return _timeJobs.TryGetValue(parentId, out var parent)
-            && ChainRunConditionRules.ParentTerminalMatches(job.RunCondition, parent.Status);
+            && ChainRunConditionRules.ParentTerminalMatches(job.RunCondition, parent.Status)
+            && _JoinGroupComplete(job);
+    }
+
+    // A fan-out's join is claimable only once no branch of its group is still waiting or running. Claim-only: the
+    // reconcile's match and skip split leaves it out, so a join whose fan-out node matched is never skipped for it.
+    private bool _JoinGroupComplete(TTimeJob job)
+    {
+        if (job.JoinPolicy is null)
+        {
+            return true;
+        }
+
+        foreach (var row in _timeJobs.Values)
+        {
+            if (row.JoinId == job.Id && !ChainRunConditionRules.IsTerminal(row.Status))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // A reclaim hands an untimed chain descendant back without the claim that would have run it in-tree, and no claim
@@ -996,6 +1017,28 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(earliest);
     }
 
+    public Task<DateTime?> ReleaseCompletedJoinAsync(Guid fanOutId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var now = _timeProvider.GetUtcNow();
+
+        foreach (var childId in _GetChildrenIds(fanOutId))
+        {
+            if (
+                _timeJobs.TryGetValue(childId, out var join)
+                && join.JoinPolicy is not null
+                && join.Status == JobStatus.Idle
+                && join.ExecutionTime is not null
+                && _ParentGateAllowsClaim(join)
+            )
+            {
+                return Task.FromResult(_ReleaseMatchingTimedChild(join.Id, now));
+            }
+        }
+
+        return Task.FromResult<DateTime?>(null);
+    }
+
     public Task<int> SkipStrandedTimedChildrenAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1055,6 +1098,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 if (skipOnly)
                 {
                     continue; // the safety net never makes a child eligible early
+                }
+
+                // A fan-out row is released only by the reconcile of its own fan-out node, and a join only once its
+                // group is complete; the all-parents pass leaves fan-out rows to the fallback claim.
+                if (
+                    (parentId is null && (child.JoinId is not null || child.JoinPolicy is not null))
+                    || !_JoinGroupComplete(child)
+                )
+                {
+                    continue;
                 }
 
                 var released = _ReleaseMatchingTimedChild(child.Id, now);
@@ -1497,6 +1550,19 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult<TTimeJob?>(null);
     }
 
+    public Task<JobJoinBranch[]> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var branches = _timeJobs
+            .Values.Where(x => x.JoinId == joinId)
+            .Select(x => new JobJoinBranch(x.Id, x.Function, x.Status))
+            .OrderBy(x => x.Id)
+            .ToArray();
+
+        return Task.FromResult(branches);
+    }
+
     public Task<TTimeJob[]> GetTimeJobsAsync(
         Expression<Func<TTimeJob, bool>>? predicate,
         CancellationToken cancellationToken = default
@@ -1656,6 +1722,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 JobContract.ValidateName(node.Function);
                 JobContract.ValidateVersion(node.ContractVersion);
                 _RejectKeyedParent(node.ParentId);
+                _RejectFanOutAttach(node, addedToStoredParent: false);
                 if (!seen.Add(node.Id) || _timeJobs.ContainsKey(node.Id))
                 {
                     // Duplicate id within the call, or a collision with an existing row — reject the whole call.
@@ -1679,6 +1746,26 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
+    // A fan-out group is written whole at enqueue. A row may not hang under a stored branch or join, and a subtree an
+    // edit adds under a stored row may not carry a group of its own, because nothing links it to a join then.
+    private void _RejectFanOutAttach(TTimeJob node, bool addedToStoredParent)
+    {
+        // ReSharper disable once InconsistentlySynchronizedField -- _timeJobs is a ConcurrentDictionary; lock (_keyedOperations) coordinates compound index updates, not dictionary thread-safety.
+        if (
+            node.ParentId is { } id
+            && _timeJobs.TryGetValue(id, out var parent)
+            && (parent.JoinId is not null || parent.JoinPolicy is not null)
+        )
+        {
+            throw TimeJobEditGuard.FanOutAttachRefused();
+        }
+
+        if (addedToStoredParent && (node.JoinId is not null || node.JoinPolicy is not null))
+        {
+            throw TimeJobEditGuard.FanOutAttachRefused();
+        }
+    }
+
     private int _AddTickerWithChildren(TTimeJob job, Guid? parentId = null)
     {
         JobIntentFingerprint.RejectOrdinaryMutation(job);
@@ -1694,6 +1781,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             JobContract.ValidateName(node.Function);
             JobContract.ValidateVersion(node.ContractVersion);
             _RejectKeyedParent(node.ParentId);
+            _RejectFanOutAttach(node, addedToStoredParent: parentId is not null);
             if (!seen.Add(node.Id) || _timeJobs.ContainsKey(node.Id))
             {
                 // Duplicate id within the subtree, or a collision with an existing row — reject the whole tree.
@@ -1896,6 +1984,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 throw TimeJobEditGuard.Refused();
             }
 
+            if (TimeJobEditGuard.ChangesFanOutShape(existing, job))
+            {
+                throw TimeJobEditGuard.FanOutShapeRefused();
+            }
+
             _KeepStoredStateAndRelease(job, existing, now);
 
             if (_TryUpdateTimeJob(job.Id, job, existing))
@@ -1955,10 +2048,42 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         job.ProgressMessage = stored.ProgressMessage;
         job.ProgressUpdatedAt = stored.ProgressUpdatedAt;
         job.CancelRequested = stored.CancelRequested;
+        job.JoinId = stored.JoinId;
+        job.JoinPolicy = stored.JoinPolicy;
         job.Status = JobStatus.Idle;
         job.Lease = _Revoked(stored.Lease);
         job.UpdatedAt = now;
         job.ChangedAt = _NextChangeMarker();
+    }
+
+    // A branch or join is deleted only with its fan-out node, whose subtree is the whole group: removing part of it
+    // would leave a join waiting on a group that no longer matches what was enqueued.
+    private void _RejectPartialFanOutDelete(Guid[] jobIds)
+    {
+        var deleted = new HashSet<Guid>(jobIds);
+        var pending = new Stack<Guid>(jobIds);
+        while (pending.TryPop(out var id))
+        {
+            foreach (var childId in _GetChildrenIds(id))
+            {
+                if (deleted.Add(childId))
+                {
+                    pending.Push(childId);
+                }
+            }
+        }
+
+        foreach (var id in deleted)
+        {
+            if (
+                _timeJobs.TryGetValue(id, out var row)
+                && (row.JoinId is not null || row.JoinPolicy is not null)
+                && (row.ParentId is not { } fanOutId || !deleted.Contains(fanOutId))
+            )
+            {
+                throw TimeJobEditGuard.FanOutPartialDeleteRefused();
+            }
+        }
     }
 
     public Task<int> RemoveTimeJobsAsync(Guid[] jobIds, CancellationToken cancellationToken = default)
@@ -1977,6 +2102,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     JobIntentFingerprint.RejectOrdinaryMutation(_BuildTickerHierarchy(candidate));
                 }
             }
+
+            _RejectPartialFanOutDelete(jobIds);
 
             var count = 0;
 
@@ -4641,6 +4768,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             UpdatedAt = job.UpdatedAt,
             ChangedAt = job.ChangedAt,
             ParentId = job.ParentId,
+            JoinId = job.JoinId,
+            JoinPolicy = job.JoinPolicy,
             ExecutionTime = job.ExecutionTime,
             Lease = job.Lease,
             OnNodeDeath = job.OnNodeDeath,
@@ -4946,6 +5075,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             ProgressUpdatedAt = job.ProgressUpdatedAt,
             RetryIntervals = job.RetryIntervals?.ToArray(),
             RunCondition = job.RunCondition,
+            JoinId = job.JoinId,
+            JoinPolicy = job.JoinPolicy,
             ExecutedAt = job.ExecutedAt,
             CancelRequested = job.CancelRequested,
             CreatedAt = job.CreatedAt,

@@ -186,6 +186,39 @@ public sealed class JobWorkflowNodeBuilder
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
         );
 
+    /// <summary>
+    /// Fans out when this node succeeds: every branch <paramref name="configure"/> adds runs in parallel, and the join
+    /// that <see cref="JobWorkflowFanOutBuilder.Join{TRequest}(TRequest, JoinPolicy, JobOptions?)"/> attaches runs once
+    /// every branch is done. A fan-out takes the place of <c>Then</c> on this node.
+    /// </summary>
+    /// <param name="configure">Adds the branches; each one is a single step.</param>
+    /// <returns>The builder whose only continuation is the join.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// This node already has a success edge or a fan-out, <paramref name="configure"/> added no branch, or the owning
+    /// chain has already been built.
+    /// </exception>
+    public JobWorkflowFanOutBuilder FanOut(Action<JobWorkflowBranchesBuilder> configure)
+    {
+        Argument.IsNotNull(configure);
+        _owner.EnsureNotBuilt();
+        _EnsureSuccessEdgeFree();
+
+        var branches = new JobWorkflowBranchesBuilder(_owner);
+        configure(branches);
+        _owner.EnsureNotBuilt();
+        _EnsureSuccessEdgeFree();
+
+        if (branches.Nodes.Count == 0)
+        {
+            throw new InvalidOperationException("A fan-out needs at least one branch; add one with Add(...).");
+        }
+
+        Branches = branches.Nodes;
+
+        return new JobWorkflowFanOutBuilder(this);
+    }
+
     internal Type? JobType { get; }
 
     internal object? Payload { get; }
@@ -200,6 +233,56 @@ public sealed class JobWorkflowNodeBuilder
 
     internal JobWorkflowNodeBuilder? OnFailureNode { get; private set; }
 
+    internal IReadOnlyList<JobWorkflowNodeBuilder> Branches { get; private set; } = [];
+
+    internal JoinPolicy? JoinPolicy { get; private set; }
+
+    internal JobWorkflowNodeBuilder AddJoin(
+        Type? jobType,
+        object? payload,
+        Type? payloadType,
+        JobOptions? options,
+        JoinPolicy policy
+    )
+    {
+        _owner.EnsureNotBuilt();
+
+        if (OnSuccessNode is not null)
+        {
+            throw new InvalidOperationException("This fan-out already has a join; each fan-out allows exactly one.");
+        }
+
+        if (!Enum.IsDefined(policy))
+        {
+            throw new ArgumentOutOfRangeException(nameof(policy), policy, "The join policy is not a defined value.");
+        }
+
+        var join = new JobWorkflowNodeBuilder(_owner, jobType, payload, payloadType, options, executionTime: null)
+        {
+            JoinPolicy = policy,
+        };
+        OnSuccessNode = join;
+
+        return join;
+    }
+
+    private void _EnsureSuccessEdgeFree()
+    {
+        if (Branches.Count != 0)
+        {
+            throw new InvalidOperationException(
+                "This chain node already fans out; its join is the only continuation that runs on success."
+            );
+        }
+
+        if (OnSuccessNode is not null)
+        {
+            throw new InvalidOperationException(
+                "A success edge (Then) is already defined for this chain node; each node allows at most one on-success child."
+            );
+        }
+    }
+
     private JobWorkflowNodeBuilder _AddSuccess(
         Type? jobType,
         object? payload,
@@ -209,13 +292,7 @@ public sealed class JobWorkflowNodeBuilder
     )
     {
         _owner.EnsureNotBuilt();
-
-        if (OnSuccessNode is not null)
-        {
-            throw new InvalidOperationException(
-                "A success edge (Then) is already defined for this chain node; each node allows at most one on-success child."
-            );
-        }
+        _EnsureSuccessEdgeFree();
 
         var child = new JobWorkflowNodeBuilder(_owner, jobType, payload, payloadType, options, executionTime);
         OnSuccessNode = child;

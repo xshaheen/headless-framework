@@ -215,6 +215,24 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
     }
 
+    public async Task<JobJoinBranch[]> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken = default)
+    {
+        await using var dbContext = await DbContextFactory
+            .CreateDbContextAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        // The explicit IS NOT NULL repeats the JoinId index's filter, so the engine matches the filtered index for a
+        // parameterized lookup instead of reading the whole table.
+        return await dbContext
+            .Set<TTimeJob>()
+            .AsNoTracking()
+            .Where(x => x.JoinId != null && x.JoinId == joinId)
+            .OrderBy(x => x.Id)
+            .Select(x => new JobJoinBranch(x.Id, x.Function, x.Status))
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     public async Task<TTimeJob[]> GetTimeJobsAsync(
         Expression<Func<TTimeJob, bool>>? predicate,
         CancellationToken cancellationToken = default
@@ -506,6 +524,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         );
                     }
 
+                    await _RejectFanOutShapeChangesAsync(context, candidates, ct).ConfigureAwait(false);
                     await _ReleaseEditedTimeJobsAsync(context, editedIds, candidates, ct).ConfigureAwait(false);
 
                     // Ownership, business lineage, and the scheduling trace context are captured at scheduling;
@@ -517,6 +536,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         entry.Property(nameof(BaseJobEntity.CorrelationId)).IsModified = false;
                         entry.Property(nameof(BaseJobEntity.CausationId)).IsModified = false;
                         entry.Property(nameof(TimeJobEntity.TraceParent)).IsModified = false;
+
+                        // Fan-out membership is fixed at enqueue; an edit never writes it from the caller's copy.
+                        if (entry.State == EntityState.Modified)
+                        {
+                            entry.Property(nameof(TimeJobEntity.JoinId)).IsModified = false;
+                            entry.Property(nameof(TimeJobEntity.JoinPolicy)).IsModified = false;
+                        }
 
                         if (entry.State == EntityState.Modified)
                         {
@@ -549,6 +575,34 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
 
         return affected;
+    }
+
+    // A stored branch or join keeps its parent and run condition and stays timed: the join's claim finds its group by
+    // those columns, and an untimed row would run in-tree with its parent instead of waiting for the group.
+    private static async Task _RejectFanOutShapeChangesAsync(
+        TDbContext context,
+        TTimeJob[] candidates,
+        CancellationToken cancellationToken
+    )
+    {
+        var editedIds = candidates.Select(candidate => candidate.Id).ToArray();
+        var storedGroupRows = await context
+            .Set<TTimeJob>()
+            .AsNoTracking()
+            .Where(row => editedIds.Contains(row.Id) && (row.JoinId != null || row.JoinPolicy != null))
+            .ToDictionaryAsync(row => row.Id, cancellationToken)
+            .ConfigureAwait(false);
+
+        foreach (var candidate in candidates)
+        {
+            if (
+                storedGroupRows.TryGetValue(candidate.Id, out var stored)
+                && TimeJobEditGuard.ChangesFanOutShape(stored, candidate)
+            )
+            {
+                throw TimeJobEditGuard.FanOutShapeRefused();
+            }
+        }
     }
 
     // Lets an edit through only on rows no node has started, and releases any claim on them in the same transaction.
@@ -708,6 +762,34 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             throw new InvalidOperationException(
                 "An ordinary job cannot attach to a retained keyed parent. Keyed JobWorkflow scheduling is unsupported."
             );
+        }
+
+        // A fan-out group is written whole at enqueue: nothing hangs under a stored branch or join, and a group row
+        // written now must have its fan-out node in the same write, not stored, or no join would wait for it.
+        var groupParentIds = context
+            .ChangeTracker.Entries<TTimeJob>()
+            .Where(entry =>
+                entry.State == EntityState.Added
+                && entry.Entity.ParentId.HasValue
+                && (entry.Entity.JoinId.HasValue || entry.Entity.JoinPolicy.HasValue)
+            )
+            .Select(entry => entry.Entity.ParentId!.Value)
+            .Distinct()
+            .ToArray();
+        if (
+            parentIds.Length > 0
+            && await context
+                .Set<TTimeJob>()
+                .AnyAsync(
+                    row =>
+                        (parentIds.Contains(row.Id) && (row.JoinId != null || row.JoinPolicy != null))
+                        || groupParentIds.Contains(row.Id),
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+        )
+        {
+            throw TimeJobEditGuard.FanOutAttachRefused();
         }
     }
 
@@ -892,6 +974,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         throw new InvalidOperationException(
                             "Keyed jobs and all historical generations are retained indefinitely. No member of this delete batch was removed."
                         );
+                    }
+
+                    // A branch or join goes only with its fan-out node, whose subtree is the whole group.
+                    var groupParentIds = await dbContext
+                        .Set<TTimeJob>()
+                        .AsNoTracking()
+                        .Where(row => retainedIds.Contains(row.Id) && (row.JoinId != null || row.JoinPolicy != null))
+                        .Select(row => row.ParentId)
+                        .ToArrayAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                    if (groupParentIds.Any(parentId => parentId is not { } id || !visited.Contains(id)))
+                    {
+                        throw TimeJobEditGuard.FanOutPartialDeleteRefused();
                     }
 
                     var deleted = 0;

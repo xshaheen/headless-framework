@@ -615,7 +615,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .WhereCanPeekUsingDatabaseClock()
             // A timed descendant surfaces here as its own candidate (excluded from the in-tree walk); the
             // parent gate keeps it out of the peek until its parent reached its matching terminal state.
-            .WhereClaimableUnderParentTerminalGate(dbContext.Set<TTimeJob>());
+            .WhereClaimableUnderParentTerminalGate(dbContext.Set<TTimeJob>())
+            .WhereJoinGroupComplete(dbContext.Set<TTimeJob>());
 
         // Find the earliest job within our window. The store instant rides along on the same statement — no extra round
         // trip, matching GetEarliestCronDispatchCandidatesAsync — because the caller derives its sleep from the
@@ -1156,6 +1157,37 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
     }
 
+    public async Task<DateTime?> ReleaseCompletedJoinAsync(Guid fanOutId, CancellationToken cancellationToken = default)
+    {
+        await using var dbContext = await DbContextFactory
+            .CreateDbContextAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var jobs = dbContext.Set<TTimeJob>();
+        var join = _TimedChildReconcileCandidates(jobs)
+            .Where(x => x.ParentId == fanOutId && x.JoinPolicy != null)
+            .WhereClaimableUnderParentTerminalGate(jobs)
+            .WhereJoinGroupComplete(jobs);
+
+        // One statement, so the group check and the re-stamp see the same rows. DateTime.UtcNow translates to the
+        // database clock.
+        await join.Where(x => x.ExecutionTime <= DateTime.UtcNow)
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetChangedAt()
+                        .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                        .EndLease(RowLeaseState.Revoked)
+                        .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return await join.AsNoTracking()
+            .Select(x => x.ExecutionTime)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     public async Task<int> SkipStrandedTimedChildrenAsync(CancellationToken cancellationToken = default)
     {
         // Probe for a MISMATCHED stranded candidate BEFORE opening a transaction. This is the poll-time safety net
@@ -1330,8 +1362,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // RELEASE the matching children whose execution time already passed: re-stamp to the database clock now so the
         // staleness-filtered main peek claims them promptly instead of the slow fallback. Future-dated matching
         // children keep their scheduled time (the gate already makes them claimable then).
-        await candidates
-            .Where(x => ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id) && x.ExecutionTime <= DateTime.UtcNow)
+        // A fan-out row is released only by the reconcile of its own fan-out node, and a join only once its group is
+        // complete; the all-parents pass leaves fan-out rows to the fallback claim, as it never knows which group a
+        // sweep just finished.
+        var releasable = candidates.Where(x => ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id));
+        releasable = parentId is null
+            ? releasable.Where(x => x.JoinId == null && x.JoinPolicy == null)
+            : releasable.WhereJoinGroupComplete(jobs);
+
+        await releasable
+            .Where(x => x.ExecutionTime <= DateTime.UtcNow)
             .ExecuteUpdateAsync(
                 setters =>
                     setters
@@ -1344,12 +1384,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
 
         // Earliest execution time among matching children (past-due ones now re-stamped to ~now) → RestartIfNeeded hint.
-        var earliest = await jobs.AsNoTracking()
-            .Where(x =>
-                ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id)
-                && x.Status == JobStatus.Idle
-                && x.ExecutionTime != null
-            )
+        var earliest = await releasable
+            .AsNoTracking()
             .OrderBy(x => x.ExecutionTime)
             .Select(x => x.ExecutionTime)
             .FirstOrDefaultAsync(cancellationToken)
@@ -1544,6 +1580,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             // Gate the immediate-acquire path too — a timed descendant is claimable only once its parent
             // reached its matching terminal state. Roots (ParentId == null) pass trivially.
             .WhereClaimableUnderParentTerminalGate(jobs)
+            .WhereJoinGroupComplete(jobs)
             .Select(x => new { x.Id, x.UpdatedAt })
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);

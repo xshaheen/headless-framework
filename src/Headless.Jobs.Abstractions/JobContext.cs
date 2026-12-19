@@ -57,6 +57,7 @@ public class JobContext
         CausationId = other.CausationId;
         TenantId = other.TenantId;
         ProgressSink = other.ProgressSink;
+        JoinPolicy = other.JoinPolicy;
     }
 
     internal AsyncServiceScope ServiceScope { get; set; }
@@ -77,6 +78,11 @@ public class JobContext
 
     /// <summary>Unique identifier of the job row (time job or cron occurrence) being executed.</summary>
     public Guid Id { get; internal set; }
+
+    /// <summary>
+    /// The join policy when this run is the join step of a fan-out, or <see langword="null"/> for any other run.
+    /// </summary>
+    public JoinPolicy? JoinPolicy { get; internal set; }
 
     /// <summary>Whether the execution is a time job or a cron occurrence.</summary>
     public JobType Type { get; internal set; }
@@ -147,6 +153,27 @@ public class JobContext
         }
 
         return ServiceScope.ServiceProvider.GetRequiredService<IJobScheduler>().CancelAsync(Id, cancellationToken);
+    }
+
+    /// <summary>
+    /// Reads the outcome of every branch of the fan-out this run joins. Every branch has reached a terminal state by
+    /// the time the join runs, so each <see cref="JobJoinBranch.Status"/> is final.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The branches, ordered by their identifier.</returns>
+    /// <exception cref="InvalidOperationException">This run is not the join step of a fan-out.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    public async Task<IReadOnlyList<JobJoinBranch>> GetJoinBranchesAsync(CancellationToken cancellationToken = default)
+    {
+        if (JoinPolicy is null)
+        {
+            throw new InvalidOperationException("Only the join step of a fan-out has branches to read.");
+        }
+
+        return await ServiceScope
+            .ServiceProvider.GetRequiredService<IInternalJobManager>()
+            .GetJoinBranchesAsync(Id, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>

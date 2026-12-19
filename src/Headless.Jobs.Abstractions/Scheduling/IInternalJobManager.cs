@@ -113,6 +113,9 @@ internal interface IInternalJobManager
     /// <summary>Reads the durable cancellation flag through the provider's current owner/status fence.</summary>
     Task<bool?> IsTimeJobCancellationRequestedAsync(Guid jobId, CancellationToken cancellationToken = default);
 
+    /// <summary>Reads the identity and status of every branch of the join <paramref name="joinId"/>.</summary>
+    Task<JobJoinBranch[]> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Reads and deserializes the stored request of the job <paramref name="context"/> is executing, after checking
     /// the context's function and contract version against this node's registry.
@@ -199,6 +202,12 @@ internal interface IInternalJobManager
     /// completion — from the executor and the cancellation path — once the terminal write has committed.
     /// </summary>
     Task ApplyParentTerminalRunConditionsAsync(Guid parentId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Releases the join of the fan-out node <paramref name="fanOutId"/> once its group is complete, after a branch's
+    /// terminal write committed, then wakes the scheduler for it.
+    /// </summary>
+    Task ReleaseCompletedJoinAsync(Guid fanOutId, CancellationToken cancellationToken = default);
 
     Task UpdateSkipTimeJobsWithUnifiedContextAsync(
         JobExecutionState[] context,

@@ -364,6 +364,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             // The fallback selects timed rows directly (ExecutionTime != null), so a timed descendant is
             // gated here too — claimable only once its parent reached its matching terminal state.
             .WhereClaimableUnderParentTerminalGate(context)
+            .WhereJoinGroupComplete(context)
             .OrderBy(x => x.ExecutionTime)
             .ThenBy(x => x.Id)
             .Take(JobsClaimStrategyDefaults.MaxClaimBatchSize)
@@ -400,7 +401,8 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             .Where(x => x.ExecutionTime != null && x.ExecutionTime <= DateTime.UtcNow.AddSeconds(-1))
                             .WhereRunnable(_runFilter)
                             .WhereCanFallbackClaimUsingDatabaseClock()
-                            .WhereClaimableUnderParentTerminalGate(context),
+                            .WhereClaimableUnderParentTerminalGate(context)
+                            .WhereJoinGroupComplete(context),
                     set =>
                         $"{set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.FromSeconds(-1))}",
                     rootId,

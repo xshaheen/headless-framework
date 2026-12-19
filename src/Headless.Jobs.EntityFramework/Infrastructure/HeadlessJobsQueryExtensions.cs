@@ -268,6 +268,31 @@ public static class HeadlessJobsQueryExtensions
     }
 
     /// <summary>
+    /// Fan-out join gate: keeps a join (<c>JoinPolicy != null</c>) out of the claim while any branch of its group
+    /// (<c>JoinId == join.Id</c>) is not terminal. Every other row passes untouched. Claim-only: the reconcile's
+    /// match and skip split never uses it, so a join whose fan-out node matched is released later, never skipped.
+    /// Mirrors the in-memory <c>_JoinGroupComplete</c> and the native-SQL <c>JoinGroupGateSql</c>.
+    /// </summary>
+    internal static IQueryable<TTimeJob> WhereJoinGroupComplete<TTimeJob>(
+        this IQueryable<TTimeJob> q,
+        IQueryable<TTimeJob> allJobs
+    )
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return q.Where(e =>
+            e.JoinPolicy == null
+            || !allJobs.Any(branch =>
+                branch.JoinId == e.Id
+                && branch.Status != JobStatus.Succeeded
+                && branch.Status != JobStatus.DueDone
+                && branch.Status != JobStatus.Failed
+                && branch.Status != JobStatus.Cancelled
+                && branch.Status != JobStatus.Skipped
+            )
+        );
+    }
+
+    /// <summary>
     /// Bounded-sweep helper: keeps only the rows the skip-only safety net actually mutates — a gated
     /// timed child whose parent reached a terminal state that does NOT satisfy the child's <c>RunCondition</c>. This
     /// is the exact negation of <see cref="WhereClaimableUnderParentTerminalGate{TTimeJob}"/>'s match arm intersected

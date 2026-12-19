@@ -511,6 +511,24 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     ) => Task.FromResult<DateTime?>(null);
 
     /// <summary>
+    /// Releases the fan-out join under <paramref name="fanOutId"/> after one of its branches reached a terminal
+    /// state: when the join is idle, its fan-out node matched its run condition, no branch of its group is still
+    /// waiting or running, and its execution time passed, re-stamp it to the store's now so the main peek claims it
+    /// promptly. Touches no other row.
+    /// </summary>
+    /// <param name="fanOutId">Identifier of the fan-out node, the parent of the branch that finished.</param>
+    /// <param name="cancellationToken">Token that aborts the release.</param>
+    /// <returns>The join's execution time when it is now claimable, or <see langword="null"/>.</returns>
+    /// <remarks>
+    /// The default runs <see cref="ApplyParentTerminalRunConditionsAsync"/> for the fan-out node, which is correct when
+    /// that reconcile applies the join's group check to its release, but also re-stamps the node's other idle children.
+    /// A provider that leaves both as no-ops relies on its fallback claim to pick the join up.
+    /// </remarks>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<DateTime?> ReleaseCompletedJoinAsync(Guid fanOutId, CancellationToken cancellationToken = default) =>
+        ApplyParentTerminalRunConditionsAsync(fanOutId, cancellationToken);
+
+    /// <summary>
     /// The skip-only half of <see cref="ApplyParentTerminalRunConditionsAsync"/>, run as a poll-time safety net: for
     /// every idle timed child whose parent reached a <b>non-matching</b> terminal state, stamps it (and its subtree)
     /// <c>Skipped</c>, so a terminalization path that never invoked the per-parent reconcile can never permanently
@@ -1264,6 +1282,21 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<TTimeJob?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads the identity and status of every fan-out branch of the join <paramref name="joinId"/>: the rows whose
+    /// <c>JoinId</c> equals it.
+    /// </summary>
+    /// <param name="joinId">Identifier of the join row.</param>
+    /// <param name="cancellationToken">Token that aborts the query.</param>
+    /// <returns>The branches ordered by <see cref="JobJoinBranch.Id"/>; empty when the row has no branches.</returns>
+    /// <remarks>
+    /// The executor decides whether to run a join from this read, so it has no default: a store that returned no
+    /// branches would let an <see cref="JoinPolicy.AllSucceeded"/> join run before its branches. Read the committed
+    /// status of each branch, not a cached one.
+    /// </remarks>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<JobJoinBranch[]> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Queries root time jobs — those with no parent — with their child hierarchy attached.
