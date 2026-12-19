@@ -1349,6 +1349,76 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         (await _ReadNodeAsync(queued.Id, ct)).Status.Should().Be(JobStatus.Cancelled);
     }
 
+    /// <summary>
+    /// A join a node claimed before the group cancel keeps its claim and carries the request, which its executor reads
+    /// before it runs. A join whose release was lost after its last branch, as in a crash right after that branch's
+    /// terminal write, is still overdue, so the fallback claim takes it.
+    /// </summary>
+    [Fact]
+    public virtual async Task a_claimed_join_takes_a_group_cancel_and_a_lost_release_falls_back_to_the_overdue_claim()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "join-recovery",
+            stopBackgroundRecovery: true,
+            cancellationToken: ct
+        );
+
+        // given: two fan-outs whose nodes succeeded and whose branches all ended, with no release run after them
+        var (claimedRootId, claimedJoinId) = await _EndedGroupAsync(host, ct);
+        var (_, lostJoinId) = await _EndedGroupAsync(host, ct);
+
+        // when: one join is claimed by a node, then its group is cancelled
+        var claimed = await _ClaimOnlyAsync(host, claimedJoinId, ct);
+        var result = await host.Persistence.RequestJoinGroupCancellationAsync(claimedRootId, ct);
+
+        // then: the claim stands and the request is recorded
+        result.Accepted.Should().BeTrue();
+        result.CancelledIds.Should().BeEmpty("the claimed join ends when its executor reads the request");
+        var stored = (await host.Persistence.GetTimeJobByIdAsync(claimed.Id, ct))!;
+        stored.Status.Should().Be(claimed.Status);
+        stored.CancelRequested.Should().BeTrue();
+
+        // when: the other join is overdue and the fallback claim runs
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-60)} WHERE \"Id\" = @id;",
+            ct,
+            ("@id", lostJoinId)
+        );
+        var fallback = await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+
+        // then: it takes the join
+        fallback.Should().Contain(x => x.Id == lostJoinId);
+    }
+
+    // A fan-out of two branches into a join, whose node and branches have all succeeded, with no join release run.
+    private async Task<(Guid RootId, Guid JoinId)> _EndedGroupAsync(StartedJobsHost host, CancellationToken ct)
+    {
+        // A future root stays out of the enqueue's immediate dispatch, and its group takes the same time.
+        var builder = JobWorkflow.Start(
+            _Payload("start"),
+            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        );
+        builder.Root.FanOut(b => b.Add(_Payload("a")).Add(_Payload("b"))).Join(_Payload("join"));
+        var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+        var rows = new List<TimeJobEntity>();
+        foreach (var (id, _) in await _ChildrenAsync(rootId, ct))
+        {
+            rows.Add((await host.Persistence.GetTimeJobByIdAsync(id, ct))!);
+        }
+
+        var claimedRoot = await _ClaimRootAsync(host, rootId, ct);
+        await _MarkTerminalAsync(host.Persistence, rootId, claimedRoot.Lease, JobStatus.Succeeded, ct);
+        await host.Persistence.ApplyParentTerminalRunConditionsAsync(rootId, ct);
+        foreach (var branch in rows.Where(x => x.JoinPolicy is null))
+        {
+            var claimed = await _ClaimOnlyAsync(host, branch.Id, ct);
+            await _MarkTerminalAsync(host.Persistence, branch.Id, claimed.Lease, JobStatus.Succeeded, ct);
+        }
+
+        return (rootId, rows.Single(x => x.JoinPolicy is not null).Id);
+    }
+
     /// <summary>The fan-out scenarios every store runs, through a host that executes the workflow.</summary>
     [Theory]
     [InlineData(nameof(JobsJoinScenarios.JoinRunsOnceAfterItsLastBranchAsync))]

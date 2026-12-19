@@ -1,0 +1,51 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Testing.Tests;
+using Microsoft.Data.SqlClient;
+
+namespace Tests;
+
+/// <summary>
+/// The default fixture on a database with READ_COMMITTED_SNAPSHOT on. Under it a plain read sees the last committed
+/// version instead of waiting on a writer's lock, so a join's group gate could read a branch's old status while that
+/// branch moves; rerunning the chain and join suite here proves every gate still holds.
+/// </summary>
+[UsedImplicitly]
+[CollectionDefinition]
+public sealed class SqlServerReadCommittedSnapshotFixture
+    : SqlServerJobsCoordinationFixture,
+        ICollectionFixture<SqlServerReadCommittedSnapshotFixture>
+{
+    protected override async ValueTask InitializeAsync()
+    {
+        await base.InitializeAsync();
+
+        await using var connection = new SqlConnection(AdminConnectionString);
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        await using var command = connection.CreateCommand();
+        // The option needs the database to itself; nothing else has opened it yet.
+        command.CommandText =
+            $"ALTER DATABASE [{DatabaseName}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE;";
+        await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
+}
+
+[Collection<SqlServerReadCommittedSnapshotFixture>]
+public sealed class SqlServerReadCommittedSnapshotChainConformanceTests(SqlServerReadCommittedSnapshotFixture fixture)
+    : SqlServerChainConformanceTestsBase<SqlServerReadCommittedSnapshotFixture>(fixture);
+
+[Collection<SqlServerReadCommittedSnapshotFixture>]
+public sealed class SqlServerReadCommittedSnapshotFixtureTests(SqlServerReadCommittedSnapshotFixture fixture) : TestBase
+{
+    [Fact]
+    public async Task the_database_reads_committed_snapshots()
+    {
+        await using var connection = new SqlConnection(fixture.AdminConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name = @name;";
+        command.Parameters.AddWithValue("@name", fixture.DatabaseName);
+
+        (await command.ExecuteScalarAsync(AbortToken)).Should().Be(true);
+    }
+}
