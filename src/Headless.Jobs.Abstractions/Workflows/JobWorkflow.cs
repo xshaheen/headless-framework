@@ -6,16 +6,18 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// An immutable, typed authoring model for a static conditional continuation tree. A chain is a tree of steps where each
-/// step attaches at most one on-success child (<c>Then</c>) and at most one on-failure child (<c>Catch</c>); the
-/// scheduler resolves every step's generated descriptor and persists the whole tree atomically at enqueue.
+/// step attaches at most one on-success continuation (<c>Then</c>, or a <c>FanOut</c> with its <c>Join</c>) and at most
+/// one on-failure child (<c>Catch</c>); the scheduler resolves every step's generated descriptor and persists the whole
+/// tree atomically at enqueue.
 /// </summary>
 /// <remarks>
 /// Author a chain with the <see cref="Start{TRequest}(TRequest, JobOptions?)"/> factories, extend it
 /// through the returned <see cref="JobWorkflowBuilder"/>, then call <see cref="JobWorkflowBuilder.Build"/> to obtain an
 /// immutable instance. A step that takes arguments is identified by its payload type, and a step without arguments
 /// by its <c>[Job]</c> class; both resolve to the generated descriptor at enqueue.
-/// Keyed scheduling/control, signals, joins, waits, compensation, mutable definitions, process state, and stream
-/// coordinates are not supported by this continuation-tree model.
+/// A fan-out's branches are single steps and its join waits for all of them. Keyed scheduling/control, signals,
+/// dynamic fan-out, waits, compensation, mutable definitions, process state, and stream coordinates are not supported
+/// by this model.
 /// </remarks>
 [PublicAPI]
 public sealed class JobWorkflow

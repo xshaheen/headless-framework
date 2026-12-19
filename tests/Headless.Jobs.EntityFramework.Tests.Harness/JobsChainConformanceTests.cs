@@ -1194,6 +1194,116 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     /// <summary>
+    /// A join is claimable only once every branch of its group has ended, on the peek, the immediate acquire, and the
+    /// fallback claim alike. The release after the last branch makes it claimable, and it reads each branch's outcome.
+    /// A stored branch takes no new child.
+    /// </summary>
+    [Fact]
+    public virtual async Task join_waits_for_its_whole_group_on_every_claim_path()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "join-gate",
+            stopBackgroundRecovery: true,
+            cancellationToken: ct
+        );
+
+        // given: a fan-out of two branches and a join, whose fan-out node succeeded
+        // A future root stays out of the enqueue's immediate dispatch; each claim below makes its row due itself.
+        var builder = JobWorkflow.Start(
+            _Payload("start"),
+            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        );
+        builder.Root.FanOut(b => b.Add(_Payload("a")).Add(_Payload("b"))).Join(_Payload("join"));
+        var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+        var rows = new List<TimeJobEntity>();
+        foreach (var (id, _) in await _ChildrenAsync(rootId, ct))
+        {
+            rows.Add((await host.Persistence.GetTimeJobByIdAsync(id, ct))!);
+        }
+
+        var join = rows.Single(x => x.JoinPolicy is not null);
+        join.JoinPolicy.Should().Be(JoinPolicy.AllSucceeded);
+        var branches = rows.Where(x => x.JoinPolicy is null).ToArray();
+        branches.Should().HaveCount(2).And.OnlyContain(x => x.JoinId == join.Id && x.ExecutionTime != null);
+
+        var claimedRoot = await _ClaimRootAsync(host, rootId, ct);
+        await _MarkTerminalAsync(host.Persistence, rootId, claimedRoot.Lease, JobStatus.Succeeded, ct);
+        await host.Persistence.ApplyParentTerminalRunConditionsAsync(rootId, ct);
+
+        // The join is due, so only the group gate can keep it from a claim.
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowSqlExpression} WHERE \"Id\" = @id;",
+            ct,
+            ("@id", join.Id)
+        );
+
+        // when: one branch failed and the other has not run
+        var first = await _ClaimRootAsync(host, branches[0].Id, ct);
+        await _MarkTerminalAsync(host.Persistence, branches[0].Id, first.Lease, JobStatus.Failed, ct);
+        await host.Persistence.ReleaseCompletedJoinAsync(rootId, ct);
+
+        // then: no claim path takes the join
+        (await host.Persistence.GetEarliestTimeJobsAsync(ct))
+            .Jobs.Should()
+            .NotContain(x => x.Id == join.Id, "a join waits for every branch of its group");
+        (await host.Persistence.AcquireImmediateTimeJobsAsync([join.Id], ct)).Should().BeEmpty();
+        (await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct))
+            .Should()
+            .NotContain(x => x.Id == join.Id, "the fallback claim applies the same group gate");
+        (await _ReadNodeAsync(join.Id, ct)).Status.Should().Be(JobStatus.Idle);
+
+        // and a stored branch takes no new child
+        var attached = _NewChild(branches[1].Id, RunCondition.OnSuccess, executionTime: null);
+        var attach = async () => await host.Persistence.AddTimeJobsAsync([attached], ct);
+        await attach.Should().ThrowAsync<InvalidOperationException>();
+
+        // when: the last branch succeeds and its release runs
+        var second = await _ClaimRootAsync(host, branches[1].Id, ct);
+        await _MarkTerminalAsync(host.Persistence, branches[1].Id, second.Lease, JobStatus.Succeeded, ct);
+        await host.Persistence.ReleaseCompletedJoinAsync(rootId, ct);
+
+        // then: the join is claimable and reads both outcomes
+        (await _PeekRootAsync(host, join.Id, ct)).Should().Contain(x => x.Id == join.Id);
+        (await host.Persistence.GetJoinBranchesAsync(join.Id, ct))
+            .Select(x => (x.Id, x.Status))
+            .Should()
+            .BeEquivalentTo([(branches[0].Id, JobStatus.Failed), (branches[1].Id, JobStatus.Succeeded)]);
+    }
+
+    /// <summary>The fan-out scenarios every store runs, through a host that executes the workflow.</summary>
+    [Theory]
+    [InlineData(nameof(JobsJoinScenarios.JoinRunsOnceAfterItsLastBranchAsync))]
+    [InlineData(nameof(JobsJoinScenarios.UnmetAllSucceededFailsTheJoinAndRunsItsCatchAsync))]
+    [InlineData(nameof(JobsJoinScenarios.AllCompletedJoinReadsMixedOutcomesAsync))]
+    [InlineData(nameof(JobsJoinScenarios.StoredGroupRefusesShapeChangesAsync))]
+    public virtual async Task fan_out_runs_its_join_by_the_group_outcome(string scenario)
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "join-run",
+            configureJobs: jobs => jobs.AddModule<JoinJobsModule>(),
+            runBackgroundServices: true,
+            cancellationToken: ct
+        );
+
+        Func<IServiceProvider, CancellationToken, Task> run = scenario switch
+        {
+            nameof(JobsJoinScenarios.JoinRunsOnceAfterItsLastBranchAsync) =>
+                JobsJoinScenarios.JoinRunsOnceAfterItsLastBranchAsync,
+            nameof(JobsJoinScenarios.UnmetAllSucceededFailsTheJoinAndRunsItsCatchAsync) =>
+                JobsJoinScenarios.UnmetAllSucceededFailsTheJoinAndRunsItsCatchAsync,
+            nameof(JobsJoinScenarios.AllCompletedJoinReadsMixedOutcomesAsync) =>
+                JobsJoinScenarios.AllCompletedJoinReadsMixedOutcomesAsync,
+            nameof(JobsJoinScenarios.StoredGroupRefusesShapeChangesAsync) =>
+                JobsJoinScenarios.StoredGroupRefusesShapeChangesAsync,
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null),
+        };
+
+        await run(host.Services, ct);
+    }
+
+    /// <summary>
     /// A chain child runs under its root's claim and stays <see cref="JobStatus.Idle"/> until it starts. Its start must
     /// land on that row, so the stored status and the dashboard read <see cref="JobStatus.InProgress"/> while it runs.
     /// </summary>

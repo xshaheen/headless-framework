@@ -28,6 +28,9 @@ internal static class JobsKeyedModelConfiguration
     private static string _CurrentKeySystemIndex(StorageNamingStyle style) =>
         JobsStorageNaming.Name(style, "UX", _Table(style), "CurrentKey", "System");
 
+    internal static string JoinIdIndexName(StorageNamingStyle style, string tableName) =>
+        HeadlessStorageNaming.IndexName(style, tableName, "JoinId");
+
     private static string _KeyedMetadataCheck(StorageNamingStyle style) =>
         JobsStorageNaming.Name(style, "CK", _Table(style), "KeyedMetadata");
 
@@ -123,6 +126,13 @@ internal static class JobsKeyedModelConfiguration
             .HasIndex(nameof(TimeJobEntity.ExecutionTime), nameof(TimeJobEntity.Id))
             .HasFilter($"{column(nameof(TimeJobEntity.Status))} IN ('Idle', 'Queued')")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "ExecutionTime", "Id", "Claimable"));
+        // A join's claim looks up the unfinished rows of its group by JoinId. Only branches carry one, so the filtered
+        // index holds the fan-out rows alone and stays small however long the history grows. JoinId never changes
+        // after enqueue, so the index is never rewritten by a status change.
+        builder
+            .HasIndex(nameof(TimeJobEntity.JoinId))
+            .HasFilter($"{column(nameof(TimeJobEntity.JoinId))} IS NOT NULL")
+            .HasDatabaseName(JoinIdIndexName(style, tableName));
         var tenantFilter = $"{key} IS NOT NULL AND {tenant} IS NOT NULL";
         var systemFilter = $"{key} IS NOT NULL AND {tenant} IS NULL";
         builder

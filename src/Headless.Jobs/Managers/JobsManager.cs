@@ -268,11 +268,13 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             }
 
             _EnsureValidRetries(entity);
+            _EnsureValidJoinGroups(entity);
 
             var dueTimes = new RelativeDueTimes();
             _ResolveRootDueTime(entity, delay ?? TimeSpan.Zero, dueTimes);
 
             _NormalizeDescendantExecutionTimes(entity);
+            _LinkJoinGroups(entity, delay ?? TimeSpan.Zero, dueTimes);
             var seeder = dueTimes.Seeder;
 
             // The idempotent branch runs after the schedule pipeline and tenant resolution (the reservation
@@ -969,6 +971,151 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         return new JobValidatorException(messages);
     }
 
+    // A fan-out is the children of one node: its join (the child carrying JoinPolicy) and every other OnSuccess child,
+    // which are the branches the join waits for. The group is claimed row by row, so its shape is checked before any
+    // row is written: a branch with children or a mixed tenant scope would let part of the group run under rules the
+    // join never sees.
+    private static void _EnsureValidJoinGroups(TTimeJob root)
+    {
+        var errors = new List<string>();
+        var pending = new Stack<TTimeJob>();
+        pending.Push(root);
+
+        if (root.JoinPolicy is not null)
+        {
+            errors.Add($"Function '{root.Function}' is marked as a join but has no parent to fan out from.");
+        }
+
+        while (pending.TryPop(out var job))
+        {
+            TTimeJob? join = null;
+            foreach (var child in job.Children)
+            {
+                pending.Push(child);
+
+                if (child.JoinPolicy is not { } policy)
+                {
+                    continue;
+                }
+
+                if (join is not null)
+                {
+                    errors.Add($"Function '{job.Function}' has more than one join child; a fan-out has exactly one.");
+                }
+
+                if (!Enum.IsDefined(policy))
+                {
+                    errors.Add(
+                        $"Join function '{child.Function}' has an undefined join policy '{((int)policy).ToString(CultureInfo.InvariantCulture)}'."
+                    );
+                }
+
+                if (child.RunCondition != RunCondition.OnSuccess)
+                {
+                    errors.Add($"Join function '{child.Function}' must run on its parent's success.");
+                }
+
+                join = child;
+            }
+
+            if (join is null)
+            {
+                continue;
+            }
+
+            var branchCount = 0;
+            foreach (var branch in job.Children)
+            {
+                if (ReferenceEquals(branch, join) || branch.RunCondition != RunCondition.OnSuccess)
+                {
+                    continue;
+                }
+
+                branchCount++;
+                if (branch.Children.Count != 0)
+                {
+                    errors.Add($"Branch function '{branch.Function}' has children; a fan-out branch is a single step.");
+                }
+
+                if (
+                    branch.IsSystemJob != join.IsSystemJob
+                    || !string.Equals(branch.TenantId, join.TenantId, StringComparison.Ordinal)
+                )
+                {
+                    errors.Add(
+                        $"Branch function '{branch.Function}' runs in another tenant scope than its join '{join.Function}'; a fan-out shares one scope."
+                    );
+                }
+            }
+
+            if (branchCount == 0)
+            {
+                errors.Add($"Join function '{join.Function}' has no branch; a fan-out needs at least one.");
+            }
+        }
+
+        if (errors.Count != 0)
+        {
+            throw new JobValidatorException(errors);
+        }
+    }
+
+    // Links each branch to its join once ids are final, and gives every branch and join without an execution time the
+    // root's due time. They must be timed so the claim gate (parent terminal, group complete) decides when they run; a
+    // root's due time is never after the instant its fan-out node can finish, so the row is due as soon as it is
+    // eligible. A relative root's time is the store's, so its group takes the same delay and is seeded in the write.
+    private static void _LinkJoinGroups(TTimeJob root, TimeSpan rootDelay, RelativeDueTimes dueTimes)
+    {
+        var pending = new Stack<TTimeJob>();
+        pending.Push(root);
+
+        while (pending.TryPop(out var job))
+        {
+            TTimeJob? join = null;
+            foreach (var child in job.Children)
+            {
+                child.JoinId = null;
+                pending.Push(child);
+                join ??= child.JoinPolicy is null ? null : child;
+            }
+
+            if (join is null)
+            {
+                continue;
+            }
+
+            foreach (var child in job.Children)
+            {
+                if (ReferenceEquals(child, join))
+                {
+                    seedGroupRow(child);
+                }
+                else if (child.RunCondition == RunCondition.OnSuccess)
+                {
+                    child.JoinId = join.Id;
+                    seedGroupRow(child);
+                }
+            }
+        }
+
+        void seedGroupRow(TTimeJob row)
+        {
+            if (row.ExecutionTime is not null)
+            {
+                return;
+            }
+
+            if (root.ExecutionTime is { } rootDue)
+            {
+                row.ExecutionTime = rootDue;
+            }
+            else
+            {
+                dueTimes.Add(row.Id, rootDelay);
+            }
+        }
+    }
+
     private static void _EnsureValidRetries(TTimeJob root)
     {
         var errors = new List<string>();
@@ -1058,6 +1205,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             RetryIntervals = job.RetryIntervals,
             TenantId = job.TenantId,
             ParentId = job.ParentId,
+            JoinId = job.JoinId,
+            JoinPolicy = job.JoinPolicy,
             ExecutionTime = job.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
             RunCondition = job.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,
@@ -1143,6 +1292,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 try
                 {
                     _EnsureValidRetries(entity);
+                    _EnsureValidJoinGroups(entity);
                 }
                 catch (JobValidatorException ex)
                 {
@@ -1154,6 +1304,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 _ResolveRootDueTime(entity, TimeSpan.Zero, dueTimes);
 
                 _NormalizeDescendantExecutionTimes(entity);
+                _LinkJoinGroups(entity, TimeSpan.Zero, dueTimes);
             }
 
             if (errors is not null)

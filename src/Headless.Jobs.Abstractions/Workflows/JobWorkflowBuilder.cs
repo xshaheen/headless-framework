@@ -33,8 +33,8 @@ public sealed class JobWorkflowBuilder
     /// </summary>
     /// <returns>The immutable chain consumed by the scheduler's chain enqueue path.</returns>
     /// <exception cref="InvalidOperationException">
-    /// The builder has already been built, or the longest root-to-leaf path (counting on-success and on-failure edges
-    /// alike) exceeds <see cref="JobWorkflow.MaxStructuralDepth"/>.
+    /// The builder has already been built, a fan-out has no join, or the longest root-to-leaf path (counting on-success
+    /// and on-failure edges alike) exceeds <see cref="JobWorkflow.MaxStructuralDepth"/>.
     /// </exception>
     public JobWorkflow Build()
     {
@@ -45,6 +45,7 @@ public sealed class JobWorkflowBuilder
             );
         }
 
+        _EnsureFanOutsJoined(Root);
         var depth = _MaxDepth(Root);
 
         if (depth > JobWorkflow.MaxStructuralDepth)
@@ -76,14 +77,37 @@ public sealed class JobWorkflowBuilder
     {
         var success = node.OnSuccessNode is null ? 0 : _MaxDepth(node.OnSuccessNode);
         var failure = node.OnFailureNode is null ? 0 : _MaxDepth(node.OnFailureNode);
+        // A branch is a leaf one level below the fan-out node, like the join beside it.
+        var branches = node.Branches.Count == 0 ? 0 : 1;
 
-        return 1 + Math.Max(success, failure);
+        return 1 + Math.Max(Math.Max(success, failure), branches);
+    }
+
+    private static void _EnsureFanOutsJoined(JobWorkflowNodeBuilder node)
+    {
+        if (node.Branches.Count != 0 && node.OnSuccessNode is null)
+        {
+            throw new InvalidOperationException(
+                "A fan-out has no join; call Join(...) on the builder FanOut(...) returns before calling Build()."
+            );
+        }
+
+        if (node.OnSuccessNode is not null)
+        {
+            _EnsureFanOutsJoined(node.OnSuccessNode);
+        }
+
+        if (node.OnFailureNode is not null)
+        {
+            _EnsureFanOutsJoined(node.OnFailureNode);
+        }
     }
 
     private static JobWorkflowNode _Freeze(JobWorkflowNodeBuilder node)
     {
         var onSuccess = node.OnSuccessNode is null ? null : _Freeze(node.OnSuccessNode);
         var onFailure = node.OnFailureNode is null ? null : _Freeze(node.OnFailureNode);
+        var branches = node.Branches.Count == 0 ? null : node.Branches.Select(_Freeze).ToArray();
 
         return new JobWorkflowNode(
             node.JobType,
@@ -92,7 +116,9 @@ public sealed class JobWorkflowBuilder
             node.Options,
             node.ExecutionTime,
             onSuccess,
-            onFailure
+            onFailure,
+            branches,
+            node.JoinPolicy
         );
     }
 }

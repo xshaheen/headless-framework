@@ -19,6 +19,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
     private readonly Func<Type, JobFunctionDescriptor?> _descriptorByJobType;
     private readonly JobsRequestSerializationOptions _serializationOptions;
     private readonly int _maxChainDepth;
+    private readonly int _maxFanOutWidth;
     private readonly JobSchedulingPolicies _policies;
 
     public JobScheduler(
@@ -41,7 +42,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             functionRegistry.DescriptorsByJobType.GetValueOrDefault,
             serializationOptions,
             schedulerOptions?.MaxChainDepth ?? SchedulerOptionsBuilder.DefaultMaxChainDepth,
-            policies
+            policies,
+            schedulerOptions?.MaxFanOutWidth ?? SchedulerOptionsBuilder.DefaultMaxFanOutWidth
         ) { }
 
     internal JobScheduler(
@@ -54,7 +56,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         Func<Type, JobFunctionDescriptor?>? descriptorByJobType = null,
         JobsRequestSerializationOptions? serializationOptions = null,
         int maxChainDepth = SchedulerOptionsBuilder.DefaultMaxChainDepth,
-        JobSchedulingPolicies? policies = null
+        JobSchedulingPolicies? policies = null,
+        int maxFanOutWidth = SchedulerOptionsBuilder.DefaultMaxFanOutWidth
     )
     {
         _timeJobManager = Argument.IsNotNull(timeJobManager);
@@ -66,6 +69,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         _descriptorByJobType = descriptorByJobType ?? (static _ => null);
         _serializationOptions = serializationOptions ?? JobsRequestSerializationOptions.Default;
         _maxChainDepth = Argument.IsPositive(maxChainDepth);
+        _maxFanOutWidth = Argument.IsPositive(maxFanOutWidth);
         _policies = policies ?? JobSchedulingPolicies.Empty;
     }
 
@@ -183,6 +187,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
                 )
             );
         }
+
+        _EnsureFanOutWidth(chain.Root);
 
         // Map to a fresh TTimeJob tree on every call so re-enqueueing the same built chain yields independent trees;
         // one manager add persists the whole graph atomically via the existing tree-stamping + insert path.
@@ -444,9 +450,16 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             RunCondition = runCondition,
         };
 
+        foreach (var branch in node.Branches)
+        {
+            entity.Children.Add(_BuildChainEntity(branch, RunCondition.OnSuccess));
+        }
+
         if (node.OnSuccess is not null)
         {
-            entity.Children.Add(_BuildChainEntity(node.OnSuccess, RunCondition.OnSuccess));
+            var onSuccess = _BuildChainEntity(node.OnSuccess, RunCondition.OnSuccess);
+            onSuccess.JoinPolicy = node.OnSuccess.JoinPolicy;
+            entity.Children.Add(onSuccess);
         }
 
         if (node.OnFailure is not null)
@@ -455,6 +468,29 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         }
 
         return entity;
+    }
+
+    private void _EnsureFanOutWidth(JobWorkflowNode node)
+    {
+        if (node.Branches.Count > _maxFanOutWidth)
+        {
+            throw new InvalidOperationException(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"A fan-out has {node.Branches.Count} branches, which exceeds the configured maximum fan-out width of {_maxFanOutWidth} branches."
+                )
+            );
+        }
+
+        if (node.OnSuccess is not null)
+        {
+            _EnsureFanOutWidth(node.OnSuccess);
+        }
+
+        if (node.OnFailure is not null)
+        {
+            _EnsureFanOutWidth(node.OnFailure);
+        }
     }
 
     private JobFunctionDescriptor _ResolveNodeDescriptor(JobWorkflowNode node)

@@ -365,6 +365,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             RetryIntervals = timeJob.RetryIntervals,
             TenantId = timeJob.TenantId,
             ParentId = timeJob.ParentId,
+            JoinId = timeJob.JoinId,
+            JoinPolicy = timeJob.JoinPolicy,
             ExecutionTime = timeJob.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
             ClaimOwner = timeJob.Lease.Holder,
             ClaimGeneration = timeJob.Lease.Generation,
@@ -1414,6 +1416,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     public Task<bool?> IsTimeJobCancellationRequestedAsync(Guid jobId, CancellationToken cancellationToken = default) =>
         persistenceProvider.IsTimeJobCancellationRequestedAsync(jobId, cancellationToken);
 
+    public Task<JobJoinBranch[]> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken = default) =>
+        persistenceProvider.GetJoinBranchesAsync(joinId, cancellationToken);
+
     // A requeue is an operator decision to run the row again, so it is the new cause: the rerun links to the requeue
     // request rather than to whatever originally scheduled the row.
     public async Task<JobRequeueOutcome> RequeueTimeJobAsync(Guid jobId, CancellationToken cancellationToken = default)
@@ -2185,6 +2190,15 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     {
         // Per-parent reconcile, invoked after a parent's terminal write committed (executor / cancellation).
         await _ApplyTerminalRunConditionsAndWakeAsync(parentId, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task ReleaseCompletedJoinAsync(Guid fanOutId, CancellationToken cancellationToken = default)
+    {
+        var earliest = await persistenceProvider
+            .ReleaseCompletedJoinAsync(fanOutId, cancellationToken)
+            .ConfigureAwait(false);
+
+        _WakeSchedulerFor(earliest);
     }
 
     private async Task _ReconcileAllTerminalTimedChildrenAsync(CancellationToken cancellationToken)

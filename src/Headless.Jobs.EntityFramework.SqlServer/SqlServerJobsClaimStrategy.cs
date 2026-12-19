@@ -160,6 +160,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                           AND {mapping.ExecutionTime} <= DATEADD(second, -1, {SqlDialectTokens.Now})
                           AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: true)}
                           {TimedChildGateSql.Build(mapping)}
+                          {JoinGroupGateSql.Build(mapping, _JoinBranchHint(mapping))}
                           {_RunnableClause(_runFilter, mapping.Function)}
                         """;
                     var attemptClaim = await _ClaimTreesAsync(
@@ -770,7 +771,16 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         return SqlServerDialect.Instance.InTuples([mapping.Id, mapping.UpdatedAt], "requested", _DirectCandidateTypes)
             + " AND "
             + AcquirePredicateSql.Build(mapping.Status, mapping.Lease)
-            + $" AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= DATEADD(second, {_DueSlackSeconds}, {SqlDialectTokens.Now}))";
+            + $" AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= DATEADD(second, {_DueSlackSeconds}, {SqlDialectTokens.Now}))"
+            + " "
+            + JoinGroupGateSql.Build(mapping, _JoinBranchHint(mapping));
+    }
+
+    // Pins the join's branch lookup to the filtered JoinId index when the model has it: a correlated lookup on a
+    // filtered index can otherwise be planned as a scan of the whole table.
+    private static string _JoinBranchHint(TimeJobRelationalMapping mapping)
+    {
+        return mapping.JoinIdIndex is { } index ? $"WITH (INDEX({index}), FORCESEEK)" : "";
     }
 
     // The acquire predicate's @owner is bound by _ClaimRootsAsync, which every root claim runs through.

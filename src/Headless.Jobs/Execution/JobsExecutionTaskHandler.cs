@@ -237,6 +237,16 @@ internal sealed class JobsExecutionTaskHandler
                 await _internalJobsManager
                     .ApplyParentTerminalRunConditionsAsync(context.JobId, CancellationToken.None)
                     .ConfigureAwait(false);
+
+                // A branch's terminal write may complete its group: releasing the join now spares it the wait for the
+                // next fallback claim. The release re-checks the group, so a branch that is not the last one releases
+                // nothing.
+                if (context is { JoinId: not null, ParentId: { } fanOutId })
+                {
+                    await _internalJobsManager
+                        .ReleaseCompletedJoinAsync(fanOutId, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
             }
             catch (Exception exception)
             {
@@ -412,6 +422,7 @@ internal sealed class JobsExecutionTaskHandler
             IsDue = isDue,
             ScheduledFor = context.ExecutionTime,
             RecoveredFromUtc = context.RecoveredFromUtc,
+            JoinPolicy = context.JoinPolicy,
             // Observational: how late this run actually started. Clamped at zero because a run can be observed to
             // start fractionally BEFORE its scheduled instant when the store's clock and this node's differ by a few
             // milliseconds, and no consumer expects negative lateness. For a recovery run this measures from the
@@ -692,6 +703,160 @@ internal sealed class JobsExecutionTaskHandler
                 await _internalJobsManager.UpdateTickerAsync(context, CancellationToken.None).ConfigureAwait(false);
                 context.ResetUpdateProps();
                 return;
+            }
+
+            // A join may run only once every branch is terminal. The claim gate checks that, but a claim path that
+            // cannot pin its plan, or a branch requeued after the claim, can still hand over a join too early, so the
+            // run reads its branches before it decides anything. Reads first, then one write at most.
+            if (context.Type == JobType.TimeJob && context.JoinPolicy is { } joinPolicy)
+            {
+                JobJoinBranch[] branches;
+                bool? joinCancelRequested;
+                try
+                {
+                    branches = await _internalJobsManager
+                        .GetJoinBranchesAsync(context.JobId, cancellationToken)
+                        .ConfigureAwait(false);
+                    // Read after the branches, so a cancel requested while they were read still wins.
+                    joinCancelRequested = await _internalJobsManager
+                        .IsTimeJobCancellationRequestedAsync(context.JobId, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    if (_IsDraining(isChild))
+                    {
+                        await releaseForDrainAsync().ConfigureAwait(false);
+                    }
+
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    _logger.LogJoinBranchReadFailed(exception, context.JobId, context.FunctionName);
+                    return;
+                }
+
+                if (joinCancelRequested is null)
+                {
+                    context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
+                    _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                    _logger.LogJobLeaseLostBeforeExecution(context.JobId, context.FunctionName);
+                    return;
+                }
+
+                if (joinCancelRequested.Value)
+                {
+                    if (!await beginCompletionAsync().ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
+                    var joinCancelledAt = _timeProvider.GetUtcNow();
+                    const string joinCancelledReason = "Durable cancellation requested before the join ran.";
+                    context
+                        .SetProperty(x => x.Status, JobStatus.Cancelled)
+                        .SetProperty(x => x.ExecutedAt, joinCancelledAt)
+                        .SetProperty(x => x.ElapsedTime, 0L)
+                        .SetProperty(x => x.ExceptionDetails, joinCancelledReason)
+                        .SetProperty(
+                            x => x.AttemptEnd,
+                            new JobAttemptEnd
+                            {
+                                Outcome = JobAttemptOutcome.Cancelled,
+                                EndedAt = joinCancelledAt.UtcDateTime,
+                                ExceptionMessage = joinCancelledReason,
+                            }
+                        );
+                    jobActivity?.SetTag("headless.job.final_status", context.Status.ToString());
+                    _jobsInstrumentation.LogJobCancelled(context.JobId, context.FunctionName, joinCancelledReason);
+                    var joinCancelAffected = await _internalJobsManager
+                        .UpdateTickerAsync(context, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    _RecordTerminalWrite(context, joinCancelAffected, JobStatus.Cancelled, error: null, duration: null);
+                    if (joinCancelAffected == 0)
+                    {
+                        context.MarkLeaseLost(JobsLeaseLossReason.CompletionRejected);
+                    }
+
+                    return;
+                }
+
+                if (Array.Exists(branches, branch => !ChainRunConditionRules.IsTerminal(branch.Status)))
+                {
+                    // Not an attempt: the join goes back to wait, its retry budget untouched, and the release that
+                    // follows its last branch's terminal write (or the fallback claim) brings it back.
+                    if (!await beginCompletionAsync().ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
+                    context.SetProperty(x => x.Status, JobStatus.Idle).SetProperty(x => x.ReleaseLock, value: true);
+                    _logger.LogJoinWaitingForBranches(context.JobId, context.FunctionName);
+                    var joinReleaseAffected = await _internalJobsManager
+                        .UpdateTickerAsync(context, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    if (joinReleaseAffected == 0)
+                    {
+                        context.MarkLeaseLost(JobsLeaseLossReason.ReleaseUnmatched);
+                    }
+
+                    context.ResetUpdateProps();
+                    return;
+                }
+
+                var failedBranches =
+                    joinPolicy == JoinPolicy.AllSucceeded
+                        ? Array.FindAll(branches, branch =>
+                            branch.Status is not (JobStatus.Succeeded or JobStatus.DueDone)
+                        )
+                        : [];
+                if (failedBranches.Length != 0)
+                {
+                    if (!await beginCompletionAsync().ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
+                    var unmetJoin = new InvalidOperationException(
+                        "The join did not run because not every branch succeeded: "
+                            + string.Join(
+                                ", ",
+                                failedBranches.Select(branch => $"{branch.Function} ({branch.Id:D}) {branch.Status}")
+                            )
+                            + "."
+                    );
+                    var joinFailedAt = _timeProvider.GetUtcNow();
+                    var joinFailedDetails = ExceptionDetailClassForSerialization.Serialize(unmetJoin, _textMasker);
+                    context
+                        .SetProperty(x => x.Status, JobStatus.Failed)
+                        .SetProperty(x => x.ExecutedAt, joinFailedAt)
+                        .SetProperty(x => x.ElapsedTime, 0L)
+                        .SetProperty(x => x.ExceptionDetails, joinFailedDetails)
+                        .SetProperty(x => x.FailureFingerprint, JobFailureFingerprints.JoinBranchesNotSucceeded)
+                        .SetProperty(
+                            x => x.AttemptEnd,
+                            new JobAttemptEnd
+                            {
+                                Outcome = JobAttemptOutcome.Failed,
+                                EndedAt = joinFailedAt.UtcDateTime,
+                                ExceptionMessage = joinFailedDetails,
+                                FailureFingerprint = JobFailureFingerprints.JoinBranchesNotSucceeded,
+                            }
+                        );
+                    jobActivity?.SetTag("headless.job.final_status", context.Status.ToString());
+                    _logger.LogJoinBranchesNotSucceeded(context.JobId, context.FunctionName, failedBranches.Length);
+                    var joinFailedAffected = await _internalJobsManager
+                        .UpdateTickerAsync(context, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    _RecordTerminalWrite(context, joinFailedAffected, JobStatus.Failed, unmetJoin, duration: null);
+                    if (joinFailedAffected == 0)
+                    {
+                        context.MarkLeaseLost(JobsLeaseLossReason.CompletionRejected);
+                    }
+
+                    return;
+                }
             }
 
             // Crash-recovery exhaustion gate: every InProgress reclaim (stalled lease or node death, Retry
@@ -2251,6 +2416,40 @@ internal static partial class JobsExecutionTaskHandlerLog
         Exception exception,
         Guid jobId,
         string function
+    );
+
+    [LoggerMessage(
+        EventId = 3134,
+        Level = LogLevel.Warning,
+        Message = "Reading the branches of join {JobId} ({Function}) failed; the join did not run and stays claimed "
+            + "until its lease lapses and the stalled-reclaim sweep recovers it."
+    )]
+    internal static partial void LogJoinBranchReadFailed(
+        this ILogger logger,
+        Exception exception,
+        Guid jobId,
+        string function
+    );
+
+    [LoggerMessage(
+        EventId = 3135,
+        Level = LogLevel.Information,
+        Message = "Join {JobId} ({Function}) was claimed while a branch was still running; it was handed back to wait, "
+            + "with its retry budget unchanged."
+    )]
+    internal static partial void LogJoinWaitingForBranches(this ILogger logger, Guid jobId, string function);
+
+    [LoggerMessage(
+        EventId = 3136,
+        Level = LogLevel.Information,
+        Message = "Join {JobId} ({Function}) failed without running because {Count} branch(es) did not succeed and its "
+            + "policy is AllSucceeded."
+    )]
+    internal static partial void LogJoinBranchesNotSucceeded(
+        this ILogger logger,
+        Guid jobId,
+        string function,
+        int count
     );
 
     [LoggerMessage(

@@ -857,6 +857,17 @@ public sealed class SchedulerOptionsBuilder
     /// </summary>
     public int MaxChainDepth { get; set; } = DefaultMaxChainDepth;
 
+    /// <summary>The default value for <see cref="MaxFanOutWidth"/> (100).</summary>
+    public const int DefaultMaxFanOutWidth = 100;
+
+    /// <summary>
+    /// The maximum number of branches one fan-out of an enqueued <c>JobWorkflow</c> may have. Enforced by
+    /// <c>IJobScheduler.EnqueueAsync(JobWorkflow, …)</c> before persistence; a wider fan-out is rejected naming this
+    /// limit. Every branch is a row the join's claim checks, so the limit bounds that check. Must be at least <c>1</c>.
+    /// Defaults to <see cref="DefaultMaxFanOutWidth"/>.
+    /// </summary>
+    public int MaxFanOutWidth { get; set; } = DefaultMaxFanOutWidth;
+
     /// <summary>
     /// Whether the Jobs-scoped distributed lock coarse-gates startup cron-seed migration. Enabled only via the
     /// <c>UseDistributedLock(...)</c> builder extension (the setter is internal so the flag can never be

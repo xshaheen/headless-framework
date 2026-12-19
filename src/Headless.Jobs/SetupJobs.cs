@@ -193,6 +193,10 @@ public static class SetupJobs
             schedulerOptionsBuilder.MaxChainDepth <= JobWorkflow.MaxStructuralDepth,
             $"SchedulerOptionsBuilder.MaxChainDepth must not exceed the structural ceiling of {JobWorkflow.MaxStructuralDepth}."
         );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxFanOutWidth >= 1,
+            "SchedulerOptionsBuilder.MaxFanOutWidth must be at least 1."
+        );
         var retryOptions = optionInstance.RetryOptions;
         services.Configure<JobsRetryOptions, JobsRetryOptionsValidator>(configured =>
         {
