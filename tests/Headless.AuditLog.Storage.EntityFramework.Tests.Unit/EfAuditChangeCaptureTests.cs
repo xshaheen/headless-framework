@@ -1119,6 +1119,50 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
     }
 
     [Fact]
+    public async Task transformer_exception_carrying_the_value_does_not_reach_the_log()
+    {
+        // given
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            const string secret = "alice.secret@example.com";
+            var logger = Substitute.For<ILogger<EfAuditChangeCapture>>();
+            db.Orders.Add(
+                new Order
+                {
+                    Id = Guid.NewGuid(),
+                    CustomerName = "Alice",
+                    Email = secret,
+                    Phone = "555",
+                }
+            );
+            var sut = _CreateSut(
+                opts =>
+                {
+                    opts.SensitiveDataStrategy = SensitiveDataStrategy.Transform;
+                    opts.SensitiveValueTransformer = context =>
+                        throw new InvalidOperationException(
+                            $"Tokenization rejected '{context.Value}'",
+                            new FormatException($"Bad input {context.Value}")
+                        );
+                },
+                logger
+            );
+
+            // when
+            var result = _Capture(sut, db);
+
+            // then
+            result[0].NewValues.Should().ContainKey("Email").WhoseValue.Should().Be("***");
+            var warning = logger.ReceivedCalls().Should().ContainSingle(call => _IsTransformerWarningLog(call)).Subject;
+            var arguments = warning.GetArguments();
+            arguments[3].Should().BeNull("the exception can carry the sensitive value");
+            arguments[2]!.ToString().Should().NotContain(secret).And.Contain(nameof(InvalidOperationException));
+        }
+    }
+
+    [Fact]
     public async Task composite_keys_are_serialized_as_json_arrays()
     {
         // given

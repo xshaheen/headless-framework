@@ -575,7 +575,13 @@ internal sealed class EfAuditChangeCapture(
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogSensitiveTransformerFailed(ex, clrType.FullName ?? clrType.Name, propertyName);
+                    // Only the exception type is logged: the transformer received the raw value, so its message,
+                    // data, or inner exception can carry the very value this strategy exists to keep out of logs.
+                    _logger.LogSensitiveTransformerFailed(
+                        clrType.FullName ?? clrType.Name,
+                        propertyName,
+                        ex.GetType().FullName ?? ex.GetType().Name
+                    );
 
                     _ApplyValues(
                         changeType,
@@ -737,12 +743,12 @@ internal static partial class EfAuditChangeCaptureLog
         EventId = 3,
         EventName = "SensitiveTransformerFailed",
         Level = LogLevel.Warning,
-        Message = "Sensitive value transformer threw for {EntityType}.{PropertyName}. Falling back to Redact."
+        Message = "Sensitive value transformer threw {ExceptionType} for {EntityType}.{PropertyName}. Falling back to Redact."
     )]
     internal static partial void LogSensitiveTransformerFailed(
         this ILogger logger,
-        Exception exception,
         string entityType,
-        string propertyName
+        string propertyName,
+        string exceptionType
     );
 }
