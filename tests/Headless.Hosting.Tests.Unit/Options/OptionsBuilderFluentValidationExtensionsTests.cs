@@ -247,6 +247,31 @@ public sealed class OptionsBuilderFluentValidationExtensionsTests
         failures.Should().Contain("Property App:Service (A + B): Composite invalid.");
     }
 
+    [Theory]
+    [InlineData("App:Service", "Dict[0].Key", "App:Service (Dict[0].Key)")]
+    [InlineData("App:Service", "Dict[0].Value.Url", "App:Service (Dict[0].Value.Url)")]
+    [InlineData("App:Service", "Items[abc].Url", "App:Service (Items[abc].Url)")]
+    [InlineData("App:Service", "Items[0", "App:Service (Items[0)")]
+    [InlineData("App:Service", "Trailing.", "App:Service (Trailing.)")]
+    [InlineData("App:Service", ".Leading", "App:Service (.Leading)")]
+    [InlineData("App:Service", "A..B", "App:Service (A..B)")]
+    [InlineData("App:Service", "Items[0]Extra", "App:Service (Items[0]Extra)")]
+    [InlineData("App:Service", "   ", "App:Service")]
+    [InlineData("App:Service", "Endpoints[0].KeyName", "App:Service:Endpoints:0:KeyName")]
+    [InlineData("App:Service", "Endpoints[0].ValueType", "App:Service:Endpoints:0:ValueType")]
+    public void should_format_unmappable_and_boundary_property_paths(
+        string sectionPath,
+        string propertyName,
+        string expected
+    )
+    {
+        // when
+        var actual = OptionsConfigurationKeyFormatter.Format(sectionPath, nameof(MyOptions), propertyName);
+
+        // then
+        actual.Should().Be(expected);
+    }
+
     [Fact]
     public void should_omit_trailing_dot_for_delegate_only_root_rule()
     {
