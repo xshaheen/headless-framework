@@ -31,4 +31,17 @@ internal sealed class RegexLogTextRedactor(Regex pattern, string replacement = "
             return _replacement;
         }
     }
+
+    internal bool IsMatch(ReadOnlySpan<char> text)
+    {
+        try
+        {
+            return _pattern.IsMatch(text);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // Fail closed: force the full string path so Redact returns the timeout replacement.
+            return true;
+        }
+    }
 }

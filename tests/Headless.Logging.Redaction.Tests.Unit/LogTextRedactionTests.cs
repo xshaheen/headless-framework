@@ -535,6 +535,191 @@ public sealed partial class LogTextRedactionTests : TestBase
         entry.Properties["ScopeError"].Should().BeEquivalentTo(new ScalarValue(text));
     }
 
+    [Fact]
+    public void should_format_a_clean_entry_only_once_for_struct_and_non_list_states()
+    {
+        // given
+        using var sink = new CapturingProvider();
+        using var provider = _Build(sink);
+        var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
+        var structFormats = 0;
+        var plainFormats = 0;
+
+        // when: clean struct property-list state and clean non-list state
+        logger.Log(
+            LogLevel.Information,
+            default,
+            new StructLogValues(("Count", 42), ("Amount", 19.95m)),
+            exception: null,
+            (_, _) =>
+            {
+                structFormats++;
+                return "Order 42 total 19.95";
+            }
+        );
+        logger.Log(LogLevel.Information, default, "plain state", exception: null, (s, _) =>
+        {
+            plainFormats++;
+            return s;
+        });
+
+        // then: TextScrubbingLogger reuses the message it already rendered instead of formatting twice
+        structFormats.Should().Be(1);
+        plainFormats.Should().Be(1);
+        sink.Entries.Select(e => e.Text).Should().Equal("Order 42 total 19.95", "plain state");
+        sink.Entries[0].Properties.Should().Contain(new KeyValuePair<string, object?>("Count", 42));
+    }
+
+    [Fact]
+    public void should_preserve_each_message_when_logging_reenters_synchronously()
+    {
+        // given: a provider that writes a nested log entry on the same thread while handling the outer one
+        using var nestedSink = new ReentrantProvider();
+        var services = new ServiceCollection();
+        services.AddLogging(logging =>
+            logging.ClearProviders().AddProvider(nestedSink).SetMinimumLevel(LogLevel.Trace)
+        );
+        services.AddHeadlessRedaction(static builder => builder.MaskText(_Pattern()));
+        using var provider = services.BuildServiceProvider();
+        var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
+        nestedSink.NestedLogger = logger;
+
+        // when
+        logger.Log(LogLevel.Information, default, new StructLogValues(("Kind", "outer")), null, (_, _) => "outer-msg");
+
+        // then: inner and outer each see their own rendered text without clobbering the thread-local slot
+        nestedSink.Messages.Should().Equal("inner-msg", "outer-msg");
+    }
+
+    [Fact]
+    public void should_mask_struct_state_when_only_message_or_a_numeric_property_matches()
+    {
+        // given
+        using var sink = new CapturingProvider();
+        using var provider = _Build(sink);
+        var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("App");
+
+        // when: (1) only the rendered text matches, (2) a numeric property matches, (3) an oversized ISpanFormattable falls back
+        logger.Log(LogLevel.Information, default, new StructLogValues(("Count", 7)), null, (_, _) =>
+            $"raw {_NationalId}"
+        );
+        logger.Log(
+            LogLevel.Information,
+            default,
+            new StructLogValues(("NationalId", 29001011234567L), ("Count", 7)),
+            null,
+            (_, _) => $"id {_NationalId}"
+        );
+        logger.Log(
+            LogLevel.Information,
+            default,
+            new StructLogValues(("Big", new OversizedSpanValue(_NationalId))),
+            null,
+            (_, _) => "clean text"
+        );
+
+        // then
+        sink.Entries.Should().HaveCount(3);
+        sink.Entries[0].Text.Should().Be("raw ***");
+        sink.Entries[0].Properties.Should().Contain(new KeyValuePair<string, object?>("Count", 7));
+        sink.Entries[1].Properties.Should().Contain(new KeyValuePair<string, object?>("NationalId", "***"));
+        sink.Entries[1].Properties.Should().Contain(new KeyValuePair<string, object?>("Count", 7));
+        sink.Entries[2]
+            .Properties.Should()
+            .ContainSingle()
+            .Which.Value.Should()
+            .BeOfType<string>()
+            .Which.Should()
+            .NotContain(_NationalId);
+    }
+
+    private readonly struct StructLogValues(params (string Key, object? Value)[] values)
+        : IReadOnlyList<KeyValuePair<string, object?>>
+    {
+        private readonly KeyValuePair<string, object?>[] _values =
+        [
+            .. values.Select(static v => KeyValuePair.Create(v.Key, v.Value)),
+        ];
+
+        public int Count => _values.Length;
+
+        public KeyValuePair<string, object?> this[int index] => _values[index];
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator() =>
+            ((IEnumerable<KeyValuePair<string, object?>>)_values).GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class OversizedSpanValue(string embeddedId) : ISpanFormattable
+    {
+        private readonly string _text = new string('x', 150) + " " + embeddedId;
+
+        public string ToString(string? format, IFormatProvider? formatProvider) => _text;
+
+        public bool TryFormat(
+            Span<char> destination,
+            out int charsWritten,
+            ReadOnlySpan<char> format,
+            IFormatProvider? provider
+        )
+        {
+            if (_text.Length > destination.Length)
+            {
+                charsWritten = 0;
+                return false;
+            }
+
+            _text.AsSpan().CopyTo(destination);
+            charsWritten = _text.Length;
+            return true;
+        }
+    }
+
+    private sealed class ReentrantProvider : ILoggerProvider
+    {
+        private bool _reentered;
+
+        public ILogger? NestedLogger { get; set; }
+
+        public List<string> Messages { get; } = [];
+
+        public ILogger CreateLogger(string categoryName) => new Logger(this);
+
+        public void Dispose() { }
+
+        private sealed class Logger(ReentrantProvider owner) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter
+            )
+            {
+                if (!owner._reentered && owner.NestedLogger is not null)
+                {
+                    owner._reentered = true;
+                    owner.NestedLogger.Log(
+                        LogLevel.Information,
+                        default,
+                        new StructLogValues(("Kind", "inner")),
+                        null,
+                        (_, _) => "inner-msg"
+                    );
+                }
+
+                owner.Messages.Add(formatter(state, exception));
+            }
+        }
+    }
+
     [LoggerMessage(7, LogLevel.Error, "Order {Order} failed")]
     private static partial void LogFailure(ILogger logger, Exception exception, int order);
 

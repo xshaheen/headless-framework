@@ -156,12 +156,19 @@ internal sealed class RedactingLoggerFactory(
             Func<TState, Exception?, string> formatter
         )
         {
-            // A level nobody listens to costs nothing: no copy, no redactor call.
+            // A level nobody listens to costs nothing: no copy, no boxing, no redactor call.
+            // Still pass through to inner.Log so a log buffer that holds disabled levels can capture it.
+            if (!inner.IsEnabled(logLevel))
+            {
+                inner.Log(logLevel, eventId, state, exception, formatter);
+
+                return;
+            }
+
             if (
                 redactorProvider is not null
                 && state is LoggerMessageState { ClassifiedTagsCount: > 0 } classified
                 && classified.RedactedTagArray.Length >= classified.ClassifiedTagsCount
-                && inner.IsEnabled(logLevel)
             )
             {
                 _LogClassified(logLevel, eventId, classified, exception, formatter, redactorProvider);
@@ -173,7 +180,6 @@ internal sealed class RedactingLoggerFactory(
                 (propertyRedactors.Count > 0 || (projection is not null && LogStateShape<TState>.MayCarryObjects))
                 && state is IReadOnlyList<KeyValuePair<string, object?>> values
                 && _MayNeedNamedPass(values)
-                && inner.IsEnabled(logLevel)
                 && _TryRedactNames(values, out var named)
             )
             {
@@ -232,7 +238,7 @@ internal sealed class RedactingLoggerFactory(
             pair.Value is { } value
             && (
                 (propertyRedactors.Count > 0 && _TryGetPropertyRedactor(pair.Key, out _))
-                || (projection is not null && Type.GetTypeCode(value.GetType()) == TypeCode.Object)
+                || (projection is not null && ClassifiedObjectProjection.MayNeedProjection(value))
             );
 
         // The generator's state is a thread-local instance it clears once Log returns, so everything a provider might
