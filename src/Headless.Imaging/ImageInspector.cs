@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Imaging.Internal;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Imaging;
 
@@ -14,9 +15,13 @@ namespace Headless.Imaging;
 /// seekable stream; the stream is rewound to the beginning after every attempt. If all contributors return
 /// <see cref="ImageProcessState.Unsupported"/>, the result is <c>ImageInspectResult.NotSupported()</c>.
 /// </remarks>
-internal sealed class ImageInspector(IEnumerable<IImageInspectorContributor> contributors) : IImageInspector
+internal sealed class ImageInspector(
+    IEnumerable<IImageInspectorContributor> contributors,
+    IOptions<ImagingOptions> optionsAccessor
+) : IImageInspector
 {
     private readonly IEnumerable<IImageInspectorContributor> _contributors = contributors.Reverse();
+    private readonly ImagingOptions _imagingOptions = optionsAccessor.Value;
 
     /// <inheritdoc />
     public async Task<ImageInspectResult> InspectAsync(Stream stream, CancellationToken cancellationToken = default)
@@ -28,10 +33,16 @@ internal sealed class ImageInspector(IEnumerable<IImageInspectorContributor> con
             return ImageInspectResult.CannotRead();
         }
 
-        if (!stream.CanSeek)
+        var input = await InputLimit
+            .PrepareAsync(stream, _imagingOptions.MaxInputBytes, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (input is null)
         {
-            stream = await SeekableBuffer.ReadAsync(stream, cancellationToken).ConfigureAwait(false);
+            return ImageInspectResult.Failed(InputLimit.TooLargeError(_imagingOptions.MaxInputBytes));
         }
+
+        stream = input;
 
         foreach (var contributor in _contributors)
         {

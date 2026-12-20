@@ -223,6 +223,90 @@ public sealed class ImagingSetupTests : TestBase
     }
 
     [Fact]
+    public async Task should_stop_reading_a_non_seekable_upload_past_max_input_bytes()
+    {
+        // given: an upload that never ends, which the pipeline used to buffer until memory ran out
+        const long maxInputBytes = 1024 * 1024;
+        var services = _CreateServices();
+        services.AddHeadlessImaging(imaging =>
+            imaging.Configure(options => options.MaxInputBytes = maxInputBytes).UseNetVips()
+        );
+        await using var provider = services.BuildServiceProvider();
+        await using var resizeInput = new EndlessStream();
+        await using var compressInput = new EndlessStream();
+        await using var inspectInput = new EndlessStream();
+
+        // when
+        var resized = await provider
+            .GetRequiredService<IImageResizer>()
+            .ResizeAsync(resizeInput, new ImageResizeArgs(ImageResizeMode.Max, 10, 10), AbortToken);
+        var compressed = await provider
+            .GetRequiredService<IImageCompressor>()
+            .CompressAsync(compressInput, new ImageCompressArgs(), AbortToken);
+        var inspected = await provider.GetRequiredService<IImageInspector>().InspectAsync(inspectInput, AbortToken);
+
+        // then: each call fails after reading at most one buffer chunk past the limit
+        resized.State.Should().Be(ImageProcessState.Failed);
+        resized.Error.Should().Contain(nameof(ImagingOptions.MaxInputBytes));
+        compressed.State.Should().Be(ImageProcessState.Failed);
+        inspected.State.Should().Be(ImageProcessState.Failed);
+        resizeInput.BytesRead.Should().BeInRange(maxInputBytes + 1, maxInputBytes + (80 * 1024));
+        compressInput.BytesRead.Should().BeInRange(maxInputBytes + 1, maxInputBytes + (80 * 1024));
+        inspectInput.BytesRead.Should().BeInRange(maxInputBytes + 1, maxInputBytes + (80 * 1024));
+    }
+
+    [Fact]
+    public async Task should_refuse_a_seekable_input_over_max_input_bytes_without_reading_it()
+    {
+        // given
+        var services = _CreateServices();
+        services.AddHeadlessImaging(imaging => imaging.Configure(options => options.MaxInputBytes = 10).UseNetVips());
+        await using var provider = services.BuildServiceProvider();
+        await using var input = new CountingStream(new MemoryStream(TestImages.Encode(".png", 30, 20)));
+
+        // when
+        var result = await provider.GetRequiredService<IImageInspector>().InspectAsync(input, AbortToken);
+
+        // then
+        result.State.Should().Be(ImageProcessState.Failed);
+        input.BytesRead.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_accept_a_non_seekable_input_of_exactly_max_input_bytes()
+    {
+        // given
+        var bytes = TestImages.Encode(".png", 30, 20);
+        var services = _CreateServices();
+        services.AddHeadlessImaging(imaging =>
+            imaging.Configure(options => options.MaxInputBytes = bytes.Length).UseNetVips()
+        );
+        await using var provider = services.BuildServiceProvider();
+        await using var input = new NonSeekableStream(bytes);
+
+        // when
+        var result = await provider.GetRequiredService<IImageInspector>().InspectAsync(input, AbortToken);
+
+        // then
+        result.State.Should().Be(ImageProcessState.Done);
+    }
+
+    [Fact]
+    public void should_reject_a_non_positive_max_input_bytes()
+    {
+        // given
+        var services = _CreateServices();
+        services.AddHeadlessImaging(imaging => imaging.Configure(options => options.MaxInputBytes = 0).UseNetVips());
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<ImagingOptions>>().Value;
+
+        // then
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
     public async Task should_report_an_empty_non_seekable_upload_as_unsupported()
     {
         // given
