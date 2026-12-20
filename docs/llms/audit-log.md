@@ -71,7 +71,7 @@ A property marked `IsAuditSensitive()` gets a strategy at capture time:
 |---|---|
 | `Redact` (default) | The value becomes `"***"`. The name still appears in `ChangedFields`. |
 | `Exclude` | The property is omitted from `OldValues`, `NewValues`, and `ChangedFields`. |
-| `Transform` | The value passes through `AuditLogOptions.SensitiveValueTransformer` (hash, mask, tokenize). The transformer receives a `SensitiveValueContext` (`EntityType`, `PropertyName`, `PropertyClrType`, `Value`) and must be pure and synchronous. Startup validation fails when `Transform` is in effect and no transformer is set. |
+| `Transform` | The value passes through `AuditLogOptions.SensitiveValueTransformer` (hash, mask, tokenize). The transformer receives a `SensitiveValueContext` (`EntityType`, `PropertyName`, `PropertyClrType`, `Value`) and must be pure and synchronous. Startup validation fails when `Transform` is in effect and no transformer is set. When the transformer throws, the value becomes `"***"` and a warning names the entity, property, and exception type; the exception itself is not logged, because its message can contain the value. |
 
 An explicitly excluded property or a `PropertyFilter` veto is never treated as sensitive, because exclusion runs first.
 
