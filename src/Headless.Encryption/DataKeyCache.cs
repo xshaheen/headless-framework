@@ -26,6 +26,7 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
     // Cache hits and the store and key-service calls stay outside the lock.
     private readonly Lock _gate = new();
     private readonly Dictionary<string, long> _shreddedAt = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Scope, DataKeyKind Kind), long> _activeInvalidatedAt = [];
     private readonly Dictionary<(string Scope, DataKeyKind Kind), long> _versionsInvalidatedAt = [];
     private long _clearedAt;
     private long _generation;
@@ -84,37 +85,41 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
         }
     }
 
-    public Guid? GetActive(string scope, DataKeyKind kind)
-    {
-        if (!_active.TryGetValue((scope, kind), out var active))
-        {
-            return null;
-        }
+    public Guid? GetActive(string scope, DataKeyKind kind) => _GetActiveEntry(scope, kind)?.KeyId;
 
-        if (active.ExpiresAt <= timeProvider.GetUtcNow())
-        {
-            _active.TryRemove(KeyValuePair.Create((scope, kind), active));
+    public int? GetActiveVersion(string scope, DataKeyKind kind) => _GetActiveEntry(scope, kind)?.Version;
 
-            return null;
-        }
-
-        return active.KeyId;
-    }
-
-    public void SetActive(string scope, DataKeyKind kind, Guid keyId, long generation)
+    public void SetActive(string scope, DataKeyKind kind, Guid keyId, int version, long generation)
     {
         lock (_gate)
         {
-            if (!_InvalidatedSince(scope, generation))
+            var now = timeProvider.GetUtcNow();
+
+            if (
+                !_InvalidatedSince(scope, generation)
+                && (
+                    !_activeInvalidatedAt.TryGetValue((scope, kind), out var invalidatedAt)
+                    || generation >= invalidatedAt
+                )
+                && (
+                    !_active.TryGetValue((scope, kind), out var existing)
+                    || existing.ExpiresAt <= now
+                    || version >= existing.Version
+                )
+            )
             {
-                _active[(scope, kind)] = new ActiveKey(keyId, timeProvider.GetUtcNow() + options.KeyCacheDuration);
+                _active[(scope, kind)] = new ActiveKey(keyId, version, now + options.KeyCacheDuration);
             }
         }
     }
 
     public void ForgetActive(string scope, DataKeyKind kind)
     {
-        _active.TryRemove((scope, kind), out _);
+        lock (_gate)
+        {
+            _activeInvalidatedAt[(scope, kind)] = Interlocked.Increment(ref _generation);
+            _active.TryRemove((scope, kind), out _);
+        }
     }
 
     public Guid[]? GetVersions(string scope, DataKeyKind kind)
@@ -201,6 +206,7 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
         {
             _clearedAt = Interlocked.Increment(ref _generation);
             _shreddedAt.Clear();
+            _activeInvalidatedAt.Clear();
             _versionsInvalidatedAt.Clear();
             _active.Clear();
             _versions.Clear();
@@ -250,7 +256,24 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
         }
     }
 
-    private sealed record ActiveKey(Guid KeyId, DateTimeOffset ExpiresAt);
+    private ActiveKey? _GetActiveEntry(string scope, DataKeyKind kind)
+    {
+        if (!_active.TryGetValue((scope, kind), out var active))
+        {
+            return null;
+        }
+
+        if (active.ExpiresAt <= timeProvider.GetUtcNow())
+        {
+            _active.TryRemove(KeyValuePair.Create((scope, kind), active));
+
+            return null;
+        }
+
+        return active;
+    }
+
+    private sealed record ActiveKey(Guid KeyId, int Version, DateTimeOffset ExpiresAt);
 
     private sealed record CachedVersions(Guid[] KeyIds, DateTimeOffset ExpiresAt);
 }

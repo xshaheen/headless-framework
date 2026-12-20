@@ -34,6 +34,13 @@ internal sealed class BlindIndexer(DataKeyRing ring, ICurrentTenant currentTenan
         return ring.GetActiveVersionAsync(_ResolveScope(context), DataKeyKind.Lookup, cancellationToken);
     }
 
+    public int? TryGetCachedActiveKeyVersion(BlindIndexContext context)
+    {
+        Argument.IsNotNull(context);
+
+        return ring.TryGetCachedActiveVersion(_ResolveScope(context), DataKeyKind.Lookup);
+    }
+
     public async ValueTask<BlindIndex?> ComputeForVersionAsync(
         BlindIndexContext context,
         string value,
