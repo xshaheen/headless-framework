@@ -265,6 +265,16 @@ internal sealed class DataKeyManager(
         return deleted;
     }
 
+    public Task<bool> IsScopeShreddedAsync(string scope, CancellationToken cancellationToken = default)
+    {
+        DataKeyScope.Validate(scope, nameof(scope));
+
+        return store.IsScopeShreddedAsync(scope, cancellationToken);
+    }
+
+    public Task<IReadOnlyList<string>> ListShreddedScopesAsync(CancellationToken cancellationToken = default) =>
+        store.ListShreddedScopesAsync(cancellationToken);
+
     private bool _IsCurrent(StoredDataKey stored, string? currentKekId) =>
         currentKekId is not null
         && string.Equals(stored.KekProvider, kek.Name, StringComparison.Ordinal)

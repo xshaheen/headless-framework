@@ -23,6 +23,7 @@ public sealed class PostgreSqlEncryptionFixture
         {
             options.ConnectionString = connectionString;
             options.TableName = tableName;
+            options.ScopesTableName = tableName + "_scopes";
         });
     }
 

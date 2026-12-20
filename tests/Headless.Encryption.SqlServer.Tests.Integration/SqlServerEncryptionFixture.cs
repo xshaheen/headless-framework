@@ -24,6 +24,7 @@ public sealed class SqlServerEncryptionFixture
         {
             options.ConnectionString = KeysConnectionString;
             options.TableName = tableName;
+            options.ScopesTableName = tableName + "_scopes";
         });
     }
 

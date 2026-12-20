@@ -38,6 +38,8 @@ internal sealed class RelationalDataKeyStore : IDataKeyStore
     private readonly string _scopeLockSql;
     private readonly string _scopeReopenSql;
     private readonly string _scopeShredSql;
+    private readonly string _isScopeShreddedSql;
+    private readonly string _listShreddedScopesSql;
 
     public RelationalDataKeyStore(
         ISqlDialect dialect,
@@ -88,6 +90,8 @@ internal sealed class RelationalDataKeyStore : IDataKeyStore
                 $"UPDATE {scopes} SET {c.ShreddedAt} = {SqlDialectTokens.Now} WHERE {c.Scope} = @Scope;"
             )
         );
+        _isScopeShreddedSql = $"SELECT 1 FROM {scopes} WHERE {c.Scope} = @Scope AND {c.ShreddedAt} IS NOT NULL;";
+        _listShreddedScopesSql = $"SELECT {c.Scope} FROM {scopes} WHERE {c.ShreddedAt} IS NOT NULL ORDER BY {c.Scope};";
     }
 
     public Task<StoredDataKey?> GetAsync(Guid keyId, CancellationToken cancellationToken)
@@ -283,6 +287,45 @@ internal sealed class RelationalDataKeyStore : IDataKeyStore
                 _AddScope(command, scope);
 
                 return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            },
+            cancellationToken
+        );
+    }
+
+    public Task<bool> IsScopeShreddedAsync(string scope, CancellationToken cancellationToken)
+    {
+        DataKeyScope.Validate(scope, nameof(scope));
+
+        return _RunReadAsync(
+            "encryption.is_scope_shredded",
+            async (connection, ct) =>
+            {
+                await using var command = _Command(connection, transaction: null, _isScopeShreddedSql);
+                _AddScope(command, scope);
+                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+                return await reader.ReadAsync(ct).ConfigureAwait(false);
+            },
+            cancellationToken
+        );
+    }
+
+    public Task<IReadOnlyList<string>> ListShreddedScopesAsync(CancellationToken cancellationToken)
+    {
+        return _RunReadAsync(
+            "encryption.list_shredded_scopes",
+            async (connection, ct) =>
+            {
+                await using var command = _Command(connection, transaction: null, _listShreddedScopesSql);
+                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                var scopes = new List<string>();
+
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    scopes.Add(reader.GetString(0));
+                }
+
+                return (IReadOnlyList<string>)scopes;
             },
             cancellationToken
         );

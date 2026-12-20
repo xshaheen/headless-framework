@@ -117,4 +117,29 @@ public interface IDataKeyManager
     /// <exception cref="ArgumentNullException"><paramref name="scope" /> is <see langword="null" />.</exception>
     /// <exception cref="ArgumentException"><paramref name="scope" /> is too long or is not portable key text.</exception>
     Task<int> ShredAsync(string scope, CancellationToken cancellationToken = default);
+
+    /// <summary>Reads whether <paramref name="scope" /> is currently marked shredded.</summary>
+    /// <remarks>
+    /// Reads authoritative state directly from the key store without consulting the in-process key cache, so a shred or
+    /// reopen performed on another host is visible immediately.
+    /// </remarks>
+    /// <param name="scope">The scope, such as a tenant id, or <see cref="FieldContext.HostScope" />.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>
+    /// <see langword="true" /> when the scope is marked shredded; <see langword="false" /> when it is live, unknown, or
+    /// was reopened via <see cref="EnsureAsync" />.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="scope" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException"><paramref name="scope" /> is too long or is not portable key text.</exception>
+    Task<bool> IsScopeShreddedAsync(string scope, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads every scope currently marked shredded, with no duplicates and in no particular order.
+    /// </summary>
+    /// <remarks>
+    /// Reads authoritative state directly from the key store without consulting the in-process key cache.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The shredded scopes; empty when none are marked shredded.</returns>
+    Task<IReadOnlyList<string>> ListShreddedScopesAsync(CancellationToken cancellationToken = default);
 }
