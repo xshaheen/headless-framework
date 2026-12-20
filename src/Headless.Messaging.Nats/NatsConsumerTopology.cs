@@ -106,11 +106,13 @@ internal sealed class NatsConsumerTopology(
     }
 
     /// <summary>
-    /// Builds the configuration of one durable: the provider-owned name, filters, and start position, then
-    /// <see cref="NatsMessagingOptions.ConsumerOptions"/>, then the consumer's own Tune settings, which are the most
-    /// specific and so win.
+    /// Builds the configuration of one durable: the provider-owned name, filters, start position, and explicit
+    /// acknowledgement policy, then <see cref="NatsMessagingOptions.ConsumerOptions"/>, then the consumer's own Tune
+    /// settings, which are the most specific and so win.
     /// </summary>
-    /// <exception cref="InvalidOperationException">A callback changed the durable's identity, filters, or start.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// A callback changed the durable's identity, filters, start, or acknowledgement policy.
+    /// </exception>
     public ConsumerConfig BuildConsumerConfig(NatsDurableBinding binding)
     {
         var deliverPolicy = DeliverPolicy(lane);
@@ -118,6 +120,7 @@ internal sealed class NatsConsumerTopology(
         var consumerConfig = new ConsumerConfig(binding.Durable)
         {
             DeliverPolicy = deliverPolicy,
+            AckPolicy = ConsumerConfigAckPolicy.Explicit,
             AckWait = DefaultAckWait,
         };
 
@@ -138,11 +141,12 @@ internal sealed class NatsConsumerTopology(
             !string.Equals(consumerConfig.Name, binding.Durable, StringComparison.Ordinal)
             || !FiltersMatch(consumerConfig, binding.Filters)
             || consumerConfig.DeliverPolicy != deliverPolicy
+            || consumerConfig.AckPolicy != ConsumerConfigAckPolicy.Explicit
         )
         {
             throw new InvalidOperationException(
-                $"NATS {lane} consumer identity, subject, and delivery policy are provider-owned. "
-                    + "ConsumerOptions may configure acknowledgement, retry, replica, and backoff settings but cannot override lane topology."
+                $"NATS {lane} consumer identity, subject, delivery policy, and acknowledgement policy are provider-owned. "
+                    + "ConsumerOptions may configure ack wait, max ack pending, retry, replica, and backoff settings but cannot override lane topology or AckPolicy."
             );
         }
 

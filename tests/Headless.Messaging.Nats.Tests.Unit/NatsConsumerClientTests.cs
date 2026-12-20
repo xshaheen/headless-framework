@@ -1404,6 +1404,444 @@ public sealed class NatsConsumerClientTests : TestBase
     }
 
     [Theory]
+    [InlineData(MessageLane.Bus, ConsumerConfigAckPolicy.All)]
+    [InlineData(MessageLane.Bus, ConsumerConfigAckPolicy.None)]
+    [InlineData(MessageLane.Queue, ConsumerConfigAckPolicy.All)]
+    [InlineData(MessageLane.Queue, ConsumerConfigAckPolicy.None)]
+    public async Task should_reject_consumer_options_ack_policy_override(
+        MessageLane lane,
+        ConsumerConfigAckPolicy ackPolicy
+    )
+    {
+        var options = _Options(o => o.ConsumerOptions = config => config.AckPolicy = ackPolicy);
+        using var cts = new CancellationTokenSource();
+        await using var client = _CreateClient(
+            options: options,
+            consumerFactory: (_, _, _) =>
+            {
+                cts.Cancel();
+                return Task.FromResult(_Consumer());
+            },
+            lane: lane
+        );
+        await client.SubscribeAsync(["orders.created"], AbortToken);
+
+        var act = async () => await client.ListeningAsync(TimeSpan.FromSeconds(1), cts.Token);
+
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*provider-owned*AckPolicy*")
+            .Where(ex => !ex.Message.Contains("may configure acknowledgement,", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task should_heartbeat_from_the_live_durables_ack_wait_instead_of_the_local_default()
+    {
+        // Local options keep the 30 s default AckWait, while the bound live durable on the broker uses 10 s.
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var msg = _Message();
+        var progressCount = 0;
+        msg.AckProgressAsync(default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                Interlocked.Increment(ref progressCount);
+                return ValueTask.CompletedTask;
+            });
+
+        var consumer = _Consumer(msg);
+        consumer.Info.Returns(
+            new ConsumerInfo
+            {
+                StreamName = "headless-bus-orders",
+                Name = "bus_test-group",
+                Config = new ConsumerConfig("bus_test-group") { AckWait = TimeSpan.FromSeconds(10) },
+            }
+        );
+
+        var (blockHandler, handlerStarted, releaseHandler) = _BlockingHandler();
+        await using var client = _CreateClient(
+            groupConcurrent: 0,
+            consumer: consumer,
+            timeProvider: timeProvider,
+            onMessage: blockHandler,
+            onLog: _ => { }
+        );
+
+        await using var listening = await _StartListeningAsync(
+            client,
+            ["orders.created"],
+            releaseOnDispose: releaseHandler
+        );
+        await handlerStarted.Task.Bounded(TimeSpan.FromSeconds(5));
+
+        // Advancing by half the live 10 s AckWait (5 s) must fire the heartbeat; the local 30 s default would wait 15 s.
+        await timeProvider.WaitForTimerAsync(AbortToken);
+        timeProvider.Advance(TimeSpan.FromSeconds(5));
+
+        Volatile.Read(ref progressCount).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_heartbeat_all_buffered_messages_while_concurrent_handler_slots_are_saturated()
+    {
+        // Two handler slots are saturated by slow deliveries while two more deliveries are already pulled by NATS.Net.
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var m1 = _Message();
+        var m2 = _Message();
+        var m3 = _Message();
+        var m4 = _Message();
+
+        var progress = new int[4];
+        INatsJSMsg<ReadOnlyMemory<byte>>[] all = [m1, m2, m3, m4];
+        for (var i = 0; i < all.Length; i++)
+        {
+            var index = i;
+            all[index]
+                .AckProgressAsync(default, AbortToken)
+                .ReturnsForAnyArgs(_ =>
+                {
+                    Interlocked.Increment(ref progress[index]);
+                    return ValueTask.CompletedTask;
+                });
+        }
+
+        var pullCanceled = _Tcs();
+        var allYielded = _Tcs();
+        var secondPullOpened = _Tcs();
+        var pullCalls = 0;
+        var consumer = _Consumer(
+            (call, token) =>
+            {
+                Interlocked.Increment(ref pullCalls);
+                return call == 0
+                    ? _DeliverAndSignal([m1, m2, m3, m4], allYielded, pullCanceled, token)
+                    : _Deliver(token, idled: secondPullOpened);
+            }
+        );
+
+        var activeHandlers = 0;
+        var twoHandlersStarted = _Tcs();
+        var releaseFirstWave = _Tcs();
+        var settledCount = 0;
+        var allSettled = _Tcs();
+
+        await using var client = _CreateClient(groupConcurrent: 2, consumer: consumer, timeProvider: timeProvider);
+        client.AttachCallbacks(
+            async (_, sender) =>
+            {
+                if (Interlocked.Increment(ref activeHandlers) <= 2)
+                {
+                    if (Volatile.Read(ref activeHandlers) == 2)
+                    {
+                        twoHandlersStarted.TrySetResult();
+                    }
+
+                    await releaseFirstWave.Task.Bounded(TimeSpan.FromSeconds(5));
+                }
+
+                await client.CommitAsync(sender, CancellationToken.None);
+                if (Interlocked.Increment(ref settledCount) == 4)
+                {
+                    allSettled.TrySetResult();
+                }
+            },
+            _ => { }
+        );
+
+        await using var listening = await _StartListeningAsync(
+            client,
+            ["orders.created"],
+            releaseOnDispose: releaseFirstWave
+        );
+
+        await twoHandlersStarted.Task.Bounded(TimeSpan.FromSeconds(5));
+        await allYielded.Task.Bounded(TimeSpan.FromSeconds(5));
+        await pullCanceled.Task.Bounded(TimeSpan.FromSeconds(5));
+
+        // While m1 and m2 occupy every slot past AckWait, both buffered deliveries (m3 and m4) must also heartbeat.
+        await timeProvider.AdvanceUntilAsync(
+            () => progress.All(static count => Volatile.Read(ref count) > 0),
+            TimeSpan.FromSeconds(30),
+            AbortToken
+        );
+
+        Volatile.Read(ref pullCalls).Should().Be(1, "no new pull should open while buffered deliveries wait");
+        progress.Should().OnlyContain(count => count > 0);
+
+        releaseFirstWave.TrySetResult();
+        await allSettled.Task.Bounded(TimeSpan.FromSeconds(5));
+        await secondPullOpened.Task.Bounded(TimeSpan.FromSeconds(5));
+
+        foreach (var msg in all)
+        {
+            await msg.ReceivedWithAnyArgs(1).AckAsync(default, AbortToken);
+        }
+    }
+
+    [Fact]
+    public async Task should_fall_back_to_local_ack_wait_when_live_durable_ack_wait_is_zero()
+    {
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var options = _Options(o => o.ConsumerOptions = config => config.AckWait = TimeSpan.FromSeconds(12));
+        var msg = _Message();
+        var progressCount = 0;
+        msg.AckProgressAsync(default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                Interlocked.Increment(ref progressCount);
+                return ValueTask.CompletedTask;
+            });
+
+        var consumer = _Consumer(msg);
+        consumer.Info.Returns(
+            new ConsumerInfo
+            {
+                StreamName = "headless-bus-orders",
+                Name = "bus_test-group",
+                Config = new ConsumerConfig("bus_test-group") { AckWait = TimeSpan.Zero },
+            }
+        );
+
+        var (blockHandler, handlerStarted, releaseHandler) = _BlockingHandler();
+        await using var client = _CreateClient(
+            groupConcurrent: 0,
+            options: options,
+            consumer: consumer,
+            timeProvider: timeProvider,
+            onMessage: blockHandler,
+            onLog: _ => { }
+        );
+
+        await using var listening = await _StartListeningAsync(
+            client,
+            ["orders.created"],
+            releaseOnDispose: releaseHandler
+        );
+        await handlerStarted.Task.Bounded(TimeSpan.FromSeconds(5));
+
+        await timeProvider.WaitForTimerAsync(AbortToken);
+        timeProvider.Advance(TimeSpan.FromSeconds(6));
+
+        Volatile.Read(ref progressCount).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_nak_a_sequential_delivery_waiting_for_its_slot_when_paused()
+    {
+        var running = _Message();
+        var waiting = _Message();
+        var released = _SignalOnNak(waiting);
+        var (blockHandler, handlerStarted, releaseHandler) = _BlockingHandler();
+        var dispatched = 0;
+
+        await using var client = _CreateClient(
+            groupConcurrent: 1,
+            consumer: _Consumer(running, waiting),
+            onMessage: (message, sender) =>
+            {
+                Interlocked.Increment(ref dispatched);
+                return blockHandler(message, sender);
+            },
+            onLog: _ => { }
+        );
+
+        await using var listening = await _StartListeningAsync(
+            client,
+            ["orders.created"],
+            releaseOnDispose: releaseHandler
+        );
+        await handlerStarted.Task.Bounded(TimeSpan.FromSeconds(5));
+
+        await client.PauseAsync(AbortToken);
+        await released.Bounded(TimeSpan.FromSeconds(5));
+        releaseHandler.TrySetResult();
+
+        Volatile.Read(ref dispatched).Should().Be(1);
+        await waiting.Received(1).NakAsync(null, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task should_refuse_buffered_deliveries_without_hanging_when_concurrent_pull_fails()
+    {
+        var m1 = _Message();
+        var m2 = _Message();
+        var m3 = _Message();
+        var m3Released = _SignalOnNak(m3);
+        var failure = new NatsConnectionFailedException("socket dropped");
+        var consumer = _Consumer((_, _) => _Fail(failure, m1, m2, m3));
+
+        var twoStarted = _Tcs();
+        var started = 0;
+        var releaseHandlers = _Tcs();
+        await using var client = _CreateClient(
+            groupConcurrent: 2,
+            consumer: consumer,
+            onMessage: async (_, _) =>
+            {
+                if (Interlocked.Increment(ref started) == 2)
+                {
+                    twoStarted.TrySetResult();
+                }
+
+                await releaseHandlers.Task.Bounded(TimeSpan.FromSeconds(5));
+            },
+            onLog: _ => { }
+        );
+
+        await using var listening = await _StartListeningAsync(
+            client,
+            ["orders.created"],
+            ignoreOutcome: true,
+            releaseOnDispose: releaseHandlers
+        );
+
+        await twoStarted.Task.Bounded(TimeSpan.FromSeconds(5));
+        await m3Released.Bounded(TimeSpan.FromSeconds(5));
+
+        var act = async () => await listening.Task.Bounded(TimeSpan.FromSeconds(5));
+        await act.Should().ThrowAsync<NatsConnectionFailedException>();
+        await m3.Received(1).NakAsync(null, CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_nak_all_buffered_undispatched_messages_on_pause_or_shutdown(bool pauseInsteadOfShutdown)
+    {
+        var m1 = _Message();
+        var m2 = _Message();
+        var m3 = _Message();
+        var m4 = _Message();
+        var m3Released = _SignalOnNak(m3);
+        var m4Released = _SignalOnNak(m4);
+        var allYielded = _Tcs();
+        var consumer = _Consumer(
+            (call, token) => call == 0 ? _DeliverAndSignal([m1, m2, m3, m4], allYielded, null, token) : _Deliver(token)
+        );
+
+        var dispatched = 0;
+        var twoStarted = _Tcs();
+        var releaseHandlers = _Tcs();
+
+        await using var client = _CreateClient(
+            groupConcurrent: 2,
+            consumer: consumer,
+            onMessage: async (_, _) =>
+            {
+                if (Interlocked.Increment(ref dispatched) == 2)
+                {
+                    twoStarted.TrySetResult();
+                }
+
+                await releaseHandlers.Task.Bounded(TimeSpan.FromSeconds(5));
+            },
+            onLog: _ => { }
+        );
+
+        await using var listening = await _StartListeningAsync(
+            client,
+            ["orders.created"],
+            ignoreOutcome: true,
+            releaseOnDispose: releaseHandlers
+        );
+
+        await twoStarted.Task.Bounded(TimeSpan.FromSeconds(5));
+        await allYielded.Task.Bounded(TimeSpan.FromSeconds(5));
+
+        if (pauseInsteadOfShutdown)
+        {
+            await client.PauseAsync(AbortToken);
+            await Task.WhenAll(m3Released, m4Released).Bounded(TimeSpan.FromSeconds(5));
+            releaseHandlers.TrySetResult();
+        }
+        else
+        {
+            var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(30), AbortToken).AsTask();
+            await Task.WhenAll(m3Released, m4Released).Bounded(TimeSpan.FromSeconds(5));
+            releaseHandlers.TrySetResult();
+            await shutdown.Bounded(TimeSpan.FromSeconds(5));
+        }
+
+        Volatile.Read(ref dispatched).Should().Be(2);
+        await m3.Received(1).NakAsync(null, CancellationToken.None);
+        await m4.Received(1).NakAsync(null, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task should_preserve_delivery_order_for_sequential_concurrency_one_consumer()
+    {
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var m1 = _Message(new NatsHeaders { { Headers.MessageId, "m1" }, { Headers.MessageName, "TestEvent" } });
+        var m2 = _Message(new NatsHeaders { { Headers.MessageId, "m2" }, { Headers.MessageName, "TestEvent" } });
+        var m3 = _Message(new NatsHeaders { { Headers.MessageId, "m3" }, { Headers.MessageName, "TestEvent" } });
+        var m2Progress = 0;
+        m2.AckProgressAsync(default, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                Interlocked.Increment(ref m2Progress);
+                return ValueTask.CompletedTask;
+            });
+
+        var m1Started = _Tcs();
+        var releaseM1 = _Tcs();
+        var allDone = _Tcs();
+        var order = new List<string>();
+        var concurrent = 0;
+        var maxConcurrent = 0;
+
+        await using var client = _CreateClient(
+            groupConcurrent: 1,
+            consumer: _Consumer(m1, m2, m3),
+            timeProvider: timeProvider,
+            onMessage: async (message, _) =>
+            {
+                var running = Interlocked.Increment(ref concurrent);
+                maxConcurrent = Math.Max(maxConcurrent, running);
+                try
+                {
+                    var id = message.Headers[Headers.MessageId]!;
+                    lock (order)
+                    {
+                        order.Add(id);
+                    }
+
+                    if (string.Equals(id, "m1", StringComparison.Ordinal))
+                    {
+                        m1Started.TrySetResult();
+                        await releaseM1.Task.Bounded(TimeSpan.FromSeconds(5));
+                    }
+
+                    if (string.Equals(id, "m3", StringComparison.Ordinal))
+                    {
+                        allDone.TrySetResult();
+                    }
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref concurrent);
+                }
+            },
+            onLog: _ => { }
+        );
+
+        await using var listening = await _StartListeningAsync(client, ["orders.created"], releaseOnDispose: releaseM1);
+
+        await m1Started.Task.Bounded(TimeSpan.FromSeconds(5));
+        await timeProvider.AdvanceUntilAsync(
+            () => Volatile.Read(ref m2Progress) > 0,
+            TimeSpan.FromSeconds(30),
+            AbortToken
+        );
+
+        releaseM1.TrySetResult();
+        await allDone.Task.Bounded(TimeSpan.FromSeconds(5));
+
+        maxConcurrent.Should().Be(1);
+        order.Should().Equal("m1", "m2", "m3");
+        Volatile.Read(ref m2Progress).Should().BePositive();
+    }
+
+    [Theory]
     [InlineData(null, false)]
     [InlineData("2.9.25", false)]
     [InlineData("2.10.3", false)]
@@ -1488,6 +1926,23 @@ public sealed class NatsConsumerClientTests : TestBase
 
     private static INatsJSConsumer _Consumer(params INatsJSMsg<ReadOnlyMemory<byte>>[] messages) =>
         _Consumer((_, token) => _Deliver(token, messages: messages));
+
+    // Yields every message in one pull, signals once the last has been yielded, then waits for cancellation.
+    private static async IAsyncEnumerable<INatsJSMsg<ReadOnlyMemory<byte>>> _DeliverAndSignal(
+        IReadOnlyList<INatsJSMsg<ReadOnlyMemory<byte>>> messages,
+        TaskCompletionSource allYielded,
+        TaskCompletionSource? canceled,
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
+        foreach (var message in messages)
+        {
+            yield return message;
+        }
+
+        allYielded.TrySetResult();
+        await _WaitUntilCanceledAsync(cancellationToken, canceled);
+    }
 
     // Yields the messages, then idles like an empty pull until the token cancels, and ends quietly as a consume with
     // DrainOnCancel does.

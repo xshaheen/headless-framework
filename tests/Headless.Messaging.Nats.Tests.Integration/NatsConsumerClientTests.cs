@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.Metrics;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
 using Headless.Messaging.Transport;
@@ -1185,6 +1186,194 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         {
             await _StopListeningAsync(listening, cts);
         }
+    }
+
+    [Fact]
+    public async Task should_keep_buffered_messages_alive_past_ack_wait_when_concurrent_handlers_are_slow()
+    {
+        // given — concurrency 2, 1 s AckWait, MaxDeliver 2, and 4 messages where the first 2 occupy both slots for 3 s
+        var streamName = $"bufprog-{Guid.NewGuid():N}"[..29];
+        var subject = $"{streamName}.events";
+        var options = _CreateMemoryOptions(config =>
+        {
+            config.AckWait = TimeSpan.FromSeconds(1);
+            config.MaxDeliver = 2;
+        });
+        await using var client = new NatsConsumerClient(
+            "bufprog-group",
+            2,
+            options,
+            _serviceProvider,
+            provisionsTopology: true
+        );
+
+        var deliveries = 0;
+        var settled = 0;
+        var allSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.OnMessageCallback = async (_, sender) =>
+        {
+            var number = Interlocked.Increment(ref deliveries);
+            if (number <= 2)
+            {
+                // real-wait: both slots must stay busy past the server's 1 s AckWait while buffered deliveries wait
+                await Task.Delay(TimeSpan.FromSeconds(3), AbortToken);
+            }
+
+            await client.CommitAsync(sender, AbortToken);
+            if (Interlocked.Increment(ref settled) == 4)
+            {
+                allSettled.TrySetResult();
+            }
+        };
+        client.OnLogCallback = _ => { };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await _PrepareListeningAsync(client, subject);
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), cts.Token).AsTask();
+        await client.WaitUntilReadyAsync(AbortToken);
+
+        try
+        {
+            // when — publish 4 messages at once so 2 fill the slots and 2 sit buffered while the first 2 stall
+            for (var i = 0; i < 4; i++)
+            {
+                await _PublishAsync(subject, Encoding.UTF8.GetBytes($"msg-{i}"));
+            }
+
+            await allSettled.Task.WaitAsync(TimeSpan.FromSeconds(15), AbortToken);
+
+            // then — every buffered message stayed heartbeated, so zero redeliveries and zero drops under MaxDeliver=2
+            Volatile.Read(ref deliveries).Should().Be(4);
+            var js = new NatsJSContext(await fixture.GetConnectionAsync());
+            var consumer = await js.GetConsumerAsync(
+                NatsPhysicalAddress.Stream("", MessageLane.Bus, streamName),
+                NatsPhysicalAddress.BusDurable("", "bufprog-group"),
+                AbortToken
+            );
+            consumer.Info.NumRedelivered.Should().Be(0);
+            consumer.Info.NumAckPending.Should().Be(0);
+            consumer.Info.NumPending.Should().Be(0);
+        }
+        finally
+        {
+            await _StopListeningAsync(listening, cts);
+        }
+    }
+
+    [Fact]
+    public async Task should_heartbeat_using_the_live_durables_shorter_ack_wait()
+    {
+        // given — live durable on the server has a 1 s AckWait while the host keeps the 30 s local default
+        var streamName = $"liveack-{Guid.NewGuid():N}"[..29];
+        var subject = $"{streamName}.events";
+        await _EnsureStreamAsync(streamName, $"{streamName}.>");
+
+        var physicalStream = NatsPhysicalAddress.Stream("", MessageLane.Bus, streamName);
+        var durableName = NatsPhysicalAddress.BusDurable("", "liveack-group");
+        var physicalSubject = NatsPhysicalAddress.Subject("", MessageLane.Bus, subject);
+
+        var js = new NatsJSContext(await fixture.GetConnectionAsync());
+        await js.CreateOrUpdateConsumerAsync(
+            physicalStream,
+            new ConsumerConfig(durableName)
+            {
+                DeliverPolicy = ConsumerConfigDeliverPolicy.New,
+                FilterSubject = physicalSubject,
+                AckPolicy = ConsumerConfigAckPolicy.Explicit,
+                AckWait = TimeSpan.FromSeconds(1),
+            },
+            AbortToken
+        );
+
+        var options = _CreateMemoryOptions(configureConsumer: null);
+        await using var client = new NatsConsumerClient(
+            "liveack-group",
+            1,
+            options,
+            _serviceProvider,
+            provisionsTopology: false
+        );
+
+        var deliveries = 0;
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.OnMessageCallback = async (_, sender) =>
+        {
+            if (Interlocked.Increment(ref deliveries) == 1)
+            {
+                // real-wait: handler outlasts the live durable's 1 s AckWait, timed by the broker's own clock
+                await Task.Delay(TimeSpan.FromSeconds(3), AbortToken);
+                await client.CommitAsync(sender, AbortToken);
+                settled.TrySetResult();
+            }
+        };
+        client.OnLogCallback = _ => { };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await client.ConnectAsync(AbortToken);
+        await client.SubscribeAsync([subject], AbortToken);
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), cts.Token).AsTask();
+        await client.WaitUntilReadyAsync(AbortToken);
+
+        try
+        {
+            // when
+            await _PublishAsync(subject, "slow-live"u8.ToArray());
+            await settled.Task.WaitAsync(TimeSpan.FromSeconds(15), AbortToken);
+
+            // then
+            Volatile.Read(ref deliveries).Should().Be(1);
+            var consumer = await js.GetConsumerAsync(physicalStream, durableName, AbortToken);
+            consumer.Info.NumRedelivered.Should().Be(0);
+            consumer.Info.NumAckPending.Should().Be(0);
+        }
+        finally
+        {
+            await _StopListeningAsync(listening, cts);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_refuse_a_live_durable_without_explicit_ack_policy(bool provisionsTopology)
+    {
+        // given — a live durable created externally with AckPolicy=All
+        var streamName = $"ackpol-{Guid.NewGuid():N}"[..29];
+        var subject = $"{streamName}.events";
+        await _EnsureStreamAsync(streamName, $"{streamName}.>");
+
+        var physicalStream = NatsPhysicalAddress.Stream("", MessageLane.Bus, streamName);
+        var durableName = NatsPhysicalAddress.BusDurable("", "ackpol-group");
+        var physicalSubject = NatsPhysicalAddress.Subject("", MessageLane.Bus, subject);
+
+        var js = new NatsJSContext(await fixture.GetConnectionAsync());
+        await js.CreateOrUpdateConsumerAsync(
+            physicalStream,
+            new ConsumerConfig(durableName)
+            {
+                DeliverPolicy = ConsumerConfigDeliverPolicy.New,
+                FilterSubject = physicalSubject,
+                AckPolicy = ConsumerConfigAckPolicy.All,
+            },
+            AbortToken
+        );
+
+        var options = _CreateMemoryOptions(configureConsumer: null);
+        await using var client = new NatsConsumerClient(
+            "ackpol-group",
+            1,
+            options,
+            _serviceProvider,
+            provisionsTopology: provisionsTopology
+        );
+        await client.ConnectAsync(AbortToken);
+        await client.SubscribeAsync([subject], AbortToken);
+
+        // when
+        var act = async () => await client.ListeningAsync(TimeSpan.FromSeconds(1), AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage($"*'{physicalStream}/{durableName}'*AckPolicy*Explicit*");
     }
 
     [Fact]

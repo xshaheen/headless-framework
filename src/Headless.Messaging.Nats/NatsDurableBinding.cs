@@ -76,10 +76,34 @@ internal static class NatsDurableBinder
     {
         if (legacyDurables.Count == 0)
         {
-            return _Checked(
-                await js.CreateOrUpdateConsumerAsync(stream, config, cancellationToken).ConfigureAwait(false),
-                config
-            );
+            INatsJSConsumer bound;
+            try
+            {
+                bound = await js.CreateOrUpdateConsumerAsync(stream, config, cancellationToken).ConfigureAwait(false);
+            }
+            catch (NatsJSApiException)
+            {
+                // AckPolicy is immutable on JetStream, so an existing durable with a non-Explicit policy causes
+                // CreateOrUpdateConsumerAsync to fail with a server API error. Surface the clearer provisioning error.
+                INatsJSConsumer? existing = null;
+                try
+                {
+                    existing = await _FindAsync(js, stream, config.Name!, cancellationToken).ConfigureAwait(false);
+                }
+                catch (NatsJSApiException)
+                {
+                    // Fall through and rethrow the original CreateOrUpdateConsumerAsync error.
+                }
+
+                if (existing?.Info?.Config is { } live)
+                {
+                    CheckAckPolicy(stream, live, config);
+                }
+
+                throw;
+            }
+
+            return _Checked(bound, stream, config);
         }
 
         var name = config.Name!;
@@ -91,6 +115,7 @@ internal static class NatsDurableBinder
             if (await _FindAsync(js, stream, name, cancellationToken).ConfigureAwait(false) is { } existing)
             {
                 var existingConfig = existing.Info.Config;
+                CheckAckPolicy(stream, existingConfig, config);
                 var kept = config with
                 {
                     DeliverPolicy = existingConfig.DeliverPolicy,
@@ -100,6 +125,7 @@ internal static class NatsDurableBinder
 
                 var bound = _Checked(
                     await js.CreateOrUpdateConsumerAsync(stream, kept, cancellationToken).ConfigureAwait(false),
+                    stream,
                     kept
                 );
 
@@ -131,7 +157,7 @@ internal static class NatsDurableBinder
                 continue;
             }
 
-            _Checked(created, create);
+            _Checked(created, stream, create);
 
             if (start is { } handedOff)
             {
@@ -180,6 +206,7 @@ internal static class NatsDurableBinder
         }
 
         CheckFilters(stream, consumer.Info.Config, config);
+        CheckAckPolicy(stream, consumer.Info.Config, config);
 
         return consumer;
     }
@@ -198,6 +225,20 @@ internal static class NatsDurableBinder
             throw new ResourceProvisioningException(
                 $"NATS JetStream durable consumer '{stream}/{wanted.Name}' filters on other subjects than this host "
                     + $"consumes ({string.Join(", ", filters)}). {NatsTopologyErrors.Remedy}"
+            );
+        }
+    }
+
+    /// <summary>Checks that a live durable uses explicit per-message acknowledgement.</summary>
+    /// <exception cref="ResourceProvisioningException">The durable does not use explicit acknowledgement.</exception>
+    public static void CheckAckPolicy(string stream, ConsumerConfig live, ConsumerConfig wanted)
+    {
+        if (live.AckPolicy != ConsumerConfigAckPolicy.Explicit)
+        {
+            throw new ResourceProvisioningException(
+                $"NATS JetStream durable consumer '{stream}/{wanted.Name}' uses AckPolicy '{live.AckPolicy}', "
+                    + "but Headless requires Explicit per-message acknowledgement. Delete the durable "
+                    + $"('nats consumer rm {stream} {wanted.Name}') and run 'resources provision'."
             );
         }
     }
@@ -298,9 +339,14 @@ internal static class NatsDurableBinder
     private static bool _IsNotFound(NatsJSApiException ex) => ex.Error.ErrCode == _ConsumerNotFound;
 
     // A server before 2.10 does not know FilterSubjects and drops it, which leaves a consumer of the whole stream that
-    // would hand this client every message on it.
-    private static INatsJSConsumer _Checked(INatsJSConsumer consumer, ConsumerConfig requested)
+    // would hand this client every message on it. Also confirms the live durable kept explicit acknowledgement.
+    private static INatsJSConsumer _Checked(INatsJSConsumer consumer, string stream, ConsumerConfig requested)
     {
+        if (consumer.Info?.Config is { } live)
+        {
+            CheckAckPolicy(stream, live, requested);
+        }
+
         if (requested.FilterSubjects is not { Count: > 0 } wanted)
         {
             return consumer;
