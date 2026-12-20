@@ -1,0 +1,23 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+namespace Headless.Authentication;
+
+/// <summary>Request to verify and consume a challenge by its identifier.</summary>
+[PublicAPI]
+public sealed record ChallengeVerifyRequest
+{
+    /// <summary>Identifier of the challenge to verify.</summary>
+    public required Guid ChallengeId { get; init; }
+
+    /// <summary>Expected purpose string; verification fails if it does not match the stored purpose.</summary>
+    public required string Purpose { get; init; }
+
+    /// <summary>Plaintext secret supplied by the caller.</summary>
+    public required string Secret { get; init; }
+
+    /// <summary>
+    /// Optional tenant constraint. When <see langword="null"/>, lookup runs before a tenant is ambient and returns the
+    /// challenge's stored <see cref="ChallengeRecord.TenantId"/> on success.
+    /// </summary>
+    public string? TenantId { get; init; }
+}

@@ -1,0 +1,30 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Core sign-in infrastructure for Headless: hashed purpose-bound challenges, OTP and magic-link verifiers, single-row rotating session chains with HMAC-derived counter refresh tokens, impersonation, JWT/JWKS issuance, flow policy, and shared relational SQL storage.</Description>
+    <PackageTags>headless;authentication;sessions;jwt;jwks;challenges;impersonation;step-up;dotnet</PackageTags>
+    <RootNamespace>Headless.Authentication</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Authentication.AspNetCore" />
+    <InternalsVisibleTo Include="Headless.Authentication.Identity" />
+    <InternalsVisibleTo Include="Headless.Authentication.InMemory" />
+    <InternalsVisibleTo Include="Headless.Authentication.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.Authentication.SqlServer" />
+    <InternalsVisibleTo Include="Headless.Authentication.Tests.Harness" />
+    <InternalsVisibleTo Include="Headless.Authentication.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="FluentValidation" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Authentication.Abstractions\Headless.Authentication.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Sql.Abstractions\Headless.Sql.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Sql\Headless.Sql.csproj" />
+  </ItemGroup>
+</Project>

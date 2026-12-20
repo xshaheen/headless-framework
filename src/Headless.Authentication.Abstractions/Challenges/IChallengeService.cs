@@ -1,0 +1,48 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+namespace Headless.Authentication;
+
+/// <summary>
+/// Application-facing service for issuing, verifying, revoking, and purging hashed, purpose-bound, single-use
+/// verification challenges (OTPs, magic links, invitations, and contact verification codes).
+/// </summary>
+[PublicAPI]
+public interface IChallengeService
+{
+    /// <summary>Issues a new challenge and returns its plaintext secret for out-of-band delivery.</summary>
+    Task<ChallengeIssued> IssueAsync(ChallengeIssueRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>Verifies and atomically consumes a challenge by its identifier.</summary>
+    Task<ChallengeVerifyResult> VerifyAsync(
+        ChallengeVerifyRequest request,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Verifies and atomically consumes a self-describing opaque token issued with
+    /// <see cref="ChallengeSecretKind.OpaqueToken"/>.
+    /// </summary>
+    Task<ChallengeVerifyResult> VerifyOpaqueTokenAsync(
+        string purpose,
+        string token,
+        string? tenantId = null,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>Verifies and atomically consumes the latest active challenge for a purpose and target.</summary>
+    Task<ChallengeVerifyResult> VerifyByTargetAsync(
+        ChallengeVerifyByTargetRequest request,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>Revokes active unconsumed challenges for the specified purpose and target.</summary>
+    Task<int> RevokeByTargetAsync(
+        string purpose,
+        string target,
+        string? tenantId = null,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>Purges expired and consumed challenges in a bounded batch.</summary>
+    Task<int> PurgeExpiredAsync(int batchSize = 500, CancellationToken cancellationToken = default);
+}

@@ -38,7 +38,8 @@ Package READMEs only route to these guides; they are not API reference.
 
 | Task | Read |
 | --- | --- |
-| Bootstrap an ASP.NET Core host; Problem Details; validation; Minimal API or MVC; JWT, ASP.NET Core Identity, or User-Agent parsing | [API & Web](api.md) |
+| Bootstrap an ASP.NET Core host; Problem Details; validation; Minimal API or MVC; ASP.NET Core Identity helpers, Basic/API-key auth, or User-Agent parsing | [API & Web](api.md) |
+| Sign-in infrastructure: hashed purpose-bound challenges (OTP, magic links, invitations), credential verifiers (OTP, magic link, Identity password/TOTP/passkey), rotating sessions, JWT/JWKS issuance, RFC 8693 impersonation, flow policy, and MVC/Minimal API step-up gates | [Authentication](authentication.md) |
 | Generate OpenAPI or expose Scalar UI | [OpenAPI](openapi.md) |
 | Use ASP.NET Core Identity with the Headless EF pipeline | [Identity](identity.md) |
 | Resolve tenants from claims, host, route, or catalog; enforce tenant reads/writes | [Multi-tenancy](multi-tenancy.md) |

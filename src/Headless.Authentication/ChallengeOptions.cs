@@ -1,0 +1,72 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using FluentValidation;
+using Headless.Checks;
+
+namespace Headless.Authentication;
+
+#pragma warning disable MA0048 // Validator lives alongside its options class by repository convention.
+
+/// <summary>Configures purpose-bound verification challenges (OTPs, magic links, invitations, and contact verification).</summary>
+[PublicAPI]
+public sealed class ChallengeOptions
+{
+    /// <summary>Default lifetime of newly issued challenges. Defaults to 10 minutes.</summary>
+    public TimeSpan DefaultTimeToLive { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>Default maximum verification attempts per challenge. Defaults to 5.</summary>
+    public int DefaultMaxAttempts { get; set; } = 5;
+
+    /// <summary>Default digit count for numeric OTP codes. Defaults to 6.</summary>
+    public int DefaultNumericCodeLength { get; set; } = 6;
+
+    /// <summary>Default random byte length for opaque tokens (magic links, invitations). Defaults to 32 bytes.</summary>
+    public int DefaultOpaqueTokenByteLength { get; set; } = 32;
+
+    /// <summary>Identifier of the active HMAC pepper key. Defaults to <c>"v1"</c>.</summary>
+    public string ActiveKeyId { get; set; } = "v1";
+
+    /// <summary>
+    /// Active server-side pepper used to compute challenge HMAC digests. Must be at least 32 characters of high-entropy
+    /// secret material. Required.
+    /// </summary>
+    public string Pepper { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Optional previous pepper keys keyed by key id, kept readable during zero-downtime key rotation.
+    /// </summary>
+    public Dictionary<string, string> PreviousPeppers { get; set; } = new(StringComparer.Ordinal);
+}
+
+internal sealed class ChallengeOptionsValidator : AbstractValidator<ChallengeOptions>
+{
+    public ChallengeOptionsValidator()
+    {
+        RuleFor(x => x.DefaultTimeToLive).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromDays(30));
+        RuleFor(x => x.DefaultMaxAttempts).InclusiveBetween(1, 100);
+        RuleFor(x => x.DefaultNumericCodeLength).InclusiveBetween(4, 12);
+        RuleFor(x => x.DefaultOpaqueTokenByteLength).InclusiveBetween(16, 64);
+        RuleFor(x => x.ActiveKeyId)
+            .NotEmpty()
+            .MaximumLength(ChallengeFieldLimits.KeyIdMaxLength)
+            .Must(static id => !string.IsNullOrWhiteSpace(id) && !id.Contains('.', StringComparison.Ordinal))
+            .WithMessage("ActiveKeyId must be non-empty and must not contain '.'.");
+        RuleFor(x => x.Pepper)
+            .NotEmpty()
+            .MinimumLength(32)
+            .WithMessage("ChallengeOptions.Pepper must be at least 32 characters.");
+        RuleForEach(x => x.PreviousPeppers)
+            .Must(
+                (options, kvp) =>
+                    !string.IsNullOrWhiteSpace(kvp.Key)
+                    && kvp.Key.Length <= ChallengeFieldLimits.KeyIdMaxLength
+                    && !kvp.Key.Contains('.', StringComparison.Ordinal)
+                    && !string.Equals(kvp.Key, options.ActiveKeyId, StringComparison.Ordinal)
+                    && !string.IsNullOrWhiteSpace(kvp.Value)
+                    && kvp.Value.Length >= 32
+            )
+            .WithMessage(
+                "Each PreviousPeppers entry must have a distinct key id without '.' and a secret of at least 32 characters."
+            );
+    }
+}

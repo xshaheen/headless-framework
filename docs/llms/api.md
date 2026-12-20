@@ -313,7 +313,7 @@ None. This is an abstractions-only package.
 
 ## Headless.Api
 
-The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: service registration helpers, middleware, problem details, CORS, tenancy, and API surfaces. ASP.NET Core Identity and user-agent parsing ship in `Headless.Api.Identity` and `Headless.Api.UserAgent`. The framework issues no JWTs: a host that needs them registers ASP.NET Core's `AddJwtBearer` itself.
+The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: service registration helpers, middleware, problem details, CORS, tenancy, and API surfaces. ASP.NET Core Identity helpers and user-agent parsing ship in `Headless.Api.Identity` and `Headless.Api.UserAgent`. For sign-in challenges, rotating sessions, JWT/JWKS issuance, impersonation, and step-up gates, see [Authentication](authentication.md).
 
 ### Map a request language to formatting and UI cultures
 

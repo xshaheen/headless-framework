@@ -56,6 +56,21 @@
         <Project Path="tests\Headless.AuditLog.Storage.SqlServer.EntityFramework.Tests.Unit\Headless.AuditLog.Storage.SqlServer.EntityFramework.Tests.Unit.csproj" />
         <Project Path="tests\Headless.AuditLog.Storage.SqlServer.Tests.Integration\Headless.AuditLog.Storage.SqlServer.Tests.Integration.csproj" />
     </Folder>
+    <Folder Name="/Authentication/">
+        <Project Path="src\Headless.Authentication.Abstractions\Headless.Authentication.Abstractions.csproj" />
+        <Project Path="src\Headless.Authentication\Headless.Authentication.csproj" />
+        <Project Path="src\Headless.Authentication.AspNetCore\Headless.Authentication.AspNetCore.csproj" />
+        <Project Path="src\Headless.Authentication.Identity\Headless.Authentication.Identity.csproj" />
+        <Project Path="src\Headless.Authentication.InMemory\Headless.Authentication.InMemory.csproj" />
+        <Project Path="src\Headless.Authentication.PostgreSql\Headless.Authentication.PostgreSql.csproj" />
+        <Project Path="src\Headless.Authentication.SqlServer\Headless.Authentication.SqlServer.csproj" />
+    </Folder>
+    <Folder Name="/Authentication/Tests/">
+        <Project Path="tests\Headless.Authentication.Tests.Harness\Headless.Authentication.Tests.Harness.csproj" />
+        <Project Path="tests\Headless.Authentication.Tests.Unit\Headless.Authentication.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Authentication.PostgreSql.Tests.Integration\Headless.Authentication.PostgreSql.Tests.Integration.csproj" />
+        <Project Path="tests\Headless.Authentication.SqlServer.Tests.Integration\Headless.Authentication.SqlServer.Tests.Integration.csproj" />
+    </Folder>
     <Folder Name="/Blobs.Tus/">
         <Project Path="demo\Headless.Tus.Demo\Headless.Tus.Demo.csproj" />
         <Project Path="src\Headless.Tus.Azure\Headless.Tus.Azure.csproj" />

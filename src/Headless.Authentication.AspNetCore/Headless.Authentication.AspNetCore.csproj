@@ -1,0 +1,17 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>ASP.NET Core integration for Headless authentication: JWT bearer setup with automatic impersonation liveness checks and opt-in session liveness, JWKS endpoint mapping, and MVC and Minimal API step-up authorization gates.</Description>
+    <PackageTags>headless;authentication;aspnetcore;jwt;jwks;impersonation;step-up;mvc;minimal-api;dotnet</PackageTags>
+    <RootNamespace>Headless.Authentication.AspNetCore</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="FluentValidation" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Authentication\Headless.Authentication.csproj" />
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+  </ItemGroup>
+</Project>

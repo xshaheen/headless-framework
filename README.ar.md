@@ -17,7 +17,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/xshaheen/headless-framework?style=social)](https://github.com/xshaheen/headless-framework)
 [![English](https://img.shields.io/badge/lang-English-2563EB?style=flat-square)](README.md)
 
-235 package &bull; نفس الـ setup في كل حتة &bull; بدّل أي provider بسطر واحد
+242 package &bull; نفس الـ setup في كل حتة &bull; بدّل أي provider بسطر واحد
 
 [ليه Headless](#ليه-headless) &bull; [ابدأ في 60 ثانية](#ابدأ-في-60-ثانية) &bull; [Setup واحد لكل المجالات](#setup-واحد-لكل-المجالات) &bull; [إيه اللي في الصندوق](#إيه-اللي-في-الصندوق) &bull; [فهرس الحزم](#فهرس-الحزم)
 
@@ -53,7 +53,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 أي service أو repository أو handler بياخد `ICache` مش هيتأثر بالتعديل دا. ونفس الكلام على `IBlobStorage` بين S3 و Azure و Cloudflare R2 و FileSystem و Redis و SFTP، وعلى `IEmailSender` بين SES و Azure Communication Services و SMTP، وعلى الـ messaging بين 7 transports.
 
-**هتركّب 3 packages، مش 235.** الفهرس كبير عشان عدد الـ providers كبير. الخدمة اللي محتاجة caching بتركّب `Headless.Caching.Abstractions` و `Headless.Caching` وprovider واحد. والـ libraries بتاعة الـ domain والـ application بتعتمد على الـ Abstractions package لوحدها: `Headless.Caching.Abstractions` بتجرّ وراها package-ين بس، ومفيش فيهم أي dependency خارجية: `Headless.Checks` و `Headless.Primitives`.
+**هتركّب 3 packages، مش 242.** الفهرس كبير عشان عدد الـ providers كبير. الخدمة اللي محتاجة caching بتركّب `Headless.Caching.Abstractions` و `Headless.Caching` وprovider واحد. والـ libraries بتاعة الـ domain والـ application بتعتمد على الـ Abstractions package لوحدها: `Headless.Caching.Abstractions` بتجرّ وراها package-ين بس، ومفيش فيهم أي dependency خارجية: `Headless.Checks` و `Headless.Primitives`.
 
 **الـ tests مش محتاجة Docker عشان تبقى سريعة.** الـ caching والـ distributed locks والـ messaging فيهم in-memory providers؛ والـ emails والـ SMS والـ push notifications فيهم dev providers مش بتبعت حاجة؛ والـ blob storage بيشتغل على الـ file system المحلي. يعني الـ unit tests بتجرّب نفس الـ contract الحقيقي من غير containers. ولما تحتاج الـ backend الحقيقي، `Headless.Testing.Testcontainers` بتجهّزلك الـ fixtures. الـ repo نفسه ماشي على التقسيمة دي: 123 مشروع unit tests و 63 مشروع integration tests.
 
@@ -294,7 +294,7 @@ packages الـ providers دي packages عادية على NuGet. عشان تضي
 </div>
 
 <details dir="rtl" align="right">
-<summary><strong>كل الـ 235 package، مرتّبة حسب الـ domain</strong> — اضغط للعرض</summary>
+<summary><strong>كل الـ 242 package، مرتّبة حسب الـ domain</strong> — اضغط للعرض</summary>
 
 ### API & Web
 
@@ -345,6 +345,20 @@ Audit logging على مستوى الـ property لتتبّع تغييرات ال
 | [Headless.AuditLog.Storage.PostgreSql.EntityFramework](src/Headless.AuditLog.Storage.PostgreSql.EntityFramework/README.md) | تخزين الـ audit log على EF Core في PostgreSQL، مع migration helpers للـ append-only والـ partitions |
 | [Headless.AuditLog.Storage.SqlServer](src/Headless.AuditLog.Storage.SqlServer/README.md) | تخزين الـ audit log في SQL Server |
 | [Headless.AuditLog.Storage.SqlServer.EntityFramework](src/Headless.AuditLog.Storage.SqlServer.EntityFramework/README.md) | تخزين الـ audit log على EF Core في SQL Server، مع migration helper للـ append-only |
+
+### Authentication
+
+بنية تسجيل الدخول: purpose-bound challenges متشفّرة بالـ HMAC، وcredential verifiers، وsessions بدورة تحديث صف واحد وrefresh tokens بالعداد، وRFC 8693 impersonation، وإصدار JWT وJWKS، وstep-up gates للـ MVC والـ Minimal API.
+
+| Package | الوصف |
+|---------|-------|
+| [Headless.Authentication.Abstractions](src/Headless.Authentication.Abstractions/README.md) | الـ contracts بتاعة الـ challenges، والـ credential verifiers، والـ sessions، والـ impersonation، والـ JWT/JWKS، والـ flow policy |
+| [Headless.Authentication](src/Headless.Authentication/README.md) | المحرّك الأساسي، وverifiers للـ OTP والـ magic links، وتدوير الـ sessions، وإصدار JWT/JWKS، والـ relational SQL store المشترك |
+| [Headless.Authentication.InMemory](src/Headless.Authentication.InMemory/README.md) | تخزين challenges وsessions في الذاكرة للتطوير والـ tests |
+| [Headless.Authentication.PostgreSql](src/Headless.Authentication.PostgreSql/README.md) | تخزين challenges وsessions في PostgreSQL مع schema provisioning |
+| [Headless.Authentication.SqlServer](src/Headless.Authentication.SqlServer/README.md) | تخزين challenges وsessions في SQL Server مع schema provisioning |
+| [Headless.Authentication.Identity](src/Headless.Authentication.Identity/README.md) | Verifiers مبنية على ASP.NET Core Identity: password، وTOTP محمي من الـ replay، وpasskeys لـ .NET 10 |
+| [Headless.Authentication.AspNetCore](src/Headless.Authentication.AspNetCore/README.md) | ربط JWT bearer مع فحص impersonation liveness تلقائي، وJWKS endpoint، وstep-up gates للـ MVC والـ Minimal API |
 
 ### Blob Storage
 

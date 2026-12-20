@@ -1,0 +1,14 @@
+{
+  "name": "Authentication",
+  "namespace": "Headless.Authentication",
+  "prefix": "auth",
+  "errors": {
+    "step_up_required": "Additional or more recent authentication is required for this operation.",
+    "session_inactive": "The authentication session is no longer active.",
+    "impersonation_inactive": "The impersonation session is no longer active.",
+    "refresh_token_reused": "Refresh token reuse was detected and the session has been revoked.",
+    "refresh_conflict": "A concurrent refresh is already in progress for this session.",
+    "challenge_invalid": "The verification challenge is invalid, expired, or has already been used.",
+    "challenge_attempts_exceeded": "The maximum number of verification attempts has been reached."
+  }
+}

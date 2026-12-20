@@ -1,0 +1,107 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Authentication.Internal;
+using Headless.Hosting.Schema;
+using Headless.Sql.PostgreSql;
+
+namespace Headless.Authentication.PostgreSql;
+
+/// <summary>
+/// The Authentication feature's schema contribution for PostgreSQL: the challenges and sessions tables and their
+/// indexes, as one idempotent step.
+/// </summary>
+internal static class PostgreSqlAuthenticationSchemaContribution
+{
+    public const string StepVersion = "1";
+
+    public static SchemaContribution Create(PostgreSqlAuthenticationOptions options)
+    {
+        var dialect = PostgreSqlDialect.Instance;
+        var challengesTable = dialect.Qualify(options.Schema, options.ChallengesTableName);
+        var sessionsTable = dialect.Qualify(options.Schema, options.SessionsTableName);
+        var c = new ChallengeColumns(dialect);
+        var s = new SessionColumns(dialect);
+
+        var challengesPk = dialect.Quote("pk_" + options.ChallengesTableName);
+        var challengesTargetIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_purpose_target");
+        var challengesExpiresIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_expires_at");
+
+        var sessionsPk = dialect.Quote("pk_" + options.SessionsTableName);
+        var sessionsSubjectIdx = dialect.Quote("ix_" + options.SessionsTableName + "_subject_id");
+        var sessionsImpersonatorIdx = dialect.Quote("ix_" + options.SessionsTableName + "_impersonator");
+        var sessionsAbsoluteIdx = dialect.Quote("ix_" + options.SessionsTableName + "_absolute_expires_at");
+
+        var sql = $"""
+            CREATE TABLE IF NOT EXISTS {challengesTable} (
+                {c.ChallengeId} uuid NOT NULL,
+                {c.TenantId} varchar({ChallengeFieldLimits.TenantIdMaxLength}) COLLATE "C" NULL,
+                {c.Purpose} varchar({ChallengeFieldLimits.PurposeMaxLength}) COLLATE "C" NOT NULL,
+                {c.Target} varchar({ChallengeFieldLimits.TargetMaxLength}) COLLATE "C" NOT NULL,
+                {c.SubjectId} varchar({ChallengeFieldLimits.SubjectIdMaxLength}) COLLATE "C" NULL,
+                {c.SecretHash} bytea NOT NULL,
+                {c.KeyId} varchar({ChallengeFieldLimits.KeyIdMaxLength}) COLLATE "C" NOT NULL,
+                {c.Attempts} integer NOT NULL,
+                {c.MaxAttempts} integer NOT NULL,
+                {c.CreatedAt} timestamptz NOT NULL,
+                {c.ExpiresAt} timestamptz NOT NULL,
+                {c.ConsumedAt} timestamptz NULL,
+                {c.MetadataJson} jsonb NULL,
+                CONSTRAINT {challengesPk} PRIMARY KEY ({c.ChallengeId})
+            );
+
+            CREATE INDEX IF NOT EXISTS {challengesTargetIdx}
+                ON {challengesTable} ({c.Purpose}, {c.Target}, {c.CreatedAt} DESC);
+
+            CREATE INDEX IF NOT EXISTS {challengesExpiresIdx}
+                ON {challengesTable} ({c.ExpiresAt});
+
+            CREATE TABLE IF NOT EXISTS {sessionsTable} (
+                {s.SessionId} uuid NOT NULL,
+                {s.TenantId} varchar({SessionFieldLimits.TenantIdMaxLength}) COLLATE "C" NULL,
+                {s.SubjectId} varchar({SessionFieldLimits.SubjectIdMaxLength}) COLLATE "C" NOT NULL,
+                {s.AccountType} varchar({SessionFieldLimits.AccountTypeMaxLength}) COLLATE "C" NULL,
+                {s.LifetimeClass} smallint NOT NULL,
+                {s.SessionSalt} bytea NOT NULL,
+                {s.KeyId} varchar({SessionFieldLimits.KeyIdMaxLength}) COLLATE "C" NOT NULL,
+                {s.Generation} bigint NOT NULL,
+                {s.CreatedAt} timestamptz NOT NULL,
+                {s.RotatedAt} timestamptz NULL,
+                {s.IdleExpiresAt} timestamptz NOT NULL,
+                {s.AbsoluteExpiresAt} timestamptz NOT NULL,
+                {s.RevokedAt} timestamptz NULL,
+                {s.RevocationReason} smallint NULL,
+                {s.FactorProofsJson} jsonb NOT NULL,
+                {s.ImpersonatorSessionId} uuid NULL,
+                {s.ImpersonatorSubjectId} varchar({SessionFieldLimits.SubjectIdMaxLength}) COLLATE "C" NULL,
+                {s.ImpersonationReason} varchar({SessionFieldLimits.ImpersonationReasonMaxLength}) NULL,
+                {s.ActorChainJson} jsonb NULL,
+                {s.DeviceMetadataJson} jsonb NULL,
+                CONSTRAINT {sessionsPk} PRIMARY KEY ({s.SessionId})
+            );
+
+            CREATE INDEX IF NOT EXISTS {sessionsSubjectIdx}
+                ON {sessionsTable} ({s.SubjectId}, {s.CreatedAt} DESC);
+
+            CREATE INDEX IF NOT EXISTS {sessionsImpersonatorIdx}
+                ON {sessionsTable} ({s.ImpersonatorSessionId})
+                WHERE {s.ImpersonatorSessionId} IS NOT NULL;
+
+            CREATE INDEX IF NOT EXISTS {sessionsAbsoluteIdx}
+                ON {sessionsTable} ({s.AbsoluteExpiresAt});
+            """;
+
+        return new SchemaContribution(
+            feature: SchemaContribution.FeatureId(
+                "Authentication",
+                (options.ChallengesTableName, PostgreSqlAuthenticationOptions.DefaultChallengesTableName),
+                (options.SessionsTableName, PostgreSqlAuthenticationOptions.DefaultSessionsTableName)
+            ),
+            dialect: PostgreSqlSchemaDialect.Instance,
+            createConnection: () => dialect.CreateConnection(options.ConnectionString),
+            schema: options.Schema,
+            steps: [new SchemaStep(StepVersion, "Create authentication challenges and sessions tables.", sql)],
+            hostStateTables: [options.ChallengesTableName, options.SessionsTableName],
+            objects: [SchemaObject.Table(options.ChallengesTableName), SchemaObject.Table(options.SessionsTableName)]
+        );
+    }
+}

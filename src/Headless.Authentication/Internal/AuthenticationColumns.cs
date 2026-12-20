@@ -1,0 +1,48 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Sql;
+
+namespace Headless.Authentication.Internal;
+
+#pragma warning disable MA0048 // Topic file: paired column name holders for Challenges and Sessions tables.
+
+internal sealed class ChallengeColumns(ISqlDialect dialect)
+{
+    public string ChallengeId { get; } = dialect.Quote(dialect.Name("ChallengeId"));
+    public string TenantId { get; } = dialect.Quote(dialect.Name("TenantId"));
+    public string Purpose { get; } = dialect.Quote(dialect.Name("Purpose"));
+    public string Target { get; } = dialect.Quote(dialect.Name("Target"));
+    public string SubjectId { get; } = dialect.Quote(dialect.Name("SubjectId"));
+    public string SecretHash { get; } = dialect.Quote(dialect.Name("SecretHash"));
+    public string KeyId { get; } = dialect.Quote(dialect.Name("KeyId"));
+    public string Attempts { get; } = dialect.Quote(dialect.Name("Attempts"));
+    public string MaxAttempts { get; } = dialect.Quote(dialect.Name("MaxAttempts"));
+    public string CreatedAt { get; } = dialect.Quote(dialect.Name("CreatedAt"));
+    public string ExpiresAt { get; } = dialect.Quote(dialect.Name("ExpiresAt"));
+    public string ConsumedAt { get; } = dialect.Quote(dialect.Name("ConsumedAt"));
+    public string MetadataJson { get; } = dialect.Quote(dialect.Name("MetadataJson"));
+}
+
+internal sealed class SessionColumns(ISqlDialect dialect)
+{
+    public string SessionId { get; } = dialect.Quote(dialect.Name("SessionId"));
+    public string TenantId { get; } = dialect.Quote(dialect.Name("TenantId"));
+    public string SubjectId { get; } = dialect.Quote(dialect.Name("SubjectId"));
+    public string AccountType { get; } = dialect.Quote(dialect.Name("AccountType"));
+    public string LifetimeClass { get; } = dialect.Quote(dialect.Name("LifetimeClass"));
+    public string SessionSalt { get; } = dialect.Quote(dialect.Name("SessionSalt"));
+    public string KeyId { get; } = dialect.Quote(dialect.Name("KeyId"));
+    public string Generation { get; } = dialect.Quote(dialect.Name("Generation"));
+    public string CreatedAt { get; } = dialect.Quote(dialect.Name("CreatedAt"));
+    public string RotatedAt { get; } = dialect.Quote(dialect.Name("RotatedAt"));
+    public string IdleExpiresAt { get; } = dialect.Quote(dialect.Name("IdleExpiresAt"));
+    public string AbsoluteExpiresAt { get; } = dialect.Quote(dialect.Name("AbsoluteExpiresAt"));
+    public string RevokedAt { get; } = dialect.Quote(dialect.Name("RevokedAt"));
+    public string RevocationReason { get; } = dialect.Quote(dialect.Name("RevocationReason"));
+    public string FactorProofsJson { get; } = dialect.Quote(dialect.Name("FactorProofsJson"));
+    public string ImpersonatorSessionId { get; } = dialect.Quote(dialect.Name("ImpersonatorSessionId"));
+    public string ImpersonatorSubjectId { get; } = dialect.Quote(dialect.Name("ImpersonatorSubjectId"));
+    public string ImpersonationReason { get; } = dialect.Quote(dialect.Name("ImpersonationReason"));
+    public string ActorChainJson { get; } = dialect.Quote(dialect.Name("ActorChainJson"));
+    public string DeviceMetadataJson { get; } = dialect.Quote(dialect.Name("DeviceMetadataJson"));
+}

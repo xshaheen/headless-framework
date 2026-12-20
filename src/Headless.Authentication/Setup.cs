@@ -1,0 +1,143 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Checks;
+using Headless.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace Headless.Authentication;
+
+/// <summary>Registers Headless sign-in infrastructure with opt-in capabilities.</summary>
+[PublicAPI]
+public static class SetupAuthentication
+{
+    extension(IServiceCollection services)
+    {
+        /// <summary>
+        /// Registers Headless authentication services configured by <paramref name="configure"/>.
+        /// Enable only the capabilities the host needs: e.g., challenges and verifiers alone for an OpenIddict host,
+        /// or challenges, sessions, JWT issuance, flow policy, Identity verifiers, and ASP.NET Core integration for a
+        /// self-issuing host.
+        /// </summary>
+        /// <param name="configure">Chooses the storage provider and capabilities to enable.</param>
+        /// <returns>The service collection to support method chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// A storage-backed capability was enabled without a storage provider, or multiple storage providers were chosen.
+        /// </exception>
+        public IServiceCollection AddHeadlessAuthentication(Action<HeadlessAuthenticationSetupBuilder> configure)
+        {
+            Argument.IsNotNull(configure);
+
+            var setup = new HeadlessAuthenticationSetupBuilder(services);
+            configure(setup);
+
+            var needsStorage = setup.ChallengesEnabled || setup.SessionsEnabled;
+
+            if (needsStorage || setup.StorageExtensions.Count > 0)
+            {
+                services.GuardSingleStorageProvider(
+                    setup.StorageExtensions.Count,
+                    setup.StorageExtensions.Count == 1
+                        ? setup.StorageExtensions[0].GetType().FullName ?? "unknown"
+                        : "unknown",
+                    "Headless.Authentication",
+                    ["UseInMemory", "UsePostgreSql", "UseSqlServer"],
+                    static name => new AuthenticationStorageRegistration(name)
+                );
+            }
+
+            services.TryAddSingleton(TimeProvider.System);
+            services.TryAddSingleton<IGuidGenerator>(_ => new SequentialGuidGenerator(SequentialGuidType.Version7));
+
+            if (setup.ChallengesEnabled)
+            {
+                services.AddOptions<ChallengeOptions, ChallengeOptionsValidator>();
+
+                if (setup.ChallengeConfiguration is not null)
+                {
+                    services.Configure<ChallengeOptions, ChallengeOptionsValidator>(setup.ChallengeConfiguration);
+                }
+
+                if (setup.ChallengeConfigurator is not null)
+                {
+                    services.Configure(setup.ChallengeConfigurator);
+                }
+
+                services.TryAddSingleton<IChallengeService, ChallengeService>();
+                services.TryAddScoped<ICredentialVerifier<OtpCredential>, OtpCredentialVerifier>();
+                services.TryAddScoped<ICredentialVerifier<MagicLinkCredential>, MagicLinkCredentialVerifier>();
+            }
+
+            if (setup.JwtTokensEnabled)
+            {
+                services.AddOptions<JwtTokenOptions, JwtTokenOptionsValidator>();
+
+                if (setup.JwtConfiguration is not null)
+                {
+                    services.Configure<JwtTokenOptions, JwtTokenOptionsValidator>(setup.JwtConfiguration);
+                }
+
+                if (setup.JwtConfigurator is not null)
+                {
+                    services.Configure(setup.JwtConfigurator);
+                }
+
+                services.TryAddSingleton<JwtSigningKeySet>();
+                services.TryAddScoped<IAccessTokenIssuer, JwtAccessTokenIssuer>();
+                services.TryAddSingleton<IJwksProvider, DefaultJwksProvider>();
+            }
+
+            if (setup.SessionsEnabled)
+            {
+                services.AddOptions<SessionOptions, SessionOptionsValidator>();
+
+                if (setup.SessionConfiguration is not null)
+                {
+                    services.Configure<SessionOptions, SessionOptionsValidator>(setup.SessionConfiguration);
+                }
+
+                if (setup.SessionConfigurator is not null)
+                {
+                    services.Configure(setup.SessionConfigurator);
+                }
+
+                services.TryAddScoped<ISessionManager, SessionManager>();
+                services.TryAddScoped<IImpersonationManager, ImpersonationManager>();
+            }
+
+            if (setup.FlowPolicyEnabled || setup.SessionsEnabled)
+            {
+                services.AddOptions<SignInFlowPolicyOptions, SignInFlowPolicyOptionsValidator>();
+
+                if (setup.FlowPolicyConfiguration is not null)
+                {
+                    services.Configure<SignInFlowPolicyOptions, SignInFlowPolicyOptionsValidator>(
+                        setup.FlowPolicyConfiguration
+                    );
+                }
+
+                if (setup.FlowPolicyConfigurator is not null)
+                {
+                    services.Configure(setup.FlowPolicyConfigurator);
+                }
+
+                services.TryAddScoped<IAuthenticationFlowEvaluator, AuthenticationFlowEvaluator>();
+            }
+
+            if (setup.StorageExtensions.Count == 1)
+            {
+                setup.StorageExtensions[0].AddServices(services);
+            }
+
+            foreach (var extension in setup.FeatureExtensions)
+            {
+                extension.AddServices(services);
+            }
+
+            return services;
+        }
+    }
+
+    private sealed record AuthenticationStorageRegistration(string Provider);
+}

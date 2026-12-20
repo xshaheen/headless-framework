@@ -1,0 +1,26 @@
+<Project Sdk="Headless.NET.Sdk.Test">
+  <PropertyGroup>
+    <RootNamespace>Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="xunit.v3.mtp-v2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Api.MinimalApi\Headless.Api.MinimalApi.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Api.Mvc\Headless.Api.Mvc.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Api\Headless.Api.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Authentication.AspNetCore\Headless.Authentication.AspNetCore.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Authentication.Identity\Headless.Authentication.Identity.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Authentication.InMemory\Headless.Authentication.InMemory.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Authentication\Headless.Authentication.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Identity.Storage.EntityFramework\Headless.Identity.Storage.EntityFramework.csproj" />
+    <ProjectReference Include="..\..\src\Headless.MultiTenancy\Headless.MultiTenancy.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+    <ProjectReference Include="..\Headless.Authentication.Tests.Harness\Headless.Authentication.Tests.Harness.csproj" />
+  </ItemGroup>
+</Project>
