@@ -1119,7 +1119,11 @@ services.RequireSingletonService(
 services.Configure<AppOptions, AppOptionsValidator>(configuration.GetSection("App"));
 ```
 
-**Verify:** with an invalid value, the host start and `dotnet MyApp.dll describe` both fail with an `OptionsValidationException` that names the failed rule.
+When options are bound from an `IConfigurationSection` with a non-empty `Path`, FluentValidation failures report the bound configuration key path (for example `Sms:Twilio:From`, `App:Nested:Url`, or `App:Endpoints:0:Url`) in host startup failures and in `describe` / `check` error lines. Named instances of the same options type report their own section's key. Options configured only through delegates, or bound from a root `IConfiguration`, report `{TOptions}.{PropertyName}` (or `{TOptions}` for a root rule with an empty property name).
+
+Custom builders that bind `IConfiguration` outside `Configure<TOptions, TValidator>(IConfiguration)` can record the section path without reflection by calling `optionsBuilder.TrackConfigurationSection(configuration)` or `services.TrackOptionsConfigurationSection<TOptions>(configuration, name)`.
+
+**Verify:** with an invalid value under `App:From`, the host start and `dotnet MyApp.dll describe` / `check` fail with an `OptionsValidationException` that names `App:From` and the failed rule.
 
 In a trimmed or native AOT application, use the `Action<TOptions>` overloads. The overloads that bind an `IConfiguration` (`Configure*`, `GetOptions`, `GetRequired`) or validate with data annotations carry `[RequiresUnreferencedCode]`, and the binding ones also `[RequiresDynamicCode]`, so the compiler warns at the call site.
 
