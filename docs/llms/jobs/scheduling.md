@@ -208,30 +208,39 @@ Cancel a time job by id with `IJobScheduler.CancelAsync(jobId, ct)`, or from ins
 
 **Verify:** after `CancelAsync` on an `Idle` job, the row's status is `Cancelled`.
 
-### Typed job chains
+### Typed job workflows
 
-A job chain composes one root time job with conditional continuation steps into one tree that the scheduler persists atomically. Author it with `JobWorkflow`. Each step names its job by argument type, or by job class for a step without arguments (`Start<TJob>()`, `Then<TJob>()`, `Catch<TJob>()`).
+A job workflow composes one root time job with conditional continuation steps into one tree that the scheduler persists atomically alongside a `JobWorkflowInstanceEntity` row. Author it with `JobWorkflow`. Each step names its job by argument type, or by job class for a step without arguments (`Start<TJob>()`, `Then<TJob>()`, `Catch<TJob>()`).
 
 ```csharp
 using Headless.Jobs;
 
 // processOrder → chargeCard; on success send a receipt, on failure refund.
-var chain = JobWorkflow.Start(new ProcessOrder(orderId));
-var chargeCard = chain.Root.Then(new ChargeCard(orderId)); // runs when ProcessOrder succeeds
+var workflow = JobWorkflow.Start(new ProcessOrder(orderId)).Named("order-checkout");
+var chargeCard = workflow.Root.Then(new ChargeCard(orderId)); // runs when ProcessOrder succeeds
 chargeCard.Then(new SendReceipt(orderId)); // runs when ChargeCard succeeds
 chargeCard.Catch(new RefundPayment(orderId)); // runs when ChargeCard fails
 
-var rootJobId = await scheduler.EnqueueAsync(chain.Build(), ct);
+var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
 ```
 
-- **Start.** `JobWorkflow.Start(payload, options?)` or `JobWorkflow.Start<TJob>(options?)` starts an immediate root and returns a `JobWorkflowBuilder`. `builder.Root` is the root's handle. A timed root uses `Start(payload, executionTime, options?)` or `Start<TJob>(executionTime, options?)` with a `DateTimeOffset`. Timed `Then` and `Catch` take the same arguments.
-- **Edges.** `Then(...)` attaches the one on-success child and `Catch(...)` the one on-failure child. Each returns the child's handle. A second `Then` or `Catch` on one node throws `InvalidOperationException`. `FanOut(...)` takes the success edge instead of `Then`, so a node has one or the other. A root-only chain is valid.
-- **Catch does not recover.** A caught parent stays `Failed`. A failing catch step is another failed job, whose own continuations follow the same rules.
+- **Start and naming.** `JobWorkflow.Start(payload, options?)` or `JobWorkflow.Start<TJob>(options?)` starts an immediate root and returns a `JobWorkflowBuilder`. `builder.Root` is the root's handle. Call `.Named("order-checkout")` to give the instance an explicit display name (validated by `JobContract.ValidateName`); without it, the name defaults to the root step's function. A timed root uses `Start(payload, executionTime, options?)` or `Start<TJob>(executionTime, options?)` with a `DateTimeOffset`. Timed `Then` and `Catch` take the same arguments.
+- **Edges.** `Then(...)` attaches the one on-success child and `Catch(...)` the one on-failure child. Each returns the child's handle. A second `Then` or `Catch` on one node throws `InvalidOperationException`. `FanOut(...)` takes the success edge instead of `Then`, so a node has one or the other. A root-only workflow is valid.
+- **Workflow instance and outcome.** Every `EnqueueAsync(JobWorkflow, ct)` creates a workflow instance whose `Id` equals the root step's `Guid`, together with every step row (stamped with `WorkflowId`) and a hidden completion row, in one transaction. Plain single-job enqueues and trees written directly through `ITimeJobManager` create no instance. Once every step ends, the instance settles to a final `JobWorkflowStatus`:
+  1. `Cancelled` when `CancelWorkflowAsync` recorded `CancelRequested` on the instance.
+  2. `Failed` when any step ended `Failed` and went unhandled. A failed step is handled when its `Catch` child ended `Succeeded` or `DueDone` (or failed and was itself handled by a downstream `Catch`).
+  3. `Cancelled` when any step ended `Cancelled` and went unhandled.
+  4. `Succeeded` otherwise. `Skipped` steps do not fail or cancel a workflow.
+  For a fan-out group, the join's outcome speaks for its branches: an `AllCompleted` join that ran covers failed or cancelled branches, an `AllSucceeded` join that failed counts as a failure its `Catch` may handle, and a cancelled join makes the group cancelled. Only when the join itself ended `Skipped` (for example after reclaim under `NodeDeathPolicy.Skip`) do its branches' own failures and cancellations count directly.
+- **Read and cancel a workflow.** `IJobScheduler.GetWorkflowAsync(workflowId, ct)` returns a `JobWorkflowRun?` with the instance's metadata, status, timestamps, and step counts per `JobStatus`. `IJobScheduler.CancelWorkflowAsync(workflowId, ct)` locks the running instance and every unfinished step in `Id` order, ends `Idle` steps as `Cancelled`, flags `Queued` and `InProgress` steps with `CancelRequested` (so any release, reclaim, retry reschedule, or exhaustion path settles them `Cancelled` instead of retrying or failing), and returns `true` only when at least one unfinished step was cancelled; `OnCancelled` continuations do not start. `CancelAsync(rootId)` keeps its single-row meaning. Both `GetWorkflowAsync` and `CancelWorkflowAsync` validate tenant access against the instance's `TenantId` (`null` or `false` on refusal).
+- **Retention stamping.** Configure `options.SetWorkflowRetention(TimeSpan)` in `AddHeadlessJobs` to stamp `RetentionSeconds` on each enqueued workflow instance and compute `PurgeAfter = CompletedAt + RetentionSeconds` on the store clock when it finishes. Retention defaults to off (`null`).
+- **Frozen membership and delete rules.** Every step of a workflow is immutable after enqueue: ordinary edits, attaching children, requeues, and force deletes refuse workflow members (including one-step roots). Single-member deletes are refused; deleting through the root removes the whole workflow and its instance only after the workflow is no longer `Running`.
+- **Single-tenant scope.** Every step of a `JobWorkflow` must resolve to the same `TenantId` (or all run in system scope); mixed tenants reject before writing.
 - **Per-step options.** Each step carries `JobOptions` (description, retries, retry intervals, node-death policy) and an optional execution time. Priority comes from the job's declaration.
-- **Build.** `Build()` returns an immutable `JobWorkflow`. Each `EnqueueAsync` writes a fresh tree, so enqueueing one built chain twice gives two independent trees.
-- **Atomic write.** `EnqueueAsync(JobWorkflow, ct)` writes the root and every descendant in one write and returns the root's id. Through `unit.Jobs` the tree commits with the unit. Through the injected scheduler it commits in the store's own transaction, so a failure leaves no partial chain.
-- **Depth.** `SchedulerOptionsBuilder.MaxChainDepth` (default 10) bounds the longest root-to-leaf path. `EnqueueAsync` rejects a deeper chain before writing, naming the limit. `JobWorkflow.MaxStructuralDepth` (64) is the hard bound, and `MaxChainDepth` cannot exceed it.
-- **No keyed control.** A chain has no keyed identity, signals, waits, or compensation.
+- **Build.** `Build()` returns an immutable `JobWorkflow`. Each `EnqueueAsync` writes a fresh instance and tree, so enqueueing one built workflow twice gives two independent instances.
+- **Atomic write.** `EnqueueAsync(JobWorkflow, ct)` writes the instance, the root, every descendant, and the hidden completion row in one transaction and returns the workflow/root id. Through `unit.Jobs` all of them commit with the unit. Through the injected scheduler they commit in the store's own transaction, so a failure leaves no partial workflow.
+- **Depth.** `SchedulerOptionsBuilder.MaxChainDepth` (default 10) bounds the longest root-to-leaf path. `EnqueueAsync` rejects a deeper workflow before writing, naming the limit. `JobWorkflow.MaxStructuralDepth` (64) is the hard bound, and `MaxChainDepth` cannot exceed it.
+- **No keyed control.** A workflow has no keyed identity, signals, waits, or compensation.
 
 #### Fan out and join
 
