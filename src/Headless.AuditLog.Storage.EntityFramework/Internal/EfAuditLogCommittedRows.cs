@@ -25,9 +25,25 @@ internal sealed class EfAuditLogCommittedRows(AuditLogMetrics metrics)
         }
 
         _rowsByContext.GetValue(context, static _ => new ContextRows()).Add(row);
+        _Subscribe(context);
+    }
 
-        // A pooled context drops its event handlers when it returns to the pool, so subscribe on every row; removing
-        // first keeps a context that is still subscribed from counting a save twice.
+    /// <summary>Counts <paramref name="rows"/> once a save of <paramref name="context"/> writes them and commits.</summary>
+    public void Track(DbContext context, IReadOnlyList<AuditLogEntry> rows)
+    {
+        if (!metrics.Enabled || rows.Count == 0)
+        {
+            return;
+        }
+
+        _rowsByContext.GetValue(context, static _ => new ContextRows()).AddRange(rows);
+        _Subscribe(context);
+    }
+
+    private void _Subscribe(DbContext context)
+    {
+        // A pooled context drops its event handlers when it returns to the pool, so subscribe per tracking call;
+        // removing first keeps a context that is still subscribed from counting a save twice.
         context.SavingChanges -= _OnSavingChanges;
         context.SavingChanges += _OnSavingChanges;
         context.SavedChanges -= _OnSavedChanges;
@@ -120,6 +136,14 @@ internal sealed class EfAuditLogCommittedRows(AuditLogMetrics metrics)
             lock (_gate)
             {
                 _pending.Add(row);
+            }
+        }
+
+        public void AddRange(IReadOnlyList<AuditLogEntry> rows)
+        {
+            lock (_gate)
+            {
+                _pending.AddRange(rows);
             }
         }
 

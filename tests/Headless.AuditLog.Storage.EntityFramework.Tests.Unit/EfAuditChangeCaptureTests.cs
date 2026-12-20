@@ -1542,6 +1542,71 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task sensitive_transformer_runs_once_for_created_and_deleted_and_twice_for_updated()
+    {
+        // given
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            var emailTransforms = 0;
+            var sut = _CreateSut(opts =>
+            {
+                opts.SensitiveDataStrategy = SensitiveDataStrategy.Transform;
+                opts.SensitiveValueTransformer = ctx =>
+                {
+                    if (string.Equals(ctx.PropertyName, nameof(Order.Email), StringComparison.Ordinal))
+                    {
+                        emailTransforms++;
+                    }
+
+                    return $"t:{ctx.Value}";
+                };
+            });
+
+            // when — Created only needs CurrentValue
+            var order = new Order
+            {
+                Id = Guid.NewGuid(),
+                CustomerName = "Alice",
+                Email = "a@b.com",
+                Phone = "555",
+            };
+            db.Orders.Add(order);
+            var created = _Capture(sut, db);
+
+            // then
+            emailTransforms.Should().Be(1);
+            created.Should().ContainSingle().Which.NewValues!["Email"].Should().Be("t:a@b.com");
+
+            await db.SaveChangesAsync(AbortToken);
+
+            // when — Updated needs both OriginalValue and CurrentValue
+            emailTransforms = 0;
+            order.Email = "c@d.com";
+            db.ChangeTracker.DetectChanges();
+            var updated = _Capture(sut, db);
+
+            // then
+            emailTransforms.Should().Be(2);
+            updated.Should().ContainSingle();
+            updated[0].OldValues!["Email"].Should().Be("t:a@b.com");
+            updated[0].NewValues!["Email"].Should().Be("t:c@d.com");
+
+            await db.SaveChangesAsync(AbortToken);
+
+            // when — Deleted only needs OriginalValue
+            emailTransforms = 0;
+            db.Orders.Remove(order);
+            var deleted = _Capture(sut, db);
+
+            // then
+            emailTransforms.Should().Be(1);
+            deleted.Should().ContainSingle().Which.OldValues!["Email"].Should().Be("t:c@d.com");
+        }
+    }
+
     private static bool _IsDisabledAuditWarningLog(ICall call)
     {
         var arguments = call.GetArguments();

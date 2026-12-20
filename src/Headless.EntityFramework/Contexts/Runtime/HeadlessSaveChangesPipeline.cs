@@ -9,6 +9,8 @@ using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -85,6 +87,15 @@ internal sealed class HeadlessSaveChangesPipeline(
         is ServiceProviderDomainEventDispatcher builtIn
         ? builtIn.HasHandler
         : null;
+
+    private static readonly ConditionalWeakTable<IDbContextOptions, StrongBox<bool>> _PostSaveInterceptorCache = [];
+
+    private static readonly ConditionalWeakTable<
+        IDbContextOptions,
+        StrongBox<bool>
+    >.CreateValueCallback _ComputeHasPostSaveInterceptor = static options => new StrongBox<bool>(
+        _ComputePostSaveInterceptor(options)
+    );
 
     private readonly ILogger<HeadlessSaveChangesPipeline> _logger = logger
         ?? NullLogger<HeadlessSaveChangesPipeline>.Instance;
@@ -434,26 +445,35 @@ internal sealed class HeadlessSaveChangesPipeline(
             auditSave = split.Added;
 
             var deferAcceptAllChanges = commitTransaction || _HasAuditEntries(state.AuditEntries.Value);
-            var result = await state
+            var rawSaved = await state
                 .BaseSaveChangesAsync(
                     !deferAcceptAllChanges && state.AcceptAllChangesOnSuccess,
                     state.CancellationToken
                 )
                 .ConfigureAwait(false);
 
-            // The audit rows are not the caller's changes, so they stay out of the returned count.
-            result = Math.Max(0, result - split.Added.Count);
+            // A successful SQL write on this transaction proves PostgreSQL has not aborted it unless a post-save
+            // interceptor or later user-extensible step could still run SQL before commit.
+            var hasPostSaveInterceptor = commitTransaction && _HasPostSaveInterceptor(state.Context);
+            var sqlSucceededSinceLastUserCode = rawSaved > 0 && !hasPostSaveInterceptor;
 
-            auditSave = auditSave.Merge(
-                await auditPersistence
+            // The audit rows are not the caller's changes, so they stay out of the returned count.
+            var result = Math.Max(0, rawSaved - split.Added.Count);
+
+            if (split.Deferred is { Count: > 0 })
+            {
+                var deferredAuditSave = await auditPersistence
                     .ResolveAndPersistAsync(
                         state.Context,
                         split.Deferred,
                         state.BaseSaveChangesAsync,
                         state.CancellationToken
                     )
-                    .ConfigureAwait(false)
-            );
+                    .ConfigureAwait(false);
+                auditSave = auditSave.Merge(deferredAuditSave);
+                sqlSucceededSinceLastUserCode =
+                    deferredAuditSave.PersistedThroughContextSave && !hasPostSaveInterceptor;
+            }
 
             if (state.SaveContext.IntegrationEventEmitters.Count > 0)
             {
@@ -473,14 +493,20 @@ internal sealed class HeadlessSaveChangesPipeline(
                     );
 
                 await dispatcher.DispatchAsync(owner, integrationEvents, state.CancellationToken).ConfigureAwait(false);
+                sqlSucceededSinceLastUserCode = false;
             }
 
             if (commitTransaction)
             {
                 var providerTransaction = transaction.GetDbTransaction();
-                await PostgreSqlCommitHealthCheck
-                    .VerifyAsync(providerTransaction, state.CancellationToken)
-                    .ConfigureAwait(false);
+
+                if (!sqlSucceededSinceLastUserCode)
+                {
+                    await PostgreSqlCommitHealthCheck
+                        .VerifyAsync(providerTransaction, state.CancellationToken)
+                        .ConfigureAwait(false);
+                }
+
                 state.SaveContext.CommitStarted = true;
                 var cancelledBeforeCommit = state.CancellationToken.IsCancellationRequested;
 
@@ -593,12 +619,22 @@ internal sealed class HeadlessSaveChangesPipeline(
             auditSave = split.Added;
 
             var deferAcceptAllChanges = commitTransaction || _HasAuditEntries(state.AuditEntries.Value);
-            var result = state.BaseSaveChanges(!deferAcceptAllChanges && state.AcceptAllChangesOnSuccess);
-            result = Math.Max(0, result - split.Added.Count);
+            var rawSaved = state.BaseSaveChanges(!deferAcceptAllChanges && state.AcceptAllChangesOnSuccess);
+            var hasPostSaveInterceptor = commitTransaction && _HasPostSaveInterceptor(state.Context);
+            var sqlSucceededSinceLastUserCode = rawSaved > 0 && !hasPostSaveInterceptor;
+            var result = Math.Max(0, rawSaved - split.Added.Count);
 
-            auditSave = auditSave.Merge(
-                auditPersistence.ResolveAndPersist(state.Context, split.Deferred, state.BaseSaveChanges)
-            );
+            if (split.Deferred is { Count: > 0 })
+            {
+                var deferredAuditSave = auditPersistence.ResolveAndPersist(
+                    state.Context,
+                    split.Deferred,
+                    state.BaseSaveChanges
+                );
+                auditSave = auditSave.Merge(deferredAuditSave);
+                sqlSucceededSinceLastUserCode =
+                    deferredAuditSave.PersistedThroughContextSave && !hasPostSaveInterceptor;
+            }
 
             if (state.SaveContext.IntegrationEventEmitters.Count > 0)
             {
@@ -616,12 +652,18 @@ internal sealed class HeadlessSaveChangesPipeline(
                     );
 
                 dispatcher.Dispatch(owner, integrationEvents);
+                sqlSucceededSinceLastUserCode = false;
             }
 
             if (commitTransaction)
             {
                 var providerTransaction = transaction.GetDbTransaction();
-                PostgreSqlCommitHealthCheck.Verify(providerTransaction);
+
+                if (!sqlSucceededSinceLastUserCode)
+                {
+                    PostgreSqlCommitHealthCheck.Verify(providerTransaction);
+                }
+
                 state.SaveContext.CommitStarted = true;
 
                 try
@@ -926,6 +968,53 @@ internal sealed class HeadlessSaveChangesPipeline(
         }
 
         return false;
+    }
+
+    private static bool _HasPostSaveInterceptor(DbContext context)
+    {
+        var dbContextOptions = context.GetService<IDbContextOptions>();
+        return _PostSaveInterceptorCache.GetValue(dbContextOptions, _ComputeHasPostSaveInterceptor).Value;
+    }
+
+    private static bool _ComputePostSaveInterceptor(IDbContextOptions dbContextOptions)
+    {
+        var interceptors = dbContextOptions.FindExtension<CoreOptionsExtension>()?.Interceptors;
+
+        if (interceptors is null)
+        {
+            return false;
+        }
+
+        foreach (var interceptor in interceptors)
+        {
+            if (interceptor is ISaveChangesInterceptor && _OverridesPostSave(interceptor.GetType()))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool _OverridesPostSave(Type interceptorType)
+    {
+        if (!typeof(SaveChangesInterceptor).IsAssignableFrom(interceptorType))
+        {
+            // Direct ISaveChangesInterceptor implementation: conservatively assume SavedChanges/SavedChangesAsync may run SQL.
+            return true;
+        }
+
+        var syncMethod = interceptorType.GetMethod(
+            nameof(SaveChangesInterceptor.SavedChanges),
+            [typeof(SaveChangesCompletedEventData), typeof(int)]
+        );
+        var asyncMethod = interceptorType.GetMethod(
+            nameof(SaveChangesInterceptor.SavedChangesAsync),
+            [typeof(SaveChangesCompletedEventData), typeof(int), typeof(CancellationToken)]
+        );
+
+        return syncMethod?.DeclaringType != typeof(SaveChangesInterceptor)
+            || asyncMethod?.DeclaringType != typeof(SaveChangesInterceptor);
     }
 
     private static bool _HasAuditEntries(IReadOnlyList<AuditLogEntryData>? auditEntries)

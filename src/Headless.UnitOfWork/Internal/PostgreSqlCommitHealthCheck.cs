@@ -13,11 +13,16 @@ internal static class PostgreSqlCommitHealthCheck
         command?.ExecuteNonQuery();
     }
 
-    public static async ValueTask VerifyAsync(DbTransaction transaction, CancellationToken cancellationToken)
+    public static ValueTask VerifyAsync(DbTransaction transaction, CancellationToken cancellationToken)
     {
-        await using var command = _CreateCommand(transaction);
+        var command = _CreateCommand(transaction);
 
-        if (command is not null)
+        return command is null ? ValueTask.CompletedTask : _ExecuteAsync(command, cancellationToken);
+    }
+
+    private static async ValueTask _ExecuteAsync(DbCommand command, CancellationToken cancellationToken)
+    {
+        await using (command.ConfigureAwait(false))
         {
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }

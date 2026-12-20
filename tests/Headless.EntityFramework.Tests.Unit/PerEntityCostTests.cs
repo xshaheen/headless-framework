@@ -143,6 +143,31 @@ public sealed class PerEntityCostTests : TestBase
         ((double)large / small).Should().BeLessThan(6);
     }
 
+    [Fact]
+    public async Task should_observe_tenant_write_guard_bypass_changes_with_cached_singleton()
+    {
+        // given
+        var tenant = Substitute.For<ICurrentTenant>();
+        tenant.Id.Returns((string?)null);
+        await using var harness = await Harness.CreateAsync(services =>
+        {
+            services.AddSingleton(tenant);
+            services.PostConfigure<TenantGuardOptions>(options => options.GuardWrites = true);
+        });
+        var bypass = harness.Provider.GetRequiredService<ITenantWriteGuardBypass>();
+        var db = harness.CreateContext();
+
+        // when: bypass is active, adding tenant-owned entities without ambient tenant succeeds
+        using (bypass.BeginBypass())
+        {
+            db.Add(new Ledger { Id = Guid.CreateVersion7() });
+        }
+
+        // then: once bypass ends, the cached singleton immediately reports inactive and enforces ambient tenant
+        var addWithoutBypass = () => db.Add(new Ledger { Id = Guid.CreateVersion7() });
+        addWithoutBypass.Should().Throw<MissingTenantContextException>();
+    }
+
     private static long _AllocatedSavingOwnedLedgers(Harness harness, int count)
     {
         var db = harness.CreateContext();
@@ -221,6 +246,8 @@ public sealed class PerEntityCostTests : TestBase
         private readonly SqliteConnection _connection = new("Data Source=:memory:");
         private readonly List<AsyncServiceScope> _scopes = [];
         private ServiceProvider _provider = null!;
+
+        public IServiceProvider Provider => _provider;
 
         public static async Task<Harness> CreateAsync(
             Action<IServiceCollection> configure,

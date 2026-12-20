@@ -156,20 +156,11 @@ internal sealed class EfAuditChangeCapture(
 
     // The identity is final when every property it is built from already holds its real value. A key the store
     // generates is temporary, or still the CLR default when a database default (not an EF generator) fills it.
-    private static bool _IdentityNeedsStoreValue(EntityEntry entry)
+    private static bool _IdentityNeedsStoreValue(EntityEntry entry, AuditCapturePlan plan)
     {
-        var properties = entry.Metadata.IsOwned()
-            ? entry.Metadata.FindOwnership()!.Properties
-            : entry.Metadata.FindPrimaryKey()?.Properties;
-
-        if (properties is null)
+        foreach (var keyProperty in plan.KeyProperties)
         {
-            return false;
-        }
-
-        foreach (var metadata in properties)
-        {
-            var property = entry.Property(metadata);
+            var property = entry.Property(keyProperty.Metadata);
 
             if (property.IsTemporary)
             {
@@ -177,8 +168,8 @@ internal sealed class EfAuditChangeCapture(
             }
 
             if (
-                metadata.ValueGenerated.HasFlag(ValueGenerated.OnAdd)
-                && (property.CurrentValue is null || Equals(property.CurrentValue, metadata.ClrType.GetDefaultValue()))
+                keyProperty.ValueGeneratedOnAdd
+                && (property.CurrentValue is null || Equals(property.CurrentValue, keyProperty.DefaultValue))
             )
             {
                 return true;
@@ -254,7 +245,33 @@ internal sealed class EfAuditChangeCapture(
         // An owned type's policy comes from the runtime principal of each entry, so it is not decided here.
         bool? isAudited = entityType.IsOwned() ? null : _ShouldAudit(entityType, opts);
 
-        return new AuditCapturePlan(opts, isAudited, [.. properties]);
+        var keyProperties = entityType.IsOwned()
+            ? entityType.FindOwnership()!.Properties
+            : entityType.FindPrimaryKey()?.Properties;
+
+        CapturedKeyProperty[] capturedKeyProperties;
+
+        if (keyProperties is { Count: > 0 })
+        {
+            capturedKeyProperties = new CapturedKeyProperty[keyProperties.Count];
+
+            for (var i = 0; i < keyProperties.Count; i++)
+            {
+                var keyProperty = keyProperties[i];
+                var valueGeneratedOnAdd = keyProperty.ValueGenerated.HasFlag(ValueGenerated.OnAdd);
+                capturedKeyProperties[i] = new CapturedKeyProperty(
+                    keyProperty,
+                    valueGeneratedOnAdd,
+                    valueGeneratedOnAdd ? keyProperty.ClrType.GetDefaultValue() : null
+                );
+            }
+        }
+        else
+        {
+            capturedKeyProperties = [];
+        }
+
+        return new AuditCapturePlan(opts, isAudited, [.. properties], capturedKeyProperties);
     }
 
     private static IEntityType _GetPolicyEntityType(EntityEntry entry)
@@ -411,7 +428,7 @@ internal sealed class EfAuditChangeCapture(
         // Created entries whose key the store assigns need EntityId re-resolution once it does; a Created entry with a
         // client-assigned key is already complete. Any entry may additionally carry temporary property values that
         // need patching post-save.
-        var resolveEntityId = changeType is AuditChangeType.Created && _IdentityNeedsStoreValue(entry);
+        var resolveEntityId = changeType is AuditChangeType.Created && _IdentityNeedsStoreValue(entry, plan);
 
         if (resolveEntityId || temporaryValuePatches is not null)
         {
@@ -545,22 +562,29 @@ internal sealed class EfAuditChangeCapture(
 
                 try
                 {
-                    var transformedNew = transformer(
-                        new SensitiveValueContext(
-                            clrType.FullName ?? clrType.Name,
-                            propertyName,
-                            property.Metadata.ClrType,
-                            property.CurrentValue
-                        )
-                    );
-                    var transformedOld = transformer(
-                        new SensitiveValueContext(
-                            clrType.FullName ?? clrType.Name,
-                            propertyName,
-                            property.Metadata.ClrType,
-                            property.OriginalValue
-                        )
-                    );
+                    var entityTypeName = clrType.FullName ?? clrType.Name;
+                    var transformedNew =
+                        changeType != AuditChangeType.Deleted
+                            ? transformer(
+                                new SensitiveValueContext(
+                                    entityTypeName,
+                                    propertyName,
+                                    property.Metadata.ClrType,
+                                    property.CurrentValue
+                                )
+                            )
+                            : null;
+                    var transformedOld =
+                        changeType != AuditChangeType.Created
+                            ? transformer(
+                                new SensitiveValueContext(
+                                    entityTypeName,
+                                    propertyName,
+                                    property.Metadata.ClrType,
+                                    property.OriginalValue
+                                )
+                            )
+                            : null;
 
                     _ApplyValues(
                         changeType,
@@ -680,7 +704,18 @@ internal sealed class EfAuditChangeCapture(
     /// options instance. <see cref="IsAudited"/> is <see langword="null"/> for an owned type, whose policy comes from
     /// the runtime principal of each entry.
     /// </summary>
-    private sealed record AuditCapturePlan(AuditLogOptions Options, bool? IsAudited, CapturedProperty[] Properties);
+    private sealed record AuditCapturePlan(
+        AuditLogOptions Options,
+        bool? IsAudited,
+        CapturedProperty[] Properties,
+        CapturedKeyProperty[] KeyProperties
+    );
+
+    private readonly record struct CapturedKeyProperty(
+        IProperty Metadata,
+        bool ValueGeneratedOnAdd,
+        object? DefaultValue
+    );
 
     /// <summary>
     /// One captured scalar property: <see cref="Path"/> is the name its values are recorded under (dotted for a complex

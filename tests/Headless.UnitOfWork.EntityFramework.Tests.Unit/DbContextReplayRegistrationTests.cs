@@ -90,4 +90,17 @@ public sealed class DbContextReplayRegistrationTests : TestBase
         blockRuns.Should().Be(2);
         (await host.CountProbeRowsAsync()).Should().Be(1);
     }
+
+    [Fact]
+    public async Task should_increment_bind_generation_when_binding_a_unit()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var session = host.CreateSession();
+        var generationBefore = DbContextUnitOfWorkBinding.BindGeneration;
+
+        await using var unit = await session.Factory.BeginAsync(session.Db, AbortToken);
+
+        DbContextUnitOfWorkBinding.BindGeneration.Should().BeGreaterThan(generationBefore);
+        await unit.RollbackAsync();
+    }
 }

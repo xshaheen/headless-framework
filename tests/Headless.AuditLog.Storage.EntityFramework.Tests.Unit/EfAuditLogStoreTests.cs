@@ -210,4 +210,61 @@ public sealed class EfAuditLogStoreTests : TestBase
         // then
         await act.Should().ThrowAsync<ArgumentException>();
     }
+
+    [Fact]
+    public async Task should_count_batched_rows_once_when_save_commits()
+    {
+        // given
+        var (db, conn) = AuditStoreDbContext.Create();
+        await using (conn)
+        await using (db)
+        {
+            using var meterFactory = new IsolatedMeterFactory();
+            var metrics = new AuditLogMetrics(meterFactory);
+            var committed = 0L;
+            using var listener = new System.Diagnostics.Metrics.MeterListener();
+            listener.InstrumentPublished = (instrument, meterListener) =>
+            {
+                if (
+                    ReferenceEquals(instrument.Meter, meterFactory.Meter)
+                    && string.Equals(instrument.Name, AuditLogMetrics.RowsWrittenName, StringComparison.Ordinal)
+                )
+                {
+                    meterListener.EnableMeasurementEvents(instrument);
+                }
+            };
+            listener.SetMeasurementEventCallback<long>((_, measurement, _, _) => committed += measurement);
+            listener.Start();
+
+            var committedRows = new Headless.AuditLog.Internal.EfAuditLogCommittedRows(metrics);
+            var store = new EfAuditLogStore([], committedRows);
+            IReadOnlyList<AuditLogEntryData> entries =
+            [
+                _CreateEntryData("first"),
+                _CreateEntryData("second"),
+                _CreateEntryData("third"),
+            ];
+
+            // when
+            _ = store.Save(entries, db);
+            committedRows.Track(db, []);
+            await db.SaveChangesAsync(AbortToken);
+
+            // then
+            committed.Should().Be(3);
+        }
+    }
+
+    private sealed class IsolatedMeterFactory : System.Diagnostics.Metrics.IMeterFactory
+    {
+        public System.Diagnostics.Metrics.Meter? Meter { get; private set; }
+
+        public System.Diagnostics.Metrics.Meter Create(System.Diagnostics.Metrics.MeterOptions options)
+        {
+            Meter = new System.Diagnostics.Metrics.Meter(options);
+            return Meter;
+        }
+
+        public void Dispose() => Meter?.Dispose();
+    }
 }

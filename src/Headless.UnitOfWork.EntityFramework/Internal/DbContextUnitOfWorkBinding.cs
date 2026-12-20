@@ -39,6 +39,13 @@ internal static class DbContextUnitOfWorkBinding
 
     private static readonly UnitOfWorkBinding<DbContext> _Binding = new();
 
+    // Incremented after each EF unit binding so change-tracker hot paths skip connection lookups and weak-table
+    // probes whenever no new EF unit has been bound since the context last checked.
+    private static long _bindGeneration;
+
+    /// <summary>Monotonic count of EF unit bindings; zero while no EF unit has ever been bound in this process.</summary>
+    public static long BindGeneration => Volatile.Read(ref _bindGeneration);
+
     /// <summary>
     /// Records the unit bound to <paramref name="db" />, and to the connection beneath it, so a block run on
     /// that connection (<c>RunAsync(connection, …)</c> from a raw-ADO helper, or <c>RunAsync(other, …)</c> on
@@ -48,6 +55,7 @@ internal static class DbContextUnitOfWorkBinding
     {
         _Binding.Bind(db, unit);
         DbConnectionUnitOfWorkBinding.Bind(db.Database.GetDbConnection(), unit);
+        Interlocked.Increment(ref _bindGeneration);
     }
 
     /// <summary>
@@ -60,7 +68,7 @@ internal static class DbContextUnitOfWorkBinding
     /// </summary>
     public static void Unbind(DbContext db)
     {
-        if (_Binding.Unbind(db) is not { } unit)
+        if (Volatile.Read(ref _bindGeneration) == 0 || _Binding.Unbind(db) is not { } unit)
         {
             return;
         }
@@ -169,6 +177,11 @@ internal static class DbContextUnitOfWorkBinding
     /// </remarks>
     public static IUnitOfWork? RegisterTrackingContext(DbContext db)
     {
+        if (Volatile.Read(ref _bindGeneration) == 0)
+        {
+            return null;
+        }
+
 #pragma warning disable CA2000 // False positive: the lookups hand back units the binding already holds; whoever began them ends them.
         if (
             !DbConnectionUnitOfWorkBinding.TryPeek(db.Database.GetDbConnection(), out var unit)

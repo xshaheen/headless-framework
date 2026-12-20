@@ -203,26 +203,39 @@ internal sealed class HeadlessAuditPersistence(
 
         var auditEntries = await _SaveEntriesAsync(context, entries, cancellationToken).ConfigureAwait(false);
 
+        var persistedThroughContextSave = false;
+
         if (auditEntries.Count > 0)
         {
-            _SuppressEntries(context, snapshots);
+            var previousAutoDetectChanges = context.ChangeTracker.AutoDetectChangesEnabled;
+            context.ChangeTracker.AutoDetectChangesEnabled = false;
 
             try
             {
-                await baseSaveChangesAsync(false, cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                DiscardEntries(new(RequiresManualAcceptAllChanges: true, auditEntries));
-                throw;
+                _SuppressEntries(context, snapshots);
+
+                try
+                {
+                    var savedAuditRows = await baseSaveChangesAsync(false, cancellationToken).ConfigureAwait(false);
+                    persistedThroughContextSave = savedAuditRows > 0;
+                }
+                catch
+                {
+                    DiscardEntries(new(RequiresManualAcceptAllChanges: true, auditEntries));
+                    throw;
+                }
+                finally
+                {
+                    _RestoreEntries(context, snapshots);
+                }
             }
             finally
             {
-                _RestoreEntries(context, snapshots);
+                context.ChangeTracker.AutoDetectChangesEnabled = previousAutoDetectChanges;
             }
         }
 
-        return new(RequiresManualAcceptAllChanges: true, auditEntries);
+        return new(RequiresManualAcceptAllChanges: true, auditEntries, persistedThroughContextSave);
     }
 
     public HeadlessAuditSaveResult ResolveAndPersist(
@@ -248,26 +261,39 @@ internal sealed class HeadlessAuditPersistence(
 
         var auditEntries = _SaveEntries(context, entries);
 
+        var persistedThroughContextSave = false;
+
         if (auditEntries.Count > 0)
         {
-            _SuppressEntries(context, snapshots);
+            var previousAutoDetectChanges = context.ChangeTracker.AutoDetectChangesEnabled;
+            context.ChangeTracker.AutoDetectChangesEnabled = false;
 
             try
             {
-                baseSaveChanges(false);
-            }
-            catch
-            {
-                DiscardEntries(new(RequiresManualAcceptAllChanges: true, auditEntries));
-                throw;
+                _SuppressEntries(context, snapshots);
+
+                try
+                {
+                    var savedAuditRows = baseSaveChanges(false);
+                    persistedThroughContextSave = savedAuditRows > 0;
+                }
+                catch
+                {
+                    DiscardEntries(new(RequiresManualAcceptAllChanges: true, auditEntries));
+                    throw;
+                }
+                finally
+                {
+                    _RestoreEntries(context, snapshots);
+                }
             }
             finally
             {
-                _RestoreEntries(context, snapshots);
+                context.ChangeTracker.AutoDetectChangesEnabled = previousAutoDetectChanges;
             }
         }
 
-        return new(RequiresManualAcceptAllChanges: true, auditEntries);
+        return new(RequiresManualAcceptAllChanges: true, auditEntries, persistedThroughContextSave);
     }
 
     public void CompleteSuccessfulSave(
