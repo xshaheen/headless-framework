@@ -48,6 +48,31 @@ public sealed class PermissionGrantRecordConfigurationTests
         // then
         script.Should().Contain("IX_PermissionGrants_TenantId_Name_ProviderName_ProviderKey");
         script.Should().Contain("IX_PermissionGrants_Name_ProviderName_ProviderKey_NoTenant");
+        script.Should().Contain("IX_PermissionGrants_TenantId_ProviderName_ProviderKey");
+    }
+
+    [Fact]
+    public void should_lead_the_provider_index_with_tenant_id()
+    {
+        // given
+        using var context = _CreateContext(StorageNamingStyle.PascalCase);
+
+        // when
+        var entity = context.Model.FindEntityType(typeof(PermissionGrantRecord))!;
+        var providerIndex = entity
+            .GetIndexes()
+            .Single(x =>
+                string.Equals(
+                    x.GetDatabaseName(),
+                    "IX_PermissionGrants_TenantId_ProviderName_ProviderKey",
+                    StringComparison.Ordinal
+                )
+            );
+
+        // then
+        providerIndex.IsUnique.Should().BeFalse();
+        providerIndex.GetFilter().Should().BeNull();
+        providerIndex.Properties.Select(p => p.Name).Should().Equal("TenantId", "ProviderName", "ProviderKey");
     }
 
     [Fact]
@@ -84,7 +109,7 @@ public sealed class PermissionGrantRecordConfigurationTests
             .BeEquivalentTo([
                 ("ix_permission_grants_tenant_id_name_provider_name_provider_key", "\"tenant_id\" IS NOT NULL"),
                 ("ix_permission_grants_name_provider_name_provider_key_no_tenant", "\"tenant_id\" IS NULL"),
-                ("ix_permission_grants_provider_name_provider_key", (string?)null),
+                ("ix_permission_grants_tenant_id_provider_name_provider_key", (string?)null),
             ]);
     }
 

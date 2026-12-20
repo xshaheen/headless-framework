@@ -587,20 +587,67 @@ public sealed class FeatureValueStore(
         CancellationToken cancellationToken = default
     )
     {
-        var definitions = await _GetDbFeatureDefinitionsAsync(names, cancellationToken).ConfigureAwait(false);
-        var dbValuesMap = await _GetProviderValuesMapAsync(names, providerName, providerKey, cancellationToken)
+        using var loadLock = await _LoadLock
+            .LockAsync($"{providerName}\n{providerKey}", cancellationToken)
             .ConfigureAwait(false);
 
-        var cacheItems = new Dictionary<string, FeatureValueCacheItem>(StringComparer.Ordinal);
+        var keyToName = new Dictionary<string, string>(names.Count, StringComparer.Ordinal);
+        var cacheKeys = new List<string>(names.Count);
+
+        foreach (var name in names)
+        {
+            var cacheKey = FeatureValueCacheItem.CalculateCacheKey(name, providerName, providerKey);
+            cacheKeys.Add(cacheKey);
+            keyToName[cacheKey] = name;
+        }
+
+        var recheckedMap = await cache
+            .GetAllAsync<FeatureValueCacheItem>(cacheKeys, cancellationToken)
+            .ConfigureAwait(false);
+        var cacheItems = new Dictionary<string, FeatureValueCacheItem>(names.Count, StringComparer.Ordinal);
+        var stillMissedNames = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var cacheKey in cacheKeys)
+        {
+            if (recheckedMap.TryGetValue(cacheKey, out var cached) && cached.HasValue)
+            {
+                cacheItems[cacheKey] = cached.Value ?? new FeatureValueCacheItem(value: null);
+
+                continue;
+            }
+
+            _ = stillMissedNames.Add(keyToName[cacheKey]);
+        }
+
+        if (stillMissedNames.Count == 0)
+        {
+            return cacheItems;
+        }
+
+        var definitions = await _GetDbFeatureDefinitionsAsync(stillMissedNames, cancellationToken)
+            .ConfigureAwait(false);
+        var dbValuesMap = await _GetProviderValuesMapAsync(
+                stillMissedNames,
+                providerName,
+                providerKey,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        var itemsToFill = new Dictionary<string, FeatureValueCacheItem>(StringComparer.Ordinal);
 
         foreach (var definition in definitions)
         {
             var cacheKey = FeatureValueCacheItem.CalculateCacheKey(definition.Name, providerName, providerKey);
             var featureValue = dbValuesMap.GetOrDefault(definition.Name);
-            cacheItems[cacheKey] = new FeatureValueCacheItem(featureValue);
+            var item = new FeatureValueCacheItem(featureValue);
+            itemsToFill[cacheKey] = item;
+            cacheItems[cacheKey] = item;
         }
 
-        await FeatureValueCacheInvalidation.FillAbsentAsync(cache, cacheItems, cancellationToken).ConfigureAwait(false);
+        await FeatureValueCacheInvalidation
+            .FillAbsentAsync(cache, itemsToFill, cancellationToken)
+            .ConfigureAwait(false);
 
         return cacheItems;
     }

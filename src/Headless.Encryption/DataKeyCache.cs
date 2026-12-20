@@ -20,11 +20,13 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
 {
     private readonly ConcurrentDictionary<Guid, DataKeyEntry> _keys = new();
     private readonly ConcurrentDictionary<(string Scope, DataKeyKind Kind), ActiveKey> _active = new();
+    private readonly ConcurrentDictionary<(string Scope, DataKeyKind Kind), CachedVersions> _versions = new();
 
     // Serialize publication with invalidation so an old load cannot replace a newer entry, even briefly.
     // Cache hits and the store and key-service calls stay outside the lock.
     private readonly Lock _gate = new();
     private readonly Dictionary<string, long> _shreddedAt = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Scope, DataKeyKind Kind), long> _versionsInvalidatedAt = [];
     private long _clearedAt;
     private long _generation;
 
@@ -115,6 +117,52 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
         _active.TryRemove((scope, kind), out _);
     }
 
+    public Guid[]? GetVersions(string scope, DataKeyKind kind)
+    {
+        if (!_versions.TryGetValue((scope, kind), out var cached))
+        {
+            return null;
+        }
+
+        if (cached.ExpiresAt <= timeProvider.GetUtcNow())
+        {
+            _versions.TryRemove(KeyValuePair.Create((scope, kind), cached));
+
+            return null;
+        }
+
+        return cached.KeyIds;
+    }
+
+    public void SetVersions(string scope, DataKeyKind kind, Guid[] keyIds, long generation)
+    {
+        lock (_gate)
+        {
+            if (
+                !_InvalidatedSince(scope, generation)
+                && (
+                    !_versionsInvalidatedAt.TryGetValue((scope, kind), out var invalidatedAt)
+                    || generation >= invalidatedAt
+                )
+            )
+            {
+                _versions[(scope, kind)] = new CachedVersions(
+                    keyIds,
+                    timeProvider.GetUtcNow() + options.KeyCacheDuration
+                );
+            }
+        }
+    }
+
+    public void ForgetVersions(string scope, DataKeyKind kind)
+    {
+        lock (_gate)
+        {
+            _versionsInvalidatedAt[(scope, kind)] = Interlocked.Increment(ref _generation);
+            _versions.TryRemove((scope, kind), out _);
+        }
+    }
+
     /// <summary>Evicts one key, such as a retired version.</summary>
     public void Forget(Guid keyId)
     {
@@ -142,6 +190,7 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
             foreach (var kind in Enum.GetValues<DataKeyKind>())
             {
                 _active.TryRemove((scope, kind), out _);
+                _versions.TryRemove((scope, kind), out _);
             }
         }
     }
@@ -152,7 +201,9 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
         {
             _clearedAt = Interlocked.Increment(ref _generation);
             _shreddedAt.Clear();
+            _versionsInvalidatedAt.Clear();
             _active.Clear();
+            _versions.Clear();
 
             foreach (var (keyId, entry) in _keys)
             {
@@ -200,6 +251,8 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
     }
 
     private sealed record ActiveKey(Guid KeyId, DateTimeOffset ExpiresAt);
+
+    private sealed record CachedVersions(Guid[] KeyIds, DateTimeOffset ExpiresAt);
 }
 
 /// <summary>One cached, unwrapped data key, reference-counted so it is cleared only when nothing uses it.</summary>

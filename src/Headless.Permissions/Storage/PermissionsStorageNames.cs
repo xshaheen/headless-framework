@@ -14,7 +14,7 @@ internal static class PermissionsStorageNames
     // 67 bytes, past PostgreSQL's 63-byte identifier limit, which would silently truncate it.
     public static readonly string[] GrantsByNoTenant = ["Name", "ProviderName", "ProviderKey", "NoTenant"];
 
-    public static readonly string[] GrantsByProvider = ["ProviderName", "ProviderKey"];
+    public static readonly string[] GrantsByProvider = ["TenantId", "ProviderName", "ProviderKey"];
 
     public static readonly string[] DefinitionsByName = ["Name"];
 

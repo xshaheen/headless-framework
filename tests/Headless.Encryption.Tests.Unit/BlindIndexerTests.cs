@@ -215,6 +215,37 @@ public sealed class BlindIndexerTests : TestBase
     }
 
     [Fact]
+    public async Task should_cache_scope_versions_between_candidate_lookups_and_refresh_on_rotation_or_clear()
+    {
+        using var host = new EncryptionTestHost(_store);
+        var context = _Tenant("charity-a");
+        var v1 = await host.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
+        var listingsBefore = _store.ScopeListings;
+
+        // First candidate lookup lists the scope once; subsequent lookups hit the cache with zero store queries.
+        var first = await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
+        var second = await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
+
+        first.Should().Equal(v1);
+        second.Should().Equal(v1);
+        (_store.ScopeListings - listingsBefore).Should().Be(1);
+
+        // Local rotation invalidates the cached version list immediately.
+        await host.Manager.RotateAsync("charity-a", DataKeyKind.Lookup, AbortToken);
+        var afterRotate = await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
+        afterRotate.Select(c => c.KeyVersion).Should().Equal(2, 1);
+
+        var listingsAfterRotate = _store.ScopeListings;
+        await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
+        _store.ScopeListings.Should().Be(listingsAfterRotate);
+
+        // Explicit cache clear forces the next lookup to re-read the store.
+        host.Services.GetRequiredService<IDataKeyCacheInvalidator>().Clear();
+        await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
+        _store.ScopeListings.Should().Be(listingsAfterRotate + 1);
+    }
+
+    [Fact]
     public async Task should_match_rows_under_both_versions_after_a_rotation_and_drop_the_old_one_once_retired()
     {
         using var host = new EncryptionTestHost(_store);
