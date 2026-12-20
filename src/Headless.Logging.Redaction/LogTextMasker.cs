@@ -26,10 +26,12 @@ namespace Headless.Logging;
 public sealed class LogTextMasker : ILogTextMasker
 {
     private readonly ILogTextRedactor[] _redactors;
+    private readonly bool _allSpanMatchable;
 
     internal LogTextMasker(ILogTextRedactor[] redactors)
     {
         _redactors = Argument.IsNotNull(redactors);
+        _allSpanMatchable = _redactors.All(static r => r is RegexLogTextRedactor);
     }
 
     /// <summary>Whether any text redactor is registered; when not, every call returns its argument.</summary>
@@ -65,7 +67,25 @@ public sealed class LogTextMasker : ILogTextMasker
     {
         return _redactors.Length == 0
             ? value
-            : ValueMasker.Mask(value, static (text, masker) => masker.Mask(text), this);
+            : ValueMasker.Mask(
+                value,
+                static (text, masker) => masker.Mask(text),
+                this,
+                _allSpanMatchable ? static (text, masker) => masker._MightMatch(text) : null
+            );
+    }
+
+    private bool _MightMatch(ReadOnlySpan<char> text)
+    {
+        foreach (var redactor in _redactors)
+        {
+            if (((RegexLogTextRedactor)redactor).IsMatch(text))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
