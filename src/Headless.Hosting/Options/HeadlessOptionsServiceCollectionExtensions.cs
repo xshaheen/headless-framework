@@ -49,6 +49,36 @@ public static class HeadlessOptionsServiceCollectionExtensions
             return services;
         }
 
+        /// <summary>
+        /// Records the configuration section path that binds <typeparamref name="TOptions"/> so FluentValidation
+        /// errors report the configuration key (for example <c>Sms:Twilio:From</c>) instead of only the CLR type name.
+        /// </summary>
+        /// <typeparam name="TOptions">The options type being bound.</typeparam>
+        /// <param name="configuration">
+        /// The configuration bound to <typeparamref name="TOptions"/>. Only an <see cref="IConfigurationSection"/>
+        /// with a non-empty <see cref="IConfigurationSection.Path"/> is recorded.
+        /// </param>
+        /// <param name="name">The name of the options instance, or <see langword="null"/> for the default instance.</param>
+        /// <returns>The same service collection.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="services"/> is <see langword="null"/>.</exception>
+        public IServiceCollection TrackOptionsConfigurationSection<TOptions>(
+            IConfiguration? configuration,
+            string? name = null
+        )
+            where TOptions : class
+        {
+            Argument.IsNotNull(services);
+
+            if (configuration is IConfigurationSection { Path.Length: > 0 } section)
+            {
+                services.AddSingleton(
+                    new OptionsConfigurationSection<TOptions>(name ?? Options.Options.DefaultName, section.Path)
+                );
+            }
+
+            return services;
+        }
+
         #endregion
 
         #region Add Options
@@ -335,6 +365,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
             services
                 .AddOptions<TOption>()
                 .Bind(config, configureBinder)
+                .TrackConfigurationSection(config)
                 ._ValidateFunc(validation)
                 .ValidateFluentValidation()
                 .ValidateOnStart();
@@ -442,7 +473,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
         {
             if (config is not null)
             {
-                builder.Bind(config, configureBinder);
+                builder.Bind(config, configureBinder).TrackConfigurationSection(config);
             }
 
             return builder;
