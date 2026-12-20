@@ -270,7 +270,7 @@ internal static class SqlServerMessagingSchemaContribution
 
             -- A sequential consumer looks up the earliest unfinished row of its key before it runs a keyed row.
             IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_{receivedPrefix}_Sequence' AND object_id = OBJECT_ID(N'{received}'))
-                CREATE NONCLUSTERED INDEX [IX_{receivedPrefix}_Sequence] ON {received} ([ConsumerIdentity] ASC,[SequenceKey] ASC,[SequenceNo] ASC) INCLUDE ([StatusName],[NextRetryAt]) WHERE [SequenceKey] IS NOT NULL;
+                CREATE NONCLUSTERED INDEX [IX_{receivedPrefix}_Sequence] ON {received} ([Version] ASC,[ConsumerIdentity] ASC,[SequenceKey] ASC,[SequenceNo] ASC) INCLUDE ([StatusName],[NextRetryAt]) WHERE [SequenceKey] IS NOT NULL;
 
             IF OBJECT_ID(N'{schema}.{_ReceiptsTable}',N'U') IS NULL
             BEGIN

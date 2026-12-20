@@ -1112,7 +1112,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     [InlineData("idx_messaging_published_lease_holder_active", "lease_holder", "lease_state", "= 1")]
     [InlineData(
         "idx_messaging_received_sequence",
-        "consumer_identity,sequence_key,sequence_no",
+        "version,consumer_identity,sequence_key,sequence_no",
         "sequence_key",
         "IS NOT NULL"
     )]
@@ -1520,6 +1520,35 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
                 _WalkPlanForProperty(child, propertyName, collector);
             }
         }
+    }
+
+    [Fact]
+    public Task should_serialize_concurrent_keyed_admission_and_sequence_block_reads()
+    {
+        return VerifyKeyedAdmissionSerializesWithBlockReadsAsync(async cancellationToken =>
+        {
+            await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+            await connection.OpenAsync(cancellationToken);
+            await Eventually.UntilAsync(
+                async token =>
+                    await connection.ExecuteScalarAsync<long>(
+                        new CommandDefinition(
+                            """
+                            SELECT COUNT(*)
+                            FROM pg_locks
+                            WHERE locktype = 'advisory'
+                              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                              AND NOT granted;
+                            """,
+                            cancellationToken: token
+                        )
+                    ) >= 2,
+                TimeSpan.FromSeconds(10),
+                TimeSpan.FromMilliseconds(25),
+                cancellationToken: cancellationToken,
+                conditionExpression: "both concurrent keyed admission and sequence block check to wait on the advisory lock"
+            );
+        });
     }
 
     private static Task _WaitForAdvisoryLockWaiterAsync(

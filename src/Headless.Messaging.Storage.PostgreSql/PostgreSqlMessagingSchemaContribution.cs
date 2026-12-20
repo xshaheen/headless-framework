@@ -440,7 +440,7 @@ internal static class PostgreSqlMessagingSchemaContribution
                 CREATE INDEX IF NOT EXISTS "idx_messaging_received_version_next_retry_at" ON {received} ("version","intent_type","next_retry_at") INCLUDE ("retries","lease_state","lease_expires_at") WHERE "next_retry_at" IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS "idx_messaging_received_lease_holder_active" ON {received} ("lease_holder") WHERE "lease_state" = 1;
                 -- A sequential consumer looks up the earliest unfinished row of its key before it runs a keyed row.
-                CREATE INDEX IF NOT EXISTS "idx_messaging_received_sequence" ON {received} ("consumer_identity","sequence_key","sequence_no") INCLUDE ("status_name","next_retry_at") WHERE "sequence_key" IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS "idx_messaging_received_sequence" ON {received} ("version","consumer_identity","sequence_key","sequence_no") INCLUDE ("status_name","next_retry_at") WHERE "sequence_key" IS NOT NULL;
 
                 CREATE INDEX IF NOT EXISTS "idx_messaging_inbox_receipts_type_created" ON "{schema}"."{_ReceiptsTable}" ("operation_type","created_at");
                 -- The operator ledger reads receipts newest first by (created_at, operation_id).

@@ -1419,8 +1419,7 @@ internal sealed class Dispatcher
                 return false;
             }
 
-            var untilDue = block.DueAt is { } dueAt ? dueAt - _timeProvider.GetUtcNow() : TimeSpan.Zero;
-            wait = untilDue > grace ? untilDue : grace;
+            wait = block.Wait > grace ? block.Wait : grace;
         }
         catch (OperationCanceledException) when (TasksCts.IsCancellationRequested)
         {
