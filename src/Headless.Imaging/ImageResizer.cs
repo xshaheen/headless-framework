@@ -43,10 +43,16 @@ internal sealed class ImageResizer(
             return ImageStreamResizeResult.CannotRead();
         }
 
-        if (!stream.CanSeek)
+        var input = await InputLimit
+            .PrepareAsync(stream, _imagingOptions.MaxInputBytes, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (input is null)
         {
-            stream = await SeekableBuffer.ReadAsync(stream, cancellationToken).ConfigureAwait(false);
+            return ImageStreamResizeResult.Failed(InputLimit.TooLargeError(_imagingOptions.MaxInputBytes));
         }
+
+        stream = input;
 
         foreach (var resizerContributor in _contributors)
         {

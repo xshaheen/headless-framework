@@ -54,7 +54,7 @@ Every result derives from `ImageProcessResult<T>`:
 | --- | --- |
 | `Done` | Processing succeeded. `Result` is non-null and `Error` is `null`. |
 | `Unsupported` | No contributor handles the input. `Error` says why. The next contributor is tried. |
-| `Failed` | A contributor took the input and could not finish, for example because the compressed output was larger or the image is over `MaxPixels`. No other contributor is tried. |
+| `Failed` | A contributor took the input and could not finish, for example because the compressed output was larger or the image is over `MaxPixels`. The pipeline also returns `Failed`, before any contributor runs, for an input longer than `ImagingOptions.MaxInputBytes`. No other contributor is tried. |
 
 `IsDone` is `true` only when `State` is `Done`. It carries `[MemberNotNullWhen]`, so the compiler knows `Result` is non-null after the check.
 
@@ -156,6 +156,7 @@ builder.Services.AddHeadlessImaging(imaging =>
 | `ImagingOptions` property | Default | Description |
 | --- | --- | --- |
 | `DefaultResizeMode` | `None` | Replaces `ImageResizeMode.Default` in a request. Must be a defined `ImageResizeMode` value. |
+| `MaxInputBytes` | `67108864` (64 MiB) | Largest encoded input a resize, compress, or inspect call accepts. A longer input returns `Failed` before any contributor reads it. A non-seekable stream stops being read just past the limit, so this bounds the memory one call buffers. Must be greater than 0. |
 
 ### Design and runtime behavior
 
@@ -239,7 +240,7 @@ The package references only the MIT-licensed `NetVips` wrapper, so the applicati
 
 **Header-first reads.** Every call reads from the start of the stream, wherever its position was left. The format check, the `MaxPixels` check, and an `ImageResizeMode.None` pass-through are decided from the header, so refusing an oversized camera JPEG reads at most a few hundred kilobytes. A GIF or WebP is read whole to count frames. A HEIC, or a corrupt or truncated file of an allowed format, is read whole before it is refused.
 
-**Stream types.** libvips reads a `MemoryStream` or a `FileStream` directly, with no copy. Any other stream, including `IFormFile.OpenReadStream()`, is copied once into an exact-size buffer first, because ASP.NET Core throws on a synchronous read from a request body that is not fully buffered. To avoid the copy for large uploads, copy the upload to a temporary `FileStream` or pass a `MemoryStream`.
+**Stream types.** libvips reads a `MemoryStream` or a `FileStream` directly, with no copy. Any other stream, including `IFormFile.OpenReadStream()`, is copied once into an exact-size buffer first, because ASP.NET Core throws on a synchronous read from a request body that is not fully buffered. The copy stops just past `ImagingOptions.MaxInputBytes` and the call returns `Failed`, so an oversized or endless body never fills memory. To avoid the copy for large uploads, copy the upload to a temporary `FileStream` or pass a `MemoryStream`.
 
 **Threads and cancellation.** libvips decodes and encodes on the calling thread and its own worker threads, one per core by default. Cancelling the token stops the workers within a tile or two and throws `OperationCanceledException`.
 
