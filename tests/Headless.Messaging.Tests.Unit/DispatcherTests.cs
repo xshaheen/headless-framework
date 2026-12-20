@@ -1584,6 +1584,55 @@ public sealed class DispatcherTests : TestBase
         return message;
     }
 
+    [Theory]
+    [InlineData(300, 300)]
+    [InlineData(10, 60)]
+    [InlineData(0, 60)]
+    public async Task should_defer_blocked_sequenced_message_using_store_wait_regardless_of_application_clock_skew(
+        int storeWaitSeconds,
+        int expectedDeferSeconds
+    )
+    {
+        // Skew the application clock far from wall time; the deferral must come purely from SequenceBlock.Wait.
+        var skewedClock = new FakeTimeProvider(new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var deferred = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var storage = Substitute.For<IDataStorage>();
+        storage
+            .GetSequenceBlockAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<SequenceBlock?>(new SequenceBlock(TimeSpan.FromSeconds(storeWaitSeconds))));
+        storage
+            .DeferReceivedDispatchAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                deferred.TrySetResult(call.ArgAt<TimeSpan>(1));
+                return new ValueTask<bool>(true);
+            });
+
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            storage: storage,
+            timeProvider: skewedClock,
+            configure: o => o.RetryPolicy.InitialDispatchGrace = TimeSpan.FromSeconds(60)
+        );
+        var message = _CreateTestMessage();
+        message.Origin.Headers[Headers.RoutingAffinityKey] = "order-42";
+        var descriptor = new ConsumerExecutorDescriptor
+        {
+            Lane = MessageLane.Bus,
+            ConsumerType = typeof(DispatcherTests),
+            MessageName = "orders.created",
+            SubscriptionName = "orders.sequential",
+            ConsumerIdentity = "orders.sequential",
+            Sequential = true,
+            Concurrency = 1,
+        };
+
+        await dispatcher.EnqueueToExecute(message, descriptor, AbortToken);
+        var actualWait = await deferred.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+        actualWait.Should().Be(TimeSpan.FromSeconds(expectedDeferSeconds));
+        await _executor.DidNotReceiveWithAnyArgs().ExecuteAsync(default!, default!, default, AbortToken);
+    }
+
     private static Guid _StorageGuid(int value) => Guid.Parse($"00000000-0000-0000-0000-{value:000000000000}");
 
     private sealed class RecordingWorkObserver : IMessageWorkObserver

@@ -647,6 +647,7 @@ internal sealed partial class InMemoryDataStorage(
                 if (
                     candidate.SequenceNo < row.SequenceNo
                     && (earliest is null || candidate.SequenceNo < earliest.SequenceNo)
+                    && string.Equals(candidate.Version, row.Version, StringComparison.Ordinal)
                     && string.Equals(candidate.SequenceKey, key, StringComparison.Ordinal)
                     && string.Equals(candidate.ConsumerIdentity, row.ConsumerIdentity, StringComparison.Ordinal)
                     && !MessageTerminalState.IsTerminal(candidate.StatusName, candidate.NextRetryAt)
@@ -656,9 +657,14 @@ internal sealed partial class InMemoryDataStorage(
                 }
             }
 
-            return ValueTask.FromResult<SequenceBlock?>(
-                earliest is null ? null : new SequenceBlock(earliest.NextRetryAt)
-            );
+            if (earliest is null)
+            {
+                return ValueTask.FromResult<SequenceBlock?>(null);
+            }
+
+            var now = timeProvider.GetUtcNow();
+            var wait = earliest.NextRetryAt is { } due && due > now ? due - now : TimeSpan.Zero;
+            return ValueTask.FromResult<SequenceBlock?>(new SequenceBlock(wait));
         }
     }
 

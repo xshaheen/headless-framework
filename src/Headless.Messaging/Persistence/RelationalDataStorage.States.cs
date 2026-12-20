@@ -732,29 +732,114 @@ internal sealed partial class RelationalDataStorage
 
     public ValueTask<SequenceBlock?> GetSequenceBlockAsync(MediumMessage message, CancellationToken cancellationToken)
     {
-        return new(
-            _RunAsync(
-                "messaging.get_sequence_block",
-                transaction: null,
-                (connection, tx, ct) =>
-                    RelationalCommand.ExecuteReaderAsync(
+        return SqlAutonomousTransaction.RunAsync(
+            "messaging.get_sequence_block",
+            _CreateConnection,
+            async (connection, tx, ct) =>
+            {
+                var row = await RelationalCommand
+                    .ExecuteReaderAsync(
+                        connection,
+                        tx,
+                        _sequenceRowSql,
+                        CommandTimeoutSeconds,
+                        command => _dialect.AddParameter(command, "Id", SqlColumnType.Guid, message.StorageId),
+                        static async (reader, token) =>
+                        {
+                            if (
+                                !await reader.ReadAsync(token).ConfigureAwait(false)
+                                || await reader.IsDBNullAsync(2, token).ConfigureAwait(false)
+                            )
+                            {
+                                return ((string Version, string ConsumerIdentity, string SequenceKey, long SequenceNo)?)
+                                    null;
+                            }
+
+                            return (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3));
+                        },
+                        ct
+                    )
+                    .ConfigureAwait(false);
+
+                if (row is not var (version, consumerIdentity, sequenceKey, sequenceNo))
+                {
+                    return (SequenceBlock?)null;
+                }
+
+                // Wait out any in-flight keyed admission for the same (version, consumer, key) so an earlier
+                // uncommitted identity value cannot be skipped under READ COMMITTED.
+                await _LockSequenceKeyAsync(connection, tx, version, consumerIdentity, sequenceKey, ct)
+                    .ConfigureAwait(false);
+
+                return await RelationalCommand
+                    .ExecuteReaderAsync(
                         connection,
                         tx,
                         _sequenceBlockSql,
                         CommandTimeoutSeconds,
                         command =>
                         {
-                            _dialect.AddParameter(command, "Id", SqlColumnType.Guid, message.StorageId);
+                            _dialect.AddParameter(command, "Version", SqlColumnType.Text(_VersionMaxLength), version);
+                            _dialect.AddParameter(command, "ConsumerIdentity", _IdentityType, consumerIdentity);
+                            _dialect.AddParameter(command, "SequenceKey", _SequenceKeyType, sequenceKey);
+                            _dialect.AddParameter(command, "SequenceNo", SqlColumnType.Int64, sequenceNo);
                             _dialect.AddParameter(command, "Limit", SqlColumnType.Int32, 1);
                         },
                         static async (reader, token) =>
-                            await reader.ReadAsync(token).ConfigureAwait(false)
-                                ? new SequenceBlock(await _ReadInstantAsync(reader, 1, token).ConfigureAwait(false))
-                                : (SequenceBlock?)null,
+                        {
+                            if (!await reader.ReadAsync(token).ConfigureAwait(false))
+                            {
+                                return (SequenceBlock?)null;
+                            }
+
+                            var dueAt = await _ReadInstantAsync(reader, 0, token).ConfigureAwait(false);
+                            var storeNow = await reader
+                                .GetFieldValueAsync<DateTimeOffset>(1, token)
+                                .ConfigureAwait(false);
+                            var wait = dueAt is { } due && due > storeNow ? due - storeNow : TimeSpan.Zero;
+                            return new SequenceBlock(wait);
+                        },
                         ct
-                    ),
-                cancellationToken
-            )
+                    )
+                    .ConfigureAwait(false);
+            },
+            _timeProvider,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Acquires the transaction-scoped lock shared by keyed received-row admission and
+    /// <see cref="GetSequenceBlockAsync"/> for one <c>(table, version, consumer, sequenceKey)</c>, keeping
+    /// <c>sequence_no</c> allocation order identical to commit visibility order.
+    /// </summary>
+    private Task<int> _LockSequenceKeyAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string version,
+        string consumerIdentity,
+        string sequenceKey,
+        CancellationToken cancellationToken
+    )
+    {
+        var canonical = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{_receivedTable.Length}:{_receivedTable}{version.Length}:{version}{consumerIdentity.Length}:{consumerIdentity}{sequenceKey.Length}:{sequenceKey}"
+        );
+        var resource =
+            "headless.messaging.sequence."
+            + Convert.ToHexStringLower(
+                System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(canonical))
+            );
+
+        return RelationalCommand.ExecuteNonQueryAsync(
+            connection,
+            transaction,
+            _sequenceLockSql,
+            CommandTimeoutSeconds,
+            command =>
+                _dialect.AddParameter(command, "SequenceLockKey", SqlColumnType.Text(_ResourceMaxLength), resource),
+            cancellationToken
         );
     }
 

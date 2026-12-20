@@ -7,6 +7,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.SqlServer;
+using Headless.Testing;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -1178,7 +1179,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [InlineData(
         "MessagingReceived",
         "IX_MessagingReceived_Sequence",
-        "ConsumerIdentity,SequenceKey,SequenceNo",
+        "Version,ConsumerIdentity,SequenceKey,SequenceNo",
         "SequenceKey",
         "IS NOT NULL"
     )]
@@ -1336,6 +1337,35 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
                 ),
             }
         );
+    }
+
+    [Fact]
+    public Task should_serialize_concurrent_keyed_admission_and_sequence_block_reads()
+    {
+        return VerifyKeyedAdmissionSerializesWithBlockReadsAsync(async cancellationToken =>
+        {
+            await using var connection = new SqlConnection(fixture.ConnectionString);
+            await connection.OpenAsync(cancellationToken);
+            await Eventually.UntilAsync(
+                async token =>
+                    await connection.ExecuteScalarAsync<int>(
+                        new CommandDefinition(
+                            """
+                            SELECT COUNT(*)
+                            FROM sys.dm_tran_locks
+                            WHERE resource_database_id = DB_ID()
+                              AND resource_type = 'APPLICATION'
+                              AND request_status = 'WAIT';
+                            """,
+                            cancellationToken: token
+                        )
+                    ) >= 2,
+                TimeSpan.FromSeconds(10),
+                TimeSpan.FromMilliseconds(25),
+                cancellationToken: cancellationToken,
+                conditionExpression: "both concurrent keyed admission and sequence block check to wait on the application lock"
+            );
+        });
     }
 
     private static async Task<IReadOnlyList<MediumMessage>> _ClaimRetryAsync(

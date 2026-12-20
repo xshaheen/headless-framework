@@ -69,9 +69,10 @@ services.AddMessagingProviderCapabilities(
 - **`DeferReceivedDispatchAsync(message, delay, cancellationToken)`** puts off retry pickup of a received row whose first dispatch a host still holds in memory. A [sequential consumer](ordering.md#sequential-consumers) and a [rate-limited consumer](ordering.md#consumer-rate-limit) use it for messages that wait. In one statement, set the due time to the store's clock plus `delay` and stamp the change marker, only while the row is not terminal, no live lease holds it, and its `Retries` and `InlineAttempts` equal the message's. Return whether a row changed. Take no lease and change nothing else. The default throws `NotSupportedException`, and Core then leaves waiting rows to retry pickup, which can run one out of its key's order.
 - **`GetSequenceBlockAsync(message, cancellationToken)`** is the check a sequential consumer makes before it runs a keyed received row.
   - Persist `MediumMessage.SequenceKey` with the admitted row, and give each received row an admission number that increases in admission order.
+  - Serialize keyed admission against `GetSequenceBlockAsync` per `(version, consumer identity, sequence key)` when the engine's identity sequence is non-transactional, so an earlier uncommitted admission cannot be skipped by a concurrent read.
   - Clear the key in every write that makes the row terminal: success, terminal failure, and a poison or exception row.
-  - Return a `SequenceBlock` when an earlier row of the same consumer identity and key is not terminal. Set `DueAt` to that earliest blocking row's due time. Return `null` when the row has no key or nothing earlier blocks it.
-  - Compare keys and identities ordinally, and answer from one indexed read.
+  - Return a `SequenceBlock` when an earlier row of the same messaging version, consumer identity, and key is not terminal. Set `Wait` to the remaining time until that earliest blocking row is due on the store's own clock (`TimeSpan.Zero` when it is queued, running, or already due). Return `null` when the row has no key or nothing earlier blocks it.
+  - Compare versions, keys, and identities ordinally, and answer from an indexed read.
   - The default returns `null`, so a store without it orders each key per host only.
 
 ## Bulk received-row operations

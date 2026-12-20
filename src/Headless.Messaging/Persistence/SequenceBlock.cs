@@ -3,11 +3,11 @@
 namespace Headless.Messaging.Persistence;
 
 /// <summary>
-/// An earlier unfinished received row of the same consumer and key that a sequential consumer must wait for, as
-/// <see cref="IDataStorage.GetSequenceBlockAsync"/> reports it.
+/// An earlier unfinished received row of the same version, consumer, and key that a sequential consumer must wait for,
+/// as <see cref="IDataStorage.GetSequenceBlockAsync"/> reports it.
 /// </summary>
-/// <param name="DueAt">
-/// When the blocking row is next due for retry pickup, or <see langword="null"/> when it is queued or running and has
-/// no due time to wait for.
+/// <param name="Wait">
+/// How long until the blocking row is next due for retry pickup on the store's clock, or <see cref="TimeSpan.Zero"/>
+/// when it is queued, running, or already due.
 /// </param>
-public readonly record struct SequenceBlock(DateTimeOffset? DueAt);
+public readonly record struct SequenceBlock(TimeSpan Wait);
