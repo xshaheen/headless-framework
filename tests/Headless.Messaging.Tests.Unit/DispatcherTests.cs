@@ -1633,6 +1633,451 @@ public sealed class DispatcherTests : TestBase
         await _executor.DidNotReceiveWithAnyArgs().ExecuteAsync(default!, default!, default, AbortToken);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_drain_queued_ordinary_published_messages_during_shutdown(bool parallelSend)
+    {
+        var sender = new GatedMessageSender();
+        var (storage, releaser) = _CreateLeaseStorage();
+        var releaseStarted = _Tcs();
+        releaser
+            .ReleasePublishedLeasesAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                releaseStarted.TrySetResult();
+                return new ValueTask<int>(1);
+            });
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            sender: sender,
+            storage: storage,
+            configure: o =>
+            {
+                o.EnablePublishParallelSend = parallelSend;
+                o.PublishBatchSize = 1;
+                o.ShutdownTimeout = TimeSpan.FromSeconds(5);
+            }
+        );
+
+        var first = _CreateTestMessage(1);
+        var second = _CreateTestMessage(2);
+        var third = _CreateTestMessage(3);
+        var committed = (ICommittedMessageDispatcher)dispatcher;
+        await committed.EnqueueCommittedMessageAsync(first, waitStartedAt: 0);
+        await sender.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await committed.EnqueueCommittedMessageAsync(second, waitStartedAt: 0);
+        await committed.EnqueueCommittedMessageAsync(third, waitStartedAt: 0);
+
+        MediumMessage? queuedRetry = null;
+        if (parallelSend)
+        {
+            queuedRetry = _CreateRetryMessage();
+            await ((IRetryDispatcher)dispatcher).DispatchPublishedAsync(queuedRetry, AbortToken);
+        }
+
+        ((IProcessingServerShutdown)dispatcher).Quiesce();
+        if (!parallelSend)
+        {
+            // Release while second/third are still in PublishedChannel so the sequential drain loop itself must stop on quiesce.
+            sender.Release();
+        }
+
+        var disposeTask = dispatcher.DisposeAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        if (parallelSend)
+        {
+            await releaseStarted.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+            sender.Release();
+        }
+
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        sender.Sent.ReceivedMessages.Should().ContainSingle(m => m.StorageId == first.StorageId);
+        if (queuedRetry is not null)
+        {
+            await releaser
+                .Received(1)
+                .ReleasePublishedLeasesAsync(
+                    Arg.Is<IReadOnlyList<MessageLeaseIdentity>>(ids =>
+                        ids.Count == 1 && ids[0].StorageId == queuedRetry.StorageId
+                    ),
+                    Arg.Any<CancellationToken>()
+                );
+        }
+    }
+
+    [Fact]
+    public async Task should_not_drain_queued_ordinary_received_messages_during_shutdown()
+    {
+        var entered = _Tcs();
+        var release = _Tcs();
+        var executed = new System.Collections.Concurrent.ConcurrentQueue<Guid>();
+        _executor
+            .ExecuteAsync(default!, default!, default, AbortToken)
+            .ReturnsForAnyArgs(async call =>
+            {
+                var message = call.Arg<MediumMessage>();
+                executed.Enqueue(message.StorageId);
+                entered.TrySetResult();
+                await release.Task.ConfigureAwait(false);
+                return OperateResult.Success;
+            });
+
+        var (storage, releaser) = _CreateLeaseStorage();
+        var releaseStarted = _Tcs();
+        releaser
+            .ReleaseReceivedLeasesAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                releaseStarted.TrySetResult();
+                return new ValueTask<int>(1);
+            });
+        await using var dispatcher = await _CreateStartedDispatcherAsync(storage: storage, configure: o =>
+        {
+            o.EnableSubscriberParallelExecute = true;
+            o.SubscriberParallelExecuteThreadCount = 1;
+            o.SubscriberParallelExecuteBufferFactor = 4;
+            o.ShutdownTimeout = TimeSpan.FromSeconds(5);
+        });
+
+        var first = _CreateTestMessage(1);
+        var second = _CreateTestMessage(2);
+        var third = _CreateTestMessage(3);
+        var queuedRetry = _CreateRetryMessage();
+        await dispatcher.EnqueueToExecute(first, cancellationToken: AbortToken);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await dispatcher.EnqueueToExecute(second, cancellationToken: AbortToken);
+        await dispatcher.EnqueueToExecute(third, cancellationToken: AbortToken);
+        await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(queuedRetry, AbortToken);
+
+        ((IProcessingServerShutdown)dispatcher).Quiesce();
+        var disposeTask = dispatcher.DisposeAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        await releaseStarted.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+        release.TrySetResult();
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        executed.Should().ContainSingle().Which.Should().Be(first.StorageId);
+        await _executor.DidNotReceiveWithAnyArgs().ExecuteRetryAsync(default!, default!, default!, default, AbortToken);
+        await releaser
+            .Received(1)
+            .ReleaseReceivedLeasesAsync(
+                Arg.Is<IReadOnlyList<MessageLeaseIdentity>>(ids =>
+                    ids.Count == 1 && ids[0].StorageId == queuedRetry.StorageId
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task should_drain_queued_runtime_subscription_messages_during_shutdown()
+    {
+        var firstEntered = _Tcs();
+        var releaseFirst = _Tcs();
+        var executed = new System.Collections.Concurrent.ConcurrentQueue<(Guid StorageId, bool TokenCancelled)>();
+        var first = _CreateTestMessage(1);
+        var runtimeSecond = _CreateTestMessage(2);
+        var durableQueued = _CreateTestMessage(3);
+        var runtimeThird = _CreateTestMessage(4);
+        var queuedRetry = _CreateRetryMessage();
+
+        _executor
+            .ExecuteAsync(default!, default!, default, AbortToken)
+            .ReturnsForAnyArgs(async call =>
+            {
+                var message = call.Arg<MediumMessage>();
+                var ct = call.ArgAt<CancellationToken>(3);
+                executed.Enqueue((message.StorageId, ct.IsCancellationRequested));
+                if (message.StorageId == first.StorageId)
+                {
+                    firstEntered.TrySetResult();
+                    await releaseFirst.Task.ConfigureAwait(false);
+                }
+
+                return OperateResult.Success;
+            });
+
+        var (storage, releaser) = _CreateLeaseStorage();
+        var releaseStarted = _Tcs();
+        releaser
+            .ReleaseReceivedLeasesAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                releaseStarted.TrySetResult();
+                return new ValueTask<int>(1);
+            });
+        await using var dispatcher = await _CreateStartedDispatcherAsync(storage: storage, configure: o =>
+        {
+            o.EnableSubscriberParallelExecute = true;
+            o.SubscriberParallelExecuteThreadCount = 1;
+            o.SubscriberParallelExecuteBufferFactor = 8;
+            o.ShutdownTimeout = TimeSpan.FromSeconds(5);
+        });
+
+        var runtimeDescriptor = new ConsumerExecutorDescriptor
+        {
+            ConsumerType = typeof(DispatcherTests),
+            MessageName = "orders.runtime",
+            SubscriptionName = "runtime.sub",
+            HandlerId = "runtime-handler",
+            Lane = MessageLane.Bus,
+        };
+        var durableDescriptor = new ConsumerExecutorDescriptor
+        {
+            ConsumerType = typeof(DispatcherTests),
+            MessageName = "orders.durable",
+            SubscriptionName = "durable.sub",
+            ConsumerIdentity = "orders.durable",
+            MessageContractVersion = "1.0",
+            Lane = MessageLane.Bus,
+        };
+
+        await dispatcher.EnqueueToExecute(first, runtimeDescriptor, AbortToken);
+        await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await dispatcher.EnqueueToExecute(runtimeSecond, runtimeDescriptor, AbortToken);
+        await dispatcher.EnqueueToExecute(durableQueued, durableDescriptor, AbortToken);
+        await dispatcher.EnqueueToExecute(runtimeThird, runtimeDescriptor, AbortToken);
+        await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(queuedRetry, AbortToken);
+
+        ((IProcessingServerShutdown)dispatcher).Quiesce();
+        var disposeTask = dispatcher.DisposeAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        await releaseStarted.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+        releaseFirst.TrySetResult();
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        executed
+            .Select(static x => x.StorageId)
+            .Should()
+            .Equal(first.StorageId, runtimeSecond.StorageId, runtimeThird.StorageId);
+        executed.Where(x => x.StorageId != first.StorageId).Should().OnlyContain(static x => !x.TokenCancelled);
+        await _executor.DidNotReceiveWithAnyArgs().ExecuteRetryAsync(default!, default!, default!, default, AbortToken);
+        await releaser
+            .Received(1)
+            .ReleaseReceivedLeasesAsync(
+                Arg.Is<IReadOnlyList<MessageLeaseIdentity>>(ids =>
+                    ids.Count == 1 && ids[0].StorageId == queuedRetry.StorageId
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task should_return_queued_scheduled_published_messages_to_delayed_during_shutdown()
+    {
+        var timeProvider = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var sender = new GatedMessageSender();
+        var returnedToDelayed = new System.Collections.Concurrent.ConcurrentBag<Guid>();
+        var storage = Substitute.For<IDataStorage>();
+        storage
+            .ChangePublishStateAsync(default!, default, cancellationToken: AbortToken)
+            .ReturnsForAnyArgs(new ValueTask<bool>(true));
+        storage
+            .ChangePublishStateToDelayedAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                foreach (var message in call.ArgAt<IEnumerable<MediumMessage>>(0))
+                {
+                    returnedToDelayed.Add(message.StorageId);
+                }
+
+                return ValueTask.CompletedTask;
+            });
+
+        var scheduledInChannel = _CreateTestMessage(2);
+        scheduledInChannel.ExpiresAt = timeProvider.GetUtcNow();
+        var probeScheduled = _CreateTestMessage(3);
+        probeScheduled.ExpiresAt = timeProvider.GetUtcNow();
+        var trailingScheduled = _CreateTestMessage(4);
+        trailingScheduled.ExpiresAt = timeProvider.GetUtcNow().AddMinutes(5);
+
+        var scheduledInChannelQueued = _Tcs();
+        var probeScheduledQueued = _Tcs();
+
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            sender: sender,
+            storage: storage,
+            timeProvider: timeProvider,
+            configure: o =>
+            {
+                o.EnablePublishParallelSend = true;
+                o.PublishBatchSize = 1;
+                o.SchedulerBatchSize = 3;
+                o.ShutdownTimeout = TimeSpan.FromSeconds(5);
+            }
+        );
+        dispatcher.OnScheduledMessageQueuedForPublishForTest = message =>
+        {
+            if (message.StorageId == scheduledInChannel.StorageId)
+            {
+                scheduledInChannelQueued.TrySetResult();
+            }
+            else if (message.StorageId == probeScheduled.StorageId)
+            {
+                probeScheduledQueued.TrySetResult();
+            }
+        };
+
+        var inFlight = _CreateTestMessage(1);
+        await ((ICommittedMessageDispatcher)dispatcher).EnqueueCommittedMessageAsync(inFlight, waitStartedAt: 0);
+        await sender.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+        var committedDelayed = (ICommittedDelayedMessageDispatcher)dispatcher;
+        committedDelayed.EnqueueCommittedDelayedMessage(scheduledInChannel).Should().BeTrue();
+        await scheduledInChannelQueued.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+        committedDelayed.EnqueueCommittedDelayedMessage(probeScheduled).Should().BeTrue();
+        await probeScheduledQueued.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+        committedDelayed.EnqueueCommittedDelayedMessage(trailingScheduled).Should().BeTrue();
+
+        ((IProcessingServerShutdown)dispatcher).Quiesce();
+        var disposeTask = dispatcher.DisposeAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        sender.Release();
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        sender.Sent.ReceivedMessages.Should().ContainSingle(m => m.StorageId == inFlight.StorageId);
+        returnedToDelayed
+            .Should()
+            .BeEquivalentTo([scheduledInChannel.StorageId, probeScheduled.StorageId, trailingScheduled.StorageId]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_return_in_flight_scheduled_handoff_to_delayed_when_quiesced_after_dequeue(
+        bool parallelSend
+    )
+    {
+        var timeProvider = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var sender = new TestThreadSafeMessageSender();
+        var returnedToDelayed = new System.Collections.Concurrent.ConcurrentBag<Guid>();
+        var storage = Substitute.For<IDataStorage>();
+        storage
+            .ChangePublishStateAsync(default!, default, cancellationToken: AbortToken)
+            .ReturnsForAnyArgs(new ValueTask<bool>(true));
+        storage
+            .ChangePublishStateToDelayedAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                foreach (var message in call.ArgAt<IEnumerable<MediumMessage>>(0))
+                {
+                    returnedToDelayed.Add(message.StorageId);
+                }
+
+                return ValueTask.CompletedTask;
+            });
+
+        var dequeuedMessage = _CreateTestMessage(1);
+        dequeuedMessage.ExpiresAt = timeProvider.GetUtcNow();
+        var trailingMessage = _CreateTestMessage(2);
+        trailingMessage.ExpiresAt = timeProvider.GetUtcNow().AddMinutes(5);
+
+        var handoffEntered = _Tcs();
+        var releaseHandoff = _Tcs();
+
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            sender: sender,
+            storage: storage,
+            timeProvider: timeProvider,
+            configure: o =>
+            {
+                o.EnablePublishParallelSend = parallelSend;
+                o.PublishBatchSize = 1;
+                o.SchedulerBatchSize = 2;
+                o.ShutdownTimeout = TimeSpan.FromSeconds(5);
+            }
+        );
+        dispatcher.OnScheduledMessageDequeuedForTest = async message =>
+        {
+            if (message.StorageId == dequeuedMessage.StorageId)
+            {
+                handoffEntered.TrySetResult();
+                await releaseHandoff.Task.ConfigureAwait(false);
+            }
+        };
+
+        var committedDelayed = (ICommittedDelayedMessageDispatcher)dispatcher;
+        committedDelayed.EnqueueCommittedDelayedMessage(dequeuedMessage).Should().BeTrue();
+        await handoffEntered.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+        committedDelayed.EnqueueCommittedDelayedMessage(trailingMessage).Should().BeTrue();
+
+        // Quiesce while dequeuedMessage has left _schedulerQueue and has not yet been written to PublishedChannel
+        // (or sent directly); shutdown must return both the in-flight handoff and the queued row to Delayed.
+        ((IProcessingServerShutdown)dispatcher).Quiesce();
+        var disposeTask = dispatcher.DisposeAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        releaseHandoff.TrySetResult();
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        sender.Count.Should().Be(0);
+        returnedToDelayed.Should().BeEquivalentTo([dequeuedMessage.StorageId, trailingMessage.StorageId]);
+    }
+
+    [Fact]
+    public async Task should_not_drain_queued_ordinary_published_messages_when_parallel_window_has_free_slot_after_quiesce()
+    {
+        var first = _CreateTestMessage(1);
+        var second = _CreateTestMessage(2);
+        var third = _CreateTestMessage(3);
+        var fourth = _CreateTestMessage(4);
+
+        var firstEntered = _Tcs();
+        var secondEntered = _Tcs();
+        var releaseFirst = _Tcs();
+        var releaseSecond = _Tcs();
+        var firstFinished = _Tcs();
+        var sent = new System.Collections.Concurrent.ConcurrentQueue<Guid>();
+
+        var sender = Substitute.For<IMessageSender>();
+        sender
+            .SendAsync(default!, default!)
+            .ReturnsForAnyArgs(async call =>
+            {
+                var id = call.Arg<MediumMessage>().StorageId;
+                sent.Enqueue(id);
+                if (id == first.StorageId)
+                {
+                    firstEntered.TrySetResult();
+                    await releaseFirst.Task.ConfigureAwait(false);
+                    firstFinished.TrySetResult();
+                }
+                else if (id == second.StorageId)
+                {
+                    secondEntered.TrySetResult();
+                    await releaseSecond.Task.ConfigureAwait(false);
+                }
+
+                return OperateResult.Success;
+            });
+
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, configure: o =>
+        {
+            o.EnablePublishParallelSend = true;
+            o.PublishBatchSize = 2;
+            o.ShutdownTimeout = TimeSpan.FromSeconds(5);
+        });
+
+        var committed = (ICommittedMessageDispatcher)dispatcher;
+        await committed.EnqueueCommittedMessageAsync(first, waitStartedAt: 0);
+        await committed.EnqueueCommittedMessageAsync(second, waitStartedAt: 0);
+        await Task.WhenAll(
+            firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken),
+            secondEntered.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken)
+        );
+        await committed.EnqueueCommittedMessageAsync(third, waitStartedAt: 0);
+        await committed.EnqueueCommittedMessageAsync(fourth, waitStartedAt: 0);
+
+        // Quiesce while both window slots are occupied, then free one slot before DisposeAsync drains the channel.
+        ((IProcessingServerShutdown)dispatcher).Quiesce();
+        releaseFirst.TrySetResult();
+        await firstFinished.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+        var disposeTask = dispatcher.DisposeAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        releaseSecond.TrySetResult();
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        sent.Should().BeEquivalentTo([first.StorageId, second.StorageId]);
+    }
+
     private static Guid _StorageGuid(int value) => Guid.Parse($"00000000-0000-0000-0000-{value:000000000000}");
 
     private sealed class RecordingWorkObserver : IMessageWorkObserver
