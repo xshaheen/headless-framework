@@ -56,7 +56,7 @@ By default, windows align to Unix time. A one-minute window runs from `:00` to `
 
 For a rolling quota, use `new AttemptQuota(3, TimeSpan.FromMinutes(10)) { Lockout = TimeSpan.FromMinutes(15) }`. The first attempt opens a ten-minute window. If fewer than three attempts arrive, the budget expires ten minutes after the first. The third attempt is allowed and immediately starts a 15-minute lockout, even if the original window had only a second left. Refusals count without extending the lockout. Its expiry restores the full budget. A shorter lockout also replaces the time left in the window.
 
-Replicas read their own clocks. Right at a window boundary, a replica whose clock lags can still charge the closing window, so a caller who times requests to the boundary can get up to one extra window's allowance. Keep host clocks synchronized. Clock skew can also shorten or lengthen a rolling budget.
+Fixed windows are keyed from each replica's `TimeProvider`, so window boundaries and rolling lockout ends shift by the clock skew between replicas. Fixed windows already admit up to twice the limit across a boundary, and clock skew does not change that bound. Keep replica clocks synchronized.
 
 ### Every attempt is charged
 
