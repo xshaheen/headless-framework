@@ -100,6 +100,26 @@ internal static class TimeJobEditGuard
                 + "whole group."
         );
 
+    internal static InvalidOperationException WorkflowMemberEditRefused() =>
+        new("The job cannot be edited: workflow members are immutable once enqueued.");
+
+    internal static InvalidOperationException WorkflowAttachRefused() =>
+        new("A job cannot be attached to a workflow member after the workflow was enqueued.");
+
+    internal static InvalidOperationException WorkflowMemberDeleteRefused() =>
+        new(
+            "A workflow member cannot be deleted on its own; delete the workflow through its root job after it finishes."
+        );
+
+    internal static InvalidOperationException WorkflowRunningDeleteRefused() =>
+        new("A running workflow cannot be deleted; cancel or wait for the workflow to finish first.");
+
+    internal static InvalidOperationException WorkflowCompletionRowRefused() =>
+        new("Internal workflow completion rows cannot be edited, cancelled, requeued, or deleted directly.");
+
+    internal static InvalidOperationException WorkflowIdCallerSuppliedRefused() =>
+        new("Callers cannot supply WorkflowId on ordinary job writes; enqueue a JobWorkflow through IJobScheduler.");
+
     internal static InvalidOperationException Refused() =>
         new(
             "The job cannot be edited: only a job that is idle and unclaimed, or queued and not yet started, can be "
@@ -112,13 +132,18 @@ internal static class TimeJobEditGuard
     {
         // String equality in the tree is ordinal when compiled and the column comparison when translated.
         public static readonly Expression<Func<TTimeJob, bool>> Editable = row =>
-            (row.Status == JobStatus.Idle && row.Lease.State != RowLeaseState.Active) || row.Status == JobStatus.Queued;
+            row.WorkflowId == null
+            && (
+                (row.Status == JobStatus.Idle && row.Lease.State != RowLeaseState.Active)
+                || row.Status == JobStatus.Queued
+            );
 
         public static readonly Expression<Func<TTimeJob, string?, bool>> CarriedDescendantEditable = (
             row,
             rootOwnerBeforeEdit
         ) =>
-            row.Status == JobStatus.Idle
+            row.WorkflowId == null
+            && row.Status == JobStatus.Idle
             && (row.Lease.State != RowLeaseState.Active || row.Lease.Holder == rootOwnerBeforeEdit);
 
         public static readonly Func<TTimeJob, bool> IsEditable = Editable.Compile();

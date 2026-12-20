@@ -81,7 +81,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             dbContext,
                             claimTransaction.Transaction,
                             mapping,
-                            _DirectCandidateFilter(mapping) + _RunnableClause(_runFilter, mapping.Function),
+                            _DirectCandidateFilter(mapping) + _TimeJobRunnableClause(_runFilter, mapping.Function),
                             // Unscheduled roots first, as the CAS path visits them; SQL Server sorts NULL first.
                             [mapping.ExecutionTime, mapping.Id],
                             owner,
@@ -161,7 +161,8 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                           AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: true)}
                           {TimedChildGateSql.Build(mapping)}
                           {JoinGroupGateSql.Build(mapping, _JoinBranchHint(mapping))}
-                          {_RunnableClause(_runFilter, mapping.Function)}
+                          {WorkflowCompletionGateSql.Build(mapping, _WorkflowMemberHint(mapping))}
+                          {_TimeJobRunnableClause(_runFilter, mapping.Function)}
                         """;
                     var attemptClaim = await _ClaimTreesAsync(
                             dbContext,
@@ -773,7 +774,9 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             + AcquirePredicateSql.Build(mapping.Status, mapping.Lease)
             + $" AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= DATEADD(second, {_DueSlackSeconds}, {SqlDialectTokens.Now}))"
             + " "
-            + JoinGroupGateSql.Build(mapping, _JoinBranchHint(mapping));
+            + JoinGroupGateSql.Build(mapping, _JoinBranchHint(mapping))
+            + " "
+            + WorkflowCompletionGateSql.Build(mapping, _WorkflowMemberHint(mapping));
     }
 
     // Pins the join's branch lookup to the filtered JoinId index when the model has it: a correlated lookup on a
@@ -781,6 +784,12 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
     private static string _JoinBranchHint(TimeJobRelationalMapping mapping)
     {
         return mapping.JoinIdIndex is { } index ? $"WITH (INDEX({index}), FORCESEEK)" : "";
+    }
+
+    // Pins the completion gate's member lookup to the filtered WorkflowId index when the model has it.
+    private static string _WorkflowMemberHint(TimeJobRelationalMapping mapping)
+    {
+        return mapping.WorkflowIdIndex is { } index ? $"WITH (INDEX({index}), FORCESEEK)" : "";
     }
 
     // The acquire predicate's @owner is bound by _ClaimRootsAsync, which every root claim runs through.
@@ -1034,6 +1043,12 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
     private static string _RunnableClause(JobsRunFilter runFilter, string functionColumn) =>
         runFilter.IsFiltered
             ? " AND " + SqlServerDialect.Instance.InList(functionColumn, "runnableFunctions", _FunctionType)
+            : string.Empty;
+
+    // Workflow completion rows run on every host, even when a RunOnly filter restricts user functions.
+    private static string _TimeJobRunnableClause(JobsRunFilter runFilter, string functionColumn) =>
+        runFilter.IsFiltered
+            ? $" AND ({functionColumn} = '{JobContract.WorkflowCompletionFunction}' OR {SqlServerDialect.Instance.InList(functionColumn, "runnableFunctions", _FunctionType)})"
             : string.Empty;
 
     private static DbParameter[] _RunnableParameters(JobsRunFilter runFilter) =>

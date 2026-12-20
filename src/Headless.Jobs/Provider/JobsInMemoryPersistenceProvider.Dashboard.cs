@@ -74,7 +74,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         if (_timeJobs.TryGetValue(id, out var job))
         {
-            return Task.FromResult<JobRunSummary?>(_Summary(job));
+            return Task.FromResult<JobRunSummary?>(
+                JobContract.IsWorkflowCompletionFunction(job.Function) ? null : _Summary(job)
+            );
         }
 
         return Task.FromResult(_cronOccurrences.TryGetValue(id, out var occurrence) ? _Summary(occurrence) : null);
@@ -192,11 +194,24 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         // until the delete, which takes the same reentrant lock, removes the row.
         lock (_keyedOperations)
         {
-            if (
-                !_timeJobs.TryGetValue(jobId, out var job)
-                || job.ChangedAt != expectedChangedAt
-                || job.Status == JobStatus.InProgress
-            )
+            if (!_timeJobs.TryGetValue(jobId, out var job) || JobContract.IsWorkflowCompletionFunction(job.Function))
+            {
+                return Task.FromResult(false);
+            }
+
+            if (job.WorkflowId is { } workflowId)
+            {
+                if (
+                    job.ParentId is not null
+                    || !_workflowInstances.TryGetValue(workflowId, out var instance)
+                    || instance.Status == JobWorkflowStatus.Running
+                )
+                {
+                    return Task.FromResult(false);
+                }
+            }
+
+            if (job.ChangedAt != expectedChangedAt || job.Status == JobStatus.InProgress)
             {
                 return Task.FromResult(false);
             }
@@ -248,9 +263,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             if (
                 !_timeJobs.TryGetValue(jobId, out var job)
+                || JobContract.IsWorkflowCompletionFunction(job.Function)
                 || job.Status != JobStatus.InProgress
                 || !job.CancelRequested
                 || job.BusinessKey is not null
+                || job.WorkflowId is not null
                 || job.ParentId is not null
                 || _GetChildrenIds(jobId).Length != 0
             )
@@ -451,7 +468,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 run.ChangedAt <= scope.HighWaterMark
                 && JobRequeueRules.RefuseTimeJob(
                     run.Status,
-                    _IsChainMember(run.Id, run.ParentId),
+                    _IsChainOrWorkflowMember(run.Id, run.ParentId, run.WorkflowId),
                     run.BusinessKey,
                     _IsCurrent(run)
                 )
@@ -463,7 +480,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 && !run.CancelRequested
             ),
             (JobRunKind.TimeJob, JobOperationKind.Delete) => runs.Where(run =>
-                run.ChangedAt <= scope.HighWaterMark && run.Status != JobStatus.InProgress && run.BusinessKey is null
+                run.ChangedAt <= scope.HighWaterMark
+                && run.Status != JobStatus.InProgress
+                && run.BusinessKey is null
+                && (
+                    run.WorkflowId is null
+                    || (
+                        run.ParentId is null
+                        && _IsFinishedWorkflowWithinHighWater(run.WorkflowId.Value, scope.HighWaterMark)
+                    )
+                )
             ),
             (JobRunKind.CronJobOccurrence, JobOperationKind.Requeue) => runs.Where(run =>
                 run.ChangedAt <= scope.HighWaterMark && JobRequeueRules.RefuseCronJobOccurrence(run.Status) is null
@@ -477,7 +503,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     private bool _MatchesTimeJob(TTimeJob job, JobRunQuery query)
     {
-        return query.IncludesTimeJobs
+        return !JobContract.IsWorkflowCompletionFunction(job.Function)
+            && query.IncludesTimeJobs
             && _MatchesCommon(
                 job.Function,
                 job.Status,
@@ -491,7 +518,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 !query.ActionableFailuresOnly
                 || JobRequeueRules.IsActionableTimeJobFailure(
                     job.Status,
-                    _IsChainMember(job.Id, job.ParentId),
+                    _IsChainOrWorkflowMember(job.Id, job.ParentId, job.WorkflowId),
                     job.BusinessKey,
                     job.IsCurrentGeneration
                 )
@@ -556,9 +583,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             || description?.Contains(text, StringComparison.OrdinalIgnoreCase) == true;
     }
 
-    private bool _IsChainMember(Guid id, Guid? parentId)
+    private bool _IsChainOrWorkflowMember(Guid id, Guid? parentId, Guid? workflowId)
     {
-        return parentId is not null || _GetChildrenIds(id).Length != 0;
+        return workflowId is not null || parentId is not null || _GetChildrenIds(id).Length != 0;
     }
 
     private bool? _IsCurrent(JobRunSummary run)
@@ -622,6 +649,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             TenantId = job.TenantId,
             Description = job.Description,
             ParentId = job.ParentId,
+            WorkflowId = job.WorkflowId,
             JoinId = job.JoinId,
             JoinPolicy = job.JoinPolicy,
             BusinessKey = job.BusinessKey,

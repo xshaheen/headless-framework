@@ -42,6 +42,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         try
         {
             await _RunSchedulePipelineAsync(entity, cancellationToken).ConfigureAwait(false);
+            _RejectReservedWorkflowFieldsOnTree(entity);
             _StampTimeJobTree(entity, now, assignIds: false, traceParent);
             _ResolveChainTenants(entity);
             if (!_functionRegistry.Functions.ContainsKey(entity.Function))

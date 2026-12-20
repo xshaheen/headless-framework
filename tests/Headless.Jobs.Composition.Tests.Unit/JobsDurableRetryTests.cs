@@ -418,7 +418,7 @@ public sealed class JobsDurableRetryTests : TestBase
                     Arg.Any<TimeSpan?>(),
                     Arg.Any<CancellationToken>()
                 )
-                .Returns(Task.FromResult(1));
+                .Returns(Task.FromResult<JobStatus?>(JobStatus.Idle));
             manager
                 .RescheduleRetryAsync(
                     Arg.Any<JobExecutionState>(),
@@ -428,8 +428,8 @@ public sealed class JobsDurableRetryTests : TestBase
                 )
                 .Returns(
                     rescheduled is { } count
-                        ? Task.FromResult(count)
-                        : Task.FromException<int>(new TimeoutException("store unreachable"))
+                        ? Task.FromResult<JobStatus?>(count > 0 ? JobStatus.Idle : null)
+                        : Task.FromException<JobStatus?>(new TimeoutException("store unreachable"))
                 );
 
             var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

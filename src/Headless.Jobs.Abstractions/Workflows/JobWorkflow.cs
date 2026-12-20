@@ -29,14 +29,21 @@ public sealed class JobWorkflow
     /// </summary>
     public const int MaxStructuralDepth = 64;
 
-    internal JobWorkflow(JobWorkflowNode root, int depth)
+    internal JobWorkflow(JobWorkflowNode root, int depth, string? name = null)
     {
         Root = root;
         Depth = depth;
+        Name = name;
     }
 
     /// <summary>The immutable root step of the chain.</summary>
     public JobWorkflowNode Root { get; }
+
+    /// <summary>
+    /// Optional explicit workflow name set via <see cref="JobWorkflowBuilder.Named"/>. When <see langword="null"/>,
+    /// the persisted workflow instance uses the root step's function name.
+    /// </summary>
+    public string? Name { get; }
 
     /// <summary>
     /// The number of nodes on the longest root-to-leaf path (on-success and on-failure edges both count). Computed once

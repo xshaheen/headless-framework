@@ -41,7 +41,9 @@ Rules 1 and 2 and the bounds checks always run, even with the seam flags off. A 
 
 **Cross-tenant scheduling.** An explicit tenant that differs from the ambient one logs a warning (`JobCrossTenantEnqueue`, or `JobChainDescendantCrossTenant` for a chain step) and is honored by default. Any in-process code can already switch tenants with `ICurrentTenant.Change`, so this guard catches accidents, such as a stale `TenantId` on a reused options object, not attackers. `RejectCrossTenantEnqueue()` turns the mismatch into a `JobValidatorException`. An explicit tenant supplied from system scope (no ambient tenant) is always honored, so cron fan-out keeps working.
 
-**Chains.** Each chain descendant follows the root's rules. A descendant without a tenant inherits the root's resolved tenant. A descendant's own explicit `TenantId` wins and is validated. A descendant marked `IsSystemJob` is rejected when an ambient tenant is present, and otherwise stays tenantless.
+**Workflows.** A `JobWorkflow` runs in one tenant scope: every step resolves to the same `TenantId`, or all run in system scope. A descendant without an explicit tenant inherits the root's resolved tenant; a descendant whose explicit tenant differs from the root's, or that mixes system scope with a tenant, is rejected before anything is written. `IJobScheduler.GetWorkflowAsync` and `CancelWorkflowAsync` check the caller's tenant against the workflow instance's `TenantId` using the same rule as `CancelKeyedAsync` (a system-scope workflow is refused to a tenanted caller, and another tenant's workflow is refused when `RejectCrossTenantEnqueue()` is enabled), returning `null` or `false` on refusal.
+
+**Raw chains.** Trees inserted directly through `ITimeJobManager` (without a workflow instance) still resolve each node's tenant independently, inheriting the root's resolved tenant when unset.
 
 ### Execution-time restore
 

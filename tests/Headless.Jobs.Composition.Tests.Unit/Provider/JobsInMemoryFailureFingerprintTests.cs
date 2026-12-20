@@ -97,7 +97,7 @@ public sealed class JobsInMemoryFailureFingerprintTests : TestBase
             )
         )
             .Should()
-            .Be(1);
+            .Be(JobStatus.Failed);
         (
             await store.SettleInterruptedCronJobOccurrenceAsync(
                 JobsLeaseTables.CronOccurrence(occurrence.Id, 1),

@@ -1207,7 +1207,7 @@ public sealed class RetryBehaviorTests : TestBase
         );
         sut.Context.ClaimOwner = "node-a@1";
         sut.Manager.ReleaseInProgressAsync(default!, AbortToken)
-            .ReturnsForAnyArgs(Task.FromException<int>(new TimeoutException("store unreachable")));
+            .ReturnsForAnyArgs(Task.FromException<JobStatus?>(new TimeoutException("store unreachable")));
         sut.Manager.UpdateTickerAsync(
                 Arg.Do<JobExecutionState>(state => writes.Add(state.Status)),
                 Arg.Any<CancellationToken>()

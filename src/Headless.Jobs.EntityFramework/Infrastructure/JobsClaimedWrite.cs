@@ -41,6 +41,24 @@ internal static class JobsClaimedWrite
         // success, so a write whose commit landed but whose answer was lost does not read as refused.
         if (writesStatus && ChainRunConditionRules.IsTerminal(state.Status))
         {
+            if (state.RequireNotCancelRequested && state.Type == JobType.TimeJob)
+            {
+                var notCancelled = NotCancelledWorkflowOrGroupCondition(set);
+                var conditioned = await FencedRows
+                    .SettleAsync<Guid, bool>(
+                        table,
+                        connection,
+                        transaction,
+                        row,
+                        set.ToWrite(notCancelled),
+                        static (_, _) => ValueTask.FromResult(true),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                return conditioned.IsAccepted || conditioned.Before?.Status == LeaseFenceStatus.Settled;
+            }
+
             var settled = await FencedRows
                 .SettleAsync(table, connection, transaction, row, set.ToWrite(), cancellationToken)
                 .ConfigureAwait(false);
@@ -54,6 +72,24 @@ internal static class JobsClaimedWrite
             || state.PropertiesToUpdate.Contains(nameof(JobExecutionState.ReleaseLock))
         )
         {
+            if (state.RequireNotCancelRequested && state.Type == JobType.TimeJob)
+            {
+                var notCancelled = NotCancelledWorkflowOrGroupCondition(set);
+                var conditioned = await FencedRows
+                    .ReleaseAsync<Guid, bool>(
+                        table,
+                        connection,
+                        transaction,
+                        row,
+                        set.ToWrite(notCancelled),
+                        static (_, _) => ValueTask.FromResult(true),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                return conditioned.IsAccepted || conditioned.Before?.Status == LeaseFenceStatus.Released;
+            }
+
             var released = await FencedRows
                 .ReleaseAsync(table, connection, transaction, row, set.ToWrite(), cancellationToken)
                 .ConfigureAwait(false);
@@ -96,11 +132,28 @@ internal static class JobsClaimedWrite
     }
 
     /// <summary>
-    /// Ends an interrupted run by its death policy: Retry hands the row back to Idle, due again after
-    /// <paramref name="retryAfter"/>; MarkFailed and Skip settle it with <paramref name="reason"/>.
+    /// SQL condition rejecting a workflow or fan-out member whose cancellation has already been requested.
     /// </summary>
-    /// <returns>1 when the row took the write, else 0.</returns>
-    public static async Task<int> EndInterruptedAsync(
+    internal static string NotCancelledWorkflowOrGroupCondition(JobsRowSet set)
+    {
+        var cancelRequested = set.Column(nameof(TimeJobEntity.CancelRequested));
+        var workflowId = set.Column(nameof(TimeJobEntity.WorkflowId));
+        var joinId = set.Column(nameof(TimeJobEntity.JoinId));
+        var joinPolicy = set.Column(nameof(TimeJobEntity.JoinPolicy));
+        var isTrue = set.Parameter(nameof(TimeJobEntity.CancelRequested), value: true);
+
+        return $"NOT ({cancelRequested} = {isTrue} AND ({workflowId} IS NOT NULL OR {joinId} IS NOT NULL OR {joinPolicy} IS NOT NULL))";
+    }
+
+    /// <summary>
+    /// Ends an interrupted run by its death policy: Retry hands the row back to Idle, due again after
+    /// <paramref name="retryAfter"/>; MarkFailed and Skip settle it with <paramref name="reason"/>. When
+    /// <paramref name="settleCancelledWorkflowOrGroup"/> is <see langword="true"/>, a workflow or fan-out member with
+    /// <c>CancelRequested</c> set settles <see cref="JobStatus.Cancelled"/> under the same lease
+    /// fence instead of taking the competing write.
+    /// </summary>
+    /// <returns>The status the row settled into, or <see langword="null"/> when the fence refused the write.</returns>
+    public static async Task<JobStatus?> EndInterruptedAsync<TEntity>(
         FencedRowTable<Guid> table,
         DbContext context,
         FencedRow<Guid> row,
@@ -108,8 +161,10 @@ internal static class JobsClaimedWrite
         JobsRowSet set,
         string reason,
         TimeSpan? retryAfter,
+        bool settleCancelledWorkflowOrGroup,
         CancellationToken cancellationToken
     )
+        where TEntity : class
     {
         var connection = JobsLeaseRows.Connection(context);
         var transaction = JobsLeaseRows.Transaction(context);
@@ -126,31 +181,120 @@ internal static class JobsClaimedWrite
 
             set.DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 
-            var released = await FencedRows
-                .ReleaseAsync(table, connection, transaction, row, set.ToWrite(), cancellationToken)
+            if (!settleCancelledWorkflowOrGroup)
+            {
+                var released = await FencedRows
+                    .ReleaseAsync(table, connection, transaction, row, set.ToWrite(), cancellationToken)
+                    .ConfigureAwait(false);
+
+                return released == LeaseSettlementStatus.Released ? JobStatus.Idle : null;
+            }
+
+            var condition = NotCancelledWorkflowOrGroupCondition(set);
+            var written = await FencedRows
+                .ReleaseAsync<Guid, bool>(
+                    table,
+                    connection,
+                    transaction,
+                    row,
+                    set.ToWrite(condition),
+                    static (_, _) => ValueTask.FromResult(true),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
-            return released == LeaseSettlementStatus.Released ? 1 : 0;
+            if (written.IsAccepted || written.Before?.Status == LeaseFenceStatus.Released)
+            {
+                return JobStatus.Idle;
+            }
+
+            if (written.Before?.Status == LeaseFenceStatus.Current)
+            {
+                return await _SettleCancelledFallbackAsync<TEntity>(table, context, row, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            return null;
         }
 
+        JobStatus targetStatus;
         if (policy == NodeDeathPolicy.MarkFailed)
         {
+            targetStatus = JobStatus.Failed;
             set.Value(nameof(TimeJobEntity.Status), JobStatus.Failed)
                 .Value(nameof(TimeJobEntity.ExceptionMessage), reason);
         }
         else
         {
+            targetStatus = JobStatus.Skipped;
             set.Value(nameof(TimeJobEntity.Status), JobStatus.Skipped)
                 .Value(nameof(TimeJobEntity.SkippedReason), reason);
         }
 
         set.DatabaseNow(nameof(TimeJobEntity.ExecutedAt)).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 
-        var settled = await FencedRows
-            .SettleAsync(table, connection, transaction, row, set.ToWrite(), cancellationToken)
+        if (!settleCancelledWorkflowOrGroup)
+        {
+            var settled = await FencedRows
+                .SettleAsync(table, connection, transaction, row, set.ToWrite(), cancellationToken)
+                .ConfigureAwait(false);
+
+            return settled == LeaseSettlementStatus.Settled ? targetStatus : null;
+        }
+
+        var settleCondition = NotCancelledWorkflowOrGroupCondition(set);
+        var settledWritten = await FencedRows
+            .SettleAsync<Guid, bool>(
+                table,
+                connection,
+                transaction,
+                row,
+                set.ToWrite(settleCondition),
+                static (_, _) => ValueTask.FromResult(true),
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
-        return settled == LeaseSettlementStatus.Settled ? 1 : 0;
+        if (settledWritten.IsAccepted || settledWritten.Before?.Status == LeaseFenceStatus.Settled)
+        {
+            return targetStatus;
+        }
+
+        if (settledWritten.Before?.Status == LeaseFenceStatus.Current)
+        {
+            return await _SettleCancelledFallbackAsync<TEntity>(table, context, row, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return null;
+    }
+
+    private static async Task<JobStatus?> _SettleCancelledFallbackAsync<TEntity>(
+        FencedRowTable<Guid> table,
+        DbContext context,
+        FencedRow<Guid> row,
+        CancellationToken cancellationToken
+    )
+        where TEntity : class
+    {
+        var cancelSet = JobsRowSet
+            .For<TEntity>(context)
+            .Value(nameof(TimeJobEntity.Status), JobStatus.Cancelled)
+            .DatabaseNow(nameof(TimeJobEntity.ExecutedAt))
+            .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+
+        var settled = await FencedRows
+            .SettleAsync(
+                table,
+                JobsLeaseRows.Connection(context),
+                JobsLeaseRows.Transaction(context),
+                row,
+                cancelSet.ToWrite(),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return settled == LeaseSettlementStatus.Settled ? JobStatus.Cancelled : null;
     }
 
     // Not "Lease…": FencedRows reserves that prefix for its own parameters.

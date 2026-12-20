@@ -15,6 +15,42 @@ public static class JobContract
     /// <summary>The initial payload schema version used when a contract does not declare another version.</summary>
     public const string InitialVersion = "1";
 
+    /// <summary>
+    /// Reserved internal function name stamped on the hidden workflow completion time-job row. Callers cannot register
+    /// or enqueue this function, and hosts run it regardless of <c>RunOnly</c> filters.
+    /// </summary>
+    public const string WorkflowCompletionFunction = "__headless_workflow_complete";
+
+    /// <summary>Returns <see langword="true"/> when <paramref name="function"/> is the reserved workflow completion function.</summary>
+    public static bool IsWorkflowCompletionFunction(string? function) =>
+        string.Equals(function, WorkflowCompletionFunction, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Evaluates tenant access for a workflow read or cancel against the instance's <paramref name="instanceTenantId"/>.
+    /// A system-scope instance (<see langword="null"/>) is refused to a caller inside a tenant, and another tenant's
+    /// instance is refused when <paramref name="rejectCrossTenant"/> is <see langword="true"/>.
+    /// </summary>
+    public static bool IsWorkflowTenantAllowed(string? instanceTenantId, string? callerTenantId, bool rejectCrossTenant)
+    {
+        var callerHasTenant = !string.IsNullOrWhiteSpace(callerTenantId);
+
+        if (instanceTenantId is null)
+        {
+            return !callerHasTenant;
+        }
+
+        if (
+            rejectCrossTenant
+            && callerHasTenant
+            && !string.Equals(instanceTenantId, callerTenantId, StringComparison.Ordinal)
+        )
+        {
+            return false;
+        }
+
+        return true;
+    }
+
     internal static string ValidateName(string value) => _Validate(value, NameMaxLength, nameof(value));
 
     internal static string ValidateVersion(string value) => _Validate(value, VersionMaxLength, nameof(value));

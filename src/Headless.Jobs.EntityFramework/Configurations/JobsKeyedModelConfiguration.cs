@@ -31,6 +31,9 @@ internal static class JobsKeyedModelConfiguration
     internal static string JoinIdIndexName(StorageNamingStyle style, string tableName) =>
         HeadlessStorageNaming.IndexName(style, tableName, "JoinId");
 
+    internal static string WorkflowIdIndexName(StorageNamingStyle style, string tableName) =>
+        HeadlessStorageNaming.IndexName(style, tableName, "WorkflowId");
+
     private static string _KeyedMetadataCheck(StorageNamingStyle style) =>
         JobsStorageNaming.Name(style, "CK", _Table(style), "KeyedMetadata");
 
@@ -118,6 +121,7 @@ internal static class JobsKeyedModelConfiguration
         var current = column(nameof(TimeJobEntity.IsCurrentGeneration));
         var parent = column(nameof(TimeJobEntity.ParentId));
         var condition = column(nameof(TimeJobEntity.RunCondition));
+        var workflow = column(nameof(TimeJobEntity.WorkflowId));
         // The peek and every claim filter to the not-yet-started rows and read them in (ExecutionTime, Id) order. Filtered
         // to those rows, the index stays the size of the backlog instead of the whole history, and the scan reads it in
         // order and stops at its page instead of skipping past every finished row. Built here, from the final column
@@ -133,6 +137,12 @@ internal static class JobsKeyedModelConfiguration
             .HasIndex(nameof(TimeJobEntity.JoinId))
             .HasFilter($"{column(nameof(TimeJobEntity.JoinId))} IS NOT NULL")
             .HasDatabaseName(JoinIdIndexName(style, tableName));
+        // Completion-row gating, workflow cancellation, and workflow delete look up members by WorkflowId. Keyed on
+        // WorkflowId alone so status writes never move an index entry and locking scans never miss a changing member.
+        builder
+            .HasIndex(nameof(TimeJobEntity.WorkflowId))
+            .HasFilter($"{workflow} IS NOT NULL")
+            .HasDatabaseName(WorkflowIdIndexName(style, tableName));
         var tenantFilter = $"{key} IS NOT NULL AND {tenant} IS NOT NULL";
         var systemFilter = $"{key} IS NOT NULL AND {tenant} IS NULL";
         builder
@@ -180,7 +190,7 @@ internal static class JobsKeyedModelConfiguration
             mapping.HasCheckConstraint(
                 _KeyedMetadataCheck(style),
                 $"({key} IS NULL AND {fingerprint} IS NULL AND {algorithm} IS NULL AND {generation} IS NULL AND {current} IS NULL) OR "
-                    + $"({key} IS NOT NULL AND {key} <> '' AND {fingerprint} IS NOT NULL AND {fingerprint} <> '' AND {algorithm} IS NOT NULL AND {algorithm} <> '' AND {generation} IS NOT NULL AND {generation} > 0 AND {current} IS NOT NULL AND {parent} IS NULL AND {condition} IS NULL)"
+                    + $"({key} IS NOT NULL AND {key} <> '' AND {fingerprint} IS NOT NULL AND {fingerprint} <> '' AND {algorithm} IS NOT NULL AND {algorithm} <> '' AND {generation} IS NOT NULL AND {generation} > 0 AND {current} IS NOT NULL AND {parent} IS NULL AND {condition} IS NULL AND {workflow} IS NULL)"
             )
         );
     }

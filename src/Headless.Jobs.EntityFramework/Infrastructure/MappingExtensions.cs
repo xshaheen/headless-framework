@@ -70,6 +70,7 @@ internal static class MappingExtensions
             CreatedAt = e.CreatedAt,
             UpdatedAt = e.UpdatedAt,
             ParentId = e.ParentId,
+            WorkflowId = e.WorkflowId,
             ExecutionTime = e.ExecutionTime,
             RunCondition = e.RunCondition,
             JoinId = e.JoinId,

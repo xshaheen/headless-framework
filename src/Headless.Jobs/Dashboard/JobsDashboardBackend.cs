@@ -126,6 +126,9 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         return await Store.GetJoinBranchesAsync(joinId, cancellationToken).ConfigureAwait(false);
     }
 
+    public Task<JobWorkflowStatus?> GetWorkflowStatusAsync(Guid workflowId, CancellationToken cancellationToken) =>
+        Store.GetWorkflowStatusAsync(workflowId, cancellationToken);
+
     public async Task<IReadOnlyList<JobAttemptEntity>> GetAttemptsAsync(
         JobRunKind kind,
         Guid id,

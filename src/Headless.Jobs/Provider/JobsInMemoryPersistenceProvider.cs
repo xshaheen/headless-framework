@@ -293,6 +293,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     existingTicker.UpdatedAt == timeJob.UpdatedAt
                     && _IsDue(existingTicker, now)
                     && _CanAcquire(existingTicker)
+                    && _ParentGateAllowsClaim(existingTicker)
+                    && _WorkflowCompletionAllowsClaim(existingTicker)
                     && _TryGrant(existingTicker.Lease, now, out var granted)
                 )
                 {
@@ -425,6 +427,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 && !saturated.Contains(x.Function)
                 && x.ExecutionTime <= fallbackThreshold
                 && _ParentGateAllowsClaim(x) // The fallback claims timed rows directly, so it is gated too
+                && _WorkflowCompletionAllowsClaim(x)
             ) // Only tasks older than 1 second
             .OrderBy(x => x.ExecutionTime)
             .ThenBy(x => x.Id)
@@ -445,6 +448,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     && _CanFallbackClaim(existingTicker.Status, existingTicker.Lease, now)
                     && _runFilter.Allows(existingTicker.Function)
                     && _ParentGateAllowsClaim(existingTicker)
+                    && _WorkflowCompletionAllowsClaim(existingTicker)
                     && _TryGrant(existingTicker.Lease, now, out var granted)
                 )
                 {
@@ -475,7 +479,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    public Task ReleaseAcquiredTimeJobsAsync(
+    public Task<CancelledReleasedTimeJob[]> ReleaseAcquiredTimeJobsAsync(
         FencedRow<Guid>[] rows,
         string claimOwner,
         CancellationToken cancellationToken = default
@@ -485,6 +489,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Argument.IsNotNullOrEmpty(claimOwner);
 
         var now = _timeProvider.GetUtcNow();
+        List<CancelledReleasedTimeJob>? cancelled = null;
         IEnumerable<(Guid Id, long? Generation)> targets =
             rows.Length == 0
                 ? _timeJobs.Keys.Select(static id => (id, (long?)null))
@@ -492,38 +497,81 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         foreach (var (id, generation) in targets)
         {
-            if (_timeJobs.TryGetValue(id, out var job))
+            while (_timeJobs.TryGetValue(id, out var job))
             {
                 // Release only this owner's claimed-but-not-started rows (the EF WhereReleasableBy mirror). The
                 // acquire predicate would also sweep foreign and unleased rows on the empty form, and Idle leased
                 // rows are running chains' descendants — stripping them would break continuations.
-                if (
-                    _IsReleasable(job.Status, job.Lease, claimOwner)
-                    && RowLeaseRules.Release(job.Lease, generation ?? job.Lease.Generation, now)
-                        is { Wrote: true } released
-                )
+                if (!_IsReleasable(job.Status, job.Lease, claimOwner))
                 {
-                    var updatedTicker = _CloneTicker(job);
-                    updatedTicker.Lease = released.Next;
-                    updatedTicker.Status = JobStatus.Idle;
-                    updatedTicker.UpdatedAt = now;
-                    updatedTicker.ChangedAt = _NextChangeMarker();
+                    break;
+                }
 
-                    if (_TryUpdateTimeJob(id, updatedTicker, job))
+                var targetGeneration = generation ?? job.Lease.Generation;
+                if (_IsCancelledWorkflowOrGroupMember(job))
+                {
+                    if (RowLeaseRules.Settle(job.Lease, targetGeneration, now) is not { Wrote: true } settled)
                     {
-                        _SyncReconcileCandidate(updatedTicker);
+                        break;
                     }
+
+                    var cancelledTicker = _CloneTicker(job);
+                    cancelledTicker.Lease = settled.Next;
+                    cancelledTicker.Status = JobStatus.Cancelled;
+                    cancelledTicker.ExecutedAt = now;
+                    cancelledTicker.UpdatedAt = now;
+                    cancelledTicker.ChangedAt = _NextChangeMarker();
+
+                    if (_TryUpdateTimeJob(id, cancelledTicker, job))
+                    {
+                        _SyncReconcileCandidate(cancelledTicker);
+                        _SettleUntimedChildrenOfEndedRow(id, now);
+                        (cancelled ??= []).Add(
+                            new CancelledReleasedTimeJob
+                            {
+                                Id = job.Id,
+                                Function = job.Function,
+                                ParentId = job.ParentId,
+                                WorkflowId = job.WorkflowId,
+                                JoinId = job.JoinId,
+                                RetryCount = job.RetryCount,
+                            }
+                        );
+                        break;
+                    }
+
+                    continue;
+                }
+
+                if (RowLeaseRules.Release(job.Lease, targetGeneration, now) is not { Wrote: true } released)
+                {
+                    break;
+                }
+
+                var updatedTicker = _CloneTicker(job);
+                updatedTicker.Lease = released.Next;
+                updatedTicker.Status = JobStatus.Idle;
+                updatedTicker.UpdatedAt = now;
+                updatedTicker.ChangedAt = _NextChangeMarker();
+
+                if (_TryUpdateTimeJob(id, updatedTicker, job))
+                {
+                    _SyncReconcileCandidate(updatedTicker);
+                    break;
                 }
             }
         }
 
-        return Task.CompletedTask;
+        return Task.FromResult(cancelled is null ? Array.Empty<CancelledReleasedTimeJob>() : [.. cancelled]);
     }
 
     // Graceful-stop releases: the dead-node transitions without the RetryCount + 1, fenced on an InProgress row whose
     // live lease is still the claimed generation. A lost compare-and-swap re-reads the row, so a concurrent writer that
     // left the attempt current does not turn the release into a miss.
-    public Task<int> ReleaseInProgressTimeJobAsync(FencedRow<Guid> row, CancellationToken cancellationToken = default)
+    public Task<JobStatus?> ReleaseInProgressTimeJobAsync(
+        FencedRow<Guid> row,
+        CancellationToken cancellationToken = default
+    )
     {
         Argument.IsNotNull(row);
         cancellationToken.ThrowIfCancellationRequested();
@@ -531,7 +579,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(_SettleInterruptedTimeJob(row, reason: null, retryAfter: null, NodeDeathPolicy.Retry));
     }
 
-    public Task<int> SettleInterruptedTimeJobAsync(
+    public Task<JobStatus?> SettleInterruptedTimeJobAsync(
         FencedRow<Guid> row,
         string reason,
         TimeSpan? retryAfter,
@@ -546,7 +594,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(_SettleInterruptedTimeJob(row, reason, retryAfter, policyOverride: null));
     }
 
-    public Task<int> RescheduleTimeJobRetryAsync(
+    public Task<JobStatus?> RescheduleTimeJobRetryAsync(
         FencedRow<Guid> row,
         int retryCount,
         TimeSpan retryAfter,
@@ -556,7 +604,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return RescheduleTimeJobRetryAsync(row, retryCount, retryAfter, failedAttempt: null, cancellationToken);
     }
 
-    public Task<int> RescheduleTimeJobRetryAsync(
+    public Task<JobStatus?> RescheduleTimeJobRetryAsync(
         FencedRow<Guid> row,
         int retryCount,
         TimeSpan retryAfter,
@@ -576,8 +624,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     // A policy override settles the row as that policy; without one, the row's own node-death policy decides. Retry
     // releases the attempt so the row is claimable at once; the terminal policies settle it. A retry count, when
-    // given, replaces the stored one on the Retry path (a failed run rescheduled to wait out its delay).
-    private int _SettleInterruptedTimeJob(
+    // given, replaces the stored one on the Retry path (a failed run rescheduled to wait out its delay). A workflow or
+    // fan-out member with CancelRequested set always settles Cancelled under the same lease fence.
+    private JobStatus? _SettleInterruptedTimeJob(
         FencedRow<Guid> row,
         string? reason,
         TimeSpan? retryAfter,
@@ -589,6 +638,43 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         while (_timeJobs.TryGetValue(row.Key, out var current) && current.Status == JobStatus.InProgress)
         {
             var now = _timeProvider.GetUtcNow();
+            if (_IsCancelledWorkflowOrGroupMember(current))
+            {
+                var settledCancel = RowLeaseRules.Settle(current.Lease, row.Generation, now);
+                if (!settledCancel.Wrote)
+                {
+                    return null;
+                }
+
+                var cancelled = _CloneTicker(current);
+                cancelled.Lease = settledCancel.Next;
+                cancelled.Status = JobStatus.Cancelled;
+                cancelled.ExecutedAt = now;
+                cancelled.UpdatedAt = now;
+                cancelled.ChangedAt = _NextChangeMarker();
+
+                if (_TryUpdateTimeJob(row.Key, cancelled, current))
+                {
+                    _CloseAttempt(
+                        _timeJobAttempts,
+                        row.Key,
+                        current.Lease.Holder,
+                        new JobAttemptEnd
+                        {
+                            Outcome = JobAttemptOutcome.Cancelled,
+                            EndedAt = now.UtcDateTime,
+                            ExceptionMessage = reason,
+                        },
+                        insertWhenMissing: true
+                    );
+                    _SyncReconcileCandidate(cancelled);
+                    _SettleUntimedChildrenOfEndedRow(row.Key, now);
+                    return JobStatus.Cancelled;
+                }
+
+                continue;
+            }
+
             var policy = policyOverride ?? current.OnNodeDeath;
             var transition = policy is NodeDeathPolicy.MarkFailed or NodeDeathPolicy.Skip
                 ? RowLeaseRules.Settle(current.Lease, row.Generation, now)
@@ -596,7 +682,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             if (!transition.Wrote)
             {
-                return 0;
+                return null;
             }
 
             var updated = _CloneTicker(current);
@@ -652,7 +738,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         insertWhenMissing: true
                     );
                     _SyncReconcileCandidate(updated);
-                    return 1;
+                    return updated.Status;
                 }
 
                 _CloseInterruptedAttempt(
@@ -673,11 +759,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     _SettleUntimedChildrenOfEndedRow(row.Key, now);
                 }
 
-                return 1;
+                return updated.Status;
             }
         }
 
-        return 0;
+        return null;
     }
 
     private static bool _IsReleasable(JobStatus status, RowLeaseSnapshot lease, string claimOwner)
@@ -702,6 +788,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 && x.ExecutionTime >= oneSecondAgo
                 && !saturated.Contains(x.Function)
                 && _ParentGateAllowsClaim(x)
+                && _WorkflowCompletionAllowsClaim(x)
             )
             .ToArray();
 
@@ -763,6 +850,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult(0);
             }
 
+            if (functionContext.RequireNotCancelRequested && _IsCancelledWorkflowOrGroupMember(job))
+            {
+                return Task.FromResult(0);
+            }
+
             var updatedTicker = _CloneTicker(job);
             _ApplyFunctionContextToTicker(updatedTicker, functionContext);
 
@@ -811,7 +903,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             while (true)
             {
-                if (!_timeJobs.TryGetValue(jobId, out var job))
+                if (
+                    !_timeJobs.TryGetValue(jobId, out var job) || JobContract.IsWorkflowCompletionFunction(job.Function)
+                )
                 {
                     return Task.FromResult(false);
                 }
@@ -855,6 +949,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     // manager so the released-child scheduler wake is threaded through the same path as the executor/sweep
                     // reconcile (and by the poll-time / sweep reconcile as a backstop).
                     _ApplyCancelledParentRunConditions(jobId, now);
+                }
+
+                if (job.WorkflowId is { } workflowId)
+                {
+                    _BringFutureWorkflowCompletionForward(workflowId, now);
                 }
 
                 return Task.FromResult(true);
@@ -907,6 +1006,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         accepted = true;
                         break;
                 }
+            }
+
+            if (accepted && fanOut.WorkflowId is { } workflowId)
+            {
+                _BringFutureWorkflowCompletionForward(workflowId, now);
             }
 
             return Task.FromResult(
@@ -1434,6 +1538,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 !_IsDue(job, now)
                 || !_CanAcquire(job)
                 || !_ParentGateAllowsClaim(job)
+                || !_WorkflowCompletionAllowsClaim(job)
                 || _clusterConcurrency.IsLimited(job.Function)
                 || !_TryGrant(job.Lease, now, out var granted)
             )
@@ -1643,7 +1748,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             // A cancelled fan-out group must not run again or fail its catch, so its rows end Cancelled whatever their
             // node-death policy.
-            if (_IsCancelledGroupMember(job))
+            if (_IsCancelledWorkflowOrGroupMember(job))
             {
                 if (tryApply(job, _StoreAttemptEnd(JobAttemptOutcome.Cancelled, now, _LeaseLapsedReason), t =>
                     {
@@ -1733,12 +1838,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         );
     }
 
-    private static bool _IsCancelledGroupMember(TTimeJob job) =>
-        job.CancelRequested && (job.JoinPolicy is not null || job.JoinId is not null);
+    private static bool _IsCancelledWorkflowOrGroupMember(TTimeJob job) =>
+        job.CancelRequested && (job.WorkflowId is not null || job.JoinPolicy is not null || job.JoinId is not null);
 
     public Task<TTimeJob?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        if (_timeJobs.TryGetValue(id, out var job))
+        if (_timeJobs.TryGetValue(id, out var job) && !JobContract.IsWorkflowCompletionFunction(job.Function))
         {
             var result = _BuildTickerHierarchy(job);
             return Task.FromResult<TTimeJob?>(result);
@@ -1773,9 +1878,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             query = query.Where(compiledPredicate);
         }
 
-        // Match EF Core - only return root items (ParentId == null) with nested children
+        // Match EF Core - only return root items (ParentId == null) with nested children, excluding internal completion rows
         var results = query
-            .Where(x => x.ParentId == null) // Only root items, matching EF Core
+            .Where(x => x.ParentId == null && !JobContract.IsWorkflowCompletionFunction(x.Function))
             .OrderByDescending(x => x.ExecutionTime) // Match EF Core's OrderByDescending(x => x.ExecutionTime)
             .Select(_BuildTickerHierarchy)
             .ToArray();
@@ -1798,8 +1903,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             query = query.Where(compiledPredicate);
         }
 
-        // Match EF Core - only count and paginate root items
-        query = query.Where(x => x.ParentId == null);
+        // Match EF Core - only count and paginate root items, excluding internal completion rows
+        query = query.Where(x => x.ParentId == null && !JobContract.IsWorkflowCompletionFunction(x.Function));
 
         // Materialize once: totalCount and the page must derive from a single snapshot (Values is
         // re-snapshotted on each enumeration) and the compiled predicate should run only once.
@@ -1833,7 +1938,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         // Root-only, matching GetTimeJobsAsync; counts roots of every function, matching a null predicate there.
         var counts = _timeJobs
-            .Values.Where(x => x.ParentId == null)
+            .Values.Where(x => x.ParentId == null && !JobContract.IsWorkflowCompletionFunction(x.Function))
             .GroupBy(x => x.Status)
             .Select(group => (Status: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ExecutionTime)))
             .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
@@ -1854,6 +1959,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var counts = _timeJobs
             .Values.Where(x =>
                 x.ParentId == null
+                && !JobContract.IsWorkflowCompletionFunction(x.Function)
                 && x.ExecutionTime != null
                 && x.ExecutionTime.Value.Date >= startDate
                 && x.ExecutionTime.Value.Date <= endDate
@@ -1872,7 +1978,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         cancellationToken.ThrowIfCancellationRequested();
 
         var counts = _timeJobs
-            .Values.Where(x => x.ParentId == null && x.Lease is { State: RowLeaseState.Active, Holder: not null })
+            .Values.Where(x =>
+                x.ParentId == null
+                && !JobContract.IsWorkflowCompletionFunction(x.Function)
+                && x.Lease is { State: RowLeaseState.Active, Holder: not null }
+            )
             .GroupBy(x => x.Lease.Holder!)
             .Select(group => (OwnerId: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ExecutionTime)))
             .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
@@ -1916,6 +2026,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var seen = new HashSet<Guid>(flattened.Count);
             foreach (var node in flattened)
             {
+                if (node.WorkflowId is not null)
+                {
+                    throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
+                }
+
+                if (JobContract.IsWorkflowCompletionFunction(node.Function))
+                {
+                    throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                }
+
                 JobContract.ValidateName(node.Function);
                 JobContract.ValidateVersion(node.ContractVersion);
                 _RejectKeyedParent(node.ParentId);
@@ -1948,13 +2068,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private void _RejectFanOutAttach(TTimeJob node, bool addedToStoredParent)
     {
         // ReSharper disable once InconsistentlySynchronizedField -- _timeJobs is a ConcurrentDictionary; lock (_keyedOperations) coordinates compound index updates, not dictionary thread-safety.
-        if (
-            node.ParentId is { } id
-            && _timeJobs.TryGetValue(id, out var parent)
-            && (parent.JoinId is not null || parent.JoinPolicy is not null)
-        )
+        if (node.ParentId is { } id && _timeJobs.TryGetValue(id, out var parent))
         {
-            throw TimeJobEditGuard.FanOutAttachRefused();
+            if (parent.WorkflowId is not null)
+            {
+                throw TimeJobEditGuard.WorkflowAttachRefused();
+            }
+
+            if (parent.JoinId is not null || parent.JoinPolicy is not null)
+            {
+                throw TimeJobEditGuard.FanOutAttachRefused();
+            }
         }
 
         if (addedToStoredParent && (node.JoinId is not null || node.JoinPolicy is not null))
@@ -1975,6 +2099,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var seen = new HashSet<Guid>(flattened.Count);
         foreach (var node in flattened)
         {
+            if (node.WorkflowId is not null)
+            {
+                throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
+            }
+
+            if (JobContract.IsWorkflowCompletionFunction(node.Function))
+            {
+                throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+            }
+
             JobContract.ValidateName(node.Function);
             JobContract.ValidateVersion(node.ContractVersion);
             _RejectKeyedParent(node.ParentId);
@@ -2097,7 +2231,22 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var rootOwners = new Dictionary<Guid, string?>(jobs.Length);
             foreach (var job in jobs)
             {
-                if (!_timeJobs.TryGetValue(job.Id, out var stored) || !TimeJobEditGuard.IsEditable(stored))
+                if (!_timeJobs.TryGetValue(job.Id, out var stored))
+                {
+                    throw TimeJobEditGuard.Refused();
+                }
+
+                if (JobContract.IsWorkflowCompletionFunction(stored.Function))
+                {
+                    throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                }
+
+                if (stored.WorkflowId is not null)
+                {
+                    throw TimeJobEditGuard.WorkflowMemberEditRefused();
+                }
+
+                if (!TimeJobEditGuard.IsEditable(stored))
                 {
                     throw TimeJobEditGuard.Refused();
                 }
@@ -2106,6 +2255,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 // share with the root.
                 var rootOwner = stored.Lease.State == RowLeaseState.Active ? stored.Lease.Holder : null;
                 rootOwners[job.Id] = rootOwner;
+                _ValidateEditGraphWorkflowAndParentGuards(job);
                 _EnsureCarriedDescendantsEditable(job, rootOwner);
             }
 
@@ -2117,6 +2267,67 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             return Task.FromResult(count);
+        }
+    }
+
+    private void _ValidateEditGraphWorkflowAndParentGuards(TTimeJob root)
+    {
+        var visited = new HashSet<TTimeJob>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<TTimeJob>();
+        pending.Push(root);
+
+        while (pending.TryPop(out var node))
+        {
+            if (!visited.Add(node))
+            {
+                continue;
+            }
+
+            if (JobContract.IsWorkflowCompletionFunction(node.Function))
+            {
+                throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+            }
+
+            if (node.WorkflowId is not null)
+            {
+                throw TimeJobEditGuard.WorkflowMemberEditRefused();
+            }
+
+            if (_timeJobs.TryGetValue(node.Id, out var storedNode))
+            {
+                if (JobContract.IsWorkflowCompletionFunction(storedNode.Function))
+                {
+                    throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                }
+
+                if (storedNode.WorkflowId is not null)
+                {
+                    throw TimeJobEditGuard.WorkflowMemberEditRefused();
+                }
+            }
+
+            if (node.ParentId is { } parentId && _timeJobs.TryGetValue(parentId, out var storedParent))
+            {
+                if (JobContract.IsWorkflowCompletionFunction(storedParent.Function))
+                {
+                    throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                }
+
+                if (storedParent.WorkflowId is not null)
+                {
+                    throw TimeJobEditGuard.WorkflowMemberEditRefused();
+                }
+
+                if (storedParent.JoinId is not null || storedParent.JoinPolicy is not null)
+                {
+                    throw TimeJobEditGuard.FanOutAttachRefused();
+                }
+            }
+
+            foreach (var child in node.Children)
+            {
+                pending.Push(child);
+            }
         }
     }
 
@@ -2245,6 +2456,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         job.ProgressMessage = stored.ProgressMessage;
         job.ProgressUpdatedAt = stored.ProgressUpdatedAt;
         job.CancelRequested = stored.CancelRequested;
+        job.WorkflowId = stored.WorkflowId;
         job.JoinId = stored.JoinId;
         job.JoinPolicy = stored.JoinPolicy;
         job.Status = JobStatus.Idle;
@@ -2292,10 +2504,35 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         lock (_keyedOperations)
         {
+            HashSet<Guid>? workflowsToDelete = null;
+
             foreach (var candidateId in jobIds)
             {
                 if (_timeJobs.TryGetValue(candidateId, out var candidate))
                 {
+                    if (JobContract.IsWorkflowCompletionFunction(candidate.Function))
+                    {
+                        throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                    }
+
+                    if (candidate.WorkflowId is { } workflowId)
+                    {
+                        if (candidate.ParentId is not null)
+                        {
+                            throw TimeJobEditGuard.WorkflowMemberDeleteRefused();
+                        }
+
+                        if (
+                            _workflowInstances.TryGetValue(workflowId, out var instance)
+                            && instance.Status == JobWorkflowStatus.Running
+                        )
+                        {
+                            throw TimeJobEditGuard.WorkflowRunningDeleteRefused();
+                        }
+
+                        (workflowsToDelete ??= []).Add(workflowId);
+                    }
+
                     JobIntentFingerprint.RejectOrdinaryMutation(_BuildTickerHierarchy(candidate));
                 }
             }
@@ -2309,6 +2546,23 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // visited set keeps a corrupted parent cycle from looping forever.
             var visited = new HashSet<Guid>(jobIds);
             var pending = new Stack<Guid>(jobIds);
+
+            if (workflowsToDelete is not null)
+            {
+                foreach (var workflowId in workflowsToDelete)
+                {
+                    if (_workflowMembers.TryGetValue(workflowId, out var memberIds))
+                    {
+                        foreach (var memberId in memberIds.Keys)
+                        {
+                            if (visited.Add(memberId))
+                            {
+                                pending.Push(memberId);
+                            }
+                        }
+                    }
+                }
+            }
 
             while (pending.TryPop(out var id))
             {
@@ -2325,7 +2579,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     continue;
                 }
 
-                count++;
+                if (!JobContract.IsWorkflowCompletionFunction(removed.Function))
+                {
+                    count++;
+                }
+
                 _reconcileCandidates.TryRemove(id, out _);
 
                 // Clean children index
@@ -2342,6 +2600,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     {
                         parent.ChangedAt = _NextChangeMarker();
                     }
+                }
+            }
+
+            if (workflowsToDelete is not null)
+            {
+                foreach (var workflowId in workflowsToDelete)
+                {
+                    _workflowInstances.TryRemove(workflowId, out _);
+                    _workflowMembers.TryRemove(workflowId, out _);
                 }
             }
 
@@ -2402,7 +2669,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             // A cancelled fan-out group must not run again or fail its catch, so its rows end Cancelled whatever their
             // node-death policy. A running row still waits for its lease, as every running row does here.
-            if ((job.Status is JobStatus.Idle or JobStatus.Queued || inProgressLapsed) && _IsCancelledGroupMember(job))
+            if (
+                (job.Status is JobStatus.Idle or JobStatus.Queued || inProgressLapsed)
+                && _IsCancelledWorkflowOrGroupMember(job)
+            )
             {
                 var started = job.Status == JobStatus.InProgress;
                 if (
@@ -4992,6 +5262,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             UpdatedAt = job.UpdatedAt,
             ChangedAt = job.ChangedAt,
             ParentId = job.ParentId,
+            WorkflowId = job.WorkflowId,
             JoinId = job.JoinId,
             JoinPolicy = job.JoinPolicy,
             ExecutionTime = job.ExecutionTime,
@@ -5044,6 +5315,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 UpdatedAt = ch.UpdatedAt,
                 ChangedAt = ch.ChangedAt,
                 ParentId = ch.ParentId,
+                WorkflowId = ch.WorkflowId,
                 RunCondition = ch.RunCondition,
                 // The descendant's own generation fences its writes, so the projection carries its lease.
                 Lease = ch.Lease,
@@ -5299,6 +5571,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             ProgressUpdatedAt = job.ProgressUpdatedAt,
             RetryIntervals = job.RetryIntervals?.ToArray(),
             RunCondition = job.RunCondition,
+            WorkflowId = job.WorkflowId,
             JoinId = job.JoinId,
             JoinPolicy = job.JoinPolicy,
             ExecutedAt = job.ExecutedAt,

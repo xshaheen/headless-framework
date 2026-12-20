@@ -156,7 +156,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        return await _ProjectTimeJobs(dbContext.Set<TTimeJob>().AsNoTracking().Where(x => x.Id == id))
+        return await _ProjectTimeJobs(
+                dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob().Where(x => x.Id == id)
+            )
             .SingleOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false)
             ?? await _ProjectOccurrences(
@@ -415,7 +417,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         if (kind == JobRunKind.TimeJob)
         {
-            var jobs = dbContext.Set<TTimeJob>().AsNoTracking();
+            var jobs = dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob();
             var finished = jobs.Where(x => x.ExecutedAt >= lower && x.ExecutedAt < upper);
             var succeeded = await finished
                 .CountAsync(x => x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone, cancellationToken)
@@ -494,6 +496,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return await dbContext
                 .Set<TTimeJob>()
                 .AsNoTracking()
+                .WhereVisibleTimeJob()
                 .GroupBy(x => x.Function)
                 .Select(group => new JobFunctionStats
                 {
@@ -565,7 +568,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     private static IQueryable<TTimeJob> _TimeJobRuns(TDbContext dbContext, JobRunQuery query)
     {
         var jobs = dbContext.Set<TTimeJob>();
-        var rows = jobs.AsNoTracking();
+        var rows = jobs.AsNoTracking().WhereVisibleTimeJob();
 
         if (!query.IncludesTimeJobs)
         {
@@ -718,10 +721,33 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued || x.Status == JobStatus.InProgress)
                 && !x.CancelRequested
             ),
-            // Keyed generations are retained, so a delete refuses them.
-            JobOperationKind.Delete => rows.Where(x =>
-                x.ChangedAt <= highWater && x.Status != JobStatus.InProgress && x.BusinessKey == null
-            ),
+            // Keyed generations are retained, so a delete refuses them. A workflow deletes only through its root once
+            // finished, and only when both the root and the workflow instance changed at or before the high-water mark.
+            JobOperationKind.Delete => _IsWorkflowInstanceMapped(dbContext)
+                ? rows.Where(x =>
+                    x.ChangedAt <= highWater
+                    && x.Status != JobStatus.InProgress
+                    && x.BusinessKey == null
+                    && (
+                        x.WorkflowId == null
+                        || (
+                            x.ParentId == null
+                            && dbContext
+                                .Set<JobWorkflowInstanceEntity>()
+                                .Any(instance =>
+                                    instance.Id == x.WorkflowId
+                                    && instance.Status != JobWorkflowStatus.Running
+                                    && instance.ChangedAt <= highWater
+                                )
+                        )
+                    )
+                )
+                : rows.Where(x =>
+                    x.ChangedAt <= highWater
+                    && x.Status != JobStatus.InProgress
+                    && x.BusinessKey == null
+                    && x.WorkflowId == null
+                ),
             _ => throw new ArgumentOutOfRangeException(nameof(scope), scope.Kind, "Unknown operation kind."),
         };
     }
@@ -886,6 +912,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             TenantId = x.TenantId,
             Description = x.Description,
             ParentId = x.ParentId,
+            WorkflowId = x.WorkflowId,
             JoinId = x.JoinId,
             JoinPolicy = x.JoinPolicy,
             BusinessKey = x.BusinessKey,
@@ -1006,6 +1033,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 ? await dbContext
                     .Set<TTimeJob>()
                     .AsNoTracking()
+                    .WhereVisibleTimeJob()
                     .Where(x => x.Status == JobStatus.InProgress && x.Lease.Holder != null)
                     .GroupBy(x => x.Lease.Holder!)
                     .Select(group => new OwnerCount { Owner = group.Key, Count = group.Count() })

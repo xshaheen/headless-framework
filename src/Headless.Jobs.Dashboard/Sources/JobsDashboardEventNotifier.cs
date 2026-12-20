@@ -51,7 +51,9 @@ internal sealed class JobsDashboardEventNotifier(
     public Task AddTimeJobsBatchNotifyAsync() => Task.CompletedTask;
 
     public Task UpdateTimeJobNotifyAsync(object timeJob) =>
-        _Row(JobChangeKind.TimeJob, timeJob, affectsAttention: false);
+        timeJob is TimeJobEntity entity && JobContract.IsWorkflowCompletionFunction(entity.Function)
+            ? Task.CompletedTask
+            : _Row(JobChangeKind.TimeJob, timeJob, affectsAttention: false);
 
     public Task RemoveTimeJobNotifyAsync(Guid id)
     {
@@ -83,7 +85,9 @@ internal sealed class JobsDashboardEventNotifier(
     public Task UpdateTimeJobFromExecutionState<TTimeJobEntity>(JobExecutionState executionState)
         where TTimeJobEntity : TimeJobEntity<TTimeJobEntity>, new()
     {
-        return _Id(JobChangeKind.TimeJob, executionState.JobId, _AffectsAttention(executionState));
+        return JobContract.IsWorkflowCompletionFunction(executionState.FunctionName)
+            ? Task.CompletedTask
+            : _Id(JobChangeKind.TimeJob, executionState.JobId, _AffectsAttention(executionState));
     }
 
     public Task UpdateCronOccurrenceFromExecutionState<TCronJobEntity>(JobExecutionState executionState)
@@ -96,6 +100,11 @@ internal sealed class JobsDashboardEventNotifier(
 
     public void UpdateJobProgress(JobExecutionState executionState, JobProgress progress)
     {
+        if (JobContract.IsWorkflowCompletionFunction(executionState.FunctionName))
+        {
+            return;
+        }
+
         _publisher.Enqueue(
             executionState.Type == JobType.CronJobOccurrence ? JobChangeKind.CronJobOccurrence : JobChangeKind.TimeJob,
             executionState.JobId,

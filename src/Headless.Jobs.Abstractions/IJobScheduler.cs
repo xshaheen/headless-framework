@@ -157,6 +157,33 @@ public interface IJobScheduler
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     Task<bool> CancelAsync(Guid jobId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Durably cancels the workflow identified by <paramref name="workflowId"/>: pending members move to
+    /// <c>Cancelled</c>, claimed or running members receive a cooperative cancellation request, and the workflow
+    /// instance records <c>CancelRequested</c> when at least one member was still unfinished.
+    /// </summary>
+    /// <param name="workflowId">The workflow identifier (equal to the root job's identifier).</param>
+    /// <param name="cancellationToken">Cancels only the durable request operation.</param>
+    /// <returns>
+    /// <see langword="true"/> when this call recorded cancellation against at least one unfinished member;
+    /// <see langword="false"/> when the workflow is unknown, already finished, already cancelling, had no unfinished
+    /// members, or is refused by the caller's tenant scope.
+    /// </returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<bool> CancelWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads the persisted workflow instance and its per-status step counts (excluding the internal completion row).
+    /// </summary>
+    /// <param name="workflowId">The workflow identifier (equal to the root job's identifier).</param>
+    /// <param name="cancellationToken">Cancels the read operation.</param>
+    /// <returns>
+    /// The workflow run projection, or <see langword="null"/> when the workflow does not exist or is refused by the
+    /// caller's tenant scope.
+    /// </returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default);
+
     /// <summary>Durably pauses one cron definition and prevents pending occurrences from starting.</summary>
     /// <param name="cronJobId">The cron-definition identifier.</param>
     /// <param name="cancellationToken">Cancels the durable pause operation.</param>

@@ -96,6 +96,20 @@ internal static class JobFunctionRegistryBuilder
             .OrderBy(TypeDisplayName, StringComparer.Ordinal)
             .ToArray();
 
+        var reservedNames = functions
+            .Select(entry => entry.Key)
+            .Concat(descriptors.Select(entry => entry.Key))
+            .Where(JobContract.IsWorkflowCompletionFunction)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        if (reservedNames.Length > 0)
+        {
+            throw new InvalidOperationException(
+                $"Job function name '{JobContract.WorkflowCompletionFunction}' is reserved for internal workflow completion."
+            );
+        }
+
         if (duplicateFunctionNames.Length > 0 || duplicateRequestTypes.Length > 0 || duplicateJobTypes.Length > 0)
         {
             var conflicts = duplicateFunctionNames

@@ -99,7 +99,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
             )
         )
             .Should()
-            .Be(1);
+            .Be(JobStatus.Idle);
 
         (await _OnlyAttemptAsync(store, skipped.Id)).Outcome.Should().Be(JobAttemptOutcome.Skipped);
         var lost = await _OnlyAttemptAsync(store, stalled.Id);
@@ -144,7 +144,9 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         var store = _Create();
         var job = await _AddRunningTimeJobAsync(store, lapsed: false, NodeDeathPolicy.Retry);
 
-        (await store.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(job.Id, 1), AbortToken)).Should().Be(1);
+        (await store.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(job.Id, 1), AbortToken))
+            .Should()
+            .Be(JobStatus.Idle);
 
         (await store.GetTimeJobAttemptsAsync(job.Id, AbortToken)).Should().BeEmpty();
     }
@@ -207,7 +209,9 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         var job = await _AddRunningTimeJobAsync(store, lapsed: false, NodeDeathPolicy.Retry);
 
         (await _OpenTimeJobAsync(store, job.Id, owner: "node-b@1")).Should().BeFalse();
-        (await store.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(job.Id, 1), AbortToken)).Should().Be(1);
+        (await store.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(job.Id, 1), AbortToken))
+            .Should()
+            .Be(JobStatus.Idle);
         (await _OpenTimeJobAsync(store, job.Id)).Should().BeFalse();
 
         (await store.GetTimeJobAttemptsAsync(job.Id, AbortToken)).Should().BeEmpty();

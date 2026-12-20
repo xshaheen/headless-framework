@@ -81,7 +81,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                             dbContext,
                             claimTransaction.Transaction,
                             mapping,
-                            _DirectCandidateFilter(mapping) + _RunnableClause(_runFilter, mapping.Function),
+                            _DirectCandidateFilter(mapping) + _TimeJobRunnableClause(_runFilter, mapping.Function),
                             // Unscheduled roots first, as the CAS path visits them; PostgreSQL sorts NULL last by
                             // default.
                             [$"{mapping.ExecutionTime} NULLS FIRST", mapping.Id],
@@ -162,7 +162,8 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                           AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: true)}
                           {TimedChildGateSql.Build(mapping)}
                           {JoinGroupGateSql.Build(mapping, "")}
-                          {_RunnableClause(_runFilter, mapping.Function)}
+                          {WorkflowCompletionGateSql.Build(mapping, "")}
+                          {_TimeJobRunnableClause(_runFilter, mapping.Function)}
                         """;
                     var attemptClaim = await _ClaimTreesAsync(
                             dbContext,
@@ -763,7 +764,9 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             + AcquirePredicateSql.Build(mapping.Status, mapping.Lease)
             + $" AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= {SqlDialectTokens.Now} + INTERVAL '{_DueSlackSeconds} second')"
             + " "
-            + JoinGroupGateSql.Build(mapping, "");
+            + JoinGroupGateSql.Build(mapping, "")
+            + " "
+            + WorkflowCompletionGateSql.Build(mapping, "");
     }
 
     // The acquire predicate's @owner is bound by _ClaimRootsAsync, which every root claim runs through.
@@ -1015,6 +1018,12 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
     private static string _RunnableClause(JobsRunFilter runFilter, string functionColumn) =>
         runFilter.IsFiltered
             ? " AND " + PostgreSqlDialect.Instance.InList(functionColumn, "runnableFunctions", _FunctionType)
+            : string.Empty;
+
+    // Workflow completion rows run on every host, even when a RunOnly filter restricts user functions.
+    private static string _TimeJobRunnableClause(JobsRunFilter runFilter, string functionColumn) =>
+        runFilter.IsFiltered
+            ? $" AND ({functionColumn} = '{JobContract.WorkflowCompletionFunction}' OR {PostgreSqlDialect.Instance.InList(functionColumn, "runnableFunctions", _FunctionType)})"
             : string.Empty;
 
     private static DbParameter[] _RunnableParameters(JobsRunFilter runFilter) =>

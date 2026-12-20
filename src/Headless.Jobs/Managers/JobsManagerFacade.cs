@@ -12,7 +12,7 @@ namespace Headless.Jobs.Managers;
 internal sealed class JobsManagerFacade<TTimeJob, TCronJob>(
     JobsManager<TTimeJob, TCronJob> core,
     IUnitOfWork? unitOfWork = null
-) : ICronJobManager<TCronJob>, ITimeJobManager<TTimeJob>
+) : ICronJobManager<TCronJob>, ITimeJobManager<TTimeJob>, IWorkflowTimeJobManager<TTimeJob>
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
@@ -112,4 +112,20 @@ internal sealed class JobsManagerFacade<TTimeJob, TCronJob>(
         long expectedGeneration,
         CancellationToken cancellationToken
     ) => _core.CancelKeyedTimeJobAsync(scope, key, expectedGeneration, unitOfWork, cancellationToken);
+
+    Task<TTimeJob> IWorkflowTimeJobManager<TTimeJob>.AddWorkflowAsync(
+        TTimeJob root,
+        string? workflowName,
+        CancellationToken cancellationToken
+    ) => _core.AddWorkflowAsync(root, workflowName, unitOfWork, cancellationToken);
+
+    Task<JobWorkflowRun?> IWorkflowTimeJobManager<TTimeJob>.GetWorkflowAsync(
+        Guid workflowId,
+        CancellationToken cancellationToken
+    ) => _core.GetWorkflowAsync(workflowId, cancellationToken);
+
+    Task<bool> IWorkflowTimeJobManager<TTimeJob>.CancelWorkflowAsync(
+        Guid workflowId,
+        CancellationToken cancellationToken
+    ) => _core.CancelWorkflowAsync(workflowId, cancellationToken);
 }

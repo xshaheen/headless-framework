@@ -11,6 +11,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
     where TCronJob : CronJobEntity, new()
 {
     private readonly ITimeJobManager<TTimeJob> _timeJobManager;
+    private readonly IWorkflowTimeJobManager<TTimeJob>? _workflowTimeJobManager;
     private readonly ICronJobManager<TCronJob> _cronJobManager;
     private readonly IInternalJobManager _internalJobManager;
     private readonly IJobsHostScheduler _jobsHostScheduler;
@@ -30,7 +31,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         IJobsHostScheduler jobsHostScheduler,
         JobsRequestSerializationOptions serializationOptions,
         JobSchedulingPolicies policies,
-        SchedulerOptionsBuilder? schedulerOptions = null
+        SchedulerOptionsBuilder? schedulerOptions = null,
+        IWorkflowTimeJobManager<TTimeJob>? workflowTimeJobManager = null
     )
         : this(
             timeJobManager,
@@ -43,7 +45,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             serializationOptions,
             schedulerOptions?.MaxChainDepth ?? SchedulerOptionsBuilder.DefaultMaxChainDepth,
             policies,
-            schedulerOptions?.MaxFanOutWidth ?? SchedulerOptionsBuilder.DefaultMaxFanOutWidth
+            schedulerOptions?.MaxFanOutWidth ?? SchedulerOptionsBuilder.DefaultMaxFanOutWidth,
+            workflowTimeJobManager
         ) { }
 
     internal JobScheduler(
@@ -57,10 +60,12 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         JobsRequestSerializationOptions? serializationOptions = null,
         int maxChainDepth = SchedulerOptionsBuilder.DefaultMaxChainDepth,
         JobSchedulingPolicies? policies = null,
-        int maxFanOutWidth = SchedulerOptionsBuilder.DefaultMaxFanOutWidth
+        int maxFanOutWidth = SchedulerOptionsBuilder.DefaultMaxFanOutWidth,
+        IWorkflowTimeJobManager<TTimeJob>? workflowTimeJobManager = null
     )
     {
         _timeJobManager = Argument.IsNotNull(timeJobManager);
+        _workflowTimeJobManager = workflowTimeJobManager ?? (timeJobManager as IWorkflowTimeJobManager<TTimeJob>);
         _cronJobManager = Argument.IsNotNull(cronJobManager);
         _internalJobManager = Argument.IsNotNull(internalJobManager);
         _jobsHostScheduler = Argument.IsNotNull(jobsHostScheduler);
@@ -84,6 +89,32 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         }
 
         return accepted;
+    }
+
+    public async Task<bool> CancelWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default)
+    {
+        if (_workflowTimeJobManager is not { } workflowManager)
+        {
+            throw new InvalidOperationException("Workflow cancellation requires a workflow-capable time-job manager.");
+        }
+
+        var accepted = await workflowManager.CancelWorkflowAsync(workflowId, cancellationToken).ConfigureAwait(false);
+        if (accepted)
+        {
+            _jobsHostScheduler.Restart();
+        }
+
+        return accepted;
+    }
+
+    public Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default)
+    {
+        if (_workflowTimeJobManager is not { } workflowManager)
+        {
+            throw new InvalidOperationException("Workflow status reads require a workflow-capable time-job manager.");
+        }
+
+        return workflowManager.GetWorkflowAsync(workflowId, cancellationToken);
     }
 
     public async Task<bool> PauseCronAsync(Guid cronJobId, CancellationToken cancellationToken = default)
@@ -191,9 +222,11 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         _EnsureFanOutWidth(chain.Root);
 
         // Map to a fresh TTimeJob tree on every call so re-enqueueing the same built chain yields independent trees;
-        // one manager add persists the whole graph atomically via the existing tree-stamping + insert path.
+        // workflow-capable managers persist the instance, tree, and completion row atomically in one transaction.
         var root = _BuildChainEntity(chain.Root, runCondition: null);
-        var persisted = await _timeJobManager.AddAsync(root, cancellationToken).ConfigureAwait(false);
+        var persisted = _workflowTimeJobManager is { } workflowManager
+            ? await workflowManager.AddWorkflowAsync(root, chain.Name, cancellationToken).ConfigureAwait(false)
+            : await _timeJobManager.AddAsync(root, cancellationToken).ConfigureAwait(false);
 
         return persisted.Id;
     }

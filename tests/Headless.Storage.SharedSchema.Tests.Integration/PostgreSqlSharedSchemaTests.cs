@@ -67,6 +67,7 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
         "time_job_attempts",
         "time_job_idempotency_reservations",
         "time_jobs",
+        "workflow_instances",
     ];
 
     // An identity column owns an implicit sequence named after the table and column: the audit log's id and the

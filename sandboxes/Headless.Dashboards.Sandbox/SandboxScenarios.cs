@@ -293,7 +293,9 @@ public static class SandboxScenarios
     // slow one keeps the group open for about a minute.
     private static JobWorkflow _FanOutJoin()
     {
-        var workflow = JobWorkflow.Start(new ChainStepArgs("plan shipment", Fails: false), _NoRetries);
+        var workflow = JobWorkflow
+            .Start(new ChainStepArgs("plan shipment", Fails: false), _NoRetries)
+            .Named("order-fulfilment");
         workflow
             .Root.FanOut(branches =>
                 branches

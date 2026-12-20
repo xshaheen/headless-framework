@@ -30,6 +30,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Argument.IsNotNull(job);
         Argument.IsNotEmpty(idempotencyKey);
         JobIntentFingerprint.RejectOrdinaryMutation(job);
+        _RejectCallerWorkflowMetadata(job);
         JobContract.ValidateName(idempotencyKey);
         JobContract.ValidateIdempotencyTtl(idempotencyTtl);
 
@@ -108,6 +109,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         JobsIdempotencyModelConfiguration.ValidateOrdinalScope(context);
+        _RejectCallerWorkflowMetadata(job);
         var scopeKey = JobContract.CanonicalScopeKey(job.TenantId);
         await JobsKeyLock
             .AcquireIdempotencyAsync(

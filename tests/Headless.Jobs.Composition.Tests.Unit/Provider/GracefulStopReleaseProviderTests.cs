@@ -39,10 +39,10 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         await provider.AddTimeJobsAsync([job], AbortToken);
 
         // when
-        var affected = await provider.ReleaseInProgressTimeJobAsync(_Claimed(job), AbortToken);
+        var settledStatus = await provider.ReleaseInProgressTimeJobAsync(_Claimed(job), AbortToken);
 
         // then: the release ignores the policy, because the job never ran
-        affected.Should().Be(1);
+        settledStatus.Should().Be(JobStatus.Idle);
         var stored = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
@@ -71,8 +71,8 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         var settled = await provider.SettleInterruptedTimeJobAsync(_Claimed(job), _Reason, null, AbortToken);
 
         // then
-        released.Should().Be(0);
-        settled.Should().Be(0);
+        released.Should().BeNull();
+        settled.Should().BeNull();
         var stored = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         stored.Status.Should().Be(status);
         stored.Lease.Holder.Should().Be(ownerId);
@@ -93,7 +93,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         clock.Advance(TimeSpan.FromMinutes(3));
 
         // when
-        var affected = await provider.SettleInterruptedTimeJobAsync(
+        var settledStatus = await provider.SettleInterruptedTimeJobAsync(
             _Claimed(job),
             _Reason,
             TimeSpan.FromSeconds(remainingSeconds),
@@ -101,7 +101,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         );
 
         // then: due at the store's instant at the settle plus the delay still owed
-        affected.Should().Be(1);
+        settledStatus.Should().Be(JobStatus.Idle);
         var stored = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
@@ -125,7 +125,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         clock.Advance(TimeSpan.FromMinutes(3));
 
         // when
-        var affected = await provider.RescheduleTimeJobRetryAsync(
+        var settledStatus = await provider.RescheduleTimeJobRetryAsync(
             _Claimed(job),
             2,
             TimeSpan.FromSeconds(60),
@@ -133,7 +133,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         );
 
         // then: the failed attempt is charged and the retry is due a delay after the store's instant
-        affected.Should().Be(1);
+        settledStatus.Should().Be(JobStatus.Idle);
         var stored = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
@@ -157,7 +157,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         await provider.AddTimeJobsAsync([job], AbortToken);
 
         // when
-        var affected = await provider.RescheduleTimeJobRetryAsync(
+        var settledStatus = await provider.RescheduleTimeJobRetryAsync(
             _Claimed(job),
             1,
             TimeSpan.FromSeconds(60),
@@ -165,7 +165,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         );
 
         // then
-        affected.Should().Be(0);
+        settledStatus.Should().BeNull();
         var stored = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         stored.Status.Should().Be(status);
         stored.RetryCount.Should().Be(0);
@@ -180,10 +180,10 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         await provider.AddTimeJobsAsync([job], AbortToken);
 
         // when
-        var affected = await provider.SettleInterruptedTimeJobAsync(_Claimed(job), _Reason, null, AbortToken);
+        var settledStatus = await provider.SettleInterruptedTimeJobAsync(_Claimed(job), _Reason, null, AbortToken);
 
         // then
-        affected.Should().Be(1);
+        settledStatus.Should().Be(JobStatus.Idle);
         var stored = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         stored.Status.Should().Be(JobStatus.Idle);
         stored.ExecutionTime.Should().Be(job.ExecutionTime);
@@ -203,7 +203,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         await provider.AddTimeJobsAsync([job], AbortToken);
 
         // when
-        var affected = await provider.SettleInterruptedTimeJobAsync(
+        var settledStatus = await provider.SettleInterruptedTimeJobAsync(
             _Claimed(job),
             _Reason,
             TimeSpan.FromMinutes(1),
@@ -211,7 +211,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         );
 
         // then: a terminal settlement keeps the owner and ignores the retry instant
-        affected.Should().Be(1);
+        settledStatus.Should().Be(expected);
         var stored = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         stored.Status.Should().Be(expected);
         stored.Lease.Holder.Should().Be(_Owner);

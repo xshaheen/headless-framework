@@ -155,7 +155,10 @@ internal sealed record TimeJobRelationalMapping(
     string ChangedAt,
     string JoinId,
     string JoinPolicy,
-    string? JoinIdIndex
+    string? JoinIdIndex,
+    string WorkflowId,
+    string? WorkflowIdIndex,
+    string CancelRequested
 )
 {
     public static TimeJobRelationalMapping Create<TDbContext, TTimeJob>(TDbContext dbContext)
@@ -193,20 +196,28 @@ internal sealed record TimeJobRelationalMapping(
             Column(nameof(TimeJobEntity.ChangedAt)),
             Column(nameof(TimeJobEntity.JoinId)),
             Column(nameof(TimeJobEntity.JoinPolicy)),
-            _JoinIdIndex(entity, store, sql)
+            _SingleColumnIndex(entity, nameof(TimeJobEntity.JoinId), store, sql),
+            Column(nameof(TimeJobEntity.WorkflowId)),
+            _SingleColumnIndex(entity, nameof(TimeJobEntity.WorkflowId), store, sql),
+            Column(nameof(TimeJobEntity.CancelRequested))
         );
     }
 
-    // The filtered JoinId index by its final name, for a dialect that pins the group lookup to it. Null when the model
-    // has no such index, so the lookup runs unhinted rather than naming an index the database does not have.
-    private static string? _JoinIdIndex(IEntityType entity, StoreObjectIdentifier store, ISqlGenerationHelper sql)
+    // A filtered single-column index by its final name, for a dialect that pins lookups to it. Null when the model has
+    // no such index, so the lookup runs unhinted rather than naming an index the database does not have.
+    private static string? _SingleColumnIndex(
+        IEntityType entity,
+        string propertyName,
+        StoreObjectIdentifier store,
+        ISqlGenerationHelper sql
+    )
     {
-        var joinId = entity.FindProperty(nameof(TimeJobEntity.JoinId));
+        var property = entity.FindProperty(propertyName);
         foreach (var index in entity.GetIndexes())
         {
             if (
                 index.Properties.Count == 1
-                && index.Properties[0] == joinId
+                && index.Properties[0] == property
                 && index.GetDatabaseName(store) is { } name
             )
             {
@@ -215,6 +226,67 @@ internal sealed record TimeJobRelationalMapping(
         }
 
         return null;
+    }
+}
+
+/// <summary>The delimited table and columns of <see cref="JobWorkflowInstanceEntity"/>.</summary>
+internal sealed record WorkflowInstanceRelationalMapping(
+    string Table,
+    string Id,
+    string Name,
+    string RootFunction,
+    string Status,
+    string TenantId,
+    string CorrelationId,
+    string CancelRequested,
+    string RetentionSeconds,
+    string PurgeAfter,
+    string CreatedAt,
+    string CompletedAt,
+    string ChangedAt
+)
+{
+    public static WorkflowInstanceRelationalMapping Create(DbContext dbContext)
+    {
+        var entity = dbContext.Model.FindEntityType(typeof(JobWorkflowInstanceEntity))
+            ?? throw new InvalidOperationException(
+                $"{nameof(JobWorkflowInstanceEntity)} is not mapped by the Jobs DbContext."
+            );
+        var tableName = entity.GetTableName()
+            ?? throw new InvalidOperationException(
+                $"{nameof(JobWorkflowInstanceEntity)} is not mapped to a relational table."
+            );
+        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
+        var sql = dbContext.GetService<ISqlGenerationHelper>();
+
+        string Column(string propertyName)
+        {
+            var property = entity.FindProperty(propertyName)
+                ?? throw new InvalidOperationException(
+                    $"{nameof(JobWorkflowInstanceEntity)}.{propertyName} is not mapped."
+                );
+            var column = property.GetColumnName(store)
+                ?? throw new InvalidOperationException(
+                    $"{nameof(JobWorkflowInstanceEntity)}.{propertyName} has no column mapping."
+                );
+            return sql.DelimitIdentifier(column);
+        }
+
+        return new WorkflowInstanceRelationalMapping(
+            sql.DelimitIdentifier(tableName, entity.GetSchema()),
+            Column(nameof(JobWorkflowInstanceEntity.Id)),
+            Column(nameof(JobWorkflowInstanceEntity.Name)),
+            Column(nameof(JobWorkflowInstanceEntity.RootFunction)),
+            Column(nameof(JobWorkflowInstanceEntity.Status)),
+            Column(nameof(JobWorkflowInstanceEntity.TenantId)),
+            Column(nameof(JobWorkflowInstanceEntity.CorrelationId)),
+            Column(nameof(JobWorkflowInstanceEntity.CancelRequested)),
+            Column(nameof(JobWorkflowInstanceEntity.RetentionSeconds)),
+            Column(nameof(JobWorkflowInstanceEntity.PurgeAfter)),
+            Column(nameof(JobWorkflowInstanceEntity.CreatedAt)),
+            Column(nameof(JobWorkflowInstanceEntity.CompletedAt)),
+            Column(nameof(JobWorkflowInstanceEntity.ChangedAt))
+        );
     }
 }
 

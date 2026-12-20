@@ -82,7 +82,7 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
                     )
                 )
                     .Should()
-                    .Be(1);
+                    .Be(JobStatus.Failed);
                 (
                     await host.Persistence.SettleInterruptedCronJobOccurrenceAsync(
                         JobsLeaseTables.CronOccurrence(occurrence, 1),

@@ -122,6 +122,7 @@ public sealed class StoreChaosSqlServerFixture : HeadlessSqlServerFixture, IStor
         + "DROP TABLE IF EXISTS [headless].[CronJobOccurrenceAttempts];"
         + "DROP TABLE IF EXISTS [headless].[CronJobOccurrences];"
         + "DROP TABLE IF EXISTS [headless].[TimeJobIdempotencyReservations];"
+        + "DROP TABLE IF EXISTS [headless].[WorkflowInstances];"
         + "DROP TABLE IF EXISTS [headless].[TimeJobs];"
         + "DROP TABLE IF EXISTS [headless].[CronJobs];"
         + "DROP TABLE IF EXISTS [headless].[CoordinationLiveness];"

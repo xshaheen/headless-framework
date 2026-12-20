@@ -165,8 +165,8 @@ public sealed class JobsShutdownWriteOutcomeTests : TestBase
                 .Returns(Task.FromResult<bool?>(false));
             var outcome =
                 write == ShutdownWrite.Throws
-                    ? Task.FromException<int>(new TimeoutException("store unreachable"))
-                    : Task.FromResult(0);
+                    ? Task.FromException<JobStatus?>(new TimeoutException("store unreachable"))
+                    : Task.FromResult<JobStatus?>(null);
             manager.ReleaseInProgressAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>()).Returns(outcome);
             manager
                 .SettleInterruptedAsync(

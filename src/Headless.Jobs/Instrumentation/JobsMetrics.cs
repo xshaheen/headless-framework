@@ -115,6 +115,12 @@ internal sealed class JobsMetrics
     /// <summary>The claim strategy that lost the row: <c>postgresql</c>, <c>sqlserver</c>, or <c>cas</c>.</summary>
     internal const string TagClaimStrategy = "headless.jobs.claim.strategy";
 
+    /// <summary>Persisted workflow instances that reached a terminal status.</summary>
+    internal const string WorkflowCompletionsName = "headless.jobs.workflow.completions";
+
+    /// <summary>The workflow's terminal outcome: <c>succeeded</c>, <c>failed</c>, or <c>cancelled</c>.</summary>
+    internal const string TagWorkflowOutcome = "headless.jobs.workflow.outcome";
+
     internal const string OutcomeSucceeded = "succeeded";
 
     internal const string OutcomeFailed = "failed";
@@ -206,6 +212,7 @@ internal sealed class JobsMetrics
     private readonly Counter<long> _claimConflicts;
     private readonly Counter<long> _postCommitSignalsDropped;
     private readonly Counter<long> _fingerprintSweepDeferred;
+    private readonly Counter<long> _workflowCompletions;
 
     private JobsMetrics(Meter meter)
     {
@@ -256,6 +263,11 @@ internal sealed class JobsMetrics
             PostCommitSignalsDroppedName,
             unit: "{signal}",
             description: "Coordinated post-commit signals dropped before the worker ran them; the poll sweep recovers the row."
+        );
+        _workflowCompletions = meter.CreateCounter<long>(
+            WorkflowCompletionsName,
+            unit: "{workflow}",
+            description: "Workflow instances that reached a terminal outcome, tagged by root function and outcome."
         );
         _fingerprintSweepDeferred = meter.CreateCounter<long>(
             FingerprintSweepDeferredName,
@@ -452,6 +464,32 @@ internal sealed class JobsMetrics
         }
 
         _claimConflicts.Add(count, new TagList { { TagClaimStrategy, strategy } });
+    }
+
+    internal void WorkflowCompleted(JobsFunctionTagBound functions, string rootFunction, JobWorkflowStatus status)
+    {
+        if (!_workflowCompletions.Enabled)
+        {
+            return;
+        }
+
+        var outcome = status switch
+        {
+            JobWorkflowStatus.Succeeded => OutcomeSucceeded,
+            JobWorkflowStatus.Failed => OutcomeFailed,
+            JobWorkflowStatus.Cancelled => OutcomeCancelled,
+            _ => null,
+        };
+
+        if (outcome is null)
+        {
+            return;
+        }
+
+        _workflowCompletions.Add(
+            1,
+            new TagList { { TagFunction, functions.Tag(rootFunction) }, { TagWorkflowOutcome, outcome } }
+        );
     }
 
     /// <summary>

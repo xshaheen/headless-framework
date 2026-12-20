@@ -365,6 +365,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             RetryIntervals = timeJob.RetryIntervals,
             TenantId = timeJob.TenantId,
             ParentId = timeJob.ParentId,
+            WorkflowId = timeJob.WorkflowId,
             JoinId = timeJob.JoinId,
             JoinPolicy = timeJob.JoinPolicy,
             ExecutionTime = timeJob.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
@@ -401,6 +402,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             TenantId = child.TenantId,
             RetryIntervals = child.RetryIntervals,
             ParentId = child.ParentId,
+            WorkflowId = child.WorkflowId,
             RunCondition = child.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,
             ClaimGeneration = child.Lease.Generation,
@@ -1073,6 +1075,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         {
             resource.Status = JobStatus.InProgress;
 
+            if (JobContract.IsWorkflowCompletionFunction(resource.FunctionName))
+            {
+                continue;
+            }
+
             _NotifyStateChanged(
                 resource.JobId,
                 resource.Type,
@@ -1116,11 +1123,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 return;
             }
 
-            await Task.WhenAll(
-                    persistenceProvider.ReleaseAcquiredCronJobOccurrencesAsync([], liveOwner, cancellationToken),
-                    persistenceProvider.ReleaseAcquiredTimeJobsAsync([], liveOwner, cancellationToken)
-                )
-                .ConfigureAwait(false);
+            var cronTask = persistenceProvider.ReleaseAcquiredCronJobOccurrencesAsync([], liveOwner, cancellationToken);
+            var timeTask = persistenceProvider.ReleaseAcquiredTimeJobsAsync([], liveOwner, cancellationToken);
+            await Task.WhenAll(cronTask, timeTask).ConfigureAwait(false);
+            await _HandleCancelledReleasedTimeJobsAsync(await timeTask.ConfigureAwait(false)).ConfigureAwait(false);
             return;
         }
 
@@ -1144,18 +1150,51 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 .OfType<FencedRow<Guid>>()
                 .ToArray();
 
-            await Task.WhenAll(
-                    cronJobIds.Length != 0
-                        ? persistenceProvider.ReleaseAcquiredCronJobOccurrencesAsync(
-                            cronJobIds,
-                            claimOwner,
-                            cancellationToken
-                        )
-                        : Task.CompletedTask,
-                    timeJobIds.Length != 0
-                        ? persistenceProvider.ReleaseAcquiredTimeJobsAsync(timeJobIds, claimOwner, cancellationToken)
-                        : Task.CompletedTask
-                )
+            var cronTask =
+                cronJobIds.Length != 0
+                    ? persistenceProvider.ReleaseAcquiredCronJobOccurrencesAsync(
+                        cronJobIds,
+                        claimOwner,
+                        cancellationToken
+                    )
+                    : Task.CompletedTask;
+            var timeTask =
+                timeJobIds.Length != 0
+                    ? persistenceProvider.ReleaseAcquiredTimeJobsAsync(timeJobIds, claimOwner, cancellationToken)
+                    : Task.FromResult(Array.Empty<CancelledReleasedTimeJob>());
+
+            await Task.WhenAll(cronTask, timeTask).ConfigureAwait(false);
+            await _HandleCancelledReleasedTimeJobsAsync(await timeTask.ConfigureAwait(false)).ConfigureAwait(false);
+        }
+    }
+
+    private async Task _HandleCancelledReleasedTimeJobsAsync(CancelledReleasedTimeJob[] cancelled)
+    {
+        if (cancelled is not { Length: > 0 })
+        {
+            return;
+        }
+
+        foreach (var item in cancelled)
+        {
+            if (JobContract.IsWorkflowCompletionFunction(item.Function))
+            {
+                continue;
+            }
+
+            _NotifyStateChanged(
+                item.Id,
+                JobType.TimeJob,
+                JobStatus.Cancelled,
+                item.ParentId,
+                item.Function,
+                item.RetryCount
+            );
+
+            await _NotifyBestEffortAsync(() => notificationHubSender.CanceledJobNotifyAsync(item.Id), item.Id)
+                .ConfigureAwait(false);
+
+            await _ReconcileAfterTerminalSettlementAsync(item.Id, item.ParentId, item.JoinId, item.WorkflowId)
                 .ConfigureAwait(false);
         }
     }
@@ -1182,12 +1221,19 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             affected = await persistenceProvider
                 .UpdateTimeJobAsync(functionContext, cancellationToken)
                 .ConfigureAwait(false);
-            await notificationHubSender
-                .UpdateTimeJobFromExecutionState<TTimeJob>(functionContext)
-                .ConfigureAwait(false);
+            if (!JobContract.IsWorkflowCompletionFunction(functionContext.FunctionName))
+            {
+                await notificationHubSender
+                    .UpdateTimeJobFromExecutionState<TTimeJob>(functionContext)
+                    .ConfigureAwait(false);
+            }
         }
 
-        if (affected > 0 && functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status)))
+        if (
+            affected > 0
+            && functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status))
+            && !JobContract.IsWorkflowCompletionFunction(functionContext.FunctionName)
+        )
         {
             _NotifyStateChanged(
                 functionContext.JobId,
@@ -1223,39 +1269,58 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 .ConfigureAwait(false);
     }
 
-    public async Task<int> ReleaseInProgressAsync(
+    public async Task<JobStatus?> ReleaseInProgressAsync(
         JobExecutionState context,
         CancellationToken cancellationToken = default
     )
     {
         if (context.ClaimedRow is not { } row)
         {
-            return 0;
+            return null;
         }
 
-        var affected =
-            context.Type == JobType.CronJobOccurrence
-                ? await persistenceProvider
-                    .ReleaseInProgressCronJobOccurrenceAsync(row, cancellationToken)
-                    .ConfigureAwait(false)
-                : await persistenceProvider.ReleaseInProgressTimeJobAsync(row, cancellationToken).ConfigureAwait(false);
+        JobStatus? writtenStatus;
+        if (context.Type == JobType.CronJobOccurrence)
+        {
+            var affected = await persistenceProvider
+                .ReleaseInProgressCronJobOccurrenceAsync(row, cancellationToken)
+                .ConfigureAwait(false);
+            writtenStatus = affected > 0 ? JobStatus.Idle : null;
+        }
+        else
+        {
+            writtenStatus = await persistenceProvider
+                .ReleaseInProgressTimeJobAsync(row, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
-        if (affected > 0)
+        if (writtenStatus is { } status && !JobContract.IsWorkflowCompletionFunction(context.FunctionName))
         {
             _NotifyStateChanged(
                 context.JobId,
                 context.Type,
-                JobStatus.Idle,
+                status,
                 context.ParentId,
                 context.FunctionName,
                 context.RetryCount
             );
+
+            if (ChainRunConditionRules.IsTerminal(status))
+            {
+                await _ReconcileAfterTerminalSettlementAsync(
+                        context.JobId,
+                        context.ParentId,
+                        context.JoinId,
+                        context.WorkflowId
+                    )
+                    .ConfigureAwait(false);
+            }
         }
 
-        return affected;
+        return writtenStatus;
     }
 
-    public async Task<int> SettleInterruptedAsync(
+    public async Task<JobStatus?> SettleInterruptedAsync(
         JobExecutionState context,
         TimeSpan? retryAfter,
         CancellationToken cancellationToken = default
@@ -1263,16 +1328,52 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     {
         if (context.ClaimedRow is not { } row)
         {
-            return 0;
+            return null;
         }
 
-        return context.Type == JobType.CronJobOccurrence
-            ? await persistenceProvider
+        JobStatus? writtenStatus;
+        if (context.Type == JobType.CronJobOccurrence)
+        {
+            var affected = await persistenceProvider
                 .SettleInterruptedCronJobOccurrenceAsync(row, _HostShutdownReason, cancellationToken)
-                .ConfigureAwait(false)
-            : await persistenceProvider
+                .ConfigureAwait(false);
+            writtenStatus = affected > 0 ? JobStatus.Idle : null;
+        }
+        else
+        {
+            writtenStatus = await persistenceProvider
                 .SettleInterruptedTimeJobAsync(row, _HostShutdownReason, retryAfter, cancellationToken)
                 .ConfigureAwait(false);
+        }
+
+        if (
+            writtenStatus is { } status
+            && context.Type == JobType.TimeJob
+            && !JobContract.IsWorkflowCompletionFunction(context.FunctionName)
+        )
+        {
+            _NotifyStateChanged(
+                context.JobId,
+                context.Type,
+                status,
+                context.ParentId,
+                context.FunctionName,
+                context.RetryCount
+            );
+
+            if (ChainRunConditionRules.IsTerminal(status))
+            {
+                await _ReconcileAfterTerminalSettlementAsync(
+                        context.JobId,
+                        context.ParentId,
+                        context.JoinId,
+                        context.WorkflowId
+                    )
+                    .ConfigureAwait(false);
+            }
+        }
+
+        return writtenStatus;
     }
 
     // The failed attempt the executor recorded on the state for a deferred retry, or null when it recorded none.
@@ -1281,7 +1382,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         return context.PropertiesToUpdate.Contains(nameof(JobExecutionState.AttemptEnd)) ? context.AttemptEnd : null;
     }
 
-    public async Task<int> RescheduleRetryAsync(
+    public async Task<JobStatus?> RescheduleRetryAsync(
         JobExecutionState context,
         int retryCount,
         TimeSpan retryAfter,
@@ -1290,34 +1391,87 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     {
         if (context.ClaimedRow is not { } row)
         {
-            return 0;
+            return null;
         }
 
-        var affected = await persistenceProvider
+        var writtenStatus = await persistenceProvider
             .RescheduleTimeJobRetryAsync(row, retryCount, retryAfter, _FailedAttempt(context), cancellationToken)
             .ConfigureAwait(false);
 
-        if (affected > 0)
+        if (writtenStatus is { } status)
         {
-            _NotifyStateChanged(
-                context.JobId,
-                context.Type,
-                JobStatus.Idle,
-                context.ParentId,
-                context.FunctionName,
-                retryCount,
-                context.ExceptionDetails
-            );
+            var isCompletion = JobContract.IsWorkflowCompletionFunction(context.FunctionName);
+            if (!isCompletion)
+            {
+                _NotifyStateChanged(
+                    context.JobId,
+                    context.Type,
+                    status,
+                    context.ParentId,
+                    context.FunctionName,
+                    retryCount,
+                    status == JobStatus.Cancelled ? null : context.ExceptionDetails
+                );
+            }
 
-            // The store stamped the due time on its own clock, so this node has no store-domain instant to hand
-            // RestartIfNeeded. One unconditional re-poll peeks the row on the store clock and plans the wake from it.
-            serviceProvider.GetService<IJobsHostScheduler>()?.Restart();
+            if (ChainRunConditionRules.IsTerminal(status))
+            {
+                if (!isCompletion)
+                {
+                    await notificationHubSender.CanceledJobNotifyAsync(context.JobId).ConfigureAwait(false);
+                    await _ReconcileAfterTerminalSettlementAsync(
+                            context.JobId,
+                            context.ParentId,
+                            context.JoinId,
+                            context.WorkflowId
+                        )
+                        .ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                // The store stamped the due time on its own clock, so this node has no store-domain instant to hand
+                // RestartIfNeeded. One unconditional re-poll peeks the row on the store clock and plans the wake from it.
+                serviceProvider.GetService<IJobsHostScheduler>()?.Restart();
 
-            // The row left InProgress and the node stays up, so an open dashboard must refresh now, not after the wait.
-            await notificationHubSender.UpdateTimeJobFromExecutionState<TTimeJob>(context).ConfigureAwait(false);
+                if (!isCompletion)
+                {
+                    // The row left InProgress and the node stays up, so an open dashboard must refresh now, not after the wait.
+                    await notificationHubSender
+                        .UpdateTimeJobFromExecutionState<TTimeJob>(context)
+                        .ConfigureAwait(false);
+                }
+            }
         }
 
-        return affected;
+        return writtenStatus;
+    }
+
+    private async Task _ReconcileAfterTerminalSettlementAsync(
+        Guid jobId,
+        Guid? parentId,
+        Guid? joinId,
+        Guid? workflowId
+    )
+    {
+        try
+        {
+            await ApplyParentTerminalRunConditionsAsync(jobId, CancellationToken.None).ConfigureAwait(false);
+
+            if (joinId is not null && parentId is { } fanOutId)
+            {
+                await ReleaseCompletedJoinAsync(fanOutId, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            if (workflowId is { } wfId)
+            {
+                await ReleaseWorkflowCompletionAsync(wfId, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception)
+        {
+            logger.LogTimedChildReconcileAfterCancellationFailed(exception, jobId);
+        }
     }
 
     public async Task<JobLeaseRenewalResult> RenewLeaseAsync(
@@ -1406,6 +1560,19 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         try
         {
             await ApplyParentTerminalRunConditionsAsync(jobId, CancellationToken.None).ConfigureAwait(false);
+
+            var cancelledJob = await persistenceProvider
+                .GetTimeJobByIdAsync(jobId, CancellationToken.None)
+                .ConfigureAwait(false);
+            if (cancelledJob?.JoinId is not null && cancelledJob.ParentId is { } fanOutId)
+            {
+                await ReleaseCompletedJoinAsync(fanOutId, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            if (cancelledJob?.WorkflowId is { } workflowId)
+            {
+                await ReleaseWorkflowCompletionAsync(workflowId, CancellationToken.None).ConfigureAwait(false);
+            }
         }
         catch (Exception exception)
         {
@@ -1446,6 +1613,21 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             {
                 logger.LogTimedChildReconcileAfterCancellationFailed(exception, cancelledId);
             }
+        }
+
+        try
+        {
+            var fanOutJob = await persistenceProvider
+                .GetTimeJobByIdAsync(fanOutId, CancellationToken.None)
+                .ConfigureAwait(false);
+            if (fanOutJob?.WorkflowId is { } workflowId)
+            {
+                await ReleaseWorkflowCompletionAsync(workflowId, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception)
+        {
+            logger.LogTimedChildReconcileAfterCancellationFailed(exception, fanOutId);
         }
 
         return true;
@@ -2234,6 +2416,28 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     {
         var earliest = await persistenceProvider
             .ReleaseCompletedJoinAsync(fanOutId, cancellationToken)
+            .ConfigureAwait(false);
+
+        _WakeSchedulerFor(earliest);
+    }
+
+    public Task<WorkflowCompletionResult> CompleteWorkflowAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (context.ClaimedRow is not { } row || context.WorkflowId is not { } workflowId)
+        {
+            return Task.FromResult(WorkflowCompletionResult.Lost);
+        }
+
+        return persistenceProvider.CompleteWorkflowAsync(row, workflowId, cancellationToken);
+    }
+
+    public async Task ReleaseWorkflowCompletionAsync(Guid workflowId, CancellationToken cancellationToken = default)
+    {
+        var earliest = await persistenceProvider
+            .ReleaseWorkflowCompletionAsync(workflowId, cancellationToken)
             .ConfigureAwait(false);
 
         _WakeSchedulerFor(earliest);
