@@ -234,6 +234,26 @@ internal static partial class TusS3LoggerExtensions
     );
 
     [LoggerMessage(
+        EventId = 3333,
+        EventName = "S3UnownedCompletedRecordRemoved",
+        Level = LogLevel.Information,
+        Message = "Deleted the completed record of file {FileId}: its completion lost to a request that removed the upload"
+    )]
+    internal static partial void LogS3UnownedCompletedRecordRemoved(this ILogger logger, string fileId);
+
+    [LoggerMessage(
+        EventId = 3334,
+        EventName = "S3UnownedCompletedRecordRemoveFailed",
+        Level = LogLevel.Warning,
+        Message = "Failed to delete the completed record of file {FileId} after its completion lost to a request that removed the upload; it remains in the bucket"
+    )]
+    internal static partial void LogS3UnownedCompletedRecordRemoveFailed(
+        this ILogger logger,
+        Exception e,
+        string fileId
+    );
+
+    [LoggerMessage(
         EventId = 3291,
         EventName = "S3FailedToGetContent",
         Level = LogLevel.Error,

@@ -81,7 +81,7 @@ public sealed partial class TusS3Store
         {
             null => null,
             {
-                Status: TusS3UploadStatus.Completing or TusS3UploadStatus.Committing,
+                Status: TusS3UploadStatus.Completing or TusS3UploadStatus.Committing or TusS3UploadStatus.Committed,
                 CompletingFromDeclaredLength: true,
             } => null,
             var state => state.UploadLength,
@@ -114,7 +114,7 @@ public sealed partial class TusS3Store
         {
             null => 0,
             {
-                Status: TusS3UploadStatus.Completing or TusS3UploadStatus.Committing,
+                Status: TusS3UploadStatus.Completing or TusS3UploadStatus.Committing or TusS3UploadStatus.Committed,
                 PreFinalOffset: { } preFinalOffset,
             } => preFinalOffset,
             var state => state.Offset,
@@ -182,7 +182,15 @@ public sealed partial class TusS3Store
 
         var upload = await _stateStore.LoadAsync(keys, fileId, cancellationToken).ConfigureAwait(false);
 
-        return upload?.State is { Status: not (TusS3UploadStatus.Completing or TusS3UploadStatus.Committing) } state
+        return
+            upload?.State
+                is {
+                    Status: not (
+                        TusS3UploadStatus.Completing
+                        or TusS3UploadStatus.Committing
+                        or TusS3UploadStatus.Committed
+                    ),
+                } state
             ? state.ExpiresAt
             : null;
     }
@@ -317,7 +325,7 @@ public sealed partial class TusS3Store
     {
         return state
                 is {
-                    Status: not TusS3UploadStatus.Committing,
+                    Status: not (TusS3UploadStatus.Committing or TusS3UploadStatus.Committed),
                     MultipartUploadId: not null,
                     MultipartUploadCreatedAt: { } createdAt,
                 }

@@ -9,7 +9,11 @@ namespace Headless.Tus.Internal;
 /// </summary>
 internal sealed class TusS3UploadState
 {
-    /// <summary>The schema this build writes. A reader refuses a newer one instead of dropping fields it cannot see.</summary>
+    /// <summary>
+    /// The schema this build writes. A reader refuses a newer one instead of dropping fields it cannot see.
+    /// <see cref="TusS3StateStore.CommitCompletionAsync"/> copies a committing state straight into the completed
+    /// record, so <see cref="TusS3CompletedRecord.CurrentSchemaVersion"/> must stay at least this version.
+    /// </summary>
     public const int CurrentSchemaVersion = 1;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
@@ -51,9 +55,9 @@ internal sealed class TusS3UploadState
     public TusS3UploadStatus Status { get; set; } = TusS3UploadStatus.Active;
 
     /// <summary>
-    /// While <see cref="TusS3UploadStatus.Completing"/> or <see cref="TusS3UploadStatus.Committing"/>, the offset
-    /// reported to the client: the offset before the final PATCH, so a client whose final PATCH was interrupted re-sends
-    /// it and the completion finishes.
+    /// While <see cref="TusS3UploadStatus.Completing"/>, <see cref="TusS3UploadStatus.Committing"/>, or
+    /// <see cref="TusS3UploadStatus.Committed"/>, the offset reported to the client: the offset before the final PATCH,
+    /// so a client whose final PATCH was interrupted re-sends it and the completion finishes.
     /// </summary>
     public long? PreFinalOffset { get; set; }
 
@@ -115,6 +119,14 @@ internal enum TusS3UploadStatus
     /// not delete a finished object whose completion is about to report success.
     /// </summary>
     Committing = 3,
+
+    /// <summary>
+    /// Both the finished object and the completed record are written; only deleting the state object and any leftover
+    /// tail segments remains. Reads expose the upload as complete immediately, and the expiry sweep cleans up only the
+    /// leftover working set without touching the finished object or completed record, so a completion that stops after
+    /// committing never leaves the upload stuck or removes its data.
+    /// </summary>
+    Committed = 4,
 }
 
 internal enum TusS3ConcatKind

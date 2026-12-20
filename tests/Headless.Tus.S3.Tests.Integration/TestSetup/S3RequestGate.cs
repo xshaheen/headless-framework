@@ -18,7 +18,7 @@ internal sealed class S3RequestGate : DelegatingHandler
     private readonly ConcurrentDictionary<string, int> _counts = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _release = new(0);
     private readonly Channel<string> _arrivals = Channel.CreateUnbounded<string>();
-    private volatile Armed? _armed;
+    private volatile Func<HttpRequestMessage, bool>? _armed;
     private volatile Func<HttpRequestMessage, bool>? _fail;
     private volatile Func<HttpRequestMessage, bool>? _landThenReject;
     private int _total;
@@ -50,7 +50,16 @@ internal sealed class S3RequestGate : DelegatingHandler
     /// </summary>
     public void Arm(string operation, string keySuffix)
     {
-        _armed = new Armed(operation, keySuffix);
+        Arm(request =>
+            string.Equals(S3Operation.Of(request), operation, StringComparison.Ordinal)
+            && (request.RequestUri?.AbsolutePath ?? "").EndsWith(keySuffix, StringComparison.Ordinal)
+        );
+    }
+
+    /// <summary>Holds every request <paramref name="predicate" /> matches until <see cref="Disarm" />.</summary>
+    public void Arm(Func<HttpRequestMessage, bool> predicate)
+    {
+        _armed = predicate;
     }
 
     public void Disarm()
@@ -130,11 +139,7 @@ internal sealed class S3RequestGate : DelegatingHandler
         var armed = _armed;
         var key = request.RequestUri?.AbsolutePath ?? "";
 
-        if (
-            armed is not null
-            && string.Equals(armed.Operation, operation, StringComparison.Ordinal)
-            && key.EndsWith(armed.KeySuffix, StringComparison.Ordinal)
-        )
+        if (armed is not null && armed(request))
         {
             await _arrivals.Writer.WriteAsync(key, cancellationToken).ConfigureAwait(false);
             await _release.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -152,8 +157,6 @@ internal sealed class S3RequestGate : DelegatingHandler
 
         base.Dispose(disposing);
     }
-
-    private sealed record Armed(string Operation, string KeySuffix);
 }
 
 /// <summary>Names the S3 operation an HTTP request performs, from its method, query, and headers.</summary>

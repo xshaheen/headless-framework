@@ -43,7 +43,7 @@ public sealed partial class TusS3Store
             { State: { Status: not TusS3UploadStatus.Gone } state } => new TusS3File(
                 fileId,
                 state.Metadata,
-                isComplete: false,
+                isComplete: state.Status == TusS3UploadStatus.Committed,
                 _s3,
                 _options,
                 keys,
