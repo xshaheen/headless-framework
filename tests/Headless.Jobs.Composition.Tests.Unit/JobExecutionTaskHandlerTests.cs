@@ -393,8 +393,8 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         if (string.Equals(scenario, "durable-cancel-fenced", StringComparison.Ordinal))
         {
             manager
-                .IsTimeJobCancellationRequestedAsync(default, AbortToken)
-                .ReturnsForAnyArgs(Task.FromResult<bool?>(true));
+                .RenewLeaseAsync(default!, AbortToken)
+                .ReturnsForAnyArgs(Task.FromResult(JobLeaseRenewalResult.Cancelled));
         }
 
         var childRan = false;

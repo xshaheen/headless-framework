@@ -1608,6 +1608,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         // snake case.
         var race = new DbCommandRaceInterceptor(command =>
             armed
+            && command.Transaction is not null
             && (
                 command.CommandText.Contains("RunCondition", StringComparison.Ordinal)
                 || command.CommandText.Contains("run_condition", StringComparison.Ordinal)
@@ -1640,6 +1641,88 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         (await _ReadNodeAsync(grandchild.Id, ct))
             .Status.Should()
             .Be(JobStatus.Idle, "the child matched its run condition, so nothing below it is skipped");
+    }
+
+    [Fact]
+    public virtual async Task apply_parent_terminal_run_conditions_skips_transaction_when_parent_has_no_timed_children()
+    {
+        var ct = AbortToken;
+        var counter = new _CommandCounterInterceptor();
+        await using var host = await fixture.StartHostAsync(
+            "chain-childless-probe",
+            start: false,
+            interceptor: counter,
+            cancellationToken: ct
+        );
+
+        var root = _NewJob("childless-root", executionTime: null);
+        root.Status = JobStatus.Succeeded;
+        await host.Persistence.AddTimeJobsAsync([root], ct);
+
+        counter.Reset();
+        var earliest = await host.Persistence.ApplyParentTerminalRunConditionsAsync(root.Id, ct);
+
+        earliest.Should().BeNull();
+        counter.CommandsWithTransaction.Should().Be(0, "a childless parent must not open a reconcile transaction");
+        counter.TotalCommands.Should().Be(1, "a childless parent should run only the single non-transactional probe");
+    }
+
+    private sealed class _CommandCounterInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private int _totalCommands;
+        private int _commandsWithTransaction;
+
+        public int TotalCommands => Volatile.Read(ref _totalCommands);
+
+        public int CommandsWithTransaction => Volatile.Read(ref _commandsWithTransaction);
+
+        public void Reset()
+        {
+            Volatile.Write(ref _totalCommands, 0);
+            Volatile.Write(ref _commandsWithTransaction, 0);
+        }
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            _Record(command);
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<object>> ScalarExecutingAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<object> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            _Record(command);
+            return base.ScalarExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> NonQueryExecutingAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            _Record(command);
+            return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        private void _Record(System.Data.Common.DbCommand command)
+        {
+            Interlocked.Increment(ref _totalCommands);
+            if (command.Transaction is not null)
+            {
+                Interlocked.Increment(ref _commandsWithTransaction);
+            }
+        }
     }
 
     // Two hosts on one database are two nodes. A lease is judged on the database clock, so a lapse rewrites the

@@ -269,6 +269,48 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         throw new NotSupportedException($"{GetType().Name} does not support Jobs dashboard reads.");
     }
 
+    /// <summary>Returns the runs of <paramref name="kind"/> matching <paramref name="ids"/>, keyed by identifier.</summary>
+    /// <param name="kind">The table to read.</param>
+    /// <param name="ids">The identifiers to look up.</param>
+    /// <param name="cancellationToken">Token that aborts the query.</param>
+    /// <returns>The matching runs keyed by identifier; missing identifiers are omitted.</returns>
+    /// <remarks>Default method built on <see cref="GetJobRunAsync"/>; relational providers batch the lookup.</remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="ids"/> is <see langword="null"/>.</exception>
+    /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    async Task<IReadOnlyDictionary<Guid, JobRunSummary>> GetJobRunsAsync(
+        JobRunKind kind,
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(ids);
+
+        if (ids.Count == 0)
+        {
+            return new Dictionary<Guid, JobRunSummary>();
+        }
+
+        var result = new Dictionary<Guid, JobRunSummary>(ids.Count);
+
+        foreach (var id in ids)
+        {
+            if (result.ContainsKey(id))
+            {
+                continue;
+            }
+
+            var run = await GetJobRunAsync(id, cancellationToken).ConfigureAwait(false);
+
+            if (run is not null && run.Kind == kind)
+            {
+                result[id] = run;
+            }
+        }
+
+        return result;
+    }
+
     /// <summary>Returns the cron occurrence with the given identifier.</summary>
     /// <param name="id">The occurrence's identifier.</param>
     /// <param name="cancellationToken">Token that aborts the query.</param>

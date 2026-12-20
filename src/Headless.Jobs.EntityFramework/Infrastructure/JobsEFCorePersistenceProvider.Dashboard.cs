@@ -168,6 +168,63 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyDictionary<Guid, JobRunSummary>> GetJobRunsAsync(
+        JobRunKind kind,
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(ids);
+
+        if (ids.Count == 0)
+        {
+            return new Dictionary<Guid, JobRunSummary>();
+        }
+
+        Guid[] distinctIds = [.. ids.Distinct()];
+        var result = new Dictionary<Guid, JobRunSummary>(distinctIds.Length);
+
+        await using var dbContext = await DbContextFactory
+            .CreateDbContextAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        const int chunkSize = 500;
+        for (var offset = 0; offset < distinctIds.Length; offset += chunkSize)
+        {
+            var chunk =
+                offset == 0 && distinctIds.Length <= chunkSize
+                    ? distinctIds
+                    : distinctIds[offset..Math.Min(offset + chunkSize, distinctIds.Length)];
+
+            var rows =
+                kind == JobRunKind.TimeJob
+                    ? await _ProjectTimeJobs(
+                            dbContext
+                                .Set<TTimeJob>()
+                                .AsNoTracking()
+                                .WhereVisibleTimeJob()
+                                .Where(x => chunk.Contains(x.Id))
+                        )
+                        .ToArrayAsync(cancellationToken)
+                        .ConfigureAwait(false)
+                    : await _ProjectOccurrences(
+                            dbContext
+                                .Set<CronJobOccurrenceEntity<TCronJob>>()
+                                .AsNoTracking()
+                                .Where(x => chunk.Contains(x.Id))
+                        )
+                        .ToArrayAsync(cancellationToken)
+                        .ConfigureAwait(false);
+
+            foreach (var row in rows)
+            {
+                result[row.Id] = row;
+            }
+        }
+
+        return result;
+    }
+
     public async Task<CronJobOccurrenceEntity<TCronJob>?> GetCronJobOccurrenceByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default

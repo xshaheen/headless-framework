@@ -406,7 +406,9 @@ internal sealed class JobsExecutionTaskHandler
         // already running, so an in-process retry would read as a lost lease.
         context.ResetUpdateProps();
 
-        if (!await _VerifyLeaseBeforeExecutionAsync(context, isChild, cancellationToken).ConfigureAwait(false))
+        var leaseVerification = await _VerifyLeaseBeforeExecutionAsync(context, isChild, cancellationToken)
+            .ConfigureAwait(false);
+        if (!leaseVerification.Verified)
         {
             return;
         }
@@ -613,38 +615,9 @@ internal sealed class JobsExecutionTaskHandler
         {
             if (context.Type == JobType.TimeJob)
             {
-                bool? cancellationRequested;
-                try
-                {
-                    cancellationRequested = await _internalJobsManager
-                        .IsTimeJobCancellationRequestedAsync(context.JobId, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    // The stop's cancel point can land before the function was ever invoked.
-                    if (_IsDraining(isChild))
-                    {
-                        await releaseForDrainAsync().ConfigureAwait(false);
-                    }
-
-                    return;
-                }
-                catch (Exception exception)
-                {
-                    _logger.LogJobCancellationInitialObservationFailed(exception, context.JobId, context.FunctionName);
-                    return;
-                }
-
-                if (cancellationRequested is null)
-                {
-                    context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
-                    _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
-                    _logger.LogJobLeaseLostBeforeExecution(context.JobId, context.FunctionName);
-                    return;
-                }
-
-                if (cancellationRequested.Value)
+                // Durable cancellation was already read atomically by the pre-execution lease renewal statement above,
+                // avoiding a separate IsTimeJobCancellationRequestedAsync round-trip on every TimeJob start.
+                if (leaseVerification.CancellationRequested)
                 {
                     _cancellationRegistry.TrySignalDurableCancellation(cancellationRegistration);
                 }
@@ -1763,7 +1736,11 @@ internal sealed class JobsExecutionTaskHandler
             return;
         }
 
-        if (!await _VerifyLeaseBeforeExecutionAsync(context, isChild: false, cancellationToken).ConfigureAwait(false))
+        if (
+            !(
+                await _VerifyLeaseBeforeExecutionAsync(context, isChild: false, cancellationToken).ConfigureAwait(false)
+            ).Verified
+        )
         {
             return;
         }
@@ -2234,7 +2211,10 @@ internal sealed class JobsExecutionTaskHandler
         bool CancellationRequested = false
     );
 
-    private async Task<bool> _VerifyLeaseBeforeExecutionAsync(
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct LeaseVerification(bool Verified, bool CancellationRequested = false);
+
+    private async Task<LeaseVerification> _VerifyLeaseBeforeExecutionAsync(
         JobExecutionState context,
         bool isChild,
         CancellationToken cancellationToken
@@ -2255,13 +2235,13 @@ internal sealed class JobsExecutionTaskHandler
                 _logger.LogJobLeaseLostBeforeExecution(context.JobId, context.FunctionName);
             }
 
-            return false;
+            return new(Verified: false);
         }
 
         var renewal = await _TryRenewLeaseAsync(context, cancellationToken).ConfigureAwait(false);
         if (renewal.Loss is not { } loss)
         {
-            return true;
+            return new(Verified: true, CancellationRequested: renewal.CancellationRequested);
         }
 
         if (renewal.Error is not null)
@@ -2272,7 +2252,7 @@ internal sealed class JobsExecutionTaskHandler
         context.MarkLeaseLost(loss);
         _logger.LogJobLeaseLostBeforeExecution(context.JobId, context.FunctionName);
 
-        return false;
+        return new(Verified: false);
     }
 
     private async Task _ReleaseUnstartedOnUnknownMembershipAsync(JobExecutionState context)
@@ -2531,19 +2511,6 @@ internal static partial class JobsExecutionTaskHandlerLog
         Guid jobId,
         string function,
         double timeoutSeconds
-    );
-
-    [LoggerMessage(
-        EventId = 3111,
-        Level = LogLevel.Warning,
-        Message = "Initial durable-cancellation observation failed for job {JobId} ({Function}); user code was not "
-            + "started and the row remains InProgress for recovery."
-    )]
-    internal static partial void LogJobCancellationInitialObservationFailed(
-        this ILogger logger,
-        Exception exception,
-        Guid jobId,
-        string function
     );
 
     [LoggerMessage(

@@ -82,6 +82,50 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(_cronOccurrences.TryGetValue(id, out var occurrence) ? _Summary(occurrence) : null);
     }
 
+    public Task<IReadOnlyDictionary<Guid, JobRunSummary>> GetJobRunsAsync(
+        JobRunKind kind,
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(ids);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (ids.Count == 0)
+        {
+            return Task.FromResult<IReadOnlyDictionary<Guid, JobRunSummary>>(new Dictionary<Guid, JobRunSummary>());
+        }
+
+        var result = new Dictionary<Guid, JobRunSummary>(ids.Count);
+
+        if (kind == JobRunKind.TimeJob)
+        {
+            foreach (var id in ids)
+            {
+                if (
+                    !result.ContainsKey(id)
+                    && _timeJobs.TryGetValue(id, out var job)
+                    && !JobContract.IsWorkflowCompletionFunction(job.Function)
+                )
+                {
+                    result[id] = _Summary(job);
+                }
+            }
+        }
+        else
+        {
+            foreach (var id in ids)
+            {
+                if (!result.ContainsKey(id) && _cronOccurrences.TryGetValue(id, out var occurrence))
+                {
+                    result[id] = _Summary(occurrence);
+                }
+            }
+        }
+
+        return Task.FromResult<IReadOnlyDictionary<Guid, JobRunSummary>>(result);
+    }
+
     public Task<CronJobOccurrenceEntity<TCronJob>?> GetCronJobOccurrenceByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default
