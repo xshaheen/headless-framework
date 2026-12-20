@@ -32,13 +32,12 @@ public sealed class EfFeatureValueRecordRepositoryUnitOfWorkTests
             .GetAllAsync<FeatureValueCacheItem>(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<string, CacheValue<FeatureValueCacheItem>>(StringComparer.Ordinal));
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<FeatureValueCacheItem>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, FeatureValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(true);
+            .Returns(call => call.ArgAt<IDictionary<string, FeatureValueCacheItem>>(0).Count);
 
         services.AddHeadlessFeatures(setup => setup.UseEntityFramework<FeaturesDbContext>());
         services.AddSingleton(_cache);
@@ -101,9 +100,8 @@ public sealed class EfFeatureValueRecordRepositoryUnitOfWorkTests
     {
         _cache
             .When(x =>
-                x.TryInsertAsync(
-                    Arg.Any<string>(),
-                    Arg.Any<FeatureValueCacheItem>(),
+                x.TryInsertAllAsync(
+                    Arg.Any<IDictionary<string, FeatureValueCacheItem>>(),
                     Arg.Any<TimeSpan?>(),
                     Arg.Any<CancellationToken>()
                 )
@@ -132,19 +130,23 @@ public sealed class EfFeatureValueRecordRepositoryUnitOfWorkTests
         await store.DeleteAsync(name, "Tenant", providerKey: null, AbortToken);
 
         (await Repository.FindAllAsync(name, "Tenant", null, AbortToken)).Should().BeEmpty();
+        var nullKey = FeatureValueCacheItem.CalculateCacheKey(name, "Tenant", null);
+        var tenantKey = FeatureValueCacheItem.CalculateCacheKey(name, "Tenant", "t1");
         await _cache
             .Received(1)
-            .TryInsertAsync(
-                FeatureValueCacheItem.CalculateCacheKey(name, "Tenant", null),
-                Arg.Is<FeatureValueCacheItem>(item => item.Value == null),
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, FeatureValueCacheItem>>(items =>
+                    items.ContainsKey(nullKey) && items[nullKey].Value == null
+                ),
                 Arg.Any<TimeSpan?>(),
                 CancellationToken.None
             );
         await _cache
             .Received(1)
-            .TryInsertAsync(
-                FeatureValueCacheItem.CalculateCacheKey(name, "Tenant", "t1"),
-                Arg.Is<FeatureValueCacheItem>(item => item.Value == null),
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, FeatureValueCacheItem>>(items =>
+                    items.ContainsKey(tenantKey) && items[tenantKey].Value == null
+                ),
                 Arg.Any<TimeSpan?>(),
                 CancellationToken.None
             );
@@ -188,7 +190,11 @@ public sealed class EfFeatureValueRecordRepositoryUnitOfWorkTests
         var key = FeatureValueCacheItem.CalculateCacheKey("Reports", "Tenant", "t1");
         await _cache
             .Received(3)
-            .TryInsertAsync(key, Arg.Any<FeatureValueCacheItem>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>());
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, FeatureValueCacheItem>>(items => items.ContainsKey(key)),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]

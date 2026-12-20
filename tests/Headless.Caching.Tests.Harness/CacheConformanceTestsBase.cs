@@ -338,6 +338,98 @@ public abstract class CacheConformanceTestsBase : TestBase
     }
 
     [Fact]
+    public virtual async Task should_try_insert_all_absent_mixed_and_existing_entries()
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var k1 = Faker.Random.AlphaNumeric(10);
+        var k2 = Faker.Random.AlphaNumeric(10);
+        var k3 = Faker.Random.AlphaNumeric(10);
+
+        // empty dictionary
+        var emptyInserted = await cache.TryInsertAllAsync(
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            TimeSpan.FromMinutes(5),
+            AbortToken
+        );
+        emptyInserted.Should().Be(0);
+
+        // all absent
+        var firstInserted = await cache.TryInsertAllAsync(
+            new Dictionary<string, string>(StringComparer.Ordinal) { [k1] = "v1", [k2] = "v2" },
+            TimeSpan.FromMinutes(5),
+            AbortToken
+        );
+        firstInserted.Should().Be(2);
+
+        // mixed existing + absent
+        var mixedInserted = await cache.TryInsertAllAsync(
+            new Dictionary<string, string>(StringComparer.Ordinal) { [k1] = "overwrite", [k3] = "v3" },
+            TimeSpan.FromMinutes(5),
+            AbortToken
+        );
+        mixedInserted.Should().Be(1);
+
+        // all existing
+        var noneInserted = await cache.TryInsertAllAsync(
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [k1] = "x1",
+                [k2] = "x2",
+                [k3] = "x3",
+            },
+            TimeSpan.FromMinutes(5),
+            AbortToken
+        );
+        noneInserted.Should().Be(0);
+
+        var values = await cache.GetAllAsync<string>([k1, k2, k3], AbortToken);
+        values[k1].Value.Should().Be("v1");
+        values[k2].Value.Should().Be("v2");
+        values[k3].Value.Should().Be("v3");
+    }
+
+    [Fact]
+    public virtual async Task should_validate_arguments_for_try_insert_all()
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var values = new Dictionary<string, string>(StringComparer.Ordinal) { [Faker.Random.AlphaNumeric(10)] = "v1" };
+
+        var nullDict = async () => await cache.TryInsertAllAsync<string>(null!, TimeSpan.FromMinutes(5), AbortToken);
+        var negativeExp = async () => await cache.TryInsertAllAsync(values, TimeSpan.FromSeconds(-1), AbortToken);
+        var zeroExp = async () => await cache.TryInsertAllAsync(values, TimeSpan.Zero, AbortToken);
+
+        await nullDict.Should().ThrowAsync<ArgumentNullException>();
+        await negativeExp.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await zeroExp.Should().ThrowAsync<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public virtual async Task should_try_insert_all_overwrite_logically_expired_entries_only()
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var expiredKey = Faker.Random.AlphaNumeric(10);
+        var liveKey = Faker.Random.AlphaNumeric(10);
+        var options = _CreateFailSafeOptions();
+
+        await cache.UpsertEntryAsync(expiredKey, "stale", options, AbortToken);
+        await cache.UpsertAsync(liveKey, "live", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.ExpireAsync(expiredKey, AbortToken);
+
+        var inserted = await cache.TryInsertAllAsync(
+            new Dictionary<string, string>(StringComparer.Ordinal) { [expiredKey] = "fresh", [liveKey] = "overwrite" },
+            TimeSpan.FromMinutes(5),
+            AbortToken
+        );
+
+        inserted.Should().Be(1);
+        (await cache.GetAsync<string>(expiredKey, AbortToken)).Value.Should().Be("fresh");
+        (await cache.GetAsync<string>(liveKey, AbortToken)).Value.Should().Be("live");
+    }
+
+    [Fact]
     public virtual async Task should_serve_stale_when_failsafe_factory_throws_within_window()
     {
         await ResetAsync();

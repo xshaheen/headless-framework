@@ -562,6 +562,140 @@ public sealed class RedisCache(
         }
     }
 
+    public async ValueTask<int> TryInsertAllAsync<T>(
+        IDictionary<string, T> value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(value);
+        Argument.IsPositive(expiration);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (value.Count is 0)
+        {
+            return 0;
+        }
+
+        expiration = _NormalizeExpiration(expiration);
+
+        var items = new (string CallerKey, RedisKey RedisKey, T Value, RedisValue FramedValue)[value.Count];
+        var index = 0;
+        var now = timeProvider.GetUtcNow();
+
+        foreach (var kvp in value)
+        {
+            Argument.IsNotNullOrEmpty(kvp.Key);
+            items[index++] = (kvp.Key, _GetKey(kvp.Key), kvp.Value, _ToFramedRedisValue(kvp.Value, expiration, now));
+        }
+
+        if (IsCluster)
+        {
+            var slotBuckets = _GroupBySlot(items, static item => item.RedisKey);
+            var slotWrites = new List<Func<Task<int>>>(slotBuckets.Count);
+
+            foreach (var bucket in slotBuckets.Values)
+            {
+                slotWrites.Add(() => _TryInsertAllSlotAsync([.. bucket], expiration, cancellationToken));
+            }
+
+            var slotCounts = await Task.WhenAllBoundedAsync(slotWrites, _MaxInFlightSlotCommands).ConfigureAwait(false);
+            return slotCounts.Sum();
+        }
+
+        return await _TryInsertAllSlotAsync(items, expiration, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<int> _TryInsertAllSlotAsync<T>(
+        (string CallerKey, RedisKey RedisKey, T Value, RedisValue FramedValue)[] items,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken
+    )
+    {
+        var keys = new RedisKey[items.Length * 2];
+        var args = new RedisValue[items.Length + 1];
+        args[0] = _FrameTtl(expiration);
+
+        for (var i = 0; i < items.Length; i++)
+        {
+            var item = items[i];
+            keys[i] = item.RedisKey;
+            keys[items.Length + i] = _NativeGenerationKey(item.RedisKey);
+            args[i + 1] = item.FramedValue;
+        }
+
+        var result = await _database
+            .ScriptEvaluateAsync(NativeGenerationScript.InsertFrames, keys, args)
+            .ConfigureAwait(false);
+
+        var rejected = (RedisResult[]?)result;
+
+        if (rejected is not { Length: > 0 })
+        {
+            return items.Length;
+        }
+
+        var insertedCount = items.Length - rejected.Length;
+
+        // Batch-read the physically present keys in this slot to distinguish live entries from logically dead ones
+        // (fail-safe reserve, logical clear/flush, or tag invalidation).
+        var rejectedKeys = new RedisKey[rejected.Length];
+
+        for (var r = 0; r < rejected.Length; r++)
+        {
+            rejectedKeys[r] = items[(int)rejected[r] - 1].RedisKey;
+        }
+
+        var currentValues = await _database
+            .StringGetAsync(rejectedKeys, CommandFlags.DemandMaster)
+            .ConfigureAwait(false);
+
+        for (var r = 0; r < rejected.Length; r++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var item = items[(int)rejected[r] - 1];
+            var current = currentValues[r];
+
+            if (current.IsNull)
+            {
+                if (
+                    await TryInsertAsync(item.CallerKey, item.Value, expiration, cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                {
+                    insertedCount++;
+                }
+
+                continue;
+            }
+
+            if (
+                await _IsLogicallyPresentAsync(
+                        item.RedisKey,
+                        (ReadOnlyMemory<byte>)current,
+                        CommandFlags.DemandMaster,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+            )
+            {
+                continue;
+            }
+
+            if (
+                await _OverwriteIfUnchangedAsync(item.RedisKey, current, item.Value, expiration, cancellationToken)
+                    .ConfigureAwait(false)
+                || await TryInsertAsync(item.CallerKey, item.Value, expiration, cancellationToken).ConfigureAwait(false)
+            )
+            {
+                insertedCount++;
+            }
+        }
+
+        return insertedCount;
+    }
+
     private async ValueTask<bool> _OverwriteIfUnchangedAsync<T>(
         RedisKey redisKey,
         RedisValue current,

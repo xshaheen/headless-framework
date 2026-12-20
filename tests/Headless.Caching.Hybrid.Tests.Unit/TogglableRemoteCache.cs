@@ -121,6 +121,15 @@ internal sealed class TogglableRemoteCache : OwnedRemoteCacheAdapter
         return _GuardWrite(() => base.UpsertAllAsync(value, expiration, cancellationToken));
     }
 
+    public override ValueTask<int> TryInsertAllAsync<T>(
+        IDictionary<string, T> value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _GuardWrite(() => base.TryInsertAllAsync(value, expiration, cancellationToken));
+    }
+
     public override ValueTask<bool> TryReplaceIfEqualAsync<T>(
         string key,
         T? expected,

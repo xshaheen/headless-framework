@@ -185,6 +185,15 @@ public class InMemoryRemoteCacheAdapter : IRemoteCache, IFactoryCacheStore, ISee
         return Inner.TryInsertAsync(key, value, expiration, cancellationToken);
     }
 
+    public virtual ValueTask<int> TryInsertAllAsync<T>(
+        IDictionary<string, T> value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return Inner.TryInsertAllAsync(value, expiration, cancellationToken);
+    }
+
     public virtual ValueTask<bool> TryReplaceAsync<T>(
         string key,
         T? value,

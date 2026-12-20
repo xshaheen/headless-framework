@@ -426,6 +426,127 @@ public sealed class InMemoryCache
         return _SetInternalAsync(key, entry, addOnly: true, nowTicks: nowTicks);
     }
 
+    public async ValueTask<int> TryInsertAllAsync<T>(
+        IDictionary<string, T> value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _ThrowIfDisposed();
+        Argument.IsNotNull(value);
+        Argument.IsPositive(expiration);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var state = CurrentState;
+
+        if (value.Count is 0)
+        {
+            return 0;
+        }
+
+        // Batch all inserts: read the clock once, accumulate the total size delta, and schedule maintenance once
+        // after the loop.
+        var nowTicks = _timeProvider.GetUtcNow().UtcDateTime.Ticks;
+        var now = new DateTime(nowTicks, DateTimeKind.Utc);
+        var expiresAt = expiration.HasValue ? _ExpiresAt(now, expiration.Value) : (DateTime?)null;
+
+        var count = 0;
+        long totalSizeDelta = 0;
+
+        foreach (var (k, v) in value)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Argument.IsNotNullOrEmpty(k);
+
+            var prefixedKey = _GetKey(k);
+            var entrySize = _CalculateEntrySize(v);
+
+            if (!_ValidateEntrySize(entrySize))
+            {
+                continue;
+            }
+
+            var entry = new CacheEntry(
+                v,
+                expiresAt,
+                _timeProvider,
+                _shouldClone,
+                _shouldThrowOnSerializationError,
+                entrySize,
+                nowTicksOverride: nowTicks
+            );
+
+            if (entry.IsExpired)
+            {
+                _RemoveExpiredKey(state, prefixedKey);
+                continue;
+            }
+
+            long sizeDelta = 0;
+            var inserted = false;
+            var wasUpdated = false;
+
+            // AddOrUpdate retries by switching between the add and update factories when another writer wins the
+            // race, so each factory resets every captured outcome.
+            state.Entries.AddOrUpdate(
+                prefixedKey,
+                _ =>
+                {
+                    sizeDelta = entrySize;
+                    inserted = true;
+                    wasUpdated = true;
+                    return entry;
+                },
+                (_, existingEntry) =>
+                {
+                    sizeDelta = 0;
+                    inserted = false;
+                    wasUpdated = false;
+
+                    // Insert-if-absent agrees with reads: an entry that is logically expired or invalidated by a
+                    // clear or tag marker is absent to every read, so it is overwritten rather than blocking the
+                    // insert until its physical reserve ends.
+                    if (!_IsServableAt(state, existingEntry, now))
+                    {
+                        sizeDelta = entrySize - existingEntry.Size;
+                        wasUpdated = true;
+                        return entry;
+                    }
+
+                    return existingEntry;
+                }
+            );
+
+            totalSizeDelta += sizeDelta;
+
+            if (inserted)
+            {
+                Interlocked.Increment(ref state.ItemCount);
+            }
+
+            if (wasUpdated)
+            {
+                _ObserveEntryLifetime(state, entry);
+                _TrackUpdate(state, entry.TrackedExpiresAt);
+                count++;
+            }
+        }
+
+        if (totalSizeDelta != 0)
+        {
+            Interlocked.Add(ref state.CurrentMemorySize, totalSizeDelta);
+        }
+
+        if (_ShouldCompact(state, exactCount: false))
+        {
+            await _CompactAsync(state).ConfigureAwait(false);
+        }
+
+        _ScheduleMaintenance(nowTicks);
+
+        return count;
+    }
+
     public async ValueTask<bool> TryReplaceAsync<T>(
         string key,
         T? value,

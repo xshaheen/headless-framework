@@ -144,7 +144,9 @@ public sealed class CacheSourceSyncExtensionsTests : TestBase
     [Fact]
     public async Task should_read_only_the_keys_still_pending_on_a_retry()
     {
-        // given two keys, one of which a racing write contends on the first round
+        // given two present keys, one of which a racing write contends on the first round
+        await _cache.UpsertAsync("a", new Item("old-a"), _Expiration, AbortToken);
+        await _cache.UpsertAsync("b", new Item("old-b"), _Expiration, AbortToken);
         var requested = new List<string[]>();
 
         async ValueTask<IReadOnlyDictionary<string, Item>> readSource(
@@ -169,6 +171,72 @@ public sealed class CacheSourceSyncExtensionsTests : TestBase
         requested.Should().HaveCount(2);
         requested[0].Should().BeEquivalentTo(["a", "b"]);
         requested[1].Should().Equal("b");
+        (await _cache.GetAsync("a", AbortToken)).Value!.Value.Should().Be("fresh-a");
+        (await _cache.GetAsync("b", AbortToken)).Value!.Value.Should().Be("fresh-b");
+    }
+
+    [Fact]
+    public async Task should_batch_absent_keys_into_one_try_insert_all_call()
+    {
+        // given a mocked cache with two absent keys
+        var cache = Substitute.For<ICache<string>>();
+        cache
+            .GetAllAsync(Arg.Any<IEnumerable<string>>(), AbortToken)
+            .Returns(new Dictionary<string, CacheValue<string>>(StringComparer.Ordinal));
+        cache
+            .TryInsertAllAsync(Arg.Any<IDictionary<string, string>>(), _Expiration, AbortToken)
+            .Returns(call => call.ArgAt<IDictionary<string, string>>(0).Count);
+
+        // when
+        await cache.SyncWithSourceAsync(
+            ["a", "b"],
+            (_, _) =>
+                ValueTask.FromResult<IReadOnlyDictionary<string, string>>(
+                    new Dictionary<string, string>(StringComparer.Ordinal) { ["a"] = "v1", ["b"] = "v2" }
+                ),
+            _Expiration,
+            AbortToken
+        );
+
+        // then
+        await cache
+            .Received(1)
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, string>>(d => d.Count == 2 && d["a"] == "v1" && d["b"] == "v2"),
+                _Expiration,
+                AbortToken
+            );
+        await cache.DidNotReceiveWithAnyArgs().TryInsertAsync(default!, default, default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_retry_absent_batch_when_any_absent_key_is_contended()
+    {
+        // given two absent keys where a racing write inserts one before TryInsertAllAsync lands
+        var requested = new List<string[]>();
+
+        async ValueTask<IReadOnlyDictionary<string, Item>> readSource(
+            IReadOnlyCollection<string> keys,
+            CancellationToken token
+        )
+        {
+            requested.Add([.. keys]);
+
+            if (requested.Count == 1)
+            {
+                await _cache.UpsertAsync("b", new Item("racing"), _Expiration, token);
+            }
+
+            return keys.ToDictionary(key => key, key => new Item($"fresh-{key}"), StringComparer.Ordinal);
+        }
+
+        // when
+        await _cache.SyncWithSourceAsync(["a", "b"], readSource, _Expiration, AbortToken);
+
+        // then
+        requested.Should().HaveCount(2);
+        requested[0].Should().BeEquivalentTo(["a", "b"]);
+        requested[1].Should().BeEquivalentTo(["a", "b"]);
         (await _cache.GetAsync("a", AbortToken)).Value!.Value.Should().Be("fresh-a");
         (await _cache.GetAsync("b", AbortToken)).Value!.Value.Should().Be("fresh-b");
     }

@@ -1163,6 +1163,91 @@ public sealed class HybridCacheTests : HybridCacheTestBase
     }
 
     [Fact]
+    public async Task should_clear_l1_and_publish_all_keys_when_try_insert_all_partially_succeeds()
+    {
+        // given — L2 reports 1 of 2 keys inserted
+        var l1 = CreateLocalCache();
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.TryInsertAllAsync(Arg.Any<IDictionary<string, int>>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(1);
+        var publisher = CreateNoopBackplane();
+        var cache = CreateHybridCache(l1, l2, new HybridCacheOptions(), publisher);
+
+        var values = new Dictionary<string, int>(StringComparer.Ordinal) { ["k1"] = 1, ["k2"] = 2 };
+        await l1.UpsertAsync("k1", 100, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var inserted = await cache.TryInsertAllAsync(values, TimeSpan.FromMinutes(5), AbortToken);
+
+        // then — L1 cleared so neither rejected nor stale values are served; invalidation published
+        inserted.Should().Be(1);
+        (await l1.GetAsync<int>("k1", AbortToken)).HasValue.Should().BeFalse();
+        (await l1.GetAsync<int>("k2", AbortToken)).HasValue.Should().BeFalse();
+        await publisher
+            .Received(1)
+            .PublishAsync(
+                Arg.Is<CacheInvalidationMessage>(m => m.Keys != null && m.Keys.Length == 2),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task should_not_touch_l1_or_publish_when_try_insert_all_inserts_nothing()
+    {
+        // given — L2 reports 0 keys inserted
+        var l1 = CreateLocalCache();
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.TryInsertAllAsync(Arg.Any<IDictionary<string, int>>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(0);
+        var publisher = CreateNoopBackplane();
+        var cache = CreateHybridCache(l1, l2, new HybridCacheOptions(), publisher);
+
+        await l1.UpsertAsync("k1", 100, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var inserted = await cache.TryInsertAllAsync(
+            new Dictionary<string, int>(StringComparer.Ordinal) { ["k1"] = 1, ["k2"] = 2 },
+            TimeSpan.FromMinutes(5),
+            AbortToken
+        );
+
+        // then
+        inserted.Should().Be(0);
+        (await l1.GetAsync<int>("k1", AbortToken)).Value.Should().Be(100);
+        (await l1.GetAsync<int>("k2", AbortToken)).HasValue.Should().BeFalse();
+        await publisher.DidNotReceiveWithAnyArgs().PublishAsync(default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_return_zero_and_open_circuit_when_try_insert_all_l2_fails()
+    {
+        // given — circuit breaker enabled and L2 throws
+        var l1 = CreateLocalCache();
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.TryInsertAllAsync(Arg.Any<IDictionary<string, int>>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns<ValueTask<int>>(_ => throw new InvalidOperationException("l2 down"));
+        var publisher = CreateNoopBackplane();
+        var cache = CreateHybridCache(
+            l1,
+            l2,
+            new HybridCacheOptions { DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30) },
+            publisher
+        );
+
+        var values = new Dictionary<string, int>(StringComparer.Ordinal) { ["k1"] = 1 };
+
+        // when — first call opens circuit; second call short-circuits without hitting L2
+        var first = await cache.TryInsertAllAsync(values, TimeSpan.FromMinutes(5), AbortToken);
+        var second = await cache.TryInsertAllAsync(values, TimeSpan.FromMinutes(5), AbortToken);
+
+        // then
+        first.Should().Be(0);
+        second.Should().Be(0);
+        await l2.Received(1)
+            .TryInsertAllAsync(Arg.Any<IDictionary<string, int>>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task should_propagate_exception_and_clear_l1_when_remove_all_l2_fails_mid_batch()
     {
         // given — the L2 bulk removal throws

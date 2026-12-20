@@ -107,6 +107,13 @@ public interface ICache<T>
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>Inserts each entry in <paramref name="value"/> only when its key does not already exist. Returns the number of keys that were absent and inserted.</summary>
+    ValueTask<int> TryInsertAllAsync(
+        IDictionary<string, T> value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Replaces the value only when <paramref name="key"/> already exists. Returns <see langword="true"/> when updated; <see langword="false"/> when the key was absent.</summary>
     ValueTask<bool> TryReplaceAsync(
         string key,
@@ -372,6 +379,15 @@ public sealed class Cache<T>(ICache cache) : ICache<T>
     )
     {
         return cache.TryInsertAsync(cacheKey, cacheValue, expiration, cancellationToken);
+    }
+
+    public ValueTask<int> TryInsertAllAsync(
+        IDictionary<string, T> value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return cache.TryInsertAllAsync(value, expiration, cancellationToken);
     }
 
     public ValueTask<bool> TryReplaceAsync(

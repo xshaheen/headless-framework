@@ -24,19 +24,17 @@ internal static class SettingValueCacheInvalidation
     /// <summary>Fills each of <paramref name="cacheItems"/> only where the cache holds no entry yet.</summary>
     public static async ValueTask FillAbsentAsync(
         ICache<SettingValueCacheItem> cache,
-        IReadOnlyDictionary<string, SettingValueCacheItem> cacheItems,
+        IDictionary<string, SettingValueCacheItem> cacheItems,
         TimeSpan expiration,
         CancellationToken cancellationToken
     )
     {
-        var inserts = new List<Task>(cacheItems.Count);
-
-        foreach (var (key, item) in cacheItems)
+        if (cacheItems.Count == 0)
         {
-            inserts.Add(cache.TryInsertAsync(key, item, expiration, cancellationToken).AsTask());
+            return;
         }
 
-        await Task.WhenAll(inserts).ConfigureAwait(false);
+        await cache.TryInsertAllAsync(cacheItems, expiration, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

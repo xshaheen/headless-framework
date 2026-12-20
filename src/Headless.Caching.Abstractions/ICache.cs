@@ -142,10 +142,22 @@ public interface ICache
     /// <returns><see langword="true"/> when the key was absent and the value was inserted; <see langword="false"/> when the key already existed.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is negative.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is not positive.</exception>
     ValueTask<bool> TryInsertAsync<T>(
         string key,
         T? value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Inserts each entry in <paramref name="value"/> only when its key does not already exist (add-only),
+    /// with the given <paramref name="expiration"/>. Returns the number of keys that were absent and inserted.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="value"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is not positive.</exception>
+    ValueTask<int> TryInsertAllAsync<T>(
+        IDictionary<string, T> value,
         TimeSpan? expiration,
         CancellationToken cancellationToken = default
     );

@@ -137,7 +137,7 @@ At startup the hybrid logs warnings, never failures, for valid but questionable 
 
 ### Writes and invalidation
 
-- A write updates L2, then L1, then publishes an invalidation. A successful `TryInsertAsync` publishes too, because L2 can lose a key (eviction, a manual delete) while a peer still holds it in L1.
+- A write updates L2, then L1, then publishes an invalidation. A successful `TryInsertAsync` or `TryInsertAllAsync` publishes too, because L2 can lose a key (eviction, a manual delete) while a peer still holds it in L1. When `TryInsertAllAsync` partially succeeds (`0 < count < keys.Count`), L1 drops all keys in the batch instead of populating them, because the aggregate count does not identify which subset won in L2.
 - Factory value writes publish like explicit upserts: cold-miss writes, soft-timeout background writes, eager refreshes, and conditional `Modified` writes. Metadata-only restamps (`NotModified`, the fail-safe throttle) publish nothing, because peers' cached bytes stay identical.
 - A publish failure never fails an upsert. It is logged, and replayed under `EnableAutoRecovery`. Until then, peers keep their L1 copy until its TTL or the next successful invalidation.
 - `ExpireAsync` expires both tiers and, when the key existed, publishes an `Expire` invalidation, so peers logically expire their L1 copy and keep its reserve instead of removing it.

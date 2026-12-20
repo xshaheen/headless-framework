@@ -38,13 +38,12 @@ public sealed class SettingValueStoreTests : TestBase
                 )
             );
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<SettingValueCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, SettingValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(ValueTask.FromResult(true));
+            .Returns(call => ValueTask.FromResult(call.ArgAt<IDictionary<string, SettingValueCacheItem>>(0).Count));
 
         var options = Options.Create(new SettingManagementOptions { ValueCacheExpiration = TimeSpan.FromHours(5) });
         _sut = new SettingValueStore(
@@ -117,9 +116,8 @@ public sealed class SettingValueStoreTests : TestBase
             )
             .Returns("committed");
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<SettingValueCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, SettingValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
@@ -157,9 +155,8 @@ public sealed class SettingValueStoreTests : TestBase
             .FindAllAsync("Theme", "Tenant", "t1", AbortToken)
             .Returns([new SettingValueRecord(Guid.NewGuid(), "Theme", "Dark", "Tenant", "t1")]);
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<SettingValueCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, SettingValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
@@ -266,9 +263,10 @@ public sealed class SettingValueStoreTests : TestBase
         // then
         await _cache
             .Received(1)
-            .TryInsertAsync(
-                cacheKey,
-                Arg.Is<SettingValueCacheItem>(x => x.Value == expectedValue),
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, SettingValueCacheItem>>(items =>
+                    items.ContainsKey(cacheKey) && items[cacheKey].Value == expectedValue
+                ),
                 Arg.Any<TimeSpan?>(),
                 AbortToken
             );
@@ -286,12 +284,17 @@ public sealed class SettingValueStoreTests : TestBase
 
         _cache.GetAsync(cacheKey, AbortToken).Returns(_ => cached);
         _cache
-            .TryInsertAsync(cacheKey, Arg.Any<SettingValueCacheItem?>(), Arg.Any<TimeSpan?>(), AbortToken)
+            .TryInsertAllAsync(Arg.Any<IDictionary<string, SettingValueCacheItem>>(), Arg.Any<TimeSpan?>(), AbortToken)
             .Returns(call =>
             {
-                cached = new CacheValue<SettingValueCacheItem>(call.Arg<SettingValueCacheItem?>(), hasValue: true);
+                var items = call.ArgAt<IDictionary<string, SettingValueCacheItem>>(0);
 
-                return true;
+                if (items.TryGetValue(cacheKey, out var item))
+                {
+                    cached = new CacheValue<SettingValueCacheItem>(item, hasValue: true);
+                }
+
+                return ValueTask.FromResult(items.Count);
             });
 
         _definitionManager.GetAllAsync(AbortToken).Returns([new SettingDefinition(name)]);
@@ -312,7 +315,11 @@ public sealed class SettingValueStoreTests : TestBase
         await _repository.Received(1).GetListAsync(providerName, providerKey, AbortToken);
         await _cache
             .Received(1)
-            .TryInsertAsync(cacheKey, Arg.Any<SettingValueCacheItem?>(), Arg.Any<TimeSpan?>(), AbortToken);
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, SettingValueCacheItem>>(items => items.ContainsKey(cacheKey)),
+                Arg.Any<TimeSpan?>(),
+                AbortToken
+            );
     }
 
     #endregion
@@ -709,16 +716,9 @@ public sealed class SettingValueStoreTests : TestBase
         return _cache
             .ReceivedCalls()
             .Where(call =>
-                string.Equals(
-                    call.GetMethodInfo().Name,
-                    nameof(ICache<SettingValueCacheItem>.TryInsertAsync),
-                    StringComparison.Ordinal
-                )
+                string.Equals(call.GetMethodInfo().Name, nameof(ICache<>.TryInsertAllAsync), StringComparison.Ordinal)
             )
-            .ToDictionary(
-                call => (string)call.GetArguments()[0]!,
-                call => ((SettingValueCacheItem)call.GetArguments()[1]!).Value,
-                StringComparer.Ordinal
-            );
+            .SelectMany(call => (IDictionary<string, SettingValueCacheItem>)call.GetArguments()[0]!)
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.Ordinal);
     }
 }

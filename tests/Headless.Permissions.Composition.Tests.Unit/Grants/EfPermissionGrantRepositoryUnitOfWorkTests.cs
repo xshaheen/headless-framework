@@ -34,13 +34,12 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
             .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<string, CacheValue<PermissionGrantCacheItem>>(StringComparer.Ordinal));
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<PermissionGrantCacheItem>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, PermissionGrantCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(true);
+            .Returns(call => call.ArgAt<IDictionary<string, PermissionGrantCacheItem>>(0).Count);
 
         services.AddHeadlessPermissions(setup => setup.UseEntityFramework<GrantsDbContext>());
         services.AddSingleton(_cache);
@@ -94,9 +93,8 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
     {
         _cache
             .When(x =>
-                x.TryInsertAsync(
-                    Arg.Any<string>(),
-                    Arg.Any<PermissionGrantCacheItem>(),
+                x.TryInsertAllAsync(
+                    Arg.Any<IDictionary<string, PermissionGrantCacheItem>>(),
                     Arg.Any<TimeSpan?>(),
                     Arg.Any<CancellationToken>()
                 )
@@ -343,14 +341,19 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
         var written = new List<bool?>();
         _cache
             .When(x =>
-                x.TryInsertAsync(
-                    key,
-                    Arg.Any<PermissionGrantCacheItem>(),
+                x.TryInsertAllAsync(
+                    Arg.Any<IDictionary<string, PermissionGrantCacheItem>>(),
                     Arg.Any<TimeSpan?>(),
                     Arg.Any<CancellationToken>()
                 )
             )
-            .Do(call => written.Add(call.Arg<PermissionGrantCacheItem>().IsGranted));
+            .Do(call =>
+            {
+                if (call.ArgAt<IDictionary<string, PermissionGrantCacheItem>>(0).TryGetValue(key, out var item))
+                {
+                    written.Add(item.IsGranted);
+                }
+            });
 
         return written;
     }

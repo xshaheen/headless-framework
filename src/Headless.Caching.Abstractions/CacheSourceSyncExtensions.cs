@@ -20,7 +20,7 @@ public static class CacheSourceSyncExtensions
     /// Two writers that each store the value they wrote can land their cache writes in the opposite order to their
     /// commits, and the cache then keeps the losing value until it expires. This method instead reads each entry, then
     /// reads the source, then swaps the entry only if it still holds what was read (<c>TryReplaceIfEqualAsync</c>, or
-    /// <c>TryInsertAsync</c> for an absent entry). A swap that fails because another write landed in between is retried
+    /// <c>TryInsertAllAsync</c> for absent entries). A swap that fails because another write landed in between is retried
     /// with fresh reads. Whichever caller commits last reads the source after its own commit, and any later swap must
     /// have read the entry after that caller's swap, so the entry ends at the source's final value.
     /// </para>
@@ -66,8 +66,9 @@ public static class CacheSourceSyncExtensions
             var current = await cache.GetAllAsync(pending, cancellationToken).ConfigureAwait(false);
             var fresh = await readSource(pending, cancellationToken).ConfigureAwait(false);
 
-            var keysInRound = new List<string>(pending.Count);
+            var presentKeys = new List<string>(pending.Count);
             var swaps = new List<Task<bool>>(pending.Count);
+            var absent = new Dictionary<string, T>(StringComparer.Ordinal);
             var omitted = new List<string>();
 
             foreach (var key in pending)
@@ -79,12 +80,17 @@ public static class CacheSourceSyncExtensions
                     continue;
                 }
 
-                keysInRound.Add(key);
-                swaps.Add(
-                    current.TryGetValue(key, out var entry) && entry.HasValue
-                        ? cache.TryReplaceIfEqualAsync(key, entry.Value, value, expiration, cancellationToken).AsTask()
-                        : cache.TryInsertAsync(key, value, expiration, cancellationToken).AsTask()
-                );
+                if (current.TryGetValue(key, out var entry) && entry.HasValue)
+                {
+                    presentKeys.Add(key);
+                    swaps.Add(
+                        cache.TryReplaceIfEqualAsync(key, entry.Value, value, expiration, cancellationToken).AsTask()
+                    );
+                }
+                else
+                {
+                    absent[key] = value;
+                }
             }
 
             if (omitted.Count > 0)
@@ -92,14 +98,30 @@ public static class CacheSourceSyncExtensions
                 await cache.RemoveAllAsync(omitted, cancellationToken).ConfigureAwait(false);
             }
 
-            var results = await Task.WhenAll(swaps).ConfigureAwait(false);
             var contended = new List<string>();
 
-            for (var i = 0; i < results.Length; i++)
+            if (absent.Count > 0)
             {
-                if (!results[i])
+                var inserted = await cache
+                    .TryInsertAllAsync(absent, expiration, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (inserted < absent.Count)
                 {
-                    contended.Add(keysInRound[i]);
+                    contended.AddRange(absent.Keys);
+                }
+            }
+
+            if (swaps.Count > 0)
+            {
+                var results = await Task.WhenAll(swaps).ConfigureAwait(false);
+
+                for (var i = 0; i < results.Length; i++)
+                {
+                    if (!results[i])
+                    {
+                        contended.Add(presentKeys[i]);
+                    }
                 }
             }
 

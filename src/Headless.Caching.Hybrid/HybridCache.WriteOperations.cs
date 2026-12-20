@@ -400,6 +400,70 @@ public sealed partial class HybridCache
     }
 
     /// <inheritdoc />
+    public async ValueTask<int> TryInsertAllAsync<T>(
+        IDictionary<string, T> value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _ThrowIfDisposed();
+        Argument.IsNotNull(value);
+        Argument.IsPositive(expiration);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (value.Count == 0)
+        {
+            return 0;
+        }
+
+        _logger.LogSettingKeys(value.Keys, expiration);
+
+        if (!_IsDistributedCacheCircuitClosed())
+        {
+            return 0;
+        }
+
+        int insertedCount;
+
+        try
+        {
+            insertedCount = await l2Cache.TryInsertAllAsync(value, expiration, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+            when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken)
+                && (RecoveryQueue is not null || cacheOptions.DistributedCacheCircuitBreakerDuration > TimeSpan.Zero)
+            )
+        {
+            _OpenDistributedCacheCircuit(exception, value.Keys.First());
+            _logger.LogFailedBulkL2CacheOperation(exception, value.Count);
+            return 0;
+        }
+
+        if (insertedCount == value.Count)
+        {
+            var localExpiration = _GetLocalExpiration(expiration);
+            await _L1ForAll().UpsertAllAsync(value, localExpiration, cancellationToken).ConfigureAwait(false);
+        }
+        else if (insertedCount > 0)
+        {
+            // Partial insert: the aggregate count does not identify which subset won in L2, so drop all keys from
+            // L1 to avoid serving a rejected value for an existing key or a stale copy for an inserted key.
+            await _L1ForAll().RemoveAllAsync(value.Keys, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (insertedCount > 0)
+        {
+            await _PublishInvalidationAsync(
+                    new CacheInvalidationMessage { InstanceId = _instanceId, Keys = [.. value.Keys] },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        return insertedCount;
+    }
+
+    /// <inheritdoc />
     public async ValueTask<bool> TryReplaceAsync<T>(
         string key,
         T? value,
