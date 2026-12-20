@@ -187,7 +187,7 @@ A transport reports a send as refused for good only when resending the same mess
 | Transport | Refused for good | Still retried |
 | --- | --- | --- |
 | Kafka | `MsgSizeTooLarge` or `RecordListTooLarge` (body over `message.max.bytes`); topic, cluster, or transactional-id authorization failure; SASL authentication failure | Unknown topic or partition, timeouts, leader changes |
-| RabbitMQ | Body over the connection's `MaxInboundMessageBodySize`, checked before the send; the broker closing the channel with 406 `PRECONDITION_FAILED` during the publish (for example a body over `max_message_size`); 403 `ACCESS_REFUSED` | 404 `NOT_FOUND` (missing exchange), 406 while declaring a queue |
+| RabbitMQ | Body over the connection's `MaxInboundMessageBodySize`, checked before the send; the broker closing the channel with 406 `PRECONDITION_FAILED` during the publish (for example a body over `max_message_size`); 403 `ACCESS_REFUSED`. With `PublishConfirms = false` a broker close during the publish stays retryable, because it can belong to an earlier message on the same channel | 404 `NOT_FOUND` (missing exchange), 406 while declaring a queue |
 | NATS | Payload over the server's `max_payload`; JetStream error 10054 (message over the stream's maximum size) | Missing stream; a permissions violation, which the server reports asynchronously, so the publish only goes unanswered |
 | Azure Service Bus | `MessageSizeExceeded`; `UnauthorizedAccessException` | Missing entity, `QuotaExceeded`, `ServiceBusy` |
 | AWS SQS and SNS | SQS `InvalidMessageContents` or `InvalidParameterValue` (body over 256 KiB among them); SNS `InvalidParameter` or `InvalidParameterValue`; SNS `AuthorizationError`; KMS access denied; `AccessDenied` | Missing queue or topic, throttling |

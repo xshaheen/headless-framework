@@ -145,12 +145,17 @@ internal sealed class RabbitMqTransport(
                 return OperateResult.BrokerUnreachable(wrapperEx, errors);
             }
 
-            if (publishing && IsMessageRejected(ex))
+            // Without publisher confirms a publish returns before the broker answers, so the channel close it causes
+            // can reach a later publish that rented the same channel. Only a close this send awaited belongs to this
+            // message: a queue declare is a round trip, and a confirmed publish waits for the broker.
+            var refusalIsThisMessages = !publishing || _connectionChannelPool.PublishConfirms;
+
+            if (publishing && refusalIsThisMessages && IsMessageRejected(ex))
             {
                 return BrokerFailures.MessageRejected(ex.Message, ex, errors);
             }
 
-            return IsAccessDenied(ex)
+            return refusalIsThisMessages && IsAccessDenied(ex)
                 ? OperateResult.Permanent(wrapperEx, errors)
                 : OperateResult.Failed(wrapperEx, errors);
         }

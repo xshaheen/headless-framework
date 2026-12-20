@@ -41,6 +41,16 @@ internal interface IConnectionChannelPool
     /// </remarks>
     uint MaxMessageBodySize { get; }
 
+    /// <summary>
+    /// Gets whether a publish on this pool's channels waits for the broker's acknowledgement
+    /// (<see cref="RabbitMqMessagingOptions.PublishConfirms"/>).
+    /// </summary>
+    /// <remarks>
+    /// Without confirms a publish returns before the broker answers, so a channel close the broker sends over one
+    /// message can surface on a later publish that rented the same channel.
+    /// </remarks>
+    bool PublishConfirms { get; }
+
     /// <summary>Returns the shared, lazily-established AMQP connection, opening it if necessary.</summary>
     /// <remarks>
     /// While RabbitMQ.Client recovers the lost shared connection, this returns that connection, and calls on it fail
@@ -112,7 +122,6 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
 
     private readonly Func<CancellationToken, Task<IConnection>> _connectionActivator;
     private readonly Func<CancellationToken, Task<IConnection>> _nonRecoveringConnectionActivator;
-    private readonly bool _isPublishConfirms;
     private readonly bool _sharedConnectionRecovers;
     private readonly TimeProvider _recoveryClock;
     private readonly RabbitMqMessagingOptions _options;
@@ -194,7 +203,7 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
             _sharedConnectionRecovers = true;
         }
 
-        _isPublishConfirms = options.PublishConfirms;
+        PublishConfirms = options.PublishConfirms;
         _options = options;
 
         HostAddress = string.Create(CultureInfo.InvariantCulture, $"{options.HostName}:{options.Port}");
@@ -278,6 +287,8 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
     public string HostPrefix { get; }
 
     public uint MaxMessageBodySize { get; }
+
+    public bool PublishConfirms { get; }
 
     public async Task<IConnection> GetConnectionAsync(CancellationToken cancellationToken = default)
     {
@@ -519,7 +530,7 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
         {
             var connection = await GetConnectionAsync(cancellationToken).ConfigureAwait(false);
             model = await connection
-                .CreateChannelAsync(BuildChannelOptions(_isPublishConfirms), cancellationToken)
+                .CreateChannelAsync(BuildChannelOptions(PublishConfirms), cancellationToken)
                 .ConfigureAwait(false);
             await _DeclareLaneExchangesAsync(model, cancellationToken).ConfigureAwait(false);
         }

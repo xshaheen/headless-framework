@@ -28,6 +28,7 @@ public sealed class RabbitMqTransportTests : TestBase
         _pool.Exchange.Returns("test.exchange");
         _pool.HostAddress.Returns("localhost:5672");
         _pool.MaxMessageBodySize.Returns(ConnectionFactory.DefaultMaxInboundMessageBodySize);
+        _pool.PublishConfirms.Returns(true);
         _pool.Rent(Arg.Any<CancellationToken>()).Returns(_channel);
     }
 
@@ -398,6 +399,57 @@ public sealed class RabbitMqTransportTests : TestBase
         result.IsPermanent.Should().BeTrue();
         result.IsBrokerUnreachable.Should().BeFalse();
         result.Exception!.InnerException.Should().BeOfType<AlreadyClosedException>();
+    }
+
+    [Theory]
+    [InlineData(Constants.PreconditionFailed)]
+    [InlineData(Constants.AccessRefused)]
+    public async Task should_keep_retrying_a_channel_close_during_publish_when_publish_confirms_are_off(int replyCode)
+    {
+        // Without confirms the publish returns before the broker answers, so this close may be an earlier message's.
+        _pool.PublishConfirms.Returns(false);
+        _FailPublishWith(
+            new AlreadyClosedException(new ShutdownEventArgs(ShutdownInitiator.Peer, (ushort)replyCode, "closed"))
+        );
+        await using var transport = _CreateTransport();
+
+        var result = await transport.SendAsync(_CreateMessage(), AbortToken);
+
+        result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().BeFalse();
+        result.IsBrokerUnreachable.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_end_a_publish_whose_queue_declare_the_broker_refused_access_to_for_good()
+    {
+        // A declare is a round trip, so its refusal belongs to this send even without publisher confirms.
+        _pool.PublishConfirms.Returns(false);
+        _pool
+            .EnsureQueueForPublishAsync(string.Empty, AbortToken)
+            .ReturnsForAnyArgs(
+                Task.FromException(
+                    new OperationInterruptedException(
+                        new ShutdownEventArgs(ShutdownInitiator.Peer, Constants.AccessRefused, "ACCESS_REFUSED")
+                    )
+                )
+            );
+        await using var transport = _CreateTransport(MessageLane.Queue);
+
+        var result = await transport.SendAsync(_CreateMessage("orders"), AbortToken);
+
+        result.IsPermanent.Should().BeTrue();
+        result.IsBrokerUnreachable.Should().BeFalse();
+        await _channel
+            .DidNotReceiveWithAnyArgs()
+            .BasicPublishAsync(
+                string.Empty,
+                string.Empty,
+                false,
+                new BasicProperties(),
+                ReadOnlyMemory<byte>.Empty,
+                AbortToken
+            );
     }
 
     private RabbitMqTransport _CreateTransport(
