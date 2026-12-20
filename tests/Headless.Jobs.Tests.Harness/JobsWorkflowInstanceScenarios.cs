@@ -304,6 +304,17 @@ public static class JobsWorkflowInstanceScenarios
         );
         (await manager.UpdateAsync(rootWithNewChild, ct)).IsSucceeded.Should().BeFalse();
 
+        // 2b. Rewriting an editable ordinary job's ParentId to point into a frozen workflow via UpdateTimeJobsAsync is refused.
+        var ordinaryId = await scheduler.ScheduleAsync(new WorkflowStepArgs("ordinary-reparent", "o"), farFuture, ct);
+        var reparentAttempt = (await store.GetTimeJobByIdAsync(child.Id, ct))!;
+        reparentAttempt.Id = ordinaryId;
+        typeof(TimeJobEntity).GetProperty(nameof(TimeJobEntity.WorkflowId))!.SetValue(reparentAttempt, null);
+        reparentAttempt.Description = "reparented-to-workflow";
+        var reparentAct = () => store.UpdateTimeJobsAsync([reparentAttempt], ct);
+        await reparentAct.Should().ThrowAsync<InvalidOperationException>();
+        (await store.GetTimeJobByIdAsync(ordinaryId, ct))!.ParentId.Should().BeNull();
+        (await manager.DeleteAsync(ordinaryId, ct)).IsSucceeded.Should().BeTrue();
+
         // 3. Caller-supplied WorkflowId refused
         var callerWorkflowId = new TimeJobEntity
         {

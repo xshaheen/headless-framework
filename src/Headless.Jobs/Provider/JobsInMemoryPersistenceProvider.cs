@@ -2255,6 +2255,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 // share with the root.
                 var rootOwner = stored.Lease.State == RowLeaseState.Active ? stored.Lease.Holder : null;
                 rootOwners[job.Id] = rootOwner;
+                _ValidateEditGraphWorkflowAndParentGuards(job);
                 _EnsureCarriedDescendantsEditable(job, rootOwner);
             }
 
@@ -2266,6 +2267,67 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             return Task.FromResult(count);
+        }
+    }
+
+    private void _ValidateEditGraphWorkflowAndParentGuards(TTimeJob root)
+    {
+        var visited = new HashSet<TTimeJob>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<TTimeJob>();
+        pending.Push(root);
+
+        while (pending.TryPop(out var node))
+        {
+            if (!visited.Add(node))
+            {
+                continue;
+            }
+
+            if (JobContract.IsWorkflowCompletionFunction(node.Function))
+            {
+                throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+            }
+
+            if (node.WorkflowId is not null)
+            {
+                throw TimeJobEditGuard.WorkflowMemberEditRefused();
+            }
+
+            if (_timeJobs.TryGetValue(node.Id, out var storedNode))
+            {
+                if (JobContract.IsWorkflowCompletionFunction(storedNode.Function))
+                {
+                    throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                }
+
+                if (storedNode.WorkflowId is not null)
+                {
+                    throw TimeJobEditGuard.WorkflowMemberEditRefused();
+                }
+            }
+
+            if (node.ParentId is { } parentId && _timeJobs.TryGetValue(parentId, out var storedParent))
+            {
+                if (JobContract.IsWorkflowCompletionFunction(storedParent.Function))
+                {
+                    throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                }
+
+                if (storedParent.WorkflowId is not null)
+                {
+                    throw TimeJobEditGuard.WorkflowMemberEditRefused();
+                }
+
+                if (storedParent.JoinId is not null || storedParent.JoinPolicy is not null)
+                {
+                    throw TimeJobEditGuard.FanOutAttachRefused();
+                }
+            }
+
+            foreach (var child in node.Children)
+            {
+                pending.Push(child);
+            }
         }
     }
 

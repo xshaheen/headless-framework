@@ -1010,6 +1010,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .ToArrayAsync(cancellationToken)
                         .ConfigureAwait(false);
 
+                    if (requestedWorkflowRows.Length == 0)
+                    {
+                        return 0;
+                    }
+
+                    // Restrict discovery and deletion to the rows visible at this snapshot so a concurrent coordinated
+                    // workflow enqueue that commits after this check cannot be deleted without locking its instance.
+                    var existingIds = requestedWorkflowRows.Select(static x => x.Id).ToArray();
+
                     if (
                         Array.Exists(requestedWorkflowRows, static x =>
                             JobContract.IsWorkflowCompletionFunction(x.Function)
@@ -1094,9 +1103,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         }
                     }
 
-                    var levels = new List<Guid[]> { timeJobIds };
-                    var visited = new HashSet<Guid>(timeJobIds);
-                    var frontier = timeJobIds;
+                    var levels = new List<Guid[]> { existingIds };
+                    var visited = new HashSet<Guid>(existingIds);
+                    var frontier = existingIds;
 
                     while (frontier.Length > 0)
                     {
@@ -1188,7 +1197,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         await dbContext
                             .Set<TTimeJob>()
                             .AsNoTracking()
-                            .Where(x => ((IEnumerable<Guid>)timeJobIds).Contains(x.Id) && x.ParentId != null)
+                            .Where(x => ((IEnumerable<Guid>)existingIds).Contains(x.Id) && x.ParentId != null)
                             .Select(x => x.ParentId!.Value)
                             .ToArrayAsync(cancellationToken)
                             .ConfigureAwait(false)

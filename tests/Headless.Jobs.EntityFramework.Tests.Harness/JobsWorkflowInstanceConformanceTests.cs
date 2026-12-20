@@ -21,6 +21,8 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
 {
     private static readonly TimeSpan _WaitBudget = TimeSpan.FromSeconds(30);
 
+    protected virtual bool SupportsNonBlockingSnapshotReads => true;
+
     [Fact]
     public virtual async Task named_workflow_succeeds_and_completion_row_is_invisible()
     {
@@ -588,6 +590,86 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
         wfRun.Should().NotBeNull();
         wfRun!.Name.Should().Be("uow-commit");
         wfRun.Status.Should().Be(JobWorkflowStatus.Running);
+    }
+
+    [Fact]
+    public virtual async Task concurrent_delete_does_not_remove_uncommitted_coordinated_workflow_enqueue()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync(
+            "wf-uow-del",
+            createProbeTable: false,
+            cancellationToken: ct
+        );
+
+        var farFuture = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var ordinaryId = await host.Scheduler.ScheduleAsync(
+            new CoordinatedFacadeRequest(Guid.NewGuid(), "ordinary-target"),
+            farFuture,
+            ct
+        );
+
+        var wf = JobWorkflow
+            .Start(new CoordinatedFacadeRequest(Guid.NewGuid(), "uow-race"), farFuture)
+            .Named("uow-delete-race")
+            .Build();
+
+        var enqueued = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowCommit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var enqueueTask = fixture.RunCoordinatedTransactionAsync(
+            host.Services,
+            async (_, unitOfWork, _, _, innerCt) =>
+            {
+                var id = await unitOfWork.Jobs.EnqueueAsync(wf, innerCt);
+                enqueued.TrySetResult(id);
+                await allowCommit.Task.WaitAsync(_WaitBudget, innerCt);
+            },
+            ct
+        );
+
+        var wfId = await enqueued.Task.WaitAsync(_WaitBudget, ct);
+
+        if (SupportsNonBlockingSnapshotReads)
+        {
+            // Under snapshot reads (PostgreSQL and SQL Server RCSI), delete's initial membership lookup sees only the
+            // committed ordinary row. Commit the workflow enqueue right before ExecuteDeleteAsync runs so the test
+            // proves the newly committed workflow root is never deleted without locking its instance first.
+            var provider = (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)host.Persistence;
+            provider.OnTreeDeleteBeforeFirstDelete = async () =>
+            {
+                allowCommit.TrySetResult();
+                await enqueueTask.ConfigureAwait(false);
+            };
+            try
+            {
+                var removed = await host.Persistence.RemoveTimeJobsAsync([ordinaryId, wfId], ct);
+                removed.Should().Be(1, "only the already-visible ordinary job may be deleted");
+            }
+            finally
+            {
+                provider.OnTreeDeleteBeforeFirstDelete = null;
+                allowCommit.TrySetResult();
+            }
+        }
+        else
+        {
+            // Under SQL Server default Read Committed locking, delete's membership lookup waits on the uncommitted
+            // insert lock until commit, then locks the instance and refuses deletion of the Running workflow.
+            var deleteTask = Task.Run(() => host.Persistence.RemoveTimeJobsAsync([wfId], ct), ct);
+            allowCommit.TrySetResult();
+            await enqueueTask;
+
+            var act = () => deleteTask;
+            await act.Should().ThrowAsync<InvalidOperationException>();
+            (await host.Persistence.RemoveTimeJobsAsync([ordinaryId], ct)).Should().Be(1);
+        }
+
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(2, "root and hidden completion row must survive");
+        var run = await host.Scheduler.GetWorkflowAsync(wfId, ct);
+        run.Should().NotBeNull();
+        run!.Status.Should().Be(JobWorkflowStatus.Running);
+        run.Name.Should().Be("uow-delete-race");
     }
 
     [Fact]

@@ -5,4 +5,7 @@ namespace Tests;
 /// <summary>Runs the workflow instance conformance suite against SQL Server.</summary>
 [Collection<SqlServerJobsSchedulingCollection>]
 public sealed class SqlServerWorkflowInstanceConformanceTests(SqlServerJobsCoordinationFixture fixture)
-    : JobsWorkflowInstanceConformanceTests<SqlServerJobsCoordinationFixture>(fixture);
+    : JobsWorkflowInstanceConformanceTests<SqlServerJobsCoordinationFixture>(fixture)
+{
+    protected override bool SupportsNonBlockingSnapshotReads => false;
+}

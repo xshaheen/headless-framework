@@ -453,11 +453,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     var outcome = JobWorkflowOutcomeEvaluator.Evaluate(instance.CancelRequested, members);
 
-                    var transitioned =
-                        instance.Status == JobWorkflowStatus.Running
-                        && await _FinalizeWorkflowInstanceAsync(dbContext, workflowId, outcome, ct)
-                            .ConfigureAwait(false);
-
                     string? holder = null;
                     if (AttemptsMapped<TimeJobAttemptEntity>())
                     {
@@ -481,7 +476,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     if (settled != LeaseSettlementStatus.Settled)
                     {
-                        // Lost fence: return without committing so the instance update rolls back with the transaction.
+                        // Lost fence: return without committing so nothing leaks on fence loss.
                         return WorkflowCompletionResult.Lost;
                     }
 
@@ -497,6 +492,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             )
                             .ConfigureAwait(false);
                     }
+
+                    // Finalize the already-locked instance as the final statement before commit so its ChangedAt
+                    // reflects the commit instant as closely as single-statement row writes.
+                    var transitioned =
+                        instance.Status == JobWorkflowStatus.Running
+                        && await _FinalizeWorkflowInstanceAsync(dbContext, workflowId, outcome, ct)
+                            .ConfigureAwait(false);
 
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
 

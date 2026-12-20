@@ -692,17 +692,15 @@ internal sealed class JobsExecutionTaskHandler
 
                 // Registry versions can differ during a rolling deploy. Preserve the stored intent and retry budget
                 // so a compatible node can execute; a version absent from every node requires operator action.
-                context.SetProperty(x => x.Status, JobStatus.Idle).SetProperty(x => x.ReleaseLock, value: true);
                 _logger.LogJobContractVersionNotRegisteredOnNode(context.JobId, context.ContractVersionError);
                 jobActivity?.SetTag("headless.job.contract_version_error", context.ContractVersionError);
-                var versionReleaseAffected = await _internalJobsManager
-                    .UpdateTickerAsync(context, CancellationToken.None)
+                await _ReleaseUnregisteredExecutionAsync(
+                        context,
+                        "Job was cancelled before a compatible node could execute it.",
+                        jobActivity,
+                        stopRenewalAsync
+                    )
                     .ConfigureAwait(false);
-                if (versionReleaseAffected == 0)
-                {
-                    context.MarkLeaseLost(JobsLeaseLossReason.ReleaseUnmatched);
-                }
-
                 context.ResetUpdateProps();
                 return;
             }
@@ -715,8 +713,13 @@ internal sealed class JobsExecutionTaskHandler
                 }
 
                 _logger.LogJobFunctionNotRegisteredOnNode(context.JobId, context.FunctionName);
-                context.SetProperty(x => x.Status, JobStatus.Idle).SetProperty(x => x.ReleaseLock, value: true);
-                await _internalJobsManager.UpdateTickerAsync(context, CancellationToken.None).ConfigureAwait(false);
+                await _ReleaseUnregisteredExecutionAsync(
+                        context,
+                        "Job was cancelled before a node with its handler could execute it.",
+                        jobActivity,
+                        stopRenewalAsync
+                    )
+                    .ConfigureAwait(false);
                 context.ResetUpdateProps();
                 return;
             }
@@ -876,15 +879,35 @@ internal sealed class JobsExecutionTaskHandler
                         );
                     jobActivity?.SetTag("headless.job.final_status", context.Status.ToString());
                     _logger.LogJoinBranchesNotSucceeded(context.JobId, context.FunctionName, failedBranches.Length);
+                    context.RequireNotCancelRequested = _IsWorkflowOrGroupMember(context);
                     var joinFailedAffected = await _internalJobsManager
                         .UpdateTickerAsync(context, CancellationToken.None)
                         .ConfigureAwait(false);
-                    _RecordTerminalWrite(context, joinFailedAffected, JobStatus.Failed, unmetJoin, duration: null);
-                    if (joinFailedAffected == 0)
+                    if (joinFailedAffected > 0)
                     {
-                        context.MarkLeaseLost(JobsLeaseLossReason.CompletionRejected);
+                        context.RequireNotCancelRequested = false;
+                        _RecordTerminalWrite(context, joinFailedAffected, JobStatus.Failed, unmetJoin, duration: null);
+                        await stopRenewalAsync().ConfigureAwait(false);
+                        return;
                     }
 
+                    if (
+                        context.RequireNotCancelRequested
+                        && await _TrySettleRefusedWriteAsCancelledAsync(
+                                context,
+                                "Join was cancelled before failing.",
+                                jobActivity,
+                                stopRenewalAsync
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        return;
+                    }
+
+                    context.RequireNotCancelRequested = false;
+                    _RecordTerminalWrite(context, joinFailedAffected, JobStatus.Failed, unmetJoin, duration: null);
+                    context.MarkLeaseLost(JobsLeaseLossReason.CompletionRejected);
                     return;
                 }
             }
@@ -1614,6 +1637,63 @@ internal sealed class JobsExecutionTaskHandler
 
     private static bool _IsWorkflowOrGroupMember(JobExecutionState context) =>
         context.WorkflowId is not null || context.JoinId is not null || context.JoinPolicy is not null;
+
+    // Releases a row a rolling-deploy node cannot run (missing handler or incompatible contract version) back to Idle,
+    // or settles a cancelled workflow/fan-out member to Cancelled so a rolling node never loops on it indefinitely.
+    private async Task _ReleaseUnregisteredExecutionAsync(
+        JobExecutionState context,
+        string cancelledReason,
+        Activity? jobActivity,
+        Func<Task> stopRenewalAsync
+    )
+    {
+        if (_IsWorkflowOrGroupMember(context) && context.ClaimedRow is not null)
+        {
+            var settledStatus = await _internalJobsManager
+                .ReleaseInProgressAsync(context, CancellationToken.None)
+                .ConfigureAwait(false);
+            if (settledStatus is null)
+            {
+                context.MarkLeaseLost(JobsLeaseLossReason.ReleaseUnmatched);
+                return;
+            }
+
+            if (settledStatus == JobStatus.Cancelled)
+            {
+                context.Status = JobStatus.Cancelled;
+                jobActivity?.SetTag("headless.job.final_status", nameof(JobStatus.Cancelled));
+                await stopRenewalAsync().ConfigureAwait(false);
+                return;
+            }
+
+            context.Status = JobStatus.Idle;
+            context.ReleaseLock = true;
+            return;
+        }
+
+        context.SetProperty(x => x.Status, JobStatus.Idle).SetProperty(x => x.ReleaseLock, value: true);
+        context.RequireNotCancelRequested = _IsWorkflowOrGroupMember(context);
+        var releaseAffected = await _internalJobsManager
+            .UpdateTickerAsync(context, CancellationToken.None)
+            .ConfigureAwait(false);
+        if (releaseAffected > 0)
+        {
+            context.RequireNotCancelRequested = false;
+            return;
+        }
+
+        if (
+            context.RequireNotCancelRequested
+            && await _TrySettleRefusedWriteAsCancelledAsync(context, cancelledReason, jobActivity, stopRenewalAsync)
+                .ConfigureAwait(false)
+        )
+        {
+            return;
+        }
+
+        context.RequireNotCancelRequested = false;
+        context.MarkLeaseLost(JobsLeaseLossReason.ReleaseUnmatched);
+    }
 
     private async Task<bool> _TrySettleRefusedWriteAsCancelledAsync(
         JobExecutionState context,

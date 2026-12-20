@@ -231,6 +231,9 @@ public static class SetupJobs
         services.AddSingleton<ITimeJobManager<TTimeJob>>(provider => new JobsManagerFacade<TTimeJob, TCronJob>(
             provider.GetRequiredService<JobsManager<TTimeJob, TCronJob>>()
         ));
+        services.AddSingleton<IWorkflowTimeJobManager<TTimeJob>>(provider => new JobsManagerFacade<TTimeJob, TCronJob>(
+            provider.GetRequiredService<JobsManager<TTimeJob, TCronJob>>()
+        ));
         services.AddSingleton<ICronJobManager<TCronJob>>(provider => new JobsManagerFacade<TTimeJob, TCronJob>(
             provider.GetRequiredService<JobsManager<TTimeJob, TCronJob>>()
         ));
