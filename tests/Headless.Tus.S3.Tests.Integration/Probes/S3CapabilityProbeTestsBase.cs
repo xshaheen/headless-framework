@@ -94,6 +94,81 @@ public abstract class S3CapabilityProbeTestsBase : TestBase
     }
 
     [Fact]
+    public virtual async Task should_copy_only_when_the_source_etag_matches()
+    {
+        // given - a source object rewritten once, and a stale copy still naming its first ETag
+        await StartAsync();
+        var sourceKey = _NewKey();
+        var destinationKey = _NewKey();
+        var firstEtag = await PutAsync(sourceKey, "first"u8.ToArray(), ifNoneMatch: "*");
+        var secondEtag = await PutAsync(sourceKey, "second"u8.ToArray(), ifMatch: firstEtag);
+
+        // when - a copy naming the stale ETag is rejected before creating the destination
+        var staleCopy = () =>
+            S3.CopyObjectAsync(
+                new CopyObjectRequest
+                {
+                    SourceBucket = Bucket,
+                    SourceKey = sourceKey,
+                    DestinationBucket = Bucket,
+                    DestinationKey = destinationKey,
+                    ETagToMatch = firstEtag,
+                },
+                AbortToken
+            );
+
+        // then - rejected without creating the destination
+        (await staleCopy.Should().ThrowAsync<AmazonS3Exception>())
+            .Which.StatusCode.Should()
+            .Be(HttpStatusCode.PreconditionFailed);
+        (await FluentActions.Awaiting(() => GetAsync(destinationKey)).Should().ThrowAsync<AmazonS3Exception>())
+            .Which.StatusCode.Should()
+            .Be(HttpStatusCode.NotFound);
+
+        // and a copy naming the current ETag succeeds
+        await S3.CopyObjectAsync(
+            new CopyObjectRequest
+            {
+                SourceBucket = Bucket,
+                SourceKey = sourceKey,
+                DestinationBucket = Bucket,
+                DestinationKey = destinationKey,
+                ETagToMatch = secondEtag,
+            },
+            AbortToken
+        );
+        (await GetAsync(destinationKey)).Should().Equal("second"u8.ToArray());
+    }
+
+    [Fact]
+    public virtual async Task should_reject_a_conditional_copy_when_the_source_is_missing()
+    {
+        // given
+        await StartAsync();
+        var sourceKey = _NewKey();
+        var destinationKey = _NewKey();
+        var etagOfAnotherObject = await PutAsync(_NewKey(), "other"u8.ToArray());
+
+        // when
+        var act = () =>
+            S3.CopyObjectAsync(
+                new CopyObjectRequest
+                {
+                    SourceBucket = Bucket,
+                    SourceKey = sourceKey,
+                    DestinationBucket = Bucket,
+                    DestinationKey = destinationKey,
+                    ETagToMatch = etagOfAnotherObject,
+                },
+                AbortToken
+            );
+
+        // then
+        var exception = (await act.Should().ThrowAsync<AmazonS3Exception>()).Which;
+        exception.StatusCode.Should().BeOneOf(HttpStatusCode.NotFound, HttpStatusCode.PreconditionFailed);
+    }
+
+    [Fact]
     public virtual async Task should_complete_a_multipart_upload_from_a_subset_of_its_parts()
     {
         // given - three uploaded parts, of which the store would commit only the first and the third

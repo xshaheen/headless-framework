@@ -56,7 +56,8 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         // given - a multipart upload whose final PATCH has completed the multipart upload and is held at the record
         var content = Faker.Random.Bytes(7 * _MiB);
         var fileId = await _CreateExpiringUploadAsync(content, 3 * _MiB);
-        _client.Gate.Arm(S3Operation.PutObject, _raw.Keys.CompletedRecord(fileId));
+        var recordKey = _raw.Keys.CompletedRecord(fileId);
+        _client.Gate.Arm(request => _IsRecordWrite(request, recordKey));
         var completion = _Settle(_AppendAsync(fileId, content[(3 * _MiB)..]));
         await _client.Gate.WaitForArrivalAsync(AbortToken);
 
@@ -71,6 +72,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         removed.Should().Be(0);
         error.Should().BeNull();
         await _AssertNoRecordWithoutObjectAsync(fileId);
+        (await _raw.ReadCompletedRecordAsync(fileId, AbortToken))!.ExpiresAt.Should().BeNull();
         (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
         (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
     }
@@ -118,10 +120,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
 
         // and a re-sent final PATCH that writes the finished object, marks the upload committing, then fails its record
         var recordKey = _raw.Keys.CompletedRecord(fileId);
-        _client.Gate.FailWhen(request =>
-            string.Equals(S3Operation.Of(request), S3Operation.PutObject, StringComparison.Ordinal)
-            && (request.RequestUri?.AbsolutePath ?? "").EndsWith(recordKey, StringComparison.Ordinal)
-        );
+        _client.Gate.FailWhen(request => _IsRecordWrite(request, recordKey));
         var (_, recordError) = await _Settle(_AppendAsync(fileId, content[300..]));
         recordError.Should().BeAssignableTo<AmazonS3Exception>();
         _client.Gate.FailWhen(null);
@@ -173,10 +172,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         var content = Faker.Random.Bytes(7 * _MiB);
         var fileId = await _CreateExpiringUploadAsync(content, 3 * _MiB);
         var recordKey = _raw.Keys.CompletedRecord(fileId);
-        _client.Gate.FailWhen(request =>
-            string.Equals(S3Operation.Of(request), S3Operation.PutObject, StringComparison.Ordinal)
-            && (request.RequestUri?.AbsolutePath ?? "").EndsWith(recordKey, StringComparison.Ordinal)
-        );
+        _client.Gate.FailWhen(request => _IsRecordWrite(request, recordKey));
 
         var (_, recordError) = await _Settle(_AppendAsync(fileId, content[(3 * _MiB)..]));
         recordError.Should().BeAssignableTo<AmazonS3Exception>();
@@ -212,10 +208,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         var content = Faker.Random.Bytes(7 * _MiB);
         var fileId = await _CreateExpiringUploadAsync(content, 3 * _MiB);
         var recordKey = _raw.Keys.CompletedRecord(fileId);
-        _client.Gate.FailWhen(request =>
-            string.Equals(S3Operation.Of(request), S3Operation.PutObject, StringComparison.Ordinal)
-            && (request.RequestUri?.AbsolutePath ?? "").EndsWith(recordKey, StringComparison.Ordinal)
-        );
+        _client.Gate.FailWhen(request => _IsRecordWrite(request, recordKey));
 
         var (_, recordError) = await _Settle(_AppendAsync(fileId, content[(3 * _MiB)..]));
         recordError.Should().BeAssignableTo<AmazonS3Exception>();
@@ -259,10 +252,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         var fileId = await store.CreateFileAsync(content.Length, metadata: null, AbortToken);
         (await _AppendAsync(fileId, content[..(3 * _MiB)], store)).Should().Be(3 * _MiB);
         var recordKey = _raw.Keys.CompletedRecord(fileId);
-        _client.Gate.FailWhen(request =>
-            string.Equals(S3Operation.Of(request), S3Operation.PutObject, StringComparison.Ordinal)
-            && (request.RequestUri?.AbsolutePath ?? "").EndsWith(recordKey, StringComparison.Ordinal)
-        );
+        _client.Gate.FailWhen(request => _IsRecordWrite(request, recordKey));
 
         var (_, recordError) = await _Settle(_AppendAsync(fileId, content[(3 * _MiB)..], store));
         recordError.Should().BeAssignableTo<AmazonS3Exception>();
@@ -284,6 +274,199 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
         (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
     }
 
+    [Fact]
+    public virtual async Task should_record_nothing_when_the_sweep_reclaims_a_committing_upload_stalled_past_grace()
+    {
+        // given - a final PATCH that wrote the finished object, marked the upload committing, and stalled at record
+        // publication
+        var content = Faker.Random.Bytes(7 * _MiB);
+        var fileId = await _CreateExpiringUploadAsync(content, 3 * _MiB);
+        var recordKey = _raw.Keys.CompletedRecord(fileId);
+        _client.Gate.Arm(request => _IsRecordWrite(request, recordKey));
+        var completion = _Settle(_AppendAsync(fileId, content[(3 * _MiB)..]));
+        await _client.Gate.WaitForArrivalAsync(AbortToken);
+
+        // when - the clock passes both the upload's expiry and the abandoned-commit grace, the sweep reclaims the
+        // upload and deletes its finished object, and only then does the stalled completion resume
+        _clock.Advance(TimeSpan.FromHours(2));
+        var removed = await _store.RemoveExpiredFilesAsync(AbortToken);
+        _client.Gate.Disarm();
+        _client.Gate.ReleaseOne();
+        var (_, error) = await completion;
+
+        // then - the completion fails as a stale write and leaves no completed record pointing at a deleted object
+        removed.Should().Be(1);
+        var staleWrite = error.Should().BeOfType<AmazonS3Exception>().Subject;
+        TusS3StateStore.IsStaleWrite(staleWrite).Should().BeTrue();
+        await _AssertNoRecordWithoutObjectAsync(fileId);
+        (await _raw.ReadCompletedRecordAsync(fileId, AbortToken)).Should().BeNull();
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().BeNull();
+        (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
+        (await _store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public virtual async Task should_fail_as_stale_when_the_sweep_reclaims_between_record_publication_and_state_removal()
+    {
+        // given - a final PATCH that wrote the finished object, marked the upload committing, published its record,
+        // and stalled before completing its state transition/removal
+        var content = Faker.Random.Bytes(7 * _MiB);
+        var fileId = await _CreateExpiringUploadAsync(content, 3 * _MiB);
+        var recordKey = _raw.Keys.CompletedRecord(fileId);
+        var infoKey = _raw.Keys.Info(fileId);
+        var recordPublished = false;
+        _client.Gate.Arm(request =>
+        {
+            if (_IsRecordWrite(request, recordKey))
+            {
+                recordPublished = true;
+
+                return false;
+            }
+
+            if (!recordPublished)
+            {
+                return false;
+            }
+
+            var operation = S3Operation.Of(request);
+
+            return operation is S3Operation.PutObject or S3Operation.DeleteObject
+                && (request.RequestUri?.AbsolutePath ?? "").EndsWith(infoKey, StringComparison.Ordinal);
+        });
+        var completion = _Settle(_AppendAsync(fileId, content[(3 * _MiB)..]));
+        await _client.Gate.WaitForArrivalAsync(AbortToken);
+        _client.Gate.Disarm();
+
+        // when - the sweep runs past expiry and grace while the state is still Committing, deletes the finished
+        // object, record, and state, and then the stalled completion resumes
+        _clock.Advance(TimeSpan.FromHours(2));
+        var removed = await _store.RemoveExpiredFilesAsync(AbortToken);
+        _client.Gate.ReleaseOne();
+        var (_, error) = await completion;
+
+        // then - the completion fails as stale instead of reporting success for a deleted upload
+        removed.Should().Be(1);
+        var staleWrite = error.Should().BeOfType<AmazonS3Exception>().Subject;
+        TusS3StateStore.IsStaleWrite(staleWrite).Should().BeTrue();
+        await _AssertNoRecordWithoutObjectAsync(fileId);
+        (await _raw.ReadCompletedRecordAsync(fileId, AbortToken)).Should().BeNull();
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().BeNull();
+        (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
+        (await _store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public virtual async Task should_finish_a_committed_upload_on_the_resent_final_patch_before_sweep()
+    {
+        // given - a final PATCH that published the record and committed the state, then failed deleting the state
+        var content = Faker.Random.Bytes(7 * _MiB);
+        var fileId = await _CreateExpiringUploadAsync(content, 3 * _MiB);
+        var infoKey = _raw.Keys.Info(fileId);
+        _client.Gate.FailWhen(request =>
+            string.Equals(S3Operation.Of(request), S3Operation.DeleteObject, StringComparison.Ordinal)
+            && (request.RequestUri?.AbsolutePath ?? "").EndsWith(infoKey, StringComparison.Ordinal)
+        );
+
+        var (_, deleteError) = await _Settle(_AppendAsync(fileId, content[(3 * _MiB)..]));
+        deleteError.Should().BeAssignableTo<AmazonS3Exception>();
+        _client.Gate.FailWhen(null);
+
+        // when - the client re-sends its final PATCH before any sweep runs
+        (await _AppendAsync(fileId, content[(3 * _MiB)..])).Should().Be(4 * _MiB);
+
+        // then - the re-sent final PATCH finishes by removing the state object
+        (await _raw.ReadCompletedRecordAsync(fileId, AbortToken))!.UploadLength.Should().Be(content.Length);
+        (await _raw.ReadCompletedRecordAsync(fileId, AbortToken))!.ExpiresAt.Should().BeNull();
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
+        (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
+    public virtual async Task should_clean_up_a_committed_info_object_in_sweep_and_keep_the_upload_readable()
+    {
+        // given - a final PATCH that published the record and committed the state, then failed deleting the state
+        var content = Faker.Random.Bytes(7 * _MiB);
+        var fileId = await _CreateExpiringUploadAsync(content, 3 * _MiB);
+        var infoKey = _raw.Keys.Info(fileId);
+        _client.Gate.FailWhen(request =>
+            string.Equals(S3Operation.Of(request), S3Operation.DeleteObject, StringComparison.Ordinal)
+            && (request.RequestUri?.AbsolutePath ?? "").EndsWith(infoKey, StringComparison.Ordinal)
+        );
+
+        var (_, deleteError) = await _Settle(_AppendAsync(fileId, content[(3 * _MiB)..]));
+        deleteError.Should().BeAssignableTo<AmazonS3Exception>();
+        _client.Gate.FailWhen(null);
+
+        // then - before the sweep runs, GetFileAsync already treats the committed upload as readable
+        (await _ReadFileContentAsync(fileId)).Should().Equal(content);
+
+        // when - the sweep runs past both expiry and the abandoned-commit grace
+        _clock.Advance(TimeSpan.FromHours(2));
+        var removed = await _store.RemoveExpiredFilesAsync(AbortToken);
+
+        // then - the sweep deletes only the leftover working set and leaves a readable completed upload
+        removed.Should().Be(0);
+        (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
+        (await _raw.ListSegmentKeysAsync(fileId, AbortToken)).Should().BeEmpty();
+        (await _raw.ReadCompletedRecordAsync(fileId, AbortToken))!.UploadLength.Should().Be(content.Length);
+        (await _raw.ReadCompletedRecordAsync(fileId, AbortToken))!.ExpiresAt.Should().BeNull();
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
+        (await _store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
+        (await _store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(content.Length);
+        (await _ReadFileContentAsync(fileId)).Should().Equal(content);
+    }
+
+    [Fact]
+    public virtual async Task should_keep_the_completed_record_when_another_completion_commits_first()
+    {
+        // given - a final PATCH paused after publishing the completed record, before marking the state committed
+        var content = Faker.Random.Bytes(7 * _MiB);
+        var fileId = await _CreateExpiringUploadAsync(content, 3 * _MiB);
+        var recordKey = _raw.Keys.CompletedRecord(fileId);
+        var infoKey = _raw.Keys.Info(fileId);
+        var recordPublished = false;
+        _client.Gate.Arm(request =>
+        {
+            if (_IsRecordWrite(request, recordKey))
+            {
+                recordPublished = true;
+
+                return false;
+            }
+
+            var operation = S3Operation.Of(request);
+
+            return recordPublished
+                && operation is S3Operation.PutObject or S3Operation.DeleteObject
+                && (request.RequestUri?.AbsolutePath ?? "").EndsWith(infoKey, StringComparison.Ordinal);
+        });
+        var loser = _Settle(_AppendAsync(fileId, content[(3 * _MiB)..]));
+        await _client.Gate.WaitForArrivalAsync(AbortToken);
+        _client.Gate.Disarm();
+
+        // and a re-sent final PATCH that finishes the upload first
+        (await _AppendAsync(fileId, content[(3 * _MiB)..])).Should().Be(4 * _MiB);
+
+        // when - the paused completion resumes and loses its commit write
+        _client.Gate.ReleaseOne();
+        var (_, error) = await loser;
+
+        // then - it fails as stale and leaves the winner's completed record and finished object intact
+        TusS3StateStore.IsStaleWrite(error.Should().BeOfType<AmazonS3Exception>().Subject).Should().BeTrue();
+        (await _raw.ReadCompletedRecordAsync(fileId, AbortToken))!.UploadLength.Should().Be(content.Length);
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
+        (await _store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
+    }
+
+    private static bool _IsRecordWrite(HttpRequestMessage request, string recordKey)
+    {
+        var operation = S3Operation.Of(request);
+
+        return operation is S3Operation.PutObject or S3Operation.CopyObject
+            && (request.RequestUri?.AbsolutePath ?? "").EndsWith(recordKey, StringComparison.Ordinal);
+    }
+
     private async Task<string> _CreateExpiringUploadAsync(byte[] content, int stored)
     {
         var fileId = await _store.CreateFileAsync(content.Length, metadata: null, AbortToken);
@@ -301,6 +484,17 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
             finished.Should().NotBeNull("a completed record must point at its finished object");
             finished!.LongLength.Should().Be(record.UploadLength);
         }
+    }
+
+    private async Task<byte[]> _ReadFileContentAsync(string fileId)
+    {
+        var file = await _store.GetFileAsync(fileId, AbortToken);
+        file.Should().NotBeNull();
+        await using var stream = await file!.GetContentAsync(AbortToken);
+        await using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer, AbortToken);
+
+        return buffer.ToArray();
     }
 
     private async Task<long> _AppendAsync(string fileId, byte[] body, TusS3Store? store = null)

@@ -15,8 +15,10 @@ public sealed partial class TusS3Store
 
     // A completion records its finished object within seconds of marking the upload committing, since every storage
     // call it makes is bounded by the SDK's timeouts. A committing upload older than this lost its completion to a
-    // crash, and the client has not re-sent its final PATCH. The one case this misjudges is a completion frozen for
-    // longer, between two calls, which would then record an object the sweep already deleted.
+    // crash, and the client has not re-sent its final PATCH. If a completion is frozen longer than this grace and the
+    // sweep reclaims the upload first, CommitCompletionAsync still fences both record publication
+    // (x-amz-copy-source-if-match) and the transition to Committed (If-Match) on the committing ETag, so the stalled
+    // completion fails as a stale write and leaves no completed record pointing at a deleted object.
     private static readonly TimeSpan _AbandonedCommitGrace = TimeSpan.FromHours(1);
 
     /// <summary>
@@ -314,7 +316,7 @@ public sealed partial class TusS3Store
             return;
         }
 
-        if (upload?.State is not { } state)
+        if (upload?.State is not { } state || state.Status == TusS3UploadStatus.Committed)
         {
             scan.Orphans.Add(fileId);
 
@@ -341,6 +343,8 @@ public sealed partial class TusS3Store
             // had before completing, and a completion may still be recording it until the grace period has passed.
             TusS3UploadStatus.Committing => state.ExpiresAtBeforeCompleting <= now
                 && state.CommittingAt <= now - _AbandonedCommitGrace,
+            // Both the finished object and the completed record are published; only deleting the state object remains.
+            TusS3UploadStatus.Committed => false,
             // An upload past the provider's abort window has lost its parts and already reads as missing.
             _ => state.ExpiresAt <= now || _MultipartUploadLifetimePassed(state),
         };
@@ -412,7 +416,10 @@ public sealed partial class TusS3Store
         return true;
     }
 
-    /// <summary>Deletes a working-set folder whose state object is gone; it holds only leftover tail segments.</summary>
+    /// <summary>
+    /// Deletes a working-set folder whose state object is missing or already committed; it holds only the state object
+    /// and leftover tail segments, never the finished object or completed record.
+    /// </summary>
     private async Task _RemoveOrphanWorkingSetAsync(TusS3Keys keys, string fileId)
     {
         try

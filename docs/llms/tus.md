@@ -1053,6 +1053,8 @@ Set the client's `Timeout` and `MaxErrorRetry` deliberately. Completion, the exp
 
 R2 is tested against a real R2 bucket, Amazon S3 against LocalStack. MinIO is supported as an S3-compatible server; its upstream repository was archived in April 2026.
 
+Any `S3Compatible` server must enforce conditional `PutObject` (`If-None-Match`, `If-Match`) and conditional `CopyObject` (`x-amz-copy-source-if-match`), which completion uses to publish the completed record only while the committing state's ETag still matches. The capability probes cover AWS S3, RustFS, LocalStack, and Cloudflare R2. A server that ignores `x-amz-copy-source-if-match` allows a stalled completion to copy a state object that cleanup already claimed into the completed record instead of rejecting the copy up front, and a server that also ignores `If-Match` on `PutObject` loses write fencing and can leave a completed record pointing at a deleted object.
+
 **Object layout.** For file id `{id}`: `{Prefix}{id}` is the finished object; `{Prefix}.tus/{id}/info` is the JSON state of an incomplete upload (length, part size, metadata, expiry, committed parts); `{Prefix}.tus/{id}/seg/...` holds tail segments, bytes that do not yet fill a part; `{Prefix}.tus-completed/{id}` is the record a completed upload keeps. Under [tenant scoping](#tenant-scoping) these become `{Prefix}.tenants/{tenant}/{id}`, `{Prefix}.tus/.tenants/{tenant}/{id}/...`, and `{Prefix}.tus-completed/.tenants/{tenant}/{id}`. The tus metadata lives in the state object, so S3's 2 KB user-metadata limit does not apply. The store rejects a file id that starts with `.`, contains `/`, `\`, or a control character, or starts or ends with whitespace, with `TusStoreException`.
 
 **Length limits.** S3 and R2 allow 10,000 parts per multipart upload, and R2 needs every part except the last to be the same size. The store fixes the part size at creation and holds four claim windows in reserve, so an upload spans at most `10,000 − 4 × PartClaimWindow` parts: 9,744 at the defaults.
@@ -1081,7 +1083,7 @@ R2 is tested against a real R2 bucket, Amazon S3 against LocalStack. MinIO is su
 | Creation | 1, plus 1 when expiration is on |
 | PATCH that only adds a tail segment | 3 |
 | PATCH that writes N parts | N + 4 + ⌈N / 64⌉, plus 1 per tail segment read back, plus 1 on the first part-writing PATCH |
-| Final PATCH, on top of its append | 4, plus 1 delete |
+| Final PATCH, on top of its append | 5, plus 1 delete |
 | Cleanup pass | 1 listing per 1,000 in-progress uploads and 1 read per in-progress upload, plus 1 listing when a tenant has an upload in progress. A pass that removes uploads adds 1 multipart-upload listing page and the deletes. Completed uploads cost nothing. |
 
 Under sliding expiration, the first writing PATCH after creation costs one more state write to refresh the expiry.
