@@ -44,6 +44,20 @@ public sealed class InMemoryChainReclaimTests : TestBase
         );
     }
 
+    [Theory]
+    [InlineData(StrandedUntimedLeasePath.LapsedAfterStartRejected)]
+    [InlineData(StrandedUntimedLeasePath.Released)]
+    public Task should_settle_stranded_untimed_children_while_leaving_live_child_claims_intact(
+        StrandedUntimedLeasePath leasePath
+    )
+    {
+        return JobsChainReclaimScenarios.StrandedUntimedChildrenSettleWhileOwnerStaysAliveAsync(
+            new _Backend(),
+            leasePath,
+            AbortToken
+        );
+    }
+
     // One process is the only node an in-memory store has, so it plays both nodes; advancing its clock lapses every lease.
     private sealed class _Backend : IChainReclaimScenarioBackend
     {

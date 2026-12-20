@@ -1048,6 +1048,78 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
+    // Settles any Idle untimed child of an already-terminal parent whose claim lapsed or was released, mirroring EF's
+    // ReclaimStalledTimeJobsAsync. Re-checks every invariant against the live row inside the CAS loop so a concurrent
+    // live child claim or transition is never overwritten.
+    private void _SettleStrandedUntimedChildren(DateTimeOffset now)
+    {
+        var candidateIds = _timeJobs
+            .Values.Where(x =>
+                x.Status == JobStatus.Idle
+                && x.ExecutionTime is null
+                && x.ParentId is { } parentId
+                && !_IsLeaseLive(x.Lease, now)
+                && _timeJobs.TryGetValue(parentId, out var parent)
+                && ChainRunConditionRules.IsTerminal(parent.Status)
+            )
+            .Select(x => x.Id)
+            .ToArray();
+
+        foreach (var childId in candidateIds)
+        {
+            while (_timeJobs.TryGetValue(childId, out var child))
+            {
+                if (
+                    child.Status != JobStatus.Idle
+                    || child.ExecutionTime is not null
+                    || child.ParentId is not { } parentId
+                    || _IsLeaseLive(child.Lease, now)
+                    || !_timeJobs.TryGetValue(parentId, out var parent)
+                    || !ChainRunConditionRules.IsTerminal(parent.Status)
+                )
+                {
+                    break;
+                }
+
+                if (ChainRunConditionRules.IsParentTerminalGated(child.RunCondition))
+                {
+                    var released = _CloneTicker(child);
+                    released.ExecutionTime = now.UtcDateTime;
+                    released.Lease = _Abandoned(child.Lease, now);
+                    released.UpdatedAt = now;
+                    released.ChangedAt = _NextChangeMarker();
+                    if (!_TryUpdateTimeJob(childId, released, child))
+                    {
+                        continue;
+                    }
+
+                    _SyncReconcileCandidate(released);
+                    break;
+                }
+
+                var skipped = _CloneTicker(child);
+                skipped.Status = JobStatus.Skipped;
+                skipped.ExecutedAt = now;
+                skipped.Lease = _Abandoned(child.Lease, now);
+                skipped.SkippedReason = ChainRunConditionRules.RunConditionMismatchReason;
+                skipped.UpdatedAt = now;
+                skipped.ChangedAt = _NextChangeMarker();
+                if (!_TryUpdateTimeJob(childId, skipped, child))
+                {
+                    continue;
+                }
+
+                _SyncReconcileCandidate(skipped);
+                foreach (var descendantId in _GetChildrenIds(childId))
+                {
+                    _SkipRejectedBranch(descendantId, now, _AncestorSkippedReason, _AncestorSkippedReason);
+                }
+
+                break;
+            }
+        }
+    }
+
     // Skips an idle branch and cascades the skip to its whole subtree, returning the number of rows skipped. The node
     // uses <paramref name="reason"/>; every descendant uses <paramref name="cascadeReason"/>. When
     // <paramref name="requireUnscheduled"/> is set the node is skipped only if it has no ExecutionTime (the
@@ -1645,6 +1717,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     break;
             }
         }
+
+        _SettleStrandedUntimedChildren(now);
 
         return Task.FromResult(
             new JobReclaimCounts
