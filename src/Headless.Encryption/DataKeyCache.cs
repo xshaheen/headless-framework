@@ -93,19 +93,22 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
     {
         lock (_gate)
         {
+            var now = timeProvider.GetUtcNow();
+
             if (
                 !_InvalidatedSince(scope, generation)
                 && (
                     !_activeInvalidatedAt.TryGetValue((scope, kind), out var invalidatedAt)
                     || generation >= invalidatedAt
                 )
+                && (
+                    !_active.TryGetValue((scope, kind), out var existing)
+                    || existing.ExpiresAt <= now
+                    || version >= existing.Version
+                )
             )
             {
-                _active[(scope, kind)] = new ActiveKey(
-                    keyId,
-                    version,
-                    timeProvider.GetUtcNow() + options.KeyCacheDuration
-                );
+                _active[(scope, kind)] = new ActiveKey(keyId, version, now + options.KeyCacheDuration);
             }
         }
     }

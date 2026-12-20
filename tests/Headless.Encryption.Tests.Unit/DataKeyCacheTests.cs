@@ -211,6 +211,27 @@ public sealed class DataKeyCacheTests : TestBase
         cache.GetActiveVersion("scope-a", DataKeyKind.Lookup).Should().Be(2);
     }
 
+    [Fact]
+    public void should_not_downgrade_an_unexpired_active_key_to_a_lower_version()
+    {
+        using var cache = _Cache(size: 10);
+        var v1 = _Stored("scope-a");
+        var v2 = _Stored("scope-a");
+        var generation = cache.Generation;
+
+        cache.SetActive("scope-a", DataKeyKind.Lookup, v2.KeyId, version: 2, generation);
+        cache.SetActive("scope-a", DataKeyKind.Lookup, v1.KeyId, version: 1, generation);
+
+        cache.GetActive("scope-a", DataKeyKind.Lookup).Should().Be(v2.KeyId);
+        cache.GetActiveVersion("scope-a", DataKeyKind.Lookup).Should().Be(2);
+
+        // Once expired, a new fill is accepted normally.
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        cache.SetActive("scope-a", DataKeyKind.Lookup, v1.KeyId, version: 1, cache.Generation);
+        cache.GetActive("scope-a", DataKeyKind.Lookup).Should().Be(v1.KeyId);
+        cache.GetActiveVersion("scope-a", DataKeyKind.Lookup).Should().Be(1);
+    }
+
     private DataKeyCache _Cache(int size) =>
         new(_clock, new EncryptionOptions { KeyCacheDuration = TimeSpan.FromMinutes(1), KeyCacheSize = size });
 
