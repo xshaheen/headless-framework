@@ -43,19 +43,25 @@ public static class JobsJoinScenarios
 
             // when: the fast branch succeeded and the held branch is still running
             await _WaitAsync(run.HeldStarted.Task, "the held branch did not start", store, start.Id, cancellationToken);
-            (await _WaitForTerminalAsync(store, fast.Id, cancellationToken)).Status.Should().Be(JobStatus.Succeeded);
+            (await JobsScenarioReads.WaitForTerminalAsync(store, fast.Id, _WaitBudget, cancellationToken))
+                .Status.Should()
+                .BeOneOf(JobsScenarioReads.Success);
 
             // then: the join is still waiting, because its group is not complete
-            (await store.GetTimeJobByIdAsync(join.Id, cancellationToken))!
+            (await JobsScenarioReads.ReadAsync(store, join.Id, cancellationToken))!
                 .Status.Should()
                 .Be(JobStatus.Idle, "a join never runs while one of its branches runs");
             run.JoinInvocations.Should().Be(0);
 
             // and once the held branch succeeds, the join runs once and reads both branch outcomes
             run.ReleaseHeld.TrySetResult();
-            (await _WaitForTerminalAsync(store, join.Id, cancellationToken)).Status.Should().Be(JobStatus.Succeeded);
+            (await JobsScenarioReads.WaitForTerminalAsync(store, join.Id, _WaitBudget, cancellationToken))
+                .Status.Should()
+                .BeOneOf(JobsScenarioReads.Success);
             run.JoinInvocations.Should().Be(1);
-            run.Branches.Should()
+            JobsScenarioReads
+                .ByOutcome(run.Branches)
+                .Should()
                 .BeEquivalentTo([
                     new JobJoinBranch(fast.Id, JoinJobsModule.SucceedingBranch, JobStatus.Succeeded),
                     new JobJoinBranch(held.Id, JoinJobsModule.HeldBranch, JobStatus.Succeeded),
@@ -95,12 +101,19 @@ public static class JobsJoinScenarios
         {
             // when: both branches end
             await manager.AddAsync(start, cancellationToken);
-            var compensated = await _WaitForTerminalAsync(store, compensate.Id, cancellationToken);
+            var compensated = await JobsScenarioReads.WaitForTerminalAsync(
+                store,
+                compensate.Id,
+                _WaitBudget,
+                cancellationToken
+            );
 
             // then: the join failed without running its handler, and its on-failure child ran
-            (await store.GetTimeJobByIdAsync(join.Id, cancellationToken))!.Status.Should().Be(JobStatus.Failed);
+            (await JobsScenarioReads.ReadAsync(store, join.Id, cancellationToken))!
+                .Status.Should()
+                .Be(JobStatus.Failed);
             run.JoinInvocations.Should().Be(0, "an unmet AllSucceeded join never runs its handler");
-            compensated.Status.Should().Be(JobStatus.Succeeded);
+            compensated.Status.Should().BeOneOf(JobsScenarioReads.Success);
             run.CompensateInvocations.Should().Be(1);
         }
         finally
@@ -136,9 +149,13 @@ public static class JobsJoinScenarios
             await manager.AddAsync(start, cancellationToken);
 
             // then: the join runs once and reads the failed branch beside the succeeded one
-            (await _WaitForTerminalAsync(store, join.Id, cancellationToken)).Status.Should().Be(JobStatus.Succeeded);
+            (await JobsScenarioReads.WaitForTerminalAsync(store, join.Id, _WaitBudget, cancellationToken))
+                .Status.Should()
+                .BeOneOf(JobsScenarioReads.Success);
             run.JoinInvocations.Should().Be(1);
-            run.Branches.Should()
+            JobsScenarioReads
+                .ByOutcome(run.Branches)
+                .Should()
                 .BeEquivalentTo([
                     new JobJoinBranch(failing.Id, JoinJobsModule.FailingBranch, JobStatus.Failed),
                     new JobJoinBranch(succeeding.Id, JoinJobsModule.SucceedingBranch, JobStatus.Succeeded),
@@ -171,7 +188,7 @@ public static class JobsJoinScenarios
         await manager.AddAsync(start, TimeSpan.FromHours(1), cancellationToken);
 
         // when: an edit changes a branch's run condition
-        var storedBranch = (await store.GetTimeJobByIdAsync(branch.Id, cancellationToken))!;
+        var storedBranch = (await JobsScenarioReads.ReadAsync(store, branch.Id, cancellationToken))!;
         storedBranch.JoinId.Should().Be(join.Id, "the manager links each branch to its join");
         storedBranch.RunCondition = RunCondition.OnFailure;
         var edit = await manager.UpdateAsync(storedBranch, cancellationToken);
@@ -179,15 +196,15 @@ public static class JobsJoinScenarios
         // then: it is refused and the stored branch keeps its run condition
         edit.IsSucceeded.Should().BeFalse();
         edit.Exception.Should().BeOfType<InvalidOperationException>();
-        (await store.GetTimeJobByIdAsync(branch.Id, cancellationToken))!
+        (await JobsScenarioReads.ReadAsync(store, branch.Id, cancellationToken))!
             .RunCondition.Should()
             .Be(RunCondition.OnSuccess);
 
         // and an edit to the join keeps the policy it was enqueued with
-        var storedJoin = (await store.GetTimeJobByIdAsync(join.Id, cancellationToken))!;
+        var storedJoin = (await JobsScenarioReads.ReadAsync(store, join.Id, cancellationToken))!;
         storedJoin.JoinPolicy = JoinPolicy.AllSucceeded;
         await manager.UpdateAsync(storedJoin, cancellationToken);
-        (await store.GetTimeJobByIdAsync(join.Id, cancellationToken))!
+        (await JobsScenarioReads.ReadAsync(store, join.Id, cancellationToken))!
             .JoinPolicy.Should()
             .Be(JoinPolicy.AllCompleted, "the policy is fixed at enqueue");
 
@@ -195,14 +212,14 @@ public static class JobsJoinScenarios
         var partialDelete = await manager.DeleteAsync(branch.Id, cancellationToken);
         partialDelete.IsSucceeded.Should().BeFalse();
         partialDelete.Exception.Should().BeOfType<InvalidOperationException>();
-        (await store.GetTimeJobByIdAsync(branch.Id, cancellationToken)).Should().NotBeNull();
+        (await JobsScenarioReads.ReadAsync(store, branch.Id, cancellationToken)).Should().NotBeNull();
 
         // and deleting the fan-out node removes the whole group
         (await manager.DeleteAsync(start.Id, cancellationToken)).IsSucceeded.Should().BeTrue();
 
         foreach (var id in new[] { start.Id, branch.Id, other.Id, join.Id })
         {
-            (await store.GetTimeJobByIdAsync(id, cancellationToken)).Should().BeNull();
+            (await JobsScenarioReads.ReadAsync(store, id, cancellationToken)).Should().BeNull();
         }
     }
 
@@ -236,7 +253,9 @@ public static class JobsJoinScenarios
         {
             await manager.AddAsync(start, cancellationToken);
             await _WaitAsync(run.HeldStarted.Task, "the held branch did not start", store, start.Id, cancellationToken);
-            (await _WaitForTerminalAsync(store, fast.Id, cancellationToken)).Status.Should().Be(JobStatus.Succeeded);
+            (await JobsScenarioReads.WaitForTerminalAsync(store, fast.Id, _WaitBudget, cancellationToken))
+                .Status.Should()
+                .BeOneOf(JobsScenarioReads.Success);
 
             // when: the succeeded fan-out node is cancelled
             (await scheduler.CancelAsync(start.Id, cancellationToken))
@@ -244,12 +263,20 @@ public static class JobsJoinScenarios
                 .BeTrue("a succeeded fan-out node with a live group accepts a cancel");
 
             // then: the join ends Cancelled at once, and the running branch stops cooperatively
-            (await store.GetTimeJobByIdAsync(join.Id, cancellationToken))!.Status.Should().Be(JobStatus.Cancelled);
-            (await _WaitForTerminalAsync(store, held.Id, cancellationToken)).Status.Should().Be(JobStatus.Cancelled);
-            (await _WaitForTerminalAsync(store, afterJoin.Id, cancellationToken)).Status.Should().Be(JobStatus.Skipped);
+            (await JobsScenarioReads.ReadAsync(store, join.Id, cancellationToken))!
+                .Status.Should()
+                .Be(JobStatus.Cancelled);
+            (await JobsScenarioReads.WaitForTerminalAsync(store, held.Id, _WaitBudget, cancellationToken))
+                .Status.Should()
+                .Be(JobStatus.Cancelled);
+            (await JobsScenarioReads.WaitForTerminalAsync(store, afterJoin.Id, _WaitBudget, cancellationToken))
+                .Status.Should()
+                .Be(JobStatus.Skipped);
             run.JoinInvocations.Should().Be(0, "a cancelled join never runs its handler");
             run.CompensateInvocations.Should().Be(0);
-            (await store.GetTimeJobByIdAsync(start.Id, cancellationToken))!.Status.Should().Be(JobStatus.Succeeded);
+            (await JobsScenarioReads.ReadAsync(store, start.Id, cancellationToken))!
+                .Status.Should()
+                .BeOneOf(JobsScenarioReads.Success);
             (await scheduler.CancelAsync(start.Id, cancellationToken)).Should().BeFalse("the group already ended");
         }
         finally
@@ -288,42 +315,10 @@ public static class JobsJoinScenarios
         }
         catch (TimeoutException timeout)
         {
-            var start = await store.GetTimeJobByIdAsync(startId, cancellationToken);
+            var start = await JobsScenarioReads.ReadAsync(store, startId, cancellationToken);
 
             throw new TimeoutException($"{failure} within {_WaitBudget}: start {start?.Status}.", timeout);
         }
-    }
-
-    private static async Task<TimeJobEntity> _WaitForTerminalAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        Guid id,
-        CancellationToken cancellationToken
-    )
-    {
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        budget.CancelAfter(_WaitBudget);
-        TimeJobEntity? stored = null;
-
-        while (!budget.IsCancellationRequested)
-        {
-            stored = await store.GetTimeJobByIdAsync(id, cancellationToken);
-
-            if (
-                stored is
-                { Status: JobStatus.Succeeded or JobStatus.Failed or JobStatus.Cancelled or JobStatus.Skipped }
-            )
-            {
-                return stored;
-            }
-
-            // real-wait: the terminal write lands on a store the scheduler owns; no signal reports it.
-            await Task.Delay(TimeSpan.FromMilliseconds(50), cancellationToken);
-        }
-
-        throw new TimeoutException(
-            $"Job {id} did not settle within {_WaitBudget}: status {stored?.Status}, execution time "
-                + $"{stored?.ExecutionTime:O}."
-        );
     }
 }
 

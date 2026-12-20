@@ -53,7 +53,7 @@ public static class JobsChainChildStartScenarios
             await _WaitForStartAsync(store, run, root.Id, child.Id, cancellationToken);
 
             // then: its start is recorded on the row and on the dashboard's run read
-            var stored = await store.GetTimeJobByIdAsync(child.Id, cancellationToken);
+            var stored = await JobsScenarioReads.ReadAsync(store, child.Id, cancellationToken);
             stored!.Status.Should().Be(JobStatus.InProgress, "a running chain child's start must be recorded");
             stored.ExecutedAt.Should().BeNull();
             var dashboardRun = await store.GetJobRunAsync(child.Id, cancellationToken);
@@ -61,10 +61,12 @@ public static class JobsChainChildStartScenarios
 
             // and the run settles on the row it started
             run.Release.TrySetResult();
-            var settled = await _WaitForTerminalAsync(store, child.Id, cancellationToken);
-            settled.Status.Should().Be(JobStatus.Succeeded);
+            var settled = await JobsScenarioReads.WaitForTerminalAsync(store, child.Id, _WaitBudget, cancellationToken);
+            settled.Status.Should().BeOneOf(JobsScenarioReads.Success);
             run.Invocations.Should().Be(1);
-            (await store.GetTimeJobByIdAsync(root.Id, cancellationToken))!.Status.Should().Be(JobStatus.Succeeded);
+            (await JobsScenarioReads.ReadAsync(store, root.Id, cancellationToken))!
+                .Status.Should()
+                .BeOneOf(JobsScenarioReads.Success);
         }
         finally
         {
@@ -87,8 +89,8 @@ public static class JobsChainChildStartScenarios
         }
         catch (TimeoutException timeout)
         {
-            var root = await store.GetTimeJobByIdAsync(rootId, cancellationToken);
-            var child = await store.GetTimeJobByIdAsync(childId, cancellationToken);
+            var root = await JobsScenarioReads.ReadAsync(store, rootId, cancellationToken);
+            var child = await JobsScenarioReads.ReadAsync(store, childId, cancellationToken);
 
             throw new TimeoutException(
                 $"The child did not start within {_WaitBudget}: root {root?.Status} (lease {root?.Lease.State}), "
@@ -96,35 +98,6 @@ public static class JobsChainChildStartScenarios
                 timeout
             );
         }
-    }
-
-    private static async Task<TimeJobEntity> _WaitForTerminalAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        Guid id,
-        CancellationToken cancellationToken
-    )
-    {
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        budget.CancelAfter(_WaitBudget);
-        TimeJobEntity? stored = null;
-
-        while (!budget.IsCancellationRequested)
-        {
-            stored = await store.GetTimeJobByIdAsync(id, cancellationToken);
-
-            if (
-                stored is
-                { Status: JobStatus.Succeeded or JobStatus.Failed or JobStatus.Cancelled or JobStatus.Skipped }
-            )
-            {
-                return stored;
-            }
-
-            // real-wait: the terminal write lands on a store the scheduler owns; no signal reports it.
-            await Task.Delay(TimeSpan.FromMilliseconds(50), cancellationToken);
-        }
-
-        throw new TimeoutException($"The child did not settle within {_WaitBudget}: status {stored?.Status}.");
     }
 }
 
