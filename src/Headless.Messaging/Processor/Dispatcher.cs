@@ -201,7 +201,9 @@ internal sealed class Dispatcher
                 _timeProvider,
                 _backoffClock,
                 _logger,
-                _metrics
+                _metrics,
+                _storage.DeferReceivedDispatchesAsync,
+                _storage.RenewReceiveLeasesAsync
             );
 
             _retryQueues = new ConsumerRetryQueues(
@@ -214,7 +216,9 @@ internal sealed class Dispatcher
                 _options.RetryPolicy,
                 _timeProvider,
                 _backoffClock,
-                _logger
+                _logger,
+                _storage.DeferReceivedDispatchesAsync,
+                _storage.RenewReceiveLeasesAsync
             );
             if (_batchExecutor is not null)
             {

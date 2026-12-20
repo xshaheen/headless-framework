@@ -451,7 +451,7 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         var enqueued = 0;
         Interlocked.Exchange(ref state._consecutivePickupFailures, 0);
         var nextUnhanded = 0;
-        var claimRenewal = _StartClaimRenewal(messages, connection.RenewPublishLeaseAsync, context);
+        var claimRenewal = _StartClaimRenewal(messages, connection.RenewPublishLeasesAsync, context);
         try
         {
             while (nextUnhanded < messages.Count)
@@ -703,7 +703,7 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         // circuit claims included, are renewed until their turn.
         var claimRenewal = _StartClaimRenewal(
             [.. healthy, .. circuitWork.Select(static work => work.Message)],
-            connection.RenewReceiveLeaseAsync,
+            (batch, duration, token) => _RenewReceiveLeasesAsFlagsAsync(connection, batch, duration, token),
             context
         );
         try
@@ -912,18 +912,37 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
 
     private ClaimedBatchLeaseRenewal _StartClaimRenewal(
         IEnumerable<MediumMessage> messages,
-        Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>> renew,
+        Func<IReadOnlyList<MediumMessage>, TimeSpan, CancellationToken, ValueTask<IReadOnlyList<bool>>> renewMany,
         ProcessingContext context
     )
     {
         return ClaimedBatchLeaseRenewal.Start(
             messages.Where(static message => message.Lease.State is RowLeaseState.Active),
-            renew,
+            renewMany,
             _options.Value.RetryPolicy,
             context.TimeProvider,
             BackoffClock.Resolve(context.Provider),
             _logger
         );
+    }
+
+    private static async ValueTask<IReadOnlyList<bool>> _RenewReceiveLeasesAsFlagsAsync(
+        IDataStorage storage,
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    )
+    {
+        var results = await storage
+            .RenewReceiveLeasesAsync(messages, leaseDuration, cancellationToken)
+            .ConfigureAwait(false);
+        var flags = new bool[results.Count];
+        for (var i = 0; i < results.Count; i++)
+        {
+            flags[i] = results[i].IsApplied;
+        }
+
+        return flags;
     }
 
     private static ValueTask _ReleaseUnhandedAsync(

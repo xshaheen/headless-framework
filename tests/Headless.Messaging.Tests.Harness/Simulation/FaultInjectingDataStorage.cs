@@ -399,6 +399,32 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         return _TrackLease(renewed, message, published: true, renewal: true);
     }
 
+    public async ValueTask<IReadOnlyList<bool>> RenewPublishLeasesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var message in messages)
+        {
+            await _ExpireLeaseIfDueAsync(message.StorageId, published: true, cancellationToken).ConfigureAwait(false);
+        }
+
+        var results = await _RunAsync(
+                StorageOperation.RenewPublishLeases,
+                () => Inner.RenewPublishLeasesAsync(messages, leaseDuration, cancellationToken),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        for (var i = 0; i < results.Count; i++)
+        {
+            _TrackLease(results[i], messages[i], published: true, renewal: true);
+        }
+
+        return results;
+    }
+
     public async ValueTask<bool> LeasePublishAsync(
         MediumMessage message,
         TimeSpan leaseDuration,
@@ -610,6 +636,34 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
             .ConfigureAwait(false);
 
         _TrackLeases(results, messages, renewal: false);
+        return results;
+    }
+
+    public async ValueTask<IReadOnlyList<ReceivedRowResult>> ReserveReceiveAttemptsAsync(
+        IReadOnlyList<MediumMessage> messages,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var message in messages)
+        {
+            await _ExpireLeaseIfDueAsync(message.StorageId, published: false, cancellationToken).ConfigureAwait(false);
+        }
+
+        var results = await _RunAsync(
+                StorageOperation.ReserveReceiveAttempts,
+                () => Inner.ReserveReceiveAttemptsAsync(messages, cancellationToken),
+                cancellationToken,
+                refused =>
+                    _RefuseRowsAsync(
+                        messages,
+                        static message => message.StorageId,
+                        refused,
+                        passed => Inner.ReserveReceiveAttemptsAsync(passed, cancellationToken)
+                    )
+            )
+            .ConfigureAwait(false);
+
+        _TrackLeases(results, messages, renewal: true);
         return results;
     }
 

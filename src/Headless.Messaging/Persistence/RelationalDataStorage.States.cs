@@ -53,36 +53,32 @@ internal sealed partial class RelationalDataStorage
             .Where(static message => message.Lease.State != RowLeaseState.Active)
             .OrderBy(static message => message.StorageId)
             .ToArray();
-        var leaseTable = _t.PublishedLease;
 
         await _RunAsync(
                 "messaging.change_publish_state_to_delayed",
                 transaction: null,
                 async (connection, transaction, ct) =>
                 {
-                    foreach (var message in leased)
+                    if (leased.Length > 0)
                     {
-                        var lane = MessageLaneCompatibility.ToPersistedValue(message.Lane);
-                        await FencedRows
-                            .ReleaseAsync(
-                                leaseTable,
+                        var rows = new FencedBatchRow[leased.Length];
+                        for (var i = 0; i < leased.Length; i++)
+                        {
+                            var message = leased[i];
+                            var lane = MessageLaneCompatibility.ToPersistedValue(message.Lane);
+                            rows[i] = new FencedBatchRow(
+                                message.StorageId,
+                                message.Lease.Generation,
+                                _batchReceiveSql.DelayLeasedPublished,
+                                command => _dialect.AddParameter(command, "IntentType", SqlColumnType.Int16, lane)
+                            );
+                        }
+
+                        _ = await _ExecuteFencedBatchAsync(
                                 connection,
                                 transaction,
-                                _LeaseRow(leaseTable, message),
-                                _Write(
-                                    set: $"{_t.StatusName}=@StatusName, {_t.StampChange}",
-                                    condition: _releaseLeaseCondition[0],
-                                    bind: command =>
-                                    {
-                                        _dialect.AddParameter(
-                                            command,
-                                            "StatusName",
-                                            _StatusType,
-                                            nameof(StatusName.Delayed)
-                                        );
-                                        _dialect.AddParameter(command, "IntentType", SqlColumnType.Int16, lane);
-                                    }
-                                ),
+                                _batchReceiveSql.PublishedLockedRead,
+                                rows,
                                 _ReadNothing,
                                 ct
                             )

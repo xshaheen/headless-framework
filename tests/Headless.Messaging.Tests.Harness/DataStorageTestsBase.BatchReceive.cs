@@ -151,15 +151,22 @@ public abstract partial class DataStorageTestsBase
     [Fact]
     public async Task should_renew_the_leases_the_caller_still_holds_and_refuse_a_lease_another_node_took()
     {
-        // given: three leased rows, the third of which another node took after its holder was declared dead
+        // given: four leased rows — two stay held, one is taken by another node, and one is deleted
         var storage = GetStorage();
-        var rows = await _AdmitFreshAsync(storage, 3, "bulk-renew");
+        var rows = await _AdmitFreshAsync(storage, 4, "bulk-renew");
         NodeMembership.SetIdentity("bulk-renew-owner");
-        (await storage.LeaseReceivesAndReserveAttemptsAsync([rows[0], rows[1]], TimeSpan.FromSeconds(30), AbortToken))
+        (
+            await storage.LeaseReceivesAndReserveAttemptsAsync(
+                [rows[0], rows[1], rows[3]],
+                TimeSpan.FromSeconds(30),
+                AbortToken
+            )
+        )
             .Select(r => r.Outcome)
             .Should()
             .AllBeEquivalentTo(ReceivedRowOutcome.Applied);
         var thief = await _LoseToAnotherNodeAsync(storage, rows[2], "bulk-renew");
+        (await storage.DeleteReceivedMessageAsync(rows[3].StorageId, AbortToken)).Should().Be(1);
         var leasesBefore = rows.Select(r => r.Lease).ToArray();
 
         // when
@@ -169,7 +176,12 @@ public abstract partial class DataStorageTestsBase
         results
             .Select(r => r.Outcome)
             .Should()
-            .Equal(ReceivedRowOutcome.Applied, ReceivedRowOutcome.Applied, ReceivedRowOutcome.Stale);
+            .Equal(
+                ReceivedRowOutcome.Applied,
+                ReceivedRowOutcome.Applied,
+                ReceivedRowOutcome.Stale,
+                ReceivedRowOutcome.NotFound
+            );
         for (var i = 0; i < 2; i++)
         {
             rows[i].Lease.Generation.Should().Be(leasesBefore[i].Generation);
@@ -188,6 +200,134 @@ public abstract partial class DataStorageTestsBase
             taken.LeaseGeneration.Should().Be(thief.Lease.Generation);
             taken.LeaseHolder.Should().Be(thief.Lease.Holder);
         }
+    }
+
+    [Fact]
+    public async Task should_reserve_already_leased_received_rows_in_bulk_and_classify_refusals()
+    {
+        // given: four leased rows — two stay active, one is finished, one is taken by another node
+        var storage = GetStorage();
+        var rows = await _AdmitFreshAsync(storage, 4, "bulk-reserve");
+        NodeMembership.SetIdentity("bulk-reserve-owner");
+        (await storage.LeaseReceivesAndReserveAttemptsAsync(rows[..3], TimeSpan.FromSeconds(30), AbortToken))
+            .Select(r => r.Outcome)
+            .Should()
+            .AllBeEquivalentTo(ReceivedRowOutcome.Applied);
+        var finishedCopy = _CopyLease(rows[2]);
+        (
+            await storage.ChangeReceiveRetryStateAsync(
+                finishedCopy,
+                StatusName.Succeeded,
+                MessageContentWrite.Preserve,
+                retryDelay: null,
+                keepLease: false,
+                finishedCopy.Retries,
+                finishedCopy.InlineAttempts,
+                AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+        _ = await _LoseToAnotherNodeAsync(storage, rows[3], "bulk-reserve");
+        var inlineBefore = rows.Select(r => r.InlineAttempts).ToArray();
+        var leasesBefore = rows.Select(r => r.Lease).ToArray();
+
+        // when
+        var results = await storage.ReserveReceiveAttemptsAsync(rows, AbortToken);
+
+        // then
+        results
+            .Select(r => r.Outcome)
+            .Should()
+            .Equal(
+                ReceivedRowOutcome.Applied,
+                ReceivedRowOutcome.Applied,
+                ReceivedRowOutcome.Terminal,
+                ReceivedRowOutcome.Stale
+            );
+        for (var i = 0; i < 2; i++)
+        {
+            rows[i].InlineAttempts.Should().Be(inlineBefore[i] + 1);
+            rows[i].Lease.Generation.Should().Be(leasesBefore[i].Generation);
+            rows[i].Lease.ExpiresAt.Should().BeOnOrAfter(leasesBefore[i].ExpiresAt!.Value);
+            results[i].Lease.Should().Be(rows[i].Lease);
+        }
+
+        rows[2].InlineAttempts.Should().Be(inlineBefore[2]);
+        rows[2].Lease.Should().Be(leasesBefore[2]);
+        rows[3].InlineAttempts.Should().Be(inlineBefore[3]);
+        rows[3].Lease.Should().Be(leasesBefore[3]);
+    }
+
+    [Fact]
+    public async Task should_renew_published_leases_in_bulk_and_skip_stolen_or_inactive_rows()
+    {
+        // given: three published rows — two actively leased by this node, one unleased
+        var storage = GetStorage();
+        NodeMembership.SetIdentity("bulk-pub-renew-owner");
+        var rows = new List<MediumMessage>(3);
+        for (var i = 0; i < 3; i++)
+        {
+            rows.Add(
+                await storage.StoreMessageAsync(
+                    "orders.published",
+                    CreateMessage($"bulk-pub-renew-{i}-{Guid.NewGuid():N}", "orders.published"),
+                    cancellationToken: AbortToken
+                )
+            );
+        }
+
+        (await storage.LeasePublishAsync(rows[0], TimeSpan.FromSeconds(30), AbortToken)).Should().BeTrue();
+        (await storage.LeasePublishAsync(rows[1], TimeSpan.FromSeconds(30), AbortToken)).Should().BeTrue();
+        var leasesBefore = rows.Select(r => r.Lease).ToArray();
+
+        // when
+        var results = await storage.RenewPublishLeasesAsync(rows, TimeSpan.FromHours(1), AbortToken);
+
+        // then
+        results.Should().Equal(true, true, false);
+        for (var i = 0; i < 2; i++)
+        {
+            rows[i].Lease.Generation.Should().Be(leasesBefore[i].Generation);
+            rows[i].Lease.ExpiresAt.Should().BeAfter(leasesBefore[i].ExpiresAt!.Value.AddMinutes(30));
+            if (await GetPersistedLeaseIdentityAsync(published: true, rows[i].StorageId, AbortToken) is { } persisted)
+            {
+                persisted.LeaseExpiresAt.Should().Be(rows[i].Lease.ExpiresAt);
+            }
+        }
+
+        rows[2].Lease.Should().Be(leasesBefore[2]);
+    }
+
+    [Fact]
+    public async Task should_write_receive_retry_states_across_multiple_db_batch_chunks()
+    {
+        // given: 150 leased rows (exceeding the 2000-parameter per-DbBatch ceiling for ChangeReceiveRetryStatesAsync)
+        var storage = GetStorage();
+        NodeMembership.SetIdentity("bulk-chunk-owner");
+        var rows = await _AdmitFreshAsync(storage, 150, "bulk-chunk");
+        (await storage.LeaseReceivesAndReserveAttemptsAsync(rows, _BatchLease, AbortToken))
+            .Select(r => r.Outcome)
+            .Should()
+            .AllBeEquivalentTo(ReceivedRowOutcome.Applied);
+
+        var changes = rows.Select(static row => new ReceiveRetryStateChange
+            {
+                Message = row,
+                State = StatusName.Succeeded,
+                OriginalRetries = row.Retries,
+                OriginalInlineAttempts = row.InlineAttempts,
+            })
+            .ToList();
+
+        // when
+        var results = await storage.ChangeReceiveRetryStatesAsync(changes, transaction: null, AbortToken);
+
+        // then: every row across all chunks applies in caller order with settled lease
+        results.Should().HaveCount(150);
+        results.Should().Equal(rows, (result, row) => result.StorageId == row.StorageId);
+        results.Select(r => r.Outcome).Should().AllBeEquivalentTo(ReceivedRowOutcome.Applied);
+        rows.Should().OnlyContain(static row => row.Lease.State == RowLeaseState.Settled);
     }
 
     [Fact]

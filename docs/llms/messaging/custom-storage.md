@@ -77,11 +77,12 @@ services.AddMessagingProviderCapabilities(
 
 ## Bulk received-row operations
 
-[Batch consumers](consumers.md#batch-consumers) lease, renew, settle, defer, and release many received rows per store call. `IDataStorage` declares five abstract members for this, with no default implementation:
+[Batch consumers](consumers.md#batch-consumers) lease, reserve, renew, settle, defer, and release many received rows per store call. `IDataStorage` declares six abstract members for this, with no default implementation (and a default-implemented `RenewPublishLeasesAsync(messages, leaseDuration, ct)` for published claim batches that delegates to `RenewPublishLeaseAsync` unless overridden):
 
 | Member | Writes | Refuses a row when |
 | --- | --- | --- |
 | `LeaseReceivesAndReserveAttemptsAsync(messages, leaseDuration, ct)` | A new lease from the store's clock plus `leaseDuration`, and the next inline attempt. Copy `InlineAttempts`, the granted `Lease`, and, for an inbox row, a new `InboxAttemptFence` onto the message | The row is terminal, a live lease holds it, or its `Retries` or `InlineAttempts` differ from the message's |
+| `ReserveReceiveAttemptsAsync(messages, ct)` | The next inline attempt (`InlineAttempts + 1`) and a renewed lease deadline of the store's clock plus `RetryPolicy.DispatchTimeout`. Copy `InlineAttempts` and the renewed `Lease` onto the message | The row is terminal, the message's lease generation or inbox attempt is no longer the row's, the lease is no longer live, or its `Retries` or `InlineAttempts` differ from the message's |
 | `RenewReceiveLeasesAsync(messages, leaseDuration, ct)` | A new lease deadline from the store's clock plus `leaseDuration`. Copy the renewed `Lease` onto the message | The message's lease generation is no longer the row's, or that lease is no longer live on the store's clock |
 | `ChangeReceiveRetryStatesAsync(changes, transaction, ct)` | Each `ReceiveRetryStateChange`: its `State`, the message's `Retries`, `InlineAttempts`, `ExpiresAt`, `ExceptionInfo`, and `FailureFingerprint`, the due time from `RetryDelay`, and the envelope under `ContentWrite`. Keep the lease when `KeepLease` is `true`, end it otherwise. Copy the lease the write left onto the message | The row's lease or inbox attempt is no longer the message's, or its counters differ from `OriginalRetries` and `OriginalInlineAttempts` |
 | `DeferReceivedDispatchesAsync(messages, delay, ct)` | A due time of the store's clock plus `delay` (`TimeSpan.Zero` makes the row due now), and the change marker. Take no lease and change nothing else | The row is terminal, a live lease holds it, or its `Retries` or `InlineAttempts` differ from the message's |

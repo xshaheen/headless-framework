@@ -117,6 +117,10 @@ internal sealed partial class RelationalDataStorage
     private readonly string _readInboxGenerationSql;
     private readonly BatchReceiveSql _batchReceiveSql;
 
+    internal string ClaimDelayedSqlForTest { get; }
+
+    internal string ClaimStaleQueuedSqlForTest { get; }
+
     public RelationalDataStorage(
         RelationalMessagingStorage storage,
         IOptions<MessagingOptions> messagingOptions,
@@ -240,6 +244,8 @@ internal sealed partial class RelationalDataStorage
         _inboxRoutabilityReturning = [.. _t.LeaseColumnNames, _dialect.Name("NextRetryAt")];
         _admitInboxSql = _RenderAdmitInbox();
         _readInboxGenerationSql = _RenderReadInboxGeneration();
+        ClaimDelayedSqlForTest = _RenderClaimDelayed();
+        ClaimStaleQueuedSqlForTest = _RenderClaimStaleQueued();
         _batchReceiveSql = _RenderBatchReceive();
     }
 

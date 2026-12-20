@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Persistence;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging.Processor;
@@ -47,7 +48,7 @@ internal sealed class ConsumerRetryQueues
     /// <param name="clock">The app clock the renewal cadence runs on.</param>
     /// <param name="backoffClock">The clock that bounds each store call.</param>
     /// <param name="logger">The logger.</param>
-#pragma warning disable IDE0290 // Fix makes the code worse: a primary constructor would hold six parameters the class only passes on to its keeper.
+#pragma warning disable IDE0290 // Fix makes the code worse: a primary constructor would hold parameters the class only passes on to its keeper.
     public ConsumerRetryQueues(
         Func<RetryQueueWork, Task> run,
         Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>> defer,
@@ -55,13 +56,25 @@ internal sealed class ConsumerRetryQueues
         RetryPolicyOptions policy,
         TimeProvider clock,
         TimeProvider backoffClock,
-        ILogger logger
+        ILogger logger,
+        Func<
+            IReadOnlyList<MediumMessage>,
+            TimeSpan,
+            CancellationToken,
+            ValueTask<IReadOnlyList<ReceivedRowResult>>
+        >? deferMany = null,
+        Func<
+            IReadOnlyList<MediumMessage>,
+            TimeSpan,
+            CancellationToken,
+            ValueTask<IReadOnlyList<ReceivedRowResult>>
+        >? renewMany = null
     )
     {
         _run = run;
         _logger = logger;
         _slots = new SemaphoreSlim(policy.ConsumeRetryConcurrency, policy.ConsumeRetryConcurrency);
-        _waiting = new WaitingRows(defer, renew, policy, clock, backoffClock, logger);
+        _waiting = new WaitingRows(defer, renew, policy, clock, backoffClock, logger, deferMany, renewMany);
     }
 #pragma warning restore IDE0290
 

@@ -20,10 +20,10 @@ namespace Headless.Messaging.Persistence;
 /// carries the rows, so a batch of any size stays under an engine's parameter limit.
 /// </para>
 /// <para>
-/// Renewal, release, the state write, and completion keep the one-row shape (a locking read, then the fenced
-/// transition), because each must wait out another writer of its row and read the clock after that wait. Their rows
-/// run in storage-id order inside one transaction, the caller's or the store's own, so the batch commits once and two
-/// batches over the same rows cannot deadlock.
+/// Renewal, reservation, release, the state write, and completion keep the fenced row shape (a locking read, then the
+/// fenced transition), because each must wait out another writer of its row and read the clock after that wait. Their
+/// rows run in storage-id order inside one transaction, pipelined together through <see cref="DbBatch"/> so a batch
+/// pays one network round trip instead of one per row while still preventing deadlocks across overlapping batches.
 /// </para>
 /// </remarks>
 internal sealed partial class RelationalDataStorage
@@ -31,6 +31,9 @@ internal sealed partial class RelationalDataStorage
     private const string _RowsParameter = "Rows";
     private const string _RefusedParameter = "Refused";
     private const string _BatchSizeParameter = "BatchSize";
+
+    private static readonly Func<DbDataReader, CancellationToken, ValueTask<DateTimeOffset>> _ReadReturnedExpiry =
+        static (reader, cancellationToken) => new(reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken));
 
     // A row as the caller read it: its id and the two retry counters the write is fenced on.
     private static readonly SqlColumnType[] _CounterRowTypes =
@@ -60,7 +63,47 @@ internal sealed partial class RelationalDataStorage
     ];
 
     /// <summary>The bulk statements, rendered once: they depend only on the dialect and the table names.</summary>
-    private sealed record BatchReceiveSql(string Lease, string Defer, string Refusals, string Probe);
+    private sealed record BatchReceiveSql(
+        string Lease,
+        string Defer,
+        string Refusals,
+        string Probe,
+        string ReceivedLockedRead,
+        string PublishedLockedRead,
+        string RenewReceived,
+        string RenewPublished,
+        string ReserveReceived,
+        string ReleaseReceived,
+        string DelayLeasedPublished,
+        string[] ChangeReceiveStates
+    );
+
+    private readonly record struct FencedBatchRow(
+        Guid StorageId,
+        long Generation,
+        string TransitionSql,
+        Action<DbCommand> BindTransition
+    );
+
+    private readonly record struct FencedBatchOutcome<TResult>(
+        bool IsAccepted,
+        long? BeforeGeneration,
+        RowLeaseState? BeforeState,
+        TResult Value
+    )
+    {
+        public ReceivedRowOutcome RefusalFor(long expectedGeneration)
+        {
+            if (BeforeGeneration is null)
+            {
+                return ReceivedRowOutcome.NotFound;
+            }
+
+            return BeforeGeneration == expectedGeneration && BeforeState == RowLeaseState.Settled
+                ? ReceivedRowOutcome.Terminal
+                : ReceivedRowOutcome.Stale;
+        }
+    }
 
     private BatchReceiveSql _RenderBatchReceive()
     {
@@ -122,7 +165,97 @@ internal sealed partial class RelationalDataStorage
             ) THEN 1 ELSE 0 END;
             """;
 
-        return new BatchReceiveSql(lease, defer, refusals, probe);
+        var currentFence = $"{_t.LeaseGeneration} = @LeaseGeneration AND {_t.LeaseLive}";
+        var renewAssignment =
+            $"{_t.LeaseExpiresAt} = {_dialect.ShiftByDuration(SqlDialectTokens.Now, "LeaseDuration")}";
+        var settleAssignments = $"{_t.LeaseState} = {(short)RowLeaseState.Settled}, {_t.LeaseTakeoverCount} = 0";
+        var releaseAssignments = $"{_t.LeaseState} = {(short)RowLeaseState.Released}, {_t.LeaseTakeoverCount} = 0";
+
+        var receivedLockedRead = _dialect.Render(
+            new SqlLockedRead(_receivedTable, _idKey, [_t.LeaseGeneration, _t.LeaseState])
+        );
+        var publishedLockedRead = _dialect.Render(
+            new SqlLockedRead(_publishedTable, _idKey, [_t.LeaseGeneration, _t.LeaseState])
+        );
+
+        var renewReceived = _dialect.Render(
+            new SqlFencedTransition(_receivedTable, _idKey, currentFence, renewAssignment, [_t.LeaseExpiresAt])
+        );
+        var renewPublished = _dialect.Render(
+            new SqlFencedTransition(_publishedTable, _idKey, currentFence, renewAssignment, [_t.LeaseExpiresAt])
+        );
+        var reserveReceived = _dialect.Render(
+            new SqlFencedTransition(
+                _receivedTable,
+                _idKey,
+                $"{currentFence} AND ({_reserveAttemptCondition[1]})",
+                $"{_t.InlineAttempts}=@InlineAttempts, {renewAssignment}",
+                _t.LeaseColumns
+            )
+        );
+        var releaseReceived = _dialect.Render(
+            new SqlFencedTransition(
+                _receivedTable,
+                _idKey,
+                $"{currentFence} AND ({_releaseLeaseCondition[1]})",
+                $"{releaseAssignments}, {_t.NextRetryAt}={SqlDialectTokens.Now}, {_t.StampChange}",
+                [_t.LeaseGeneration]
+            )
+        );
+        var delayLeasedPublished = _dialect.Render(
+            new SqlFencedTransition(
+                _publishedTable,
+                _idKey,
+                $"{currentFence} AND ({_releaseLeaseCondition[0]})",
+                $"{releaseAssignments}, {_t.StatusName}='{nameof(StatusName.Delayed)}', {_t.StampChange}",
+                [_t.LeaseGeneration]
+            )
+        );
+
+        // Indexed by (refreshContent ? 3 : 0) + (keepLease ? 0 : isTerminal ? 1 : 2).
+        var changeReceiveStates = new string[6];
+        for (var refresh = 0; refresh < 2; refresh++)
+        {
+            var sql = _changeStateSql[2 | refresh];
+            var fence = $"{currentFence} AND ({sql.Condition})";
+            var offset = refresh * 3;
+            changeReceiveStates[offset] = _dialect.Render(
+                new SqlFencedTransition(_receivedTable, _idKey, fence, sql.Set, _t.LeaseColumns)
+            );
+            changeReceiveStates[offset + 1] = _dialect.Render(
+                new SqlFencedTransition(
+                    _receivedTable,
+                    _idKey,
+                    fence,
+                    $"{settleAssignments}, {sql.Set}",
+                    _t.LeaseColumns
+                )
+            );
+            changeReceiveStates[offset + 2] = _dialect.Render(
+                new SqlFencedTransition(
+                    _receivedTable,
+                    _idKey,
+                    fence,
+                    $"{releaseAssignments}, {sql.Set}",
+                    _t.LeaseColumns
+                )
+            );
+        }
+
+        return new BatchReceiveSql(
+            lease,
+            defer,
+            refusals,
+            probe,
+            receivedLockedRead,
+            publishedLockedRead,
+            renewReceived,
+            renewPublished,
+            reserveReceived,
+            releaseReceived,
+            delayLeasedPublished,
+            changeReceiveStates
+        );
     }
 
     public async ValueTask<IReadOnlyList<ReceivedRowResult>> LeaseReceivesAndReserveAttemptsAsync(
@@ -219,49 +352,190 @@ internal sealed partial class RelationalDataStorage
             return [];
         }
 
-        var leaseTable = _t.ReceivedLease;
-        var order = ReceivedRowBatches.StorageIdOrder(messages, static message => message.StorageId);
-        var renewals = await _RunAsync(
-                "messaging.renew_receive_leases",
-                transaction: null,
-                async (connection, tx, ct) =>
-                {
-                    var outcomes = new LeaseRenewalResult?[messages.Count];
-                    foreach (var i in order)
-                    {
-                        var message = messages[i];
-                        if (message.Lease.State != RowLeaseState.Active)
-                        {
-                            continue;
-                        }
+        var (activeIndices, batchRows) = _CollectActiveOrderedRows(messages, _batchReceiveSql.RenewReceived, _ =>
+            command => _dialect.AddDuration(command, "LeaseDuration", leaseDuration)
+        );
 
-                        outcomes[i] = await FencedRows
-                            .RenewAsync(leaseTable, connection, tx, _LeaseRow(leaseTable, message), leaseDuration, ct)
-                            .ConfigureAwait(false);
-                    }
-
-                    return outcomes;
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        var outcomes =
+            batchRows.Length == 0
+                ? []
+                : await _RunAsync(
+                        "messaging.renew_receive_leases",
+                        transaction: null,
+                        (connection, tx, ct) =>
+                            _ExecuteFencedBatchAsync(
+                                connection,
+                                tx,
+                                _batchReceiveSql.ReceivedLockedRead,
+                                batchRows,
+                                _ReadReturnedExpiry,
+                                ct
+                            ),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
 
         var results = new ReceivedRowResult[messages.Count];
         for (var i = 0; i < messages.Count; i++)
         {
+            results[i] = ReceivedRowBatches.Refused(messages[i].StorageId, ReceivedRowOutcome.Stale);
+        }
+
+        for (var k = 0; k < activeIndices.Length; k++)
+        {
+            var i = activeIndices[k];
             var message = messages[i];
-            if (renewals[i] is not { Status: LeaseRenewalStatus.Renewed } renewal)
+            var outcome = outcomes[k];
+            if (!outcome.IsAccepted)
             {
                 results[i] = ReceivedRowBatches.Refused(
                     message.StorageId,
-                    renewals[i]?.Status == LeaseRenewalStatus.Settled
-                        ? ReceivedRowOutcome.Terminal
-                        : ReceivedRowOutcome.Stale
+                    outcome.RefusalFor(message.Lease.Generation)
                 );
                 continue;
             }
 
-            message.Lease = message.Lease with { ExpiresAt = renewal.ExpiresAt };
+            message.Lease = message.Lease with { ExpiresAt = outcome.Value };
+            results[i] = new ReceivedRowResult
+            {
+                StorageId = message.StorageId,
+                Outcome = ReceivedRowOutcome.Applied,
+                Lease = message.Lease,
+            };
+        }
+
+        return results;
+    }
+
+    public async ValueTask<IReadOnlyList<bool>> RenewPublishLeasesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(messages);
+        Argument.IsPositive(leaseDuration);
+        ReceivedRowBatches.RequireDistinct(messages, static message => message.StorageId, nameof(messages));
+
+        if (messages.Count == 0)
+        {
+            return [];
+        }
+
+        var (activeIndices, batchRows) = _CollectActiveOrderedRows(messages, _batchReceiveSql.RenewPublished, _ =>
+            command => _dialect.AddDuration(command, "LeaseDuration", leaseDuration)
+        );
+
+        var outcomes =
+            batchRows.Length == 0
+                ? []
+                : await _RunAsync(
+                        "messaging.renew_publish_leases",
+                        transaction: null,
+                        (connection, tx, ct) =>
+                            _ExecuteFencedBatchAsync(
+                                connection,
+                                tx,
+                                _batchReceiveSql.PublishedLockedRead,
+                                batchRows,
+                                _ReadReturnedExpiry,
+                                ct
+                            ),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+        var results = new bool[messages.Count];
+        for (var k = 0; k < activeIndices.Length; k++)
+        {
+            var i = activeIndices[k];
+            var outcome = outcomes[k];
+            if (!outcome.IsAccepted)
+            {
+                continue;
+            }
+
+            messages[i].Lease = messages[i].Lease with { ExpiresAt = outcome.Value };
+            results[i] = true;
+        }
+
+        return results;
+    }
+
+    public async ValueTask<IReadOnlyList<ReceivedRowResult>> ReserveReceiveAttemptsAsync(
+        IReadOnlyList<MediumMessage> messages,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(messages);
+        ReceivedRowBatches.RequireDistinct(messages, static message => message.StorageId, nameof(messages));
+
+        if (messages.Count == 0)
+        {
+            return [];
+        }
+
+        var dispatchTimeout = Options.RetryPolicy.DispatchTimeout;
+        var (activeIndices, batchRows) = _CollectActiveOrderedRows(
+            messages,
+            _batchReceiveSql.ReserveReceived,
+            message =>
+                command =>
+                {
+                    _dialect.AddParameter(command, "InlineAttempts", SqlColumnType.Int32, message.InlineAttempts + 1);
+                    _dialect.AddParameter(command, "OriginalRetries", SqlColumnType.Int32, message.Retries);
+                    _dialect.AddParameter(
+                        command,
+                        "OriginalInlineAttempts",
+                        SqlColumnType.Int32,
+                        message.InlineAttempts
+                    );
+                    _dialect.AddDuration(command, "LeaseDuration", dispatchTimeout);
+                    _BindInboxAttempt(command, message.InboxAttemptFence, matchStorageId: true);
+                }
+        );
+
+        var outcomes =
+            batchRows.Length == 0
+                ? []
+                : await _RunAsync(
+                        "messaging.reserve_receive_attempts",
+                        transaction: null,
+                        (connection, tx, ct) =>
+                            _ExecuteFencedBatchAsync(
+                                connection,
+                                tx,
+                                _batchReceiveSql.ReceivedLockedRead,
+                                batchRows,
+                                _ReadReturnedLease,
+                                ct
+                            ),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+        var results = new ReceivedRowResult[messages.Count];
+        for (var i = 0; i < messages.Count; i++)
+        {
+            results[i] = ReceivedRowBatches.Refused(messages[i].StorageId, ReceivedRowOutcome.Stale);
+        }
+
+        for (var k = 0; k < activeIndices.Length; k++)
+        {
+            var i = activeIndices[k];
+            var message = messages[i];
+            var outcome = outcomes[k];
+            if (!outcome.IsAccepted)
+            {
+                results[i] = ReceivedRowBatches.Refused(
+                    message.StorageId,
+                    outcome.RefusalFor(message.Lease.Generation)
+                );
+                continue;
+            }
+
+            message.InlineAttempts++;
+            message.Lease = outcome.Value;
             results[i] = new ReceivedRowResult
             {
                 StorageId = message.StorageId,
@@ -366,35 +640,58 @@ internal sealed partial class RelationalDataStorage
     )
     {
         var order = ReceivedRowBatches.StorageIdOrder(writes, static write => write.Message.StorageId);
-        var written = await _RunAsync(
+        var batchRows = new FencedBatchRow[order.Length];
+        for (var k = 0; k < order.Length; k++)
+        {
+            var write = writes[order[k]];
+            var sqlIndex =
+                (write.Content is null ? 0 : 3)
+                + (
+                    write.KeepLease ? 0
+                    : write.IsTerminal ? 1
+                    : 2
+                );
+            batchRows[k] = new FencedBatchRow(
+                write.Message.StorageId,
+                write.Message.Lease.Generation,
+                _batchReceiveSql.ChangeReceiveStates[sqlIndex],
+                command => _BindChangeState(command, write)
+            );
+        }
+
+        var outcomes = await _RunAsync(
                 operation,
                 transaction,
-                async (connection, tx, ct) =>
-                {
-                    var outcomes = new SqlFenced<LockedRowLease, RowLeaseSnapshot>[writes.Length];
-                    foreach (var i in order)
-                    {
-                        outcomes[i] = await _WriteChangeStateAsync(connection, tx, writes[i], ct).ConfigureAwait(false);
-                    }
-
-                    return outcomes;
-                },
+                (connection, tx, ct) =>
+                    _ExecuteFencedBatchAsync(
+                        connection,
+                        tx,
+                        _batchReceiveSql.ReceivedLockedRead,
+                        batchRows,
+                        _ReadReturnedLease,
+                        ct
+                    ),
                 cancellationToken
             )
             .ConfigureAwait(false);
 
         var results = new ReceivedRowResult[writes.Length];
-        for (var i = 0; i < writes.Length; i++)
+        for (var k = 0; k < order.Length; k++)
         {
+            var i = order[k];
             var write = writes[i];
             var message = write.Message;
-            if (!written[i].IsAccepted)
+            var outcome = outcomes[k];
+            if (!outcome.IsAccepted)
             {
-                results[i] = ReceivedRowBatches.Refused(message.StorageId, _RefusalOf(written[i]));
+                results[i] = ReceivedRowBatches.Refused(
+                    message.StorageId,
+                    outcome.RefusalFor(message.Lease.Generation)
+                );
                 continue;
             }
 
-            message.Lease = written[i].Match(static (lease, _) => lease, static _ => default);
+            message.Lease = outcome.Value;
             if (write.SettleWitness is { } witness && message.InboxAttemptFence is { } fence)
             {
                 message.InboxAttemptFence = fence with { AttemptId = witness };
@@ -486,64 +783,52 @@ internal sealed partial class RelationalDataStorage
             return [];
         }
 
-        var leaseTable = _t.ReceivedLease;
-        var order = ReceivedRowBatches.StorageIdOrder(messages, static message => message.StorageId);
-
         // The release also makes the row due at once on the store's clock, so retry pickup takes it now instead of
         // waiting out a due time set for the dispatch that never ran.
-        var set = $"{_t.NextRetryAt}={SqlDialectTokens.Now}, {_t.StampChange}";
-        var released = await _RunAsync(
-                "messaging.release_receive_leases",
-                transaction: null,
-                async (connection, tx, ct) =>
+        var (activeIndices, batchRows) = _CollectActiveOrderedRows(
+            messages,
+            _batchReceiveSql.ReleaseReceived,
+            message =>
+                command =>
                 {
-                    var outcomes = new SqlFenced<LockedRowLease, bool>?[messages.Count];
-                    foreach (var i in order)
-                    {
-                        var message = messages[i];
-                        if (message.Lease.State != RowLeaseState.Active)
-                        {
-                            continue;
-                        }
+                    _BindLane(command, message.Lane);
+                    _BindInboxAttempt(command, message.InboxAttemptFence, matchStorageId: true);
+                }
+        );
 
-                        var write = _Write(set: set, condition: _releaseLeaseCondition[1], bind: command =>
-                        {
-                            _BindLane(command, message.Lane);
-                            _BindInboxAttempt(command, message.InboxAttemptFence, matchStorageId: true);
-                        });
-                        outcomes[i] = await FencedRows
-                            .ReleaseAsync(
-                                leaseTable,
+        var outcomes =
+            batchRows.Length == 0
+                ? []
+                : await _RunAsync(
+                        "messaging.release_receive_leases",
+                        transaction: null,
+                        (connection, tx, ct) =>
+                            _ExecuteFencedBatchAsync(
                                 connection,
                                 tx,
-                                _LeaseRow(leaseTable, message),
-                                write,
+                                _batchReceiveSql.ReceivedLockedRead,
+                                batchRows,
                                 _ReadNothing,
                                 ct
-                            )
-                            .ConfigureAwait(false);
-                    }
-
-                    return outcomes;
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+                            ),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
 
         var results = new ReceivedRowResult[messages.Count];
         for (var i = 0; i < messages.Count; i++)
         {
-            var storageId = messages[i].StorageId;
-            results[i] = released[i] switch
-            {
-                { IsAccepted: true } => new ReceivedRowResult
-                {
-                    StorageId = storageId,
-                    Outcome = ReceivedRowOutcome.Applied,
-                },
-                { } refused => ReceivedRowBatches.Refused(storageId, _RefusalOf(refused)),
-                null => ReceivedRowBatches.Refused(storageId, ReceivedRowOutcome.Stale),
-            };
+            results[i] = ReceivedRowBatches.Refused(messages[i].StorageId, ReceivedRowOutcome.Stale);
+        }
+
+        for (var k = 0; k < activeIndices.Length; k++)
+        {
+            var i = activeIndices[k];
+            var message = messages[i];
+            var outcome = outcomes[k];
+            results[i] = outcome.IsAccepted
+                ? new ReceivedRowResult { StorageId = message.StorageId, Outcome = ReceivedRowOutcome.Applied }
+                : ReceivedRowBatches.Refused(message.StorageId, outcome.RefusalFor(message.Lease.Generation));
         }
 
         return results;
@@ -753,14 +1038,137 @@ internal sealed partial class RelationalDataStorage
         return outcomes;
     }
 
-    /// <summary>Why a fenced one-row write was refused, from the lease its locking read found.</summary>
-    private static ReceivedRowOutcome _RefusalOf<TAccepted>(SqlFenced<LockedRowLease, TAccepted> written)
+    /// <summary>
+    /// Collects the messages with active leases in storage-id order and builds their fenced batch rows.
+    /// </summary>
+    private static (int[] Indices, FencedBatchRow[] Rows) _CollectActiveOrderedRows(
+        IReadOnlyList<MediumMessage> messages,
+        string transitionSql,
+        Func<MediumMessage, Action<DbCommand>> bindFactory
+    )
     {
-        return written.Before switch
+        var order = ReceivedRowBatches.StorageIdOrder(messages, static message => message.StorageId);
+        var activeCount = 0;
+        for (var k = 0; k < order.Length; k++)
         {
-            null => ReceivedRowOutcome.NotFound,
-            { Status: LeaseFenceStatus.Settled } => ReceivedRowOutcome.Terminal,
-            _ => ReceivedRowOutcome.Stale,
-        };
+            if (messages[order[k]].Lease.State == RowLeaseState.Active)
+            {
+                activeCount++;
+            }
+        }
+
+        if (activeCount == 0)
+        {
+            return ([], []);
+        }
+
+        var indices = new int[activeCount];
+        var rows = new FencedBatchRow[activeCount];
+        var cursor = 0;
+        for (var k = 0; k < order.Length; k++)
+        {
+            var i = order[k];
+            var message = messages[i];
+            if (message.Lease.State != RowLeaseState.Active)
+            {
+                continue;
+            }
+
+            indices[cursor] = i;
+            rows[cursor] = new FencedBatchRow(
+                message.StorageId,
+                message.Lease.Generation,
+                transitionSql,
+                bindFactory(message)
+            );
+            cursor++;
+        }
+
+        return (indices, rows);
+    }
+
+    /// <summary>
+    /// Executes paired <c>SqlLockedRead</c> + <c>SqlFencedTransition</c> statements for every row in one pipelined
+    /// <see cref="DbBatch"/> (chunked only at <see cref="_MaxCommandParameters"/>), reading the locked lease state and
+    /// each transition's outcome in order.
+    /// </summary>
+    private async Task<FencedBatchOutcome<TResult>[]> _ExecuteFencedBatchAsync<TResult>(
+        DbConnection connection,
+        DbTransaction transaction,
+        string lockedReadSql,
+        FencedBatchRow[] rows,
+        Func<DbDataReader, CancellationToken, ValueTask<TResult>> readAccepted,
+        CancellationToken cancellationToken
+    )
+    {
+        var statements = new RelationalCommand.BatchStatement[rows.Length * 2];
+        for (var k = 0; k < rows.Length; k++)
+        {
+            var row = rows[k];
+            statements[k * 2] = new RelationalCommand.BatchStatement(lockedReadSql, command =>
+                _dialect.AddParameter(command, "Id", SqlColumnType.Guid, row.StorageId)
+            );
+            statements[(k * 2) + 1] = new RelationalCommand.BatchStatement(row.TransitionSql, command =>
+            {
+                _dialect.AddParameter(command, "Id", SqlColumnType.Guid, row.StorageId);
+                _dialect.AddParameter(command, "LeaseGeneration", SqlColumnType.Int64, row.Generation);
+                row.BindTransition(command);
+            });
+        }
+
+        var before = new (long Generation, RowLeaseState State)?[rows.Length];
+        var outcomes = new FencedBatchOutcome<TResult>[rows.Length];
+
+        try
+        {
+            await RelationalCommand
+                .ExecuteBatchReaderAsync(
+                    connection,
+                    transaction,
+                    CommandTimeoutSeconds,
+                    statements,
+                    _MaxCommandParameters,
+                    groupSize: 2,
+                    async (reader, statementIndex, ct) =>
+                    {
+                        var rowIndex = statementIndex / 2;
+                        if ((statementIndex & 1) == 0)
+                        {
+                            if (await reader.ReadAsync(ct).ConfigureAwait(false))
+                            {
+                                before[rowIndex] = (reader.GetInt64(0), (RowLeaseState)reader.GetInt16(1));
+                            }
+
+                            return;
+                        }
+
+                        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                        {
+                            throw new InvalidOperationException(
+                                "A fenced statement returned no decision row; the dialect rendered it wrong."
+                            );
+                        }
+
+                        var prior = before[rowIndex];
+                        var applied = reader.GetBoolean(0);
+                        var accepted = applied ? await readAccepted(reader, ct).ConfigureAwait(false) : default!;
+                        outcomes[rowIndex] = new FencedBatchOutcome<TResult>(
+                            applied,
+                            prior?.Generation,
+                            prior?.State,
+                            accepted
+                        );
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        // SqlClient reports a command it cancelled mid-flight as a provider error; surface the cancellation asked for.
+        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
+
+        return outcomes;
     }
 }
