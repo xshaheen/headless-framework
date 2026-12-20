@@ -1254,14 +1254,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         foreach (var chunk in ungatedIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
         {
-            var skipped = await jobs.Where(
-                    JobsLeaseExpressions.Expand<TTimeJob>(x =>
-                        ((IEnumerable<Guid>)chunk).Contains(x.Id)
-                        && x.Status == JobStatus.Idle
-                        && x.ExecutionTime == null
-                        && x.Lease.State != RowLeaseState.Idle
-                        && !JobsLeaseExpressions.IsLive(x.Lease)
-                    )
+            var skipped = await stranded
+                .Where(x =>
+                    ((IEnumerable<Guid>)chunk).Contains(x.Id)
+                    && (x.RunCondition == null || x.RunCondition == RunCondition.InProgress)
                 )
                 .ExecuteUpdateAsync(
                     setters =>

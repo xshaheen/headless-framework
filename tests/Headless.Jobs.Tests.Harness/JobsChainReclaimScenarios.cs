@@ -235,31 +235,6 @@ public static class JobsChainReclaimScenarios
 
         await _WriteAsync(backend.DeadNode, root.Id, claimedRoot.Lease, parentStatus, cancellationToken);
 
-        // and: a chain deeper than DefaultMaxChainDepth whose depth-10 node succeeds while depth-11 was never claimed
-        // (RowLeaseState.Idle); reclaim must never promote a never-claimed node past MaxChainDepth.
-        var deepLeaf = _NewJob("stranded-beyond-depth", RunCondition.OnSuccess);
-        var deepParent = _NewJob("stranded-at-depth-limit", RunCondition.OnSuccess, deepLeaf);
-        var deepChainRoot = deepParent;
-        for (var level = SchedulerOptionsBuilder.DefaultMaxChainDepth - 1; level >= 1; level--)
-        {
-            deepChainRoot = _NewJob(
-                $"stranded-depth-{level}",
-                level == 1 ? null : RunCondition.OnSuccess,
-                deepChainRoot
-            );
-        }
-
-        await backend.DeadNode.AddTimeJobsAsync([deepChainRoot], cancellationToken);
-        (await backend.DeadNode.AcquireImmediateTimeJobsAsync([deepChainRoot.Id], cancellationToken))
-            .Should()
-            .ContainSingle(x => x.Id == deepChainRoot.Id);
-        var deepParentLease = (await _ReadAsync(backend, deepParent.Id, cancellationToken)).Lease;
-        deepParentLease.State.Should().Be(RowLeaseState.Active, "depth 10 is within DefaultMaxChainDepth");
-        (await _ReadAsync(backend, deepLeaf.Id, cancellationToken))
-            .Lease.State.Should()
-            .Be(RowLeaseState.Idle, "depth 11 is beyond DefaultMaxChainDepth and stays unclaimed");
-        await _WriteAsync(backend.DeadNode, deepParent.Id, deepParentLease, JobStatus.Succeeded, cancellationToken);
-
         var (matchingChild, matchingGrandchild, mismatchedIds) = parentStatus switch
         {
             JobStatus.Succeeded => (
@@ -339,6 +314,41 @@ public static class JobsChainReclaimScenarios
                 throw new ArgumentOutOfRangeException(nameof(leasePath), leasePath, null);
         }
 
+        // and: a chain deeper than DefaultMaxChainDepth claimed after any lapse so depth 1..10 hold live leases while
+        // depth 11 was never claimed (RowLeaseState.Idle); reclaim must never promote a never-claimed node past MaxChainDepth.
+        var deepLeaf = _NewJob("stranded-beyond-depth", RunCondition.OnSuccess);
+        var deepParent = _NewJob("stranded-at-depth-limit", RunCondition.OnSuccess, deepLeaf);
+        var deepChainRoot = deepParent;
+        for (var level = SchedulerOptionsBuilder.DefaultMaxChainDepth - 1; level >= 1; level--)
+        {
+            deepChainRoot = _NewJob(
+                $"stranded-depth-{level}",
+                level == 1 ? null : RunCondition.OnSuccess,
+                deepChainRoot
+            );
+        }
+
+        await backend.DeadNode.AddTimeJobsAsync([deepChainRoot], cancellationToken);
+        var claimedDeepRoot = (
+            await backend.DeadNode.AcquireImmediateTimeJobsAsync([deepChainRoot.Id], cancellationToken)
+        )
+            .Should()
+            .ContainSingle(x => x.Id == deepChainRoot.Id)
+            .Subject;
+        await _WriteAsync(
+            backend.DeadNode,
+            deepChainRoot.Id,
+            claimedDeepRoot.Lease,
+            JobStatus.Succeeded,
+            cancellationToken
+        );
+        var deepParentLease = (await _ReadAsync(backend, deepParent.Id, cancellationToken)).Lease;
+        deepParentLease.State.Should().Be(RowLeaseState.Active, "depth 10 is within DefaultMaxChainDepth");
+        (await _ReadAsync(backend, deepLeaf.Id, cancellationToken))
+            .Lease.State.Should()
+            .Be(RowLeaseState.Idle, "depth 11 is beyond DefaultMaxChainDepth and stays unclaimed");
+        await _WriteAsync(backend.DeadNode, deepParent.Id, deepParentLease, JobStatus.Succeeded, cancellationToken);
+
         // and: a second chain claimed after any lapse so its untimed children still hold LIVE leases under a terminal root
         var liveChild = _NewJob("live-child", RunCondition.OnSuccess);
         var liveRefund = _NewJob("live-refund", RunCondition.OnFailure);
@@ -357,8 +367,11 @@ public static class JobsChainReclaimScenarios
         var liveSidecarLease = (await _ReadAsync(backend, liveSidecar.Id, cancellationToken)).Lease;
 
         // when: only stalled-lease reclaim + terminal-child reconcile runs (owner stays alive; no dead-node reclaim)
-        await backend.LiveNode.ReclaimStalledTimeJobsAsync(cancellationToken);
+        var counts = await backend.LiveNode.ReclaimStalledTimeJobsAsync(cancellationToken);
         await backend.LiveNode.ApplyParentTerminalRunConditionsAsync(parentId: null, cancellationToken);
+
+        // then: settling stranded untimed children does not increment JobReclaimCounts
+        counts.Total.Should().Be(0, "settling stranded untimed children does not increment JobReclaimCounts");
 
         // then: the matching stranded child gets a due time and runs with its grandchild
         var settledChild = await _ReadAsync(backend, matchingChild.Id, cancellationToken);
