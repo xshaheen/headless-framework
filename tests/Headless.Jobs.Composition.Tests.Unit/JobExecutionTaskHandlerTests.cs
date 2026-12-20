@@ -463,6 +463,48 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
     }
 
     [Fact]
+    public async Task skips_non_matching_untimed_children_when_host_stop_cancels_after_parent_completes()
+    {
+        // Once the parent's terminal write has committed, host stop cancelling the execution token must not abort the
+        // post-commit skip write for non-matching untimed children.
+        await using var h = new HandlerHarness();
+        using var hostStop = new CancellationTokenSource();
+        var manager = h.Manager;
+        JobExecutionState[]? skipped = null;
+
+        manager
+            .UpdateTickerAsync(
+                Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Succeeded),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(async _ =>
+            {
+                await hostStop.CancelAsync();
+                return 1;
+            });
+
+        manager
+            .UpdateSkipTimeJobsWithUnifiedContextAsync(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                callInfo.Arg<CancellationToken>().ThrowIfCancellationRequested();
+                skipped = callInfo.Arg<JobExecutionState[]>();
+                return Task.CompletedTask;
+            });
+
+        var g = _Node("G", () => { });
+        var f = _Node("F", () => { }, RunCondition.OnFailure);
+        f.TimeJobChildren.Add(g);
+        var root = _Node("root", () => { });
+        root.TimeJobChildren.Add(f);
+
+        await h.Handler.ExecuteTaskAsync(root, isDue: false, cancellationToken: hostStop.Token);
+
+        skipped.Should().NotBeNull("the skip write must run under CancellationToken.None even after host stop");
+        skipped!.Select(x => x.FunctionName).Should().BeEquivalentTo(["F", "G"]);
+    }
+
+    [Fact]
     public async Task processes_deferred_children_even_when_the_timed_child_reconcile_fails()
     {
         // Finding 1: the post-completion timed-descendant reconcile is a recoverable side-effect. If it throws AFTER

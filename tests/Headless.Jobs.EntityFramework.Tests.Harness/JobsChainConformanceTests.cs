@@ -1543,6 +1543,41 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     /// <summary>
+    /// Idle untimed children of a terminal parent whose claim lapsed (for example after a refused child start while
+    /// the owner stayed alive) or was released must be settled by stalled-lease reclaim, while live untimed child
+    /// claims and their generation fences remain untouched.
+    /// </summary>
+    [Theory]
+    [InlineData(StrandedUntimedLeasePath.LapsedAfterStartRejected, JobStatus.Succeeded)]
+    [InlineData(StrandedUntimedLeasePath.LapsedAfterStartRejected, JobStatus.Failed)]
+    [InlineData(StrandedUntimedLeasePath.Released, JobStatus.Succeeded)]
+    [InlineData(StrandedUntimedLeasePath.Released, JobStatus.Cancelled)]
+    public virtual async Task reclaim_settles_stranded_untimed_children_while_leaving_live_child_claims_intact(
+        StrandedUntimedLeasePath leasePath,
+        JobStatus parentStatus
+    )
+    {
+        var ct = AbortToken;
+        await using var deadHost = await fixture.StartHostAsync(
+            "chain-stranded-a",
+            waitForStampOwner: true,
+            cancellationToken: ct
+        );
+        await using var liveHost = await fixture.StartPeerHostAsync(
+            "chain-stranded-b",
+            waitForStampOwner: true,
+            cancellationToken: ct
+        );
+
+        await JobsChainReclaimScenarios.StrandedUntimedChildrenSettleWhileOwnerStaysAliveAsync(
+            new _ChainReclaimBackend(fixture, deadHost, liveHost),
+            leasePath,
+            parentStatus,
+            ct
+        );
+    }
+
+    /// <summary>
     /// The reconcile reads a terminal parent's timed children more than once. A child whose run condition matched and
     /// that a node claims between those reads must keep its subtree: only a child the parent's end rejects is skipped.
     /// </summary>

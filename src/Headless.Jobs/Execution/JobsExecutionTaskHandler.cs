@@ -197,11 +197,12 @@ internal sealed class JobsExecutionTaskHandler
                     }
                 }
 
-                // Bulk update skipped children
+                // Bulk update skipped children under CancellationToken.None, matching the parent's terminal write:
+                // host stop cancelling the execution token after the parent committed must not abort the skip write.
                 if (childrenToSkip.Count > 0)
                 {
                     await _internalJobsManager
-                        .UpdateSkipTimeJobsWithUnifiedContextAsync([.. childrenToSkip], cancellationToken)
+                        .UpdateSkipTimeJobsWithUnifiedContextAsync([.. childrenToSkip], CancellationToken.None)
                         .ConfigureAwait(false);
 
                     // A skipped child never invoked its handler: it counts as an outcome without a duration sample.

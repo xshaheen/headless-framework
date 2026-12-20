@@ -190,6 +190,271 @@ public static class JobsChainReclaimScenarios
         (await _ReadAsync(backend, refund.Id, cancellationToken)).Status.Should().Be(JobStatus.Succeeded);
     }
 
+    /// <summary>
+    /// A terminal parent's untimed children can remain <see cref="JobStatus.Idle" /> while the owner host stays alive:
+    /// a matching child's start is refused once its lease lapses (<c>StartRejected</c>), a skip write fails after the
+    /// parent committed, or a child's lease was released. Stalled-lease reclaim must settle every such stranded
+    /// untimed child (lapsed or released) through the existing run-condition rules without touching any live untimed
+    /// child claim or its generation fence, and without promoting never-claimed <see cref="RowLeaseState.Idle" /> rows
+    /// (such as nodes truncated below <c>MaxChainDepth</c>).
+    /// </summary>
+    public static async Task StrandedUntimedChildrenSettleWhileOwnerStaysAliveAsync(
+        IChainReclaimScenarioBackend backend,
+        StrandedUntimedLeasePath leasePath,
+        JobStatus parentStatus,
+        CancellationToken cancellationToken
+    )
+    {
+        // given: a stranded chain whose root reached a terminal status while its untimed children remain Idle with a
+        // lapsed or released lease (owner stays alive — no dead-node reclaim)
+        var onSuccessGrandchild = _NewJob("stranded-success-grandchild", RunCondition.OnSuccess);
+        var onSuccessChild = _NewJob("stranded-success", RunCondition.OnSuccess, onSuccessGrandchild);
+        var onFailureGrandchild = _NewJob("stranded-failure-grandchild", RunCondition.OnSuccess);
+        var onFailureChild = _NewJob("stranded-failure", RunCondition.OnFailure, onFailureGrandchild);
+        var onCancelledGrandchild = _NewJob("stranded-cancelled-grandchild", RunCondition.OnSuccess);
+        var onCancelledChild = _NewJob("stranded-cancelled", RunCondition.OnCancelled, onCancelledGrandchild);
+        var sidecarGrandchild = _NewJob("stranded-sidecar-grandchild", RunCondition.OnSuccess);
+        var sidecar = _NewJob("stranded-sidecar", RunCondition.InProgress, sidecarGrandchild);
+        var ungatedGrandchild = _NewJob("stranded-ungated-grandchild", RunCondition.OnSuccess);
+        var ungated = _NewJob("stranded-ungated", runCondition: null, ungatedGrandchild);
+        var root = _NewJob(
+            "stranded-root",
+            runCondition: null,
+            onSuccessChild,
+            onFailureChild,
+            onCancelledChild,
+            sidecar,
+            ungated
+        );
+        await backend.DeadNode.AddTimeJobsAsync([root], cancellationToken);
+
+        var claimedRoot = (await backend.DeadNode.AcquireImmediateTimeJobsAsync([root.Id], cancellationToken))
+            .Should()
+            .ContainSingle(x => x.Id == root.Id)
+            .Subject;
+
+        await _WriteAsync(backend.DeadNode, root.Id, claimedRoot.Lease, parentStatus, cancellationToken);
+
+        var (matchingChild, matchingGrandchild, mismatchedIds) = parentStatus switch
+        {
+            JobStatus.Succeeded => (
+                onSuccessChild,
+                onSuccessGrandchild,
+                new[] { onFailureChild.Id, onFailureGrandchild.Id, onCancelledChild.Id, onCancelledGrandchild.Id }
+            ),
+            JobStatus.Failed => (
+                onFailureChild,
+                onFailureGrandchild,
+                new[] { onSuccessChild.Id, onSuccessGrandchild.Id, onCancelledChild.Id, onCancelledGrandchild.Id }
+            ),
+            JobStatus.Cancelled => (
+                onCancelledChild,
+                onCancelledGrandchild,
+                new[] { onSuccessChild.Id, onSuccessGrandchild.Id, onFailureChild.Id, onFailureGrandchild.Id }
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(parentStatus), parentStatus, null),
+        };
+
+        var matchingOriginalLease = (await _ReadAsync(backend, matchingChild.Id, cancellationToken)).Lease;
+        JobExecutionState? refusedStart = null;
+        Guid[] strandedSubtreeIds =
+        [
+            onSuccessChild.Id,
+            onSuccessGrandchild.Id,
+            onFailureChild.Id,
+            onFailureGrandchild.Id,
+            onCancelledChild.Id,
+            onCancelledGrandchild.Id,
+            sidecar.Id,
+            sidecarGrandchild.Id,
+            ungated.Id,
+            ungatedGrandchild.Id,
+        ];
+
+        switch (leasePath)
+        {
+            case StrandedUntimedLeasePath.LapsedAfterStartRejected:
+                await backend.LapseLeasesAsync(strandedSubtreeIds, cancellationToken);
+
+                // The owner tries to start the matching child after its lease lapsed; the store refuses it (StartRejected).
+                refusedStart = new JobExecutionState
+                {
+                    FunctionName = "chain",
+                    JobId = matchingChild.Id,
+                    Type = JobType.TimeJob,
+                    ClaimOwner = matchingOriginalLease.Holder!,
+                    ClaimGeneration = matchingOriginalLease.Generation,
+                }.SetProperty(x => x.Status, JobStatus.InProgress);
+                (await backend.DeadNode.UpdateTimeJobAsync(refusedStart, cancellationToken))
+                    .Should()
+                    .Be(0, "a child start must be refused once its lease has lapsed");
+                break;
+
+            case StrandedUntimedLeasePath.Released:
+                foreach (var id in strandedSubtreeIds)
+                {
+                    var stored = await _ReadAsync(backend, id, cancellationToken);
+                    var release = new JobExecutionState
+                    {
+                        FunctionName = "chain",
+                        JobId = id,
+                        Type = JobType.TimeJob,
+                        ClaimOwner = stored.Lease.Holder!,
+                        ClaimGeneration = stored.Lease.Generation,
+                    }.SetProperty(x => x.ReleaseLock, true);
+                    (await backend.DeadNode.UpdateTimeJobAsync(release, cancellationToken))
+                        .Should()
+                        .Be(1, "releasing a live child claim transitions its lease to Released");
+                    (await _ReadAsync(backend, id, cancellationToken)).Lease.State.Should().Be(RowLeaseState.Released);
+                }
+
+                break;
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(leasePath), leasePath, null);
+        }
+
+        // and: a chain deeper than DefaultMaxChainDepth claimed after any lapse so depth 1..10 hold live leases while
+        // depth 11 was never claimed (RowLeaseState.Idle); reclaim must never promote a never-claimed node past MaxChainDepth.
+        var deepLeaf = _NewJob("stranded-beyond-depth", RunCondition.OnSuccess);
+        var deepParent = _NewJob("stranded-at-depth-limit", RunCondition.OnSuccess, deepLeaf);
+        var deepChainRoot = deepParent;
+        for (var level = SchedulerOptionsBuilder.DefaultMaxChainDepth - 1; level >= 1; level--)
+        {
+            deepChainRoot = _NewJob(
+                $"stranded-depth-{level}",
+                level == 1 ? null : RunCondition.OnSuccess,
+                deepChainRoot
+            );
+        }
+
+        await backend.DeadNode.AddTimeJobsAsync([deepChainRoot], cancellationToken);
+        var claimedDeepRoot = (
+            await backend.DeadNode.AcquireImmediateTimeJobsAsync([deepChainRoot.Id], cancellationToken)
+        )
+            .Should()
+            .ContainSingle(x => x.Id == deepChainRoot.Id)
+            .Subject;
+        await _WriteAsync(
+            backend.DeadNode,
+            deepChainRoot.Id,
+            claimedDeepRoot.Lease,
+            JobStatus.Succeeded,
+            cancellationToken
+        );
+        var deepParentLease = (await _ReadAsync(backend, deepParent.Id, cancellationToken)).Lease;
+        deepParentLease.State.Should().Be(RowLeaseState.Active, "depth 10 is within DefaultMaxChainDepth");
+        (await _ReadAsync(backend, deepLeaf.Id, cancellationToken))
+            .Lease.State.Should()
+            .Be(RowLeaseState.Idle, "depth 11 is beyond DefaultMaxChainDepth and stays unclaimed");
+        await _WriteAsync(backend.DeadNode, deepParent.Id, deepParentLease, JobStatus.Succeeded, cancellationToken);
+
+        // and: a second chain claimed after any lapse so its untimed children still hold LIVE leases under a terminal root
+        var liveChild = _NewJob("live-child", RunCondition.OnSuccess);
+        var liveRefund = _NewJob("live-refund", RunCondition.OnFailure);
+        var liveSidecar = _NewJob("live-sidecar", RunCondition.InProgress);
+        var liveRoot = _NewJob("live-root", runCondition: null, liveChild, liveRefund, liveSidecar);
+        await backend.DeadNode.AddTimeJobsAsync([liveRoot], cancellationToken);
+
+        var claimedLiveRoot = (await backend.DeadNode.AcquireImmediateTimeJobsAsync([liveRoot.Id], cancellationToken))
+            .Should()
+            .ContainSingle(x => x.Id == liveRoot.Id)
+            .Subject;
+        await _WriteAsync(backend.DeadNode, liveRoot.Id, claimedLiveRoot.Lease, JobStatus.Succeeded, cancellationToken);
+
+        var liveChildLease = (await _ReadAsync(backend, liveChild.Id, cancellationToken)).Lease;
+        var liveRefundLease = (await _ReadAsync(backend, liveRefund.Id, cancellationToken)).Lease;
+        var liveSidecarLease = (await _ReadAsync(backend, liveSidecar.Id, cancellationToken)).Lease;
+
+        // when: only stalled-lease reclaim + terminal-child reconcile runs (owner stays alive; no dead-node reclaim)
+        var counts = await backend.LiveNode.ReclaimStalledTimeJobsAsync(cancellationToken);
+        await backend.LiveNode.ApplyParentTerminalRunConditionsAsync(parentId: null, cancellationToken);
+
+        // then: settling stranded untimed children does not increment JobReclaimCounts
+        counts.Total.Should().Be(0, "settling stranded untimed children does not increment JobReclaimCounts");
+
+        // then: the matching stranded child gets a due time and runs with its grandchild
+        var settledChild = await _ReadAsync(backend, matchingChild.Id, cancellationToken);
+        settledChild.Status.Should().Be(JobStatus.Idle);
+        settledChild
+            .ExecutionTime.Should()
+            .NotBeNull("reclaim must stamp a due time on a stranded gated untimed child");
+        var expectedEndedLease =
+            leasePath == StrandedUntimedLeasePath.LapsedAfterStartRejected
+                ? RowLeaseState.Abandoned
+                : RowLeaseState.Released;
+        settledChild.Lease.State.Should().Be(expectedEndedLease);
+
+        if (refusedStart is not null)
+        {
+            (await backend.DeadNode.UpdateTimeJobAsync(refusedStart, cancellationToken))
+                .Should()
+                .Be(0, "the abandoned generation stays fenced off");
+        }
+
+        var claimedChild = await _ClaimThroughPeekAsync(backend.LiveNode, root.Id, matchingChild.Id, cancellationToken);
+        var claimedGrandchild = claimedChild
+            .Children.Should()
+            .ContainSingle(
+                x => x.Id == matchingGrandchild.Id,
+                "claiming the child takes its untimed grandchild in-tree"
+            )
+            .Subject;
+        await _SettleAsync(backend.LiveNode, claimedChild, JobStatus.Succeeded, cancellationToken);
+        await _SettleAsync(backend.LiveNode, claimedGrandchild, JobStatus.Succeeded, cancellationToken);
+        (await _ReadAsync(backend, matchingChild.Id, cancellationToken)).Status.Should().Be(JobStatus.Succeeded);
+        (await _ReadAsync(backend, matchingGrandchild.Id, cancellationToken)).Status.Should().Be(JobStatus.Succeeded);
+
+        // and: the mismatched and ungated stranded children and their subtrees are skipped
+        foreach (var id in mismatchedIds.Concat([sidecar.Id, sidecarGrandchild.Id, ungated.Id, ungatedGrandchild.Id]))
+        {
+            (await _ReadAsync(backend, id, cancellationToken))
+                .Status.Should()
+                .Be(JobStatus.Skipped, "mismatched and ungated stranded children must skip with their subtrees");
+        }
+
+        // and: the never-claimed RowLeaseState.Idle child is left untouched (preserves MaxChainDepth truncation)
+        var unclaimed = await _ReadAsync(backend, deepLeaf.Id, cancellationToken);
+        unclaimed.Status.Should().Be(JobStatus.Idle, "reclaim must never move a never-claimed row");
+        unclaimed.ExecutionTime.Should().BeNull("reclaim must never promote a never-claimed row past MaxChainDepth");
+        unclaimed.Lease.State.Should().Be(RowLeaseState.Idle);
+
+        // and: the live child claims and their generation fences are left completely intact
+        foreach (
+            var (id, expectedLease) in new[]
+            {
+                (liveChild.Id, liveChildLease),
+                (liveRefund.Id, liveRefundLease),
+                (liveSidecar.Id, liveSidecarLease),
+            }
+        )
+        {
+            var live = await _ReadAsync(backend, id, cancellationToken);
+            live.Status.Should().Be(JobStatus.Idle, "reclaim must never move a live untimed child claim");
+            live.ExecutionTime.Should().BeNull("reclaim must never stamp a due time onto a live untimed child claim");
+            live.Lease.Should().Be(expectedLease, "reclaim must keep a live child's lease and generation intact");
+        }
+
+        // and the live owner can still start its matching child and skip its mismatched child on the original fences
+        await _WriteAsync(backend.DeadNode, liveChild.Id, liveChildLease, JobStatus.InProgress, cancellationToken);
+        var skipLiveRefund = new JobExecutionState
+        {
+            FunctionName = string.Empty,
+            ClaimOwner = liveRefundLease.Holder!,
+        }.SetProperty(x => x.Status, JobStatus.Skipped);
+        (
+            await backend.DeadNode.UpdateTimeJobsWithUnifiedContextAsync(
+                [JobsLeaseTables.TimeJob(liveRefund.Id, liveRefundLease.Generation)],
+                skipLiveRefund,
+                cancellationToken
+            )
+        )
+            .Should()
+            .Equal(liveRefund.Id);
+        (await _ReadAsync(backend, liveChild.Id, cancellationToken)).Status.Should().Be(JobStatus.InProgress);
+        (await _ReadAsync(backend, liveRefund.Id, cancellationToken)).Status.Should().Be(JobStatus.Skipped);
+    }
+
     private static async Task<_Chain> _StartChildAfterRootSucceedsAsync(
         IChainReclaimScenarioBackend backend,
         CancellationToken cancellationToken
@@ -237,7 +502,9 @@ public static class JobsChainReclaimScenarios
                 continue;
             }
 
-            var claimed = await store.QueueTimeJobsAsync(candidates, cancellationToken).ToArrayAsync(cancellationToken);
+            var claimed = await store
+                .QueueTimeJobsAsync(Array.FindAll(candidates, x => x.Id == id), cancellationToken)
+                .ToArrayAsync(cancellationToken);
             var match = Array.Find(claimed, x => x.Id == id);
 
             if (match is not null)
@@ -328,4 +595,14 @@ public enum ChainRootEndPath
 
     /// <summary>The root's node stops gracefully and settles the run it holds.</summary>
     GracefulStop,
+}
+
+/// <summary>How a stranded untimed child's lease lost liveness under a terminal parent.</summary>
+public enum StrandedUntimedLeasePath
+{
+    /// <summary>The child's lease lapsed and its start write was refused (<c>StartRejected</c>).</summary>
+    LapsedAfterStartRejected,
+
+    /// <summary>The child's lease was released while the row stayed <c>Idle</c> and untimed.</summary>
+    Released,
 }

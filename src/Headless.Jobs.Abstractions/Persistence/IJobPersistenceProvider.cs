@@ -683,7 +683,11 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// lapsed lease as abandoned in the same write, so the stalled attempt's late completion is refused. Returns the
     /// rows moved, by transition. A released chain descendant with no execution time and a parent-terminal run
     /// condition gets the store's now as its execution time, because no claim selects an untimed row once the claim
-    /// that would have run it in-tree is gone.
+    /// that would have run it in-tree is gone. Also settles any <c>Idle</c> untimed child of an already-terminal
+    /// parent whose claim lapsed or was released (leaving live child claims and never-claimed
+    /// <see cref="RowLeaseState.Idle" /> rows untouched, and without incrementing <see cref="JobReclaimCounts" />):
+    /// parent-terminal-gated children get the store's now as their execution time with any expired active lease
+    /// abandoned, and ungated children are skipped with their subtrees.
     /// </summary>
     /// <param name="cancellationToken">Token that aborts the sweep.</param>
     /// <returns>The rows this sweep moved, by transition; all zero when nothing had stalled.</returns>
