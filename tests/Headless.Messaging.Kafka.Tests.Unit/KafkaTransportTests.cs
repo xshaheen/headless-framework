@@ -195,6 +195,41 @@ public sealed class KafkaTransportTests : TestBase
         result.Exception.Should().BeOfType<PublisherSentFailedException>();
     }
 
+    [Theory]
+    [InlineData(ErrorCode.MsgSizeTooLarge, true)]
+    [InlineData(ErrorCode.TopicAuthorizationFailed, true)]
+    [InlineData(ErrorCode.UnknownTopicOrPart, false)]
+    [InlineData(ErrorCode.RecordListTooLarge, true)]
+    [InlineData(ErrorCode.SaslAuthenticationFailed, true)]
+    public async Task should_end_only_a_send_the_broker_refused_for_good(ErrorCode code, bool permanent)
+    {
+        // given
+        await using var transport = new KafkaTransport(_logger, _producers);
+        _producer
+            .ProduceAsync(Arg.Any<string>(), Arg.Any<Message<string, byte[]>>(), Arg.Any<CancellationToken>())
+            .Returns<DeliveryResult<string, byte[]>>(_ =>
+                throw new ProduceException<string, byte[]>(new Error(code), new DeliveryResult<string, byte[]>())
+            );
+
+        // when
+        var result = await transport.SendAsync(
+            new TransportMessage(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [MessagingHeaders.MessageId] = "msg-123",
+                    [MessagingHeaders.MessageName] = "TestTopic",
+                },
+                "test-body"u8.ToArray()
+            ),
+            AbortToken
+        );
+
+        // then
+        result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().Be(permanent);
+        result.IsBrokerUnreachable.Should().BeFalse();
+    }
+
     [Fact]
     public async Task should_use_message_id_as_key_by_default()
     {

@@ -48,12 +48,20 @@ public sealed class AwsBrokerFailureTests : TestBase
             },
         ["sqs-invalid-message-contents"] = () => new InvalidMessageContentsException("invalid characters"),
         ["sns-invalid-parameter"] = () => new InvalidParameterException("Invalid parameter: Message too long"),
+        ["sns-invalid-parameter-value"] = () => new InvalidParameterValueException("Invalid parameter value"),
     };
 
     private static readonly Dictionary<string, Func<Exception>> _DeniedSends = new(StringComparer.Ordinal)
     {
         ["sns-authorization-error"] = () => new AuthorizationErrorException("not authorized"),
         ["sqs-kms-access-denied"] = () => new KmsAccessDeniedException("kms denied"),
+        ["sns-kms-access-denied"] = () => new KMSAccessDeniedException("kms denied"),
+        ["access-denied-exception-code"] = () =>
+            new AmazonSQSException("denied")
+            {
+                ErrorCode = "AccessDeniedException",
+                StatusCode = HttpStatusCode.BadRequest,
+            },
         ["access-denied-code"] = () =>
             new AmazonSQSException("denied") { ErrorCode = "AccessDenied", StatusCode = HttpStatusCode.Forbidden },
     };

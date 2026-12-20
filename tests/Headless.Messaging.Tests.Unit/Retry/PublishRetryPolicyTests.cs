@@ -139,6 +139,42 @@ public sealed class PublishRetryPolicyTests : TestBase
     }
 
     [Fact]
+    [Guarantee("MSG-RETRY-11")]
+    public async Task should_end_a_publish_refused_for_good_on_a_retry_pickup_without_spending_the_rest_of_the_budget()
+    {
+        // given: two sends per pickup and fifteen persisted retries; the broker fails three sends, then refuses the
+        // fourth for good, so the refusal lands mid-burst on the first persisted retry
+        var probe = new PipelineProbe();
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+            _PublishPolicy(setup, inlineRetries: 1, persistedRetries: 15, backoff: TimeSpan.Zero)
+        );
+        host.Faults.FailPublishes(3).RejectPublishes(1);
+
+        // when: the first dispatch spends its burst and persists a retry, and the retry pickup runs
+        await host.EnqueueAsync(_OrderId, AbortToken);
+        await host.WaitForPublishedRowAsync(row => row.Retries == 1, AbortToken);
+        await host.RunRetryPickupAsync(PipelineHosts.PollInterval, AbortToken, _RelayClaim);
+        await host.WithinBoundAsync(probe.WhenExhaustedAsync(1), AbortToken);
+
+        // then: the row ended Failed at the refusal, counting only the retry persisted before it
+        _Sends(host, BrokerEventKind.PublishFailed).Should().Be(3);
+        _Sends(host, BrokerEventKind.PublishRejected).Should().Be(1);
+        var row = (await host.PublishedRowsAsync(AbortToken)).Should().ContainSingle().Subject;
+        row.StatusName.Should().Be(StatusName.Failed);
+        row.NextRetryAt.Should().BeNull("a permanent refusal leaves no retry scheduled");
+        row.Retries.Should().Be(1);
+        var terminal = probe.Exhausted.Should().ContainSingle().Subject;
+        terminal.Reason.Should().Be(MessageTerminalReason.PermanentFailure);
+        terminal.StorageId.Should().Be(row.StorageId);
+
+        // and: nothing sends it again, and OnTerminal does not fire twice
+        await host.RunForAsync(TimeSpan.FromMinutes(2), AbortToken);
+        _Sends(host, BrokerEventKind.PublishFailed).Should().Be(3);
+        _Sends(host, BrokerEventKind.PublishRejected).Should().Be(1);
+        probe.Exhausted.Should().ContainSingle();
+    }
+
+    [Fact]
     [Guarantee("MSG-RETRY-05")]
     public async Task should_not_send_again_when_recovering_a_row_whose_crashed_dispatch_reserved_the_whole_inline_budget()
     {

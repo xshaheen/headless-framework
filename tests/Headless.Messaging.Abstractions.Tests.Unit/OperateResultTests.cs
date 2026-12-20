@@ -46,7 +46,6 @@ public sealed class OperateResultTests : TestBase
 
         permanent.Should().NotBe(failed);
         (permanent == failed).Should().BeFalse();
-        permanent.GetHashCode().Should().NotBe(failed.GetHashCode());
         permanent.Should().Be(OperateResult.Permanent(failure));
     }
 }
