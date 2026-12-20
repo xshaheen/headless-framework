@@ -66,6 +66,7 @@ public static class SetupMessagingPostgreSql
                 services
                     .AddOptions<PostgreSqlOptions, PostgreSqlOptionsValidator>()
                     .Bind(configuration)
+                    .TrackConfigurationSection(configuration)
                     .Configure(options => options.Version = setup.Options.Version)
             );
         }
@@ -118,7 +119,9 @@ public static class SetupMessagingPostgreSql
         public MessagingSetupBuilder UsePostgreSql(IConfiguration configuration)
         {
             Argument.IsNotNull(configuration);
-            return AddPostgreSqlOutboxCore(outbox, options => options.Bind(configuration));
+            return AddPostgreSqlOutboxCore(outbox, options =>
+                options.Bind(configuration).TrackConfigurationSection(configuration)
+            );
         }
 
         /// <summary>Stores this additional outbox's published rows in PostgreSQL, configured by a delegate.</summary>

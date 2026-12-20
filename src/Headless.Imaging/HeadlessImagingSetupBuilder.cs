@@ -33,6 +33,7 @@ public sealed class HeadlessImagingSetupBuilder
 
         // Validation is attached once by AddHeadlessImaging, however many Configure calls there are.
         Services.Configure<ImagingOptions>(configuration);
+        Services.TrackOptionsConfigurationSection<ImagingOptions>(configuration);
 
         return this;
     }

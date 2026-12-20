@@ -33,6 +33,7 @@ public sealed class HeadlessSecretHasherSetupBuilder
 
         // Validation is attached once by AddHeadlessSecretHasher, however many Configure calls there are.
         Services.Configure<SecretHasherOptions>(configuration);
+        Services.TrackOptionsConfigurationSection<SecretHasherOptions>(configuration);
 
         return this;
     }

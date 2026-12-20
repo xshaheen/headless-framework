@@ -76,6 +76,7 @@ public sealed class HeadlessFencingSetupBuilder
         Argument.IsNotNull(configuration);
 
         Services.Configure<FencingStorageOptions>(configuration);
+        Services.TrackOptionsConfigurationSection<FencingStorageOptions>(configuration);
 
         return this;
     }

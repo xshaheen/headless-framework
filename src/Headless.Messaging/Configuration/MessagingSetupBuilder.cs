@@ -86,6 +86,7 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
         Argument.IsNotNull(configuration);
 
         Services.Configure<MessagingStorageOptions>(configuration);
+        Services.TrackOptionsConfigurationSection<MessagingStorageOptions>(configuration);
 
         return this;
     }

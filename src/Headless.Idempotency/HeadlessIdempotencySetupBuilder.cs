@@ -76,6 +76,7 @@ public sealed class HeadlessIdempotencySetupBuilder
         Argument.IsNotNull(configuration);
 
         Services.Configure<IdempotencyStorageOptions>(configuration);
+        Services.TrackOptionsConfigurationSection<IdempotencyStorageOptions>(configuration);
 
         return this;
     }

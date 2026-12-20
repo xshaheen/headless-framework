@@ -53,6 +53,7 @@ public sealed class HeadlessFeaturesSetupBuilder
         Argument.IsNotNull(configuration);
 
         configuration.Bind(StorageOptions);
+        Services.TrackOptionsConfigurationSection<FeaturesStorageOptions>(configuration);
 
         return this;
     }

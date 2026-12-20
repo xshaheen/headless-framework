@@ -81,6 +81,7 @@ public sealed class HeadlessAuditLogSetupBuilder
         Argument.IsNotNull(configuration);
 
         configuration.Bind(StorageOptions);
+        Services.TrackOptionsConfigurationSection<AuditLogStorageOptions>(configuration);
 
         return this;
     }

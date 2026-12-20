@@ -46,6 +46,7 @@ public sealed class HeadlessSettingsSetupBuilder
         Argument.IsNotNull(configuration);
 
         configuration.Bind(StorageOptions);
+        Services.TrackOptionsConfigurationSection<SettingsStorageOptions>(configuration);
 
         return this;
     }

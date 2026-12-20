@@ -118,6 +118,10 @@ public static class CloudflareAccessAuthenticationExtensions
             Argument.IsNotNull(configuration);
 
             builder.Services.Configure<CloudflareAccessOptions>(authenticationScheme, configuration);
+            builder.Services.TrackOptionsConfigurationSection<CloudflareAccessOptions>(
+                configuration,
+                authenticationScheme
+            );
 
             return _AddCloudflareAccess(builder, authenticationScheme, displayName, configureOptions: null);
         }

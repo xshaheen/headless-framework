@@ -130,6 +130,7 @@ public sealed class HeadlessDistributedLocksSetupBuilder
         Argument.IsNotNull(configuration);
 
         Services.Configure<DistributedLocksStorageOptions>(configuration);
+        Services.TrackOptionsConfigurationSection<DistributedLocksStorageOptions>(configuration);
 
         return this;
     }
