@@ -115,8 +115,9 @@ public sealed class NatsMessagingOptions
 
     /// <summary>
     /// Customises the JetStream <c>ConsumerConfig</c> of each durable consumer, applied after the framework sets the
-    /// durable name, filter subject, and deliver policy. <c>resources provision</c> writes it for the shared durables,
-    /// and a runtime subscription for its own; a host that binds a provisioned durable uses the durable as it is.
+    /// durable name, filter subject, deliver policy, and explicit acknowledgement policy. <c>resources provision</c>
+    /// writes it for the shared durables, and a runtime subscription for its own; a host that binds a provisioned
+    /// durable uses the durable as it is.
     /// </summary>
     public Action<ConsumerConfig>? ConsumerOptions { get; set; }
 

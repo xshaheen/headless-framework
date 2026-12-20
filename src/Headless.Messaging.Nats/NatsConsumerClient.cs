@@ -517,10 +517,20 @@ internal sealed class NatsConsumerClient(
                         .RequireAsync(_jsContext!, streamName, consumerConfig, cancellationToken)
                         .ConfigureAwait(false);
 
+                var effectiveAckWait = consumer.Info?.Config?.AckWait is { Ticks: > 0 } liveAckWait
+                    ? liveAckWait
+                    : ackWait;
+
                 if (!readyReported)
                 {
                     readyReported = true;
                     startupReady.TrySetResult();
+                }
+
+                void OnMessageReceived()
+                {
+                    Interlocked.Exchange(ref consecutiveFailures, 0);
+                    retryDelay = TimeSpan.FromSeconds(1);
                 }
 
                 while (!cancellationToken.IsCancellationRequested && !IsDisposed)
@@ -528,47 +538,32 @@ internal sealed class NatsConsumerClient(
                     await PauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
 
                     using var receiveLease = AcquireReceiveLease(cancellationToken);
-                    Interlocked.Increment(ref _openPulls);
 
-                    try
+                    if (groupConcurrent > 1)
                     {
-                        // DrainOnCancel: a pause or shutdown cancels the lease token, NATS.Net stops pulling and still
-                        // yields what it already buffered, so every pulled message is settled below instead of
-                        // waiting out its AckWait.
-                        await foreach (
-                            var msg in consumer
-                                .ConsumeAsync(
-                                    NatsRawSerializer<ReadOnlyMemory<byte>>.Default,
-                                    consumeOpts,
-                                    receiveLease.Token
-                                )
-                                .ConfigureAwait(false)
-                        )
-                        {
-                            Interlocked.Exchange(ref consecutiveFailures, 0);
-                            retryDelay = TimeSpan.FromSeconds(1);
-
-                            if (receiveLease.Token.IsCancellationRequested)
-                            {
-                                await _ReleaseUndispatchedAsync(msg).ConfigureAwait(false);
-                                continue;
-                            }
-
-                            await _DispatchMessageAsync(msg, ackWait, cancellationToken).ConfigureAwait(false);
-                        }
+                        await using var dispatcher = new BufferedDeliveryDispatcher(this, receiveLease.Token);
+                        await _ConsumeWithBackpressureAsync(
+                                consumer,
+                                consumeOpts,
+                                effectiveAckWait,
+                                dispatcher,
+                                OnMessageReceived,
+                                receiveLease.Token,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
                     }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    else
                     {
-                        break;
-                    }
-                    catch (OperationCanceledException) when (PauseGate.IsPaused)
-                    {
-                        continue;
-                    }
-                    finally
-                    {
-                        // NATS.Net ends the enumeration only after it drained or disposed the pull subscription.
-                        Interlocked.Decrement(ref _openPulls);
+                        await _ConsumeDirectAsync(
+                                consumer,
+                                consumeOpts,
+                                effectiveAckWait,
+                                OnMessageReceived,
+                                receiveLease.Token,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
                     }
 
                     if (cancellationToken.IsCancellationRequested || IsDisposed)
@@ -657,11 +652,156 @@ internal sealed class NatsConsumerClient(
         }
     }
 
+    // Single-slot (concurrency 0 or 1) pull loop: MaxMsgs is 1 and ThresholdMsgs is 0, so NATS.Net never holds an
+    // unread message while this loop waits on the single handler slot, and every pulled message is already wrapped in
+    // NatsJSDelivery before waiting.
+    private async Task _ConsumeDirectAsync(
+        INatsJSConsumer consumer,
+        NatsJSConsumeOpts consumeOpts,
+        TimeSpan effectiveAckWait,
+        Action onMessageReceived,
+        CancellationToken leaseToken,
+        CancellationToken cancellationToken
+    )
+    {
+        Interlocked.Increment(ref _openPulls);
+
+        try
+        {
+            // DrainOnCancel: a pause or shutdown cancels the lease token, NATS.Net stops pulling and still yields what
+            // it already buffered, so every pulled message is settled below instead of waiting out its AckWait.
+            await foreach (
+                var msg in consumer
+                    .ConsumeAsync(NatsRawSerializer<ReadOnlyMemory<byte>>.Default, consumeOpts, leaseToken)
+                    .ConfigureAwait(false)
+            )
+            {
+                onMessageReceived();
+
+                if (leaseToken.IsCancellationRequested || _stopping.IsCancellationRequested)
+                {
+                    await _ReleaseUndispatchedAsync(msg).ConfigureAwait(false);
+                    continue;
+                }
+
+                try
+                {
+                    await _DispatchMessageAsync(msg, effectiveAckWait, leaseToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                    when (leaseToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    // Paused while waiting for the slot: _DispatchMessageAsync already released msg; keep draining.
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Listener stopping.
+        }
+        catch (OperationCanceledException) when (PauseGate.IsPaused || _stopping.IsCancellationRequested)
+        {
+            // Lease paused or shutdown started.
+        }
+        finally
+        {
+            // NATS.Net ends the enumeration only after it drained or disposed the pull subscription.
+            Interlocked.Decrement(ref _openPulls);
+        }
+    }
+
+    // Concurrent (concurrency > 1) pull loop: reads every message off ConsumeAsync immediately and wraps it in
+    // NatsJSDelivery so in-progress heartbeats run from receipt. When every handler slot is busy, cancels the local
+    // pull token so NATS.Net stops refilling and drains what it already buffered into our heartbeated queue, keeping
+    // total held deliveries bounded by MaxMsgs plus the in-flight handlers until the queue empties.
+    private async Task _ConsumeWithBackpressureAsync(
+        INatsJSConsumer consumer,
+        NatsJSConsumeOpts consumeOpts,
+        TimeSpan effectiveAckWait,
+        BufferedDeliveryDispatcher dispatcher,
+        Action onMessageReceived,
+        CancellationToken leaseToken,
+        CancellationToken cancellationToken
+    )
+    {
+        while (!leaseToken.IsCancellationRequested && !IsDisposed && !_stopping.IsCancellationRequested)
+        {
+            using var pullCts = CancellationTokenSource.CreateLinkedTokenSource(leaseToken, _stopping.Token);
+            var backpressured = false;
+
+            Interlocked.Increment(ref _openPulls);
+
+            try
+            {
+                await foreach (
+                    var msg in consumer
+                        .ConsumeAsync(NatsRawSerializer<ReadOnlyMemory<byte>>.Default, consumeOpts, pullCts.Token)
+                        .ConfigureAwait(false)
+                )
+                {
+                    onMessageReceived();
+
+                    if (leaseToken.IsCancellationRequested || _stopping.IsCancellationRequested)
+                    {
+                        await _ReleaseUndispatchedAsync(msg).ConfigureAwait(false);
+                        continue;
+                    }
+
+#pragma warning disable CA2000 // Ownership transfers to dispatcher, which disposes on completion or refusal.
+                    var delivery = new NatsJSDelivery(msg, effectiveAckWait, _timeProvider, _LogAckProgressFailure);
+#pragma warning restore CA2000
+
+                    var buffered = await dispatcher.EnqueueOrDispatchAsync(delivery).ConfigureAwait(false);
+                    if (buffered && !backpressured)
+                    {
+                        backpressured = true;
+                        await pullCts.CancelAsync().ConfigureAwait(false);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+                when (backpressured && !leaseToken.IsCancellationRequested && !_stopping.IsCancellationRequested)
+            {
+                // A pull ended by backpressure cancellation rather than draining quietly.
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (OperationCanceledException) when (PauseGate.IsPaused || _stopping.IsCancellationRequested)
+            {
+                return;
+            }
+            finally
+            {
+                // NATS.Net ends the enumeration only after it drained or disposed the pull subscription.
+                Interlocked.Decrement(ref _openPulls);
+            }
+
+            if (!backpressured)
+            {
+                // Ended by lease cancellation, shutdown, or the server ending the pull; let the outer loop classify.
+                return;
+            }
+
+            try
+            {
+                using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(leaseToken, _stopping.Token);
+                await dispatcher.WaitUntilEmptyAsync(waitCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+                when (leaseToken.IsCancellationRequested || _stopping.IsCancellationRequested)
+            {
+                return;
+            }
+        }
+    }
+
     /// <summary>
-    /// The pull settings of one subject's consume. A buffered message's <c>AckWait</c> runs before any in-progress signal
-    /// covers it (those start when the loop reads the message), so the client never buffers more messages than its
-    /// handlers take at once: one for a sequential client, the concurrency of a concurrent one. NATS.Net pulls again once
-    /// the loop has read half the buffer, so handlers rarely wait on a pull.
+    /// The pull settings of one subject's consume. Each pull requests at most the handler concurrency (one for a
+    /// sequential client) and refills once half the batch is read while handlers keep up. When every handler slot is
+    /// busy, the concurrent consume loop drains the pull into its heartbeated buffer and pauses pulling until that
+    /// buffer empties, keeping total held deliveries bounded by <c>MaxMsgs</c> plus the in-flight handlers.
     /// </summary>
     internal static NatsJSConsumeOpts BuildConsumeOpts(
         int concurrency,
@@ -761,29 +901,7 @@ internal sealed class NatsConsumerClient(
                 return;
             }
 
-            var handlerTask = Task.Run(
-                async () =>
-                {
-                    try
-                    {
-                        await _ProcessEnvelopeAsync(subject, natsHeaders, data, delivery, delivery ?? settlement)
-                            .ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        if (delivery is not null)
-                        {
-                            await delivery.DisposeAsync().ConfigureAwait(false);
-                        }
-
-                        _ReleaseSemaphore();
-                        handlerDone.TrySetResult();
-                    }
-                },
-                CancellationToken.None // Ensure semaphore release even if cancellation is requested during handler execution
-            );
-
-            _ObserveBackgroundHandler(handlerTask);
+            _StartConcurrentHandler(subject, natsHeaders, data, delivery, delivery ?? settlement, handlerDone);
         }
         else
         {
@@ -807,6 +925,56 @@ internal sealed class NatsConsumerClient(
 
                 handlerDone.TrySetResult();
             }
+        }
+    }
+
+    private void _StartConcurrentHandler(
+        string subject,
+        NatsHeaders? natsHeaders,
+        ReadOnlyMemory<byte> data,
+        NatsJSDelivery? delivery,
+        object settlement,
+        TaskCompletionSource handlerDone
+    )
+    {
+        var handlerTask = Task.Run(
+            async () =>
+            {
+                try
+                {
+                    await _ProcessEnvelopeAsync(subject, natsHeaders, data, delivery, settlement).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (delivery is not null)
+                    {
+                        await delivery.DisposeAsync().ConfigureAwait(false);
+                    }
+
+                    _ReleaseSemaphore();
+                    handlerDone.TrySetResult();
+                }
+            },
+            CancellationToken.None // Ensure semaphore release even if cancellation is requested during handler execution
+        );
+
+        _ObserveBackgroundHandler(handlerTask);
+    }
+
+    private bool _TryEnterSlotImmediately()
+    {
+        if (_stopping.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        try
+        {
+            return _semaphore!.Wait(0);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
         }
     }
 
@@ -1490,6 +1658,185 @@ internal sealed class NatsConsumerClient(
         if (shouldDispose)
         {
             receiveTokenState.Dispose();
+        }
+    }
+
+    // Holds already-heartbeated JetStream deliveries while every handler slot is busy and dispatches them in FIFO
+    // order as slots open. On pause, shutdown, or pull error, stops their heartbeats and plain-NAKs every undispatched
+    // delivery back to the stream immediately.
+    private sealed class BufferedDeliveryDispatcher : IAsyncDisposable
+    {
+        private readonly NatsConsumerClient _owner;
+        private readonly CancellationToken _leaseToken;
+        private readonly CancellationTokenSource _pumpCts;
+        private readonly Channel<NatsJSDelivery> _queue = Channel.CreateUnbounded<NatsJSDelivery>(
+            new UnboundedChannelOptions { SingleWriter = true, SingleReader = true }
+        );
+        private readonly Lock _countLock = new();
+        private int _bufferedCount;
+        private TaskCompletionSource? _drainedSignal;
+        private readonly Task _pumpTask;
+
+        public BufferedDeliveryDispatcher(NatsConsumerClient owner, CancellationToken leaseToken)
+        {
+            _owner = owner;
+            _leaseToken = leaseToken;
+            _pumpCts = CancellationTokenSource.CreateLinkedTokenSource(leaseToken, owner._stopping.Token);
+            _pumpTask = _PumpAsync();
+        }
+
+        // Dispatches straight to a free slot when nothing earlier is waiting; otherwise buffers in FIFO order.
+        // Returns true when the delivery was buffered (signaling backpressure to the pull loop).
+        public async ValueTask<bool> EnqueueOrDispatchAsync(NatsJSDelivery delivery)
+        {
+            if (_leaseToken.IsCancellationRequested || _owner._stopping.IsCancellationRequested)
+            {
+                await _owner._RefuseUndispatchedAsync(delivery).ConfigureAwait(false);
+                return false;
+            }
+
+            lock (_countLock)
+            {
+                if (_bufferedCount > 0)
+                {
+                    _bufferedCount++;
+                    _queue.Writer.TryWrite(delivery);
+                    return true;
+                }
+            }
+
+            if (_owner._TryEnterSlotImmediately())
+            {
+                if (!_owner._TryBeginHandler(out var handlerDone))
+                {
+                    _owner._ReleaseSemaphore();
+                    await _owner._RefuseUndispatchedAsync(delivery).ConfigureAwait(false);
+                    return false;
+                }
+
+                var msg = delivery.Msg;
+                _owner._StartConcurrentHandler(msg.Subject, msg.Headers, msg.Data, delivery, delivery, handlerDone);
+                return false;
+            }
+
+            lock (_countLock)
+            {
+                _bufferedCount++;
+                _queue.Writer.TryWrite(delivery);
+            }
+
+            return true;
+        }
+
+        public Task WaitUntilEmptyAsync(CancellationToken cancellationToken)
+        {
+            Task waitTask;
+            lock (_countLock)
+            {
+                if (_bufferedCount == 0)
+                {
+                    return Task.CompletedTask;
+                }
+
+                _drainedSignal ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                waitTask = _drainedSignal.Task;
+            }
+
+            return waitTask.WaitAsync(cancellationToken);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _queue.Writer.TryComplete();
+            await _pumpCts.CancelAsync().ConfigureAwait(false);
+            await _pumpTask.ConfigureAwait(false);
+            // Refuses any delivery written concurrently while _PumpAsync was already exiting.
+            await _RefuseRemainingAsync().ConfigureAwait(false);
+            _pumpCts.Dispose();
+        }
+
+        private async Task _PumpAsync()
+        {
+            try
+            {
+                while (await _queue.Reader.WaitToReadAsync(_pumpCts.Token).ConfigureAwait(false))
+                {
+                    // Peek without popping until a handler slot is held so _bufferedCount stays accurate.
+                    while (_queue.Reader.TryPeek(out _))
+                    {
+                        if (_pumpCts.IsCancellationRequested)
+                        {
+                            return;
+                        }
+
+                        var entered = await _owner._TryEnterSlotAsync(_pumpCts.Token).ConfigureAwait(false);
+                        if (!entered)
+                        {
+                            return;
+                        }
+
+#pragma warning disable CA2000 // Ownership transfers to _StartConcurrentHandler or _RefuseUndispatchedAsync, which dispose delivery.
+                        if (!_queue.Reader.TryRead(out var delivery))
+#pragma warning restore CA2000
+                        {
+                            _owner._ReleaseSemaphore();
+                            break;
+                        }
+
+                        if (!_owner._TryBeginHandler(out var handlerDone))
+                        {
+                            _owner._ReleaseSemaphore();
+                            await _owner._RefuseUndispatchedAsync(delivery).ConfigureAwait(false);
+                            _DecrementAndSignalIfEmpty();
+                            return;
+                        }
+
+                        var msg = delivery.Msg;
+                        _owner._StartConcurrentHandler(
+                            msg.Subject,
+                            msg.Headers,
+                            msg.Data,
+                            delivery,
+                            delivery,
+                            handlerDone
+                        );
+                        _DecrementAndSignalIfEmpty();
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (_pumpCts.IsCancellationRequested)
+            {
+                // Lease paused, shutdown started, or dispatcher disposing; finally refuses remaining deliveries.
+            }
+            finally
+            {
+                await _RefuseRemainingAsync().ConfigureAwait(false);
+            }
+        }
+
+        private async Task _RefuseRemainingAsync()
+        {
+            while (_queue.Reader.TryRead(out var delivery))
+            {
+                await _owner._RefuseUndispatchedAsync(delivery).ConfigureAwait(false);
+                _DecrementAndSignalIfEmpty();
+            }
+        }
+
+        private void _DecrementAndSignalIfEmpty()
+        {
+            TaskCompletionSource? signal = null;
+            lock (_countLock)
+            {
+                _bufferedCount--;
+                if (_bufferedCount == 0)
+                {
+                    signal = _drainedSignal;
+                    _drainedSignal = null;
+                }
+            }
+
+            signal?.TrySetResult();
         }
     }
 

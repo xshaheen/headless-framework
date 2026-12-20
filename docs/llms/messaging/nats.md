@@ -76,7 +76,7 @@ dotnet MyApp.dll resources provision -k NatsJetStream
 **What the topology resource does.** The resource is named `topology`. It covers the streams Headless owns (derived, or declared with `Own`), the streams declared with `Bind`, and one shared durable per competing subscription:
 
 - `provision` creates each missing owned stream and updates, in place, the fields JetStream accepts on one that exists. A divergence in an immutable field, such as storage type, fails with a recreate-or-migrate remedy. It then creates or updates each competing subscription's durable and removes the per-message Bus durables of older releases. A stream for every registered message is created, so a publish-only host's messages have somewhere to land before any consumer host starts.
-- `verify` only reads: one stream listing, then one consumer listing per stream that holds a shared durable. It fails when a stream or durable is missing, a stream diverges, or a durable filters on other subjects.
+- `verify` only reads: one stream listing, then one consumer listing per stream that holds a shared durable. It fails when a stream or durable is missing, a stream diverges, or a durable filters on other subjects or does not use explicit acknowledgement.
 - `purge` removes the messages of each Queue subject this host consumes from its owned stream, and starts each of this host's Bus durables over at new messages. A Bus stream carries every service's copy, so it is never purged.
 - `delete` deletes only this host's durables. It never deletes a stream, owned or `Bind`, because a stream holds the messages publishers stored for every service that reads it, and a publish-only service leaves no consumer the broker can count. Delete a stream you no longer need with `nats stream rm <name>`.
 - `status` reports each stream's message and consumer counts and each durable's pending and unacknowledged counts.
@@ -85,7 +85,7 @@ The stream comparison covers only fields the provider or your `StreamOptions` ca
 
 **What the running host does:**
 
-- A consumer client binds the durable `resources provision` made and writes nothing. A missing stream or durable fails it with `ResourceProvisioningException` naming `resources provision`, and the subscription is rebuilt on the next transport check (every 30 seconds) once provisioning ran. A durable whose filters differ is refused the same way.
+- A consumer client binds the durable `resources provision` made and writes nothing. A missing stream or durable fails it with `ResourceProvisioningException` naming `resources provision`, and the subscription is rebuilt on the next transport check (every 30 seconds) once provisioning ran. A durable whose filters differ or whose acknowledgement policy is not `Explicit` is refused the same way.
 - The host still creates per-process objects: every-instance consumers' core subscriptions, the request/reply inbox, and the streams and durable of an `IRuntimeSubscriber` subscription, which the deployed topology does not list.
 
 **Age and duplicate window.**
@@ -141,7 +141,7 @@ A consumer of a message whose contract, declared in this host, uses `SubjectShar
 
 ### Consumer settings
 
-`Tune(identity, c => c.UseNats(nats => ...))` sets one consumer's JetStream limits on each of its durables. They apply after the host-wide `NatsMessagingOptions.ConsumerOptions` callback, so the consumer's value wins. Neither may change the durable name, filter subjects, or delivery policy. A later `UseNats(...)` for the same consumer replaces the earlier one's settings, so set them in one call.
+`Tune(identity, c => c.UseNats(nats => ...))` sets one consumer's JetStream limits on each of its durables. They apply after the host-wide `NatsMessagingOptions.ConsumerOptions` callback, so the consumer's value wins. Neither may change the durable name, filter subjects, delivery policy, or acknowledgement policy (`AckPolicy` is provider-owned and must stay `Explicit`). A later `UseNats(...)` for the same consumer replaces the earlier one's settings, so set them in one call.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -219,8 +219,8 @@ Configure servers, credentials, stream behavior, and connection settings through
 
 ### Design and runtime behavior
 
-- **Pull consumption.** Each durable keeps a pull open. The client never buffers more messages than its handlers take at once (one for a sequential consumer, the concurrency otherwise), because a buffered message's `AckWait` runs while it waits. It pulls again once half the buffer is gone.
-- **Work-in-progress signal.** While a delivery waits for a handler slot and runs its receive stage, the consumer tells JetStream every half `AckWait` that work is in progress, so a slow receive stage never causes a duplicate delivery. A crashed consumer still redelivers after `AckWait`.
+- **Pull consumption.** Each durable pulls at most the handler concurrency at a time (one for a sequential consumer), refilling once half the batch is read while handlers keep up. When every handler slot is busy, the client drains the pull into a bounded heartbeated buffer (at most the concurrency waiting beside the in-flight handlers) and waits for that buffer to empty before pulling again.
+- **Work-in-progress signal.** From the moment a delivery is pulled until it settles, the consumer tells JetStream every half `AckWait` (from the bound durable's live `AckWait` when set, else the local configuration) that work is in progress, so slow handlers never cause buffered or running messages to redeliver. A crashed consumer still redelivers after `AckWait`.
 - **Commit** uses JetStream double acknowledgement and waits for the broker's confirmation, so a replacement consumer cannot race an unconfirmed ack and redeliver a handled message.
 - **Reject** sends a `NAK` with a jittered redelivery delay: about one second for the first delivery, doubling to 30 seconds. When the core asks for a longer delay, the `NAK` carries that one.
 - **Malformed envelopes** (missing message id or name, unreadable headers) are terminated with `AckTerminate`, logged without payload or headers, and JetStream publishes a `MSG_TERMINATED` advisory. On server 2.10.4 and later the terminate carries the reason (`malformed headless envelope: <exception type>`). A message the core poisons on arrival is terminated the same way with the core's reason code and description. JetStream has no dead-letter queue, so the advisory and the core's poison row are the record.

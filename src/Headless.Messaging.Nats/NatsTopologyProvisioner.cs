@@ -78,6 +78,7 @@ internal sealed class NatsTopologyProvisioner(
                 }
 
                 NatsDurableBinder.CheckFilters(durable.Stream, consumer.Config, durable.Config);
+                NatsDurableBinder.CheckAckPolicy(durable.Stream, consumer.Config, durable.Config);
             }
         }
     }

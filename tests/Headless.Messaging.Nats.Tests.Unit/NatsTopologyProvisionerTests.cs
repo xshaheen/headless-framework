@@ -204,6 +204,44 @@ public sealed class NatsTopologyProvisionerTests : TestBase
             .WithMessage("*filters on other subjects*resources provision*");
     }
 
+    [Theory]
+    [InlineData(ConsumerConfigAckPolicy.All)]
+    [InlineData(ConsumerConfigAckPolicy.None)]
+    public async Task should_fail_verify_when_a_durable_does_not_use_explicit_ack_policy(
+        ConsumerConfigAckPolicy ackPolicy
+    )
+    {
+        // given - a live durable on the broker uses a non-Explicit acknowledgement policy
+        await _provisioner.ProvisionAsync(_Topology, AbortToken);
+        var key = (_StreamName(MessageLane.Bus, "orders.placed"), _BusDurable("billing"));
+        _broker.Consumers[key] = _broker.Consumers[key] with { AckPolicy = ackPolicy };
+
+        // when
+        var act = () => _provisioner.VerifyAsync(_Topology, AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ResourceProvisioningException>().WithMessage("*AckPolicy*Explicit*");
+    }
+
+    [Theory]
+    [InlineData(ConsumerConfigAckPolicy.All)]
+    [InlineData(ConsumerConfigAckPolicy.None)]
+    public void should_reject_consumer_options_ack_policy_override_when_plan(ConsumerConfigAckPolicy ackPolicy)
+    {
+        // given
+        var options = new NatsMessagingOptions { ConsumerOptions = config => config.AckPolicy = ackPolicy };
+        var provisioner = _CreateProvisioner(options, _broker);
+
+        // when
+        var act = () => provisioner.Plan(_Topology);
+
+        // then
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*provider-owned*AckPolicy*")
+            .Where(ex => !ex.Message.Contains("may configure acknowledgement,", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task should_purge_queue_subjects_and_restart_bus_durables_without_deleting_a_stream()
     {
