@@ -27,6 +27,7 @@ public class JobsDbContext<TTimeJob, TCronJob> : DbContext
         modelBuilder.ApplyConfiguration(
             new CronJobOccurrenceConfigurations<TCronJob>(schema, style, contractCollation)
         );
+        WorkflowInstanceConfigurations.Configure(modelBuilder, schema, style, contractCollation);
         base.OnModelCreating(modelBuilder);
         JobsKeyedModelConfiguration.Configure<TTimeJob>(modelBuilder, this);
         JobsOccurrenceModelConfiguration.Configure(modelBuilder, typeof(CronJobOccurrenceEntity<TCronJob>), this);

@@ -131,6 +131,12 @@ internal sealed class JobsExecutionTaskHandler
             return;
         }
 
+        if (JobContract.IsWorkflowCompletionFunction(context.FunctionName))
+        {
+            await _RunWorkflowCompletionAsync(context, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         if (context.TimeJobChildren.Count == 0)
         {
             // Childless jobs are the common case, so they buffer nothing: no sibling lists, no Task.WhenAll over a
@@ -246,6 +252,15 @@ internal sealed class JobsExecutionTaskHandler
                 {
                     await _internalJobsManager
                         .ReleaseCompletedJoinAsync(fanOutId, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
+                // After a workflow member's terminal write and any join release, re-stamp a ready completion row so
+                // the workflow finalizes promptly instead of waiting for the overdue fallback interval.
+                if (context.WorkflowId is { } workflowId)
+                {
+                    await _internalJobsManager
+                        .ReleaseWorkflowCompletionAsync(workflowId, CancellationToken.None)
                         .ConfigureAwait(false);
                 }
             }
@@ -792,12 +807,26 @@ internal sealed class JobsExecutionTaskHandler
                         return;
                     }
 
+                    context.RequireNotCancelRequested = _IsWorkflowOrGroupMember(context);
                     context.SetProperty(x => x.Status, JobStatus.Idle).SetProperty(x => x.ReleaseLock, value: true);
                     _logger.LogJoinWaitingForBranches(context.JobId, context.FunctionName);
                     var joinReleaseAffected = await _internalJobsManager
                         .UpdateTickerAsync(context, CancellationToken.None)
                         .ConfigureAwait(false);
-                    if (joinReleaseAffected == 0)
+                    var refusedByCancel = false;
+                    if (joinReleaseAffected == 0 && context.RequireNotCancelRequested)
+                    {
+                        refusedByCancel = await _TrySettleRefusedWriteAsCancelledAsync(
+                                context,
+                                "Durable cancellation requested while releasing join to wait.",
+                                jobActivity,
+                                stopRenewalAsync
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    context.RequireNotCancelRequested = false;
+                    if (joinReleaseAffected == 0 && !refusedByCancel)
                     {
                         context.MarkLeaseLost(JobsLeaseLossReason.ReleaseUnmatched);
                     }
@@ -913,12 +942,20 @@ internal sealed class JobsExecutionTaskHandler
                     exhaustedByRecovery,
                     context.RetryCount
                 );
+                context.RequireNotCancelRequested = _IsWorkflowOrGroupMember(context);
                 var exhaustedAffected = await _internalJobsManager
                     .UpdateTickerAsync(context, CancellationToken.None)
                     .ConfigureAwait(false);
-                _RecordTerminalWrite(context, exhaustedAffected, JobStatus.Failed, exhaustedByRecovery, duration: null);
                 if (exhaustedAffected > 0)
                 {
+                    context.RequireNotCancelRequested = false;
+                    _RecordTerminalWrite(
+                        context,
+                        exhaustedAffected,
+                        JobStatus.Failed,
+                        exhaustedByRecovery,
+                        duration: null
+                    );
                     await stopRenewalAsync().ConfigureAwait(false);
 
                     // #278: run the exhausted callback under the job's tenant scope.
@@ -930,8 +967,29 @@ internal sealed class JobsExecutionTaskHandler
                 }
                 else
                 {
-                    // Fenced terminal write — leave children for reclaim, not local processing.
-                    context.MarkLeaseLost(JobsLeaseLossReason.CompletionRejected);
+                    var settledCancelled =
+                        context.RequireNotCancelRequested
+                        && await _TrySettleRefusedWriteAsCancelledAsync(
+                                context,
+                                "Durable cancellation requested before retry-budget exhaustion write.",
+                                jobActivity,
+                                stopRenewalAsync
+                            )
+                            .ConfigureAwait(false);
+                    context.RequireNotCancelRequested = false;
+
+                    if (!settledCancelled)
+                    {
+                        _RecordTerminalWrite(
+                            context,
+                            exhaustedAffected,
+                            JobStatus.Failed,
+                            exhaustedByRecovery,
+                            duration: null
+                        );
+                        // Fenced terminal write — leave children for reclaim, not local processing.
+                        context.MarkLeaseLost(JobsLeaseLossReason.CompletionRejected);
+                    }
                 }
 
                 // Early return (same shape as TerminateExecution): the durable parent-terminal gate hands
@@ -1451,12 +1509,12 @@ internal sealed class JobsExecutionTaskHandler
             .SetProperty(x => x.FailureFingerprint, failedAttempt.FailureFingerprint)
             .SetProperty(x => x.AttemptEnd, failedAttempt);
 
-        int affected;
+        JobStatus? writtenStatus;
         try
         {
             // CancellationToken.None, as the terminal writes: a stop that lands now must not strand a failed attempt
             // the store never charged.
-            affected = await _internalJobsManager
+            writtenStatus = await _internalJobsManager
                 .RescheduleRetryAsync(context, deferral.RetryCount, deferral.Delay, CancellationToken.None)
                 .ConfigureAwait(false);
         }
@@ -1465,16 +1523,22 @@ internal sealed class JobsExecutionTaskHandler
             // As with the in-process retry-count write: a reschedule the store never confirmed leaves this node unable
             // to vouch for the row, so the run stops as lease loss and reclaim settles it by its node-death policy.
             _logger.LogJobRetryCountWriteFailed(writeException, context.JobId, context.FunctionName);
-            affected = 0;
+            writtenStatus = null;
         }
         finally
         {
             context.ResetUpdateProps();
         }
 
-        if (affected == 0)
+        if (writtenStatus is null)
         {
             context.MarkLeaseLost(JobsLeaseLossReason.RetryWriteUnmatched);
+            return;
+        }
+
+        if (writtenStatus == JobStatus.Cancelled)
+        {
+            context.Status = JobStatus.Cancelled;
             return;
         }
 
@@ -1548,19 +1612,137 @@ internal sealed class JobsExecutionTaskHandler
         }
     }
 
-    private Task<int> _ReleaseInProgressAsync(JobExecutionState context) =>
+    private static bool _IsWorkflowOrGroupMember(JobExecutionState context) =>
+        context.WorkflowId is not null || context.JoinId is not null || context.JoinPolicy is not null;
+
+    private async Task<bool> _TrySettleRefusedWriteAsCancelledAsync(
+        JobExecutionState context,
+        string reason,
+        Activity? jobActivity,
+        Func<Task> stopRenewalAsync
+    )
+    {
+        bool? cancelRequested;
+        try
+        {
+            cancelRequested = await _internalJobsManager
+                .IsTimeJobCancellationRequestedAsync(context.JobId, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogTimedChildReconcileFailed(exception, context.JobId, context.FunctionName);
+            return false;
+        }
+
+        if (cancelRequested != true)
+        {
+            return false;
+        }
+
+        var cancelledAt = _timeProvider.GetUtcNow();
+        context.RequireNotCancelRequested = false;
+        context.ResetUpdateProps();
+        context
+            .SetProperty(x => x.Status, JobStatus.Cancelled)
+            .SetProperty(x => x.ExecutedAt, cancelledAt)
+            .SetProperty(x => x.ElapsedTime, 0L)
+            .SetProperty(x => x.ExceptionDetails, reason)
+            .SetProperty(x => x.FailureFingerprint, value: null)
+            .SetProperty(
+                x => x.AttemptEnd,
+                new JobAttemptEnd
+                {
+                    Outcome = JobAttemptOutcome.Cancelled,
+                    EndedAt = cancelledAt.UtcDateTime,
+                    ExceptionMessage = reason,
+                }
+            );
+        jobActivity?.SetTag("headless.job.final_status", context.Status.ToString());
+        _jobsInstrumentation.LogJobCancelled(context.JobId, context.FunctionName, reason);
+        var cancelledAffected = await _internalJobsManager
+            .UpdateTickerAsync(context, CancellationToken.None)
+            .ConfigureAwait(false);
+        _RecordTerminalWrite(context, cancelledAffected, JobStatus.Cancelled, error: null, duration: null);
+        if (cancelledAffected > 0)
+        {
+            await stopRenewalAsync().ConfigureAwait(false);
+            return true;
+        }
+
+        return false;
+    }
+
+    // Internal workflow completion arm: runs before queue-lag, cancel poll, delegate lookup, middleware, and the
+    // crash-recovery exhaustion gate, emits no per-function telemetry, and never ends the completion row Failed.
+    private async Task _RunWorkflowCompletionAsync(JobExecutionState context, CancellationToken cancellationToken)
+    {
+        if (_IsDraining(isChild: false))
+        {
+            await _ReleaseForDrainAsync(context).ConfigureAwait(false);
+            return;
+        }
+
+        if (!await _VerifyLeaseBeforeExecutionAsync(context, isChild: false, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        try
+        {
+            var result = await _internalJobsManager
+                .CompleteWorkflowAsync(context, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (
+                result.InstanceTransitioned
+                && result.FinalStatus is { } finalStatus
+                && result.RootFunction is { } rootFunction
+            )
+            {
+                _metrics.WorkflowCompleted(_functionTags, rootFunction, finalStatus);
+            }
+        }
+        catch (OperationCanceledException)
+            when (_IsDraining(isChild: false) || cancellationToken.IsCancellationRequested)
+        {
+            await _ReleaseForDrainAsync(context).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // Never end Failed: hand the completion row back to Idle with a capped exponential backoff so a store
+            // error or crash always retries without consuming a retry budget.
+            var backoffSeconds = Math.Min(30, 1 << Math.Min(context.RetryCount, 5));
+            var backoff = TimeSpan.FromSeconds(backoffSeconds);
+            _logger.LogJobRetryCountWriteFailed(exception, context.JobId, context.FunctionName);
+
+            try
+            {
+                await _internalJobsManager
+                    .RescheduleRetryAsync(context, context.RetryCount + 1, backoff, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception releaseException)
+            {
+                // Leave the row to stalled-lease reclaim (OnNodeDeath = Retry).
+                _logger.LogJobShutdownWriteFailed(releaseException, context.JobId, context.FunctionName);
+            }
+        }
+    }
+
+    private Task<JobStatus?> _ReleaseInProgressAsync(JobExecutionState context) =>
         _internalJobsManager.ReleaseInProgressAsync(context, CancellationToken.None);
 
     // A stop-time hand-back is the run's last write, so a store fault must not escape to the pool, which swallows it
     // unlogged. Nor is it retried: a fault raised at commit may already have committed, so a retry cannot tell a write
     // that landed from one that did not. The node can no longer vouch for the row, so the run ends as lease loss and
     // reclaim settles the row by its node-death policy.
-    private async Task<bool> _TryShutdownWriteAsync(JobExecutionState context, Func<Task<int>> write)
+    private async Task<bool> _TryShutdownWriteAsync(JobExecutionState context, Func<Task<JobStatus?>> write)
     {
-        int affected;
+        JobStatus? writtenStatus;
         try
         {
-            affected = await write().ConfigureAwait(false);
+            writtenStatus = await write().ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -1569,14 +1751,14 @@ internal sealed class JobsExecutionTaskHandler
             return false;
         }
 
-        return _ShutdownWriteLanded(context, affected);
+        return _ShutdownWriteLanded(context, writtenStatus);
     }
 
-    // The row stays non-terminal in this context either way, so the parent keeps its children for the next owner
-    // instead of running them during the stop.
-    private bool _ShutdownWriteLanded(JobExecutionState context, int affected)
+    // The row stays non-terminal in this context unless cancellation settled it, so the parent keeps its children for
+    // the next owner instead of running them during the stop.
+    private bool _ShutdownWriteLanded(JobExecutionState context, JobStatus? writtenStatus)
     {
-        if (affected != 0)
+        if (writtenStatus is not null)
         {
             return true;
         }
@@ -2015,11 +2197,11 @@ internal sealed class JobsExecutionTaskHandler
 
     private async Task _ReleaseUnstartedOnUnknownMembershipAsync(JobExecutionState context)
     {
-        int released;
+        JobStatus? writtenStatus;
         try
         {
             // The node may be stopping, so the hand-back must not depend on its token.
-            released = await _internalJobsManager
+            writtenStatus = await _internalJobsManager
                 .ReleaseInProgressAsync(context, CancellationToken.None)
                 .ConfigureAwait(false);
         }
@@ -2031,7 +2213,7 @@ internal sealed class JobsExecutionTaskHandler
             return;
         }
 
-        if (released == 0)
+        if (writtenStatus is null)
         {
             context.MarkLeaseLost(JobsLeaseLossReason.ReleaseUnmatched);
             _logger.LogJobLeaseLostBeforeExecution(context.JobId, context.FunctionName);

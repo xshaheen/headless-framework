@@ -293,6 +293,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             // for why a subquery gate is unsound). The acquire predicate closes the same-clock-tick token residue:
             // even if a racing winner's DB-clock UpdatedAt lands on the peeked value, its fresh foreign lease
             // fails the loser's re-evaluated claimability arms.
+            var jobs = dbContext.Set<TTimeJob>();
             var claim = await _ClaimTimeJobTreeAsync(
                     dbContext,
                     q =>
@@ -302,7 +303,9 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                                 || x.ExecutionTime <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
                             )
                             .WhereRunnable(_runFilter)
-                            .WhereCanAcquireUsingDatabaseClock(owner),
+                            .WhereCanAcquireUsingDatabaseClock(owner)
+                            .WhereJoinGroupComplete(jobs)
+                            .WhereWorkflowCompletionReady(jobs),
                     set =>
                         $"({set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL OR {set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.FromSeconds(JobsDueSlack.Seconds))})",
                     rootId,
@@ -365,6 +368,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             // gated here too — claimable only once its parent reached its matching terminal state.
             .WhereClaimableUnderParentTerminalGate(context)
             .WhereJoinGroupComplete(context)
+            .WhereWorkflowCompletionReady(context)
             .OrderBy(x => x.ExecutionTime)
             .ThenBy(x => x.Id)
             .Take(JobsClaimStrategyDefaults.MaxClaimBatchSize)
@@ -402,7 +406,8 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             .WhereRunnable(_runFilter)
                             .WhereCanFallbackClaimUsingDatabaseClock()
                             .WhereClaimableUnderParentTerminalGate(context)
-                            .WhereJoinGroupComplete(context),
+                            .WhereJoinGroupComplete(context)
+                            .WhereWorkflowCompletionReady(context),
                     set =>
                         $"{set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.FromSeconds(-1))}",
                     rootId,

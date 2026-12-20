@@ -15,7 +15,9 @@ public static class HeadlessJobsQueryExtensions
     internal static IQueryable<TTimeJob> WhereRunnable<TTimeJob>(this IQueryable<TTimeJob> q, JobsRunFilter filter)
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
-        return filter.RunnableFunctions is { } runnable ? q.Where(e => runnable.Contains(e.Function)) : q;
+        return filter.RunnableFunctions is { } runnable
+            ? q.Where(e => e.Function == JobContract.WorkflowCompletionFunction || runnable.Contains(e.Function))
+            : q;
     }
 
     /// <inheritdoc cref="WhereRunnable{TTimeJob}(IQueryable{TTimeJob},JobsRunFilter)"/>
@@ -293,6 +295,41 @@ public static class HeadlessJobsQueryExtensions
     }
 
     /// <summary>
+    /// Workflow completion gate: keeps a hidden completion row out of every claim while any sibling member with the
+    /// same <c>WorkflowId</c> is still <c>Idle</c>, <c>Queued</c>, or <c>InProgress</c>. Every other row passes
+    /// untouched. Mirrors in-memory <c>_WorkflowCompletionAllowsClaim</c> and native <c>WorkflowCompletionGateSql</c>.
+    /// </summary>
+    internal static IQueryable<TTimeJob> WhereWorkflowCompletionReady<TTimeJob>(
+        this IQueryable<TTimeJob> q,
+        IQueryable<TTimeJob> allJobs
+    )
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return q.Where(e =>
+            e.Function != JobContract.WorkflowCompletionFunction
+            || (
+                e.WorkflowId != null
+                && !allJobs.Any(member =>
+                    member.WorkflowId == e.WorkflowId
+                    && member.Id != e.Id
+                    && member.Status != JobStatus.Succeeded
+                    && member.Status != JobStatus.DueDone
+                    && member.Status != JobStatus.Failed
+                    && member.Status != JobStatus.Cancelled
+                    && member.Status != JobStatus.Skipped
+                )
+            )
+        );
+    }
+
+    /// <summary>Excludes internal workflow completion rows from public, dashboard, and change-feed reads.</summary>
+    internal static IQueryable<TTimeJob> WhereVisibleTimeJob<TTimeJob>(this IQueryable<TTimeJob> q)
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return q.Where(e => e.Function != JobContract.WorkflowCompletionFunction);
+    }
+
+    /// <summary>
     /// Bounded-sweep helper: keeps only the rows the skip-only safety net actually mutates — a gated
     /// timed child whose parent reached a terminal state that does NOT satisfy the child's <c>RunCondition</c>. This
     /// is the exact negation of <see cref="WhereClaimableUnderParentTerminalGate{TTimeJob}"/>'s match arm intersected
@@ -412,13 +449,23 @@ public static class HeadlessJobsQueryExtensions
     }
 
     /// <summary>
-    /// Selects fan-out group rows (a join or a branch) that carry a cancellation request, which a reclaim ends
+    /// Selects workflow or fan-out group rows that carry a cancellation request, which a reclaim ends
     /// <c>Cancelled</c> instead of applying their node-death policy.
     /// </summary>
-    internal static IQueryable<TTimeJob> WhereCancelledJoinGroupMember<TTimeJob>(this IQueryable<TTimeJob> q)
+    internal static IQueryable<TTimeJob> WhereCancelledWorkflowOrGroupMember<TTimeJob>(this IQueryable<TTimeJob> q)
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
-        return q.Where(e => e.CancelRequested && (e.JoinPolicy != null || e.JoinId != null));
+        return q.Where(e => e.CancelRequested && (e.WorkflowId != null || e.JoinPolicy != null || e.JoinId != null));
+    }
+
+    /// <summary>
+    /// Excludes workflow or fan-out group rows that carry a cancellation request so competing reclaim/release arms
+    /// never overwrite a mid-sweep cancellation with <c>Idle</c>, <c>Failed</c>, or <c>Skipped</c>.
+    /// </summary>
+    internal static IQueryable<TTimeJob> WhereNotCancelledWorkflowOrGroupMember<TTimeJob>(this IQueryable<TTimeJob> q)
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return q.Where(e => !(e.CancelRequested && (e.WorkflowId != null || e.JoinPolicy != null || e.JoinId != null)));
     }
 
     /// <inheritdoc cref="WhereLeaseExpiredUsingDatabaseClock{TTimeJob}(IQueryable{TTimeJob})"/>

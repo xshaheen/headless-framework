@@ -62,6 +62,7 @@ public class SqlServerJobsCoordinationFixture
         + "DROP TABLE IF EXISTS [consumer_jobs].[consumer_time_jobs];"
         + "IF EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'consumer_jobs') DROP SCHEMA [consumer_jobs];"
         + "DROP TABLE IF EXISTS [headless].[TimeJobIdempotencyReservations];"
+        + "DROP TABLE IF EXISTS [headless].[WorkflowInstances];"
         + "DROP TABLE IF EXISTS [headless].[TimeJobs];"
         + "DROP TABLE IF EXISTS [headless].[CronJobs];"
         + "DROP TABLE IF EXISTS [headless].[ApplicationProbe];"
@@ -90,6 +91,7 @@ public class SqlServerJobsCoordinationFixture
                 + $"DROP TABLE IF EXISTS [{schema}].[CronJobOccurrenceAttempts];"
                 + $"DROP TABLE IF EXISTS [{schema}].[CronJobOccurrences];"
                 + $"DROP TABLE IF EXISTS [{schema}].[TimeJobIdempotencyReservations];"
+                + $"DROP TABLE IF EXISTS [{schema}].[WorkflowInstances];"
                 + $"DROP TABLE IF EXISTS [{schema}].[TimeJobs];"
                 + $"DROP TABLE IF EXISTS [{schema}].[CronJobs];"
                 + $"IF EXISTS (SELECT 1 FROM sys.schemas WHERE name = '{schema}') DROP SCHEMA [{schema}];";
@@ -104,6 +106,7 @@ public class SqlServerJobsCoordinationFixture
         + "DROP TABLE IF EXISTS [mapped_jobs].[native_cron_occurrences];"
         + "DROP TABLE IF EXISTS [mapped_jobs].[native_time_jobs];"
         + "DROP TABLE IF EXISTS [mapped_jobs].[TimeJobIdempotencyReservations];"
+        + "DROP TABLE IF EXISTS [mapped_jobs].[WorkflowInstances];"
         + "DROP TABLE IF EXISTS [mapped_jobs].[CronJobs];"
         + "IF EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'mapped_jobs') DROP SCHEMA [mapped_jobs];";
 

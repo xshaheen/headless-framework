@@ -140,7 +140,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
             (await store.ReclaimStalledCronJobOccurrencesAsync(ct)).Total.Should().Be(1);
             (await store.SettleInterruptedTimeJobAsync(JobsLeaseTables.TimeJob(released, 1), "host stopped", null, ct))
                 .Should()
-                .Be(1);
+                .Be(JobStatus.Idle);
 
             var skippedAttempt = await _OnlyClosedAttemptAsync(store, skipped, ct);
             skippedAttempt.Outcome.Should().Be(JobAttemptOutcome.Skipped);
@@ -198,7 +198,9 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
             var job = Guid.NewGuid();
             await _SeedRunningTimeJobAsync(job, owner, lapsed: false, NodeDeathPolicy.Retry, ct);
 
-            (await store.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(job, 1), ct)).Should().Be(1);
+            (await store.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(job, 1), ct))
+                .Should()
+                .Be(JobStatus.Idle);
             (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job, 1), owner, _StartedAt, ct))
                 .Should()
                 .BeFalse("a run that left InProgress takes no new attempt");

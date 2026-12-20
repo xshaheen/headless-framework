@@ -161,6 +161,13 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     public virtual RunCondition? RunCondition { get; set; }
 
     /// <summary>
+    /// Identifier of the workflow instance this job belongs to (equal to the root job's identifier), or
+    /// <see langword="null"/> for standalone jobs and trees written directly through <see cref="ITimeJobManager{TTimeJob}"/>.
+    /// Stamped at enqueue and never changed afterward.
+    /// </summary>
+    public virtual Guid? WorkflowId { get; internal set; }
+
+    /// <summary>
     /// Identifier of the join row this job is a fan-out branch of, or <see langword="null"/> when it is not a branch.
     /// Derived at enqueue from the sibling that carries <see cref="JoinPolicy"/>, and never changed afterward.
     /// </summary>

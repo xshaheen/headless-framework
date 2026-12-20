@@ -157,7 +157,10 @@ public static class JobsChainReclaimScenarios
                     )
                 )
                     .Should()
-                    .Be(1, "the stopping node still holds the root");
+                    .Be(
+                        policy == NodeDeathPolicy.MarkFailed ? JobStatus.Failed : JobStatus.Skipped,
+                        "the stopping node still holds the root"
+                    );
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(path), path, null);

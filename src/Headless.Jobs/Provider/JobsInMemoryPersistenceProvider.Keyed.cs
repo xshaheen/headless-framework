@@ -23,6 +23,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         cancellationToken.ThrowIfCancellationRequested();
         Argument.IsPositive(expectedGeneration);
         JobIntentFingerprint.RejectOrdinaryMutation(job);
+        if (job.WorkflowId is not null)
+        {
+            throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
+        }
+
+        if (JobContract.IsWorkflowCompletionFunction(job.Function))
+        {
+            throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+        }
+
         JobIntentFingerprint.Normalize(job);
         lock (_keyedOperations)
         {

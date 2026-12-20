@@ -227,7 +227,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="claimOwner"/> is <see langword="null"/> or empty.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task ReleaseAcquiredTimeJobsAsync(
+    Task<CancelledReleasedTimeJob[]> ReleaseAcquiredTimeJobsAsync(
         FencedRow<Guid>[] rows,
         string claimOwner,
         CancellationToken cancellationToken = default
@@ -245,13 +245,17 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// still this generation is released, so a row a peer already reclaimed is left alone.
     /// </param>
     /// <param name="cancellationToken">Token that aborts the release before it starts.</param>
-    /// <returns><c>1</c> when the row was released; <c>0</c> when the fence excluded it.</returns>
+    /// <returns>
+    /// The status written (<see cref="JobStatus.Idle"/> when released, or <see cref="JobStatus.Cancelled"/> when a
+    /// workflow or fan-out member had <c>CancelRequested</c> set), or <see langword="null"/> when the fence excluded
+    /// the row.
+    /// </returns>
     /// <remarks>
     /// The write commits even when the host's stop token has fired. It is fenced on the run it releases, so repeating
     /// it after it landed matches no row.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> ReleaseInProgressTimeJobAsync(FencedRow<Guid> row, CancellationToken cancellationToken = default);
+    Task<JobStatus?> ReleaseInProgressTimeJobAsync(FencedRow<Guid> row, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Settles a time job that a graceful host stop interrupted, by the row's <c>OnNodeDeath</c> policy and without
@@ -269,7 +273,11 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// settling node's clock says. A store that has no clock of its own adds it to its <see cref="TimeProvider"/>.
     /// </param>
     /// <param name="cancellationToken">Token that aborts the write before it starts.</param>
-    /// <returns><c>1</c> when the row was settled; <c>0</c> when the fence excluded it.</returns>
+    /// <returns>
+    /// The status written (<see cref="JobStatus.Idle"/>, <see cref="JobStatus.Failed"/>, <see cref="JobStatus.Skipped"/>,
+    /// or <see cref="JobStatus.Cancelled"/> when a workflow or fan-out member had <c>CancelRequested</c> set), or
+    /// <see langword="null"/> when the fence excluded the row.
+    /// </returns>
     /// <remarks>
     /// Unlike the dead-node and stalled-lease reclaims, this never waits for the lease to lapse and never adds to
     /// <c>RetryCount</c>: the node that ran the job is the one settling it, so the run is known to have stopped. The
@@ -278,7 +286,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <exception cref="ArgumentException"><paramref name="reason"/> is <see langword="null"/> or empty.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="retryAfter"/> is negative.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> SettleInterruptedTimeJobAsync(
+    Task<JobStatus?> SettleInterruptedTimeJobAsync(
         FencedRow<Guid> row,
         string reason,
         TimeSpan? retryAfter,
@@ -303,7 +311,11 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <see cref="TimeProvider"/>.
     /// </param>
     /// <param name="cancellationToken">Token that aborts the write before it starts.</param>
-    /// <returns><c>1</c> when the row was rescheduled; <c>0</c> when the fence excluded it.</returns>
+    /// <returns>
+    /// The status written (<see cref="JobStatus.Idle"/> when rescheduled, or <see cref="JobStatus.Cancelled"/> when a
+    /// workflow or fan-out member had <c>CancelRequested</c> set), or <see langword="null"/> when the fence excluded
+    /// the row.
+    /// </returns>
     /// <remarks>
     /// The write commits even when the host's stop token has fired, and repeating it after it landed matches no row.
     /// </remarks>
@@ -312,7 +324,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <paramref name="retryCount"/> or <paramref name="retryAfter"/> is negative.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> RescheduleTimeJobRetryAsync(
+    Task<JobStatus?> RescheduleTimeJobRetryAsync(
         FencedRow<Guid> row,
         int retryCount,
         TimeSpan retryAfter,
@@ -332,7 +344,11 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// How the failed attempt ended, or <see langword="null"/> to record nothing beyond the reschedule.
     /// </param>
     /// <param name="cancellationToken">Token that aborts the write before it starts.</param>
-    /// <returns><c>1</c> when the row was rescheduled; <c>0</c> when the fence excluded it.</returns>
+    /// <returns>
+    /// The status written (<see cref="JobStatus.Idle"/> when rescheduled, or <see cref="JobStatus.Cancelled"/> when a
+    /// workflow or fan-out member had <c>CancelRequested</c> set), or <see langword="null"/> when the fence excluded
+    /// the row.
+    /// </returns>
     /// <remarks>
     /// A deferred retry never runs the executor's in-process retry write, so this is the only write that records the
     /// failed attempt. The default ignores <paramref name="failedAttempt"/>, for a provider without attempt history.
@@ -342,7 +358,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <paramref name="retryCount"/> or <paramref name="retryAfter"/> is negative.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<int> RescheduleTimeJobRetryAsync(
+    Task<JobStatus?> RescheduleTimeJobRetryAsync(
         FencedRow<Guid> row,
         int retryCount,
         TimeSpan retryAfter,
@@ -1409,6 +1425,85 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         TimeJobDueTimeSeeder seeder,
         CancellationToken cancellationToken = default
     );
+
+    /// <summary>
+    /// Atomically inserts a workflow instance, its full time-job tree, and its hidden completion row in one
+    /// transaction, optionally resolving relative due times against the store's statement clock.
+    /// </summary>
+    /// <param name="instance">The workflow instance row whose <see cref="JobWorkflowInstanceEntity.Id"/> matches <paramref name="root"/>.</param>
+    /// <param name="root">The workflow's root time job with its child tree attached and <c>WorkflowId</c> stamped.</param>
+    /// <param name="completionJob">The hidden completion time-job row for the workflow.</param>
+    /// <param name="seeder">Optional store-clock due-time seeder for run-now / delayed roots and completion rows.</param>
+    /// <param name="cancellationToken">Token that aborts the write.</param>
+    /// <returns>The store anchor used and the number of time-job rows written (excluding the instance row).</returns>
+    Task<TimeJobDueTimeSeedResult> AddWorkflowAsync(
+        JobWorkflowInstanceEntity instance,
+        TTimeJob root,
+        TTimeJob completionJob,
+        TimeJobDueTimeSeeder? seeder,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads a persisted workflow instance and its per-status step counts (excluding the hidden completion row).
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    /// <returns>The workflow run projection, or <see langword="null"/> when no instance exists.</returns>
+    Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads the current <see cref="JobWorkflowStatus"/> of the workflow instance <paramref name="workflowId"/>, or
+    /// <see langword="null"/> when no such instance exists.
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<JobWorkflowStatus?> GetWorkflowStatusAsync(Guid workflowId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Atomically cancels a running workflow: locks the instance first, validates tenant access against the instance's
+    /// <c>TenantId</c>, locks unfinished non-completion members in <c>Id</c> order, moves <c>Idle</c> members to
+    /// <c>Cancelled</c> and stamps <c>CancelRequested</c> on <c>Queued</c>/<c>InProgress</c> members, sets the
+    /// instance's <c>CancelRequested</c> and brings any future completion row due time forward to the store's now when
+    /// at least one unfinished member was locked, retrying on deadlock.
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="callerTenantId">The caller's ambient tenant id, or <see langword="null"/> when outside a tenant.</param>
+    /// <param name="rejectCrossTenant">Whether cross-tenant access is refused.</param>
+    /// <param name="cancellationToken">Token that aborts the cancellation request.</param>
+    /// <returns>Whether cancellation was accepted and which member rows moved from <c>Idle</c> to <c>Cancelled</c>.</returns>
+    Task<WorkflowCancellationResult> CancelWorkflowAsync(
+        Guid workflowId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Runs the fenced workflow-completion transaction: locks the instance row, reads all non-completion members,
+    /// releases the completion row to <c>Idle</c> without charging a retry if any member is unfinished, or otherwise
+    /// computes the outcome under lock, updates the instance's <c>Status</c>, store-clock <c>CompletedAt</c>, and
+    /// <c>PurgeAfter</c> while <c>Status == Running</c>, and settles the completion row and its attempt under its
+    /// lease fence (rolling back everything if the fence is lost).
+    /// </summary>
+    /// <param name="completionRow">The claimed completion row and its generation fence.</param>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="cancellationToken">Token that aborts the transaction.</param>
+    Task<WorkflowCompletionResult> CompleteWorkflowAsync(
+        FencedRow<Guid> completionRow,
+        Guid workflowId,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Re-stamps a ready workflow completion row's <c>ExecutionTime</c> to the store's current instant (even when its
+    /// due time lies in the future) once no sibling workflow member is <c>Idle</c>, <c>Queued</c>, or
+    /// <c>InProgress</c>, so the main peek claims it promptly.
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="cancellationToken">Token that aborts the release.</param>
+    /// <returns>The completion row's re-stamped execution time when ready, or <see langword="null"/> otherwise.</returns>
+    Task<DateTime?> ReleaseWorkflowCompletionAsync(Guid workflowId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Overwrites the schedulable fields of existing time jobs and their child chains, refusing any job a node has

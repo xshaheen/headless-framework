@@ -34,7 +34,9 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         );
         var before = await persistence.GetTimeJobByIdAsync(id, ct);
 
-        (await persistence.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(id, 1), ct)).Should().Be(1);
+        (await persistence.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(id, 1), ct))
+            .Should()
+            .Be(JobStatus.Idle);
 
         // The release ignores the policy: the job never ran.
         var (status, lease, _, _) = await Fixture.ReadTimeJobDetailAsync(id, ct);
@@ -75,10 +77,16 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         var before = await persistence.GetTimeJobByIdAsync(id, ct);
         var remaining = TimeSpan.FromSeconds(20);
 
+        var expectedStatus = nodeDeathPolicy switch
+        {
+            NodeDeathPolicy.MarkFailed => JobStatus.Failed,
+            NodeDeathPolicy.Skip => JobStatus.Skipped,
+            _ => JobStatus.Idle,
+        };
         var storeBefore = await Fixture.ReadStoreUtcNowAsync(ct);
         (await persistence.SettleInterruptedTimeJobAsync(JobsLeaseTables.TimeJob(id, 1), _StopReason, remaining, ct))
             .Should()
-            .Be(1);
+            .Be(expectedStatus);
         var storeAfter = await Fixture.ReadStoreUtcNowAsync(ct);
 
         var (status, lease, exceptionMessage, skippedReason) = await Fixture.ReadTimeJobDetailAsync(id, ct);
@@ -132,10 +140,10 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
 
         foreach (var id in new[] { reclaimed, notStarted })
         {
-            (await persistence.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(id, 1), ct)).Should().Be(0);
+            (await persistence.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(id, 1), ct)).Should().BeNull();
             (await persistence.SettleInterruptedTimeJobAsync(JobsLeaseTables.TimeJob(id, 1), _StopReason, null, ct))
                 .Should()
-                .Be(0);
+                .BeNull();
         }
 
         (await Fixture.ReadTimeJobAsync(reclaimed, ct)).Should().Be(((int)JobStatus.InProgress, _StopPeer));
@@ -177,7 +185,9 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         var delay = TimeSpan.FromSeconds(60);
 
         var storeBefore = await Fixture.ReadStoreUtcNowAsync(ct);
-        (await persistence.RescheduleTimeJobRetryAsync(JobsLeaseTables.TimeJob(id, 1), 2, delay, ct)).Should().Be(1);
+        (await persistence.RescheduleTimeJobRetryAsync(JobsLeaseTables.TimeJob(id, 1), 2, delay, ct))
+            .Should()
+            .Be(JobStatus.Idle);
         var storeAfter = await Fixture.ReadStoreUtcNowAsync(ct);
 
         // The node-death policy plays no part: the run failed with budget left, it was not interrupted.
@@ -193,8 +203,8 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         // A row a peer reclaimed, and a repeat of the landed write, match nothing.
         (await persistence.RescheduleTimeJobRetryAsync(JobsLeaseTables.TimeJob(peerId, 1), 1, delay, ct))
             .Should()
-            .Be(0);
-        (await persistence.RescheduleTimeJobRetryAsync(JobsLeaseTables.TimeJob(id, 1), 3, delay, ct)).Should().Be(0);
+            .BeNull();
+        (await persistence.RescheduleTimeJobRetryAsync(JobsLeaseTables.TimeJob(id, 1), 3, delay, ct)).Should().BeNull();
         (await Fixture.ReadTimeJobAsync(peerId, ct)).Should().Be(((int)JobStatus.InProgress, _StopPeer));
         (await Fixture.ReadTimeJobRetryCountAsync(id, ct)).Should().Be(2);
     }

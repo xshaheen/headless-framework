@@ -201,6 +201,39 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
 
     internal JobSchedulingPolicies FreezeSchedulingPolicies() => new(_jobDefaults, _jobOptionsByRequest, []);
 
+    /// <summary>
+    /// Enables workflow retention stamping on workflows enqueued by this host: each enqueued workflow instance records
+    /// <paramref name="retention"/> as whole seconds in <c>RetentionSeconds</c>, and its completion handler stamps
+    /// <c>PurgeAfter</c> on the store clock when the workflow finishes. Off by default.
+    /// </summary>
+    /// <param name="retention">A positive whole-second retention duration (up to <see cref="int.MaxValue"/> seconds).</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="retention"/> is not positive or exceeds <see cref="int.MaxValue"/> seconds.</exception>
+    /// <exception cref="ArgumentException"><paramref name="retention"/> contains fractional seconds.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetWorkflowRetention(TimeSpan retention)
+    {
+        if (
+            retention <= TimeSpan.Zero
+            || retention == Timeout.InfiniteTimeSpan
+            || retention.TotalSeconds > int.MaxValue
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(retention),
+                retention,
+                "Workflow retention must be a positive duration not exceeding int.MaxValue seconds."
+            );
+        }
+
+        if (retention.Ticks % TimeSpan.TicksPerSecond != 0)
+        {
+            throw new ArgumentException("Workflow retention must be a whole number of seconds.", nameof(retention));
+        }
+
+        SchedulerOptions.WorkflowRetentionSeconds = checked((int)(retention.Ticks / TimeSpan.TicksPerSecond));
+        return this;
+    }
+
     /// <summary>The <c>DefaultFailurePolicy</c> authored so far, captured when <c>AddHeadlessJobs</c> returns.</summary>
     internal FailurePolicyDefinition? FreezeDefaultFailurePolicy() => _defaultFailurePolicy;
 
@@ -867,6 +900,13 @@ public sealed class SchedulerOptionsBuilder
     /// Defaults to <see cref="DefaultMaxFanOutWidth"/>.
     /// </summary>
     public int MaxFanOutWidth { get; set; } = DefaultMaxFanOutWidth;
+
+    /// <summary>
+    /// Configured workflow retention duration in whole seconds stamped on workflows enqueued by this host, or
+    /// <see langword="null"/> when retention purging is disabled. Configured through
+    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetWorkflowRetention"/>.
+    /// </summary>
+    internal int? WorkflowRetentionSeconds { get; set; }
 
     /// <summary>
     /// Whether the Jobs-scoped distributed lock coarse-gates startup cron-seed migration. Enabled only via the

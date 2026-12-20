@@ -131,6 +131,7 @@ public static class JobRequeueRules
     {
         return x =>
             (x.Status == JobStatus.Failed || x.Status == JobStatus.Cancelled || x.Status == JobStatus.Skipped)
+            && x.WorkflowId == null
             && x.ParentId == null
             && !timeJobs.Any(child => child.ParentId == x.Id)
             && (x.BusinessKey == null || x.IsCurrentGeneration == true);
@@ -147,6 +148,7 @@ public static class JobRequeueRules
     {
         return x =>
             x.Status == JobStatus.Failed
+            && x.WorkflowId == null
             && x.ParentId == null
             && !timeJobs.Any(child => child.ParentId == x.Id)
             && (x.BusinessKey == null || x.IsCurrentGeneration == true);

@@ -34,6 +34,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 _currentTimeJobIds.Add(identity, id);
             }
 
+            if (job.WorkflowId is { } workflowId)
+            {
+                _AddWorkflowMemberIndex(workflowId, id);
+            }
+
             return true;
         }
     }
@@ -71,6 +76,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 _currentTimeJobIds.Add(identity, id);
             }
 
+            if (job.WorkflowId is { } workflowId)
+            {
+                _AddWorkflowMemberIndex(workflowId, id);
+            }
+
             return true;
         }
     }
@@ -99,6 +109,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 _currentTimeJobIds.Remove(key);
             }
+
+            if (removed.WorkflowId is { } workflowId)
+            {
+                _RemoveWorkflowMemberIndex(workflowId, id);
+            }
         }
 
         // Outside the keyed lock: the attempt lock is never taken while holding it.
@@ -118,6 +133,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (_CurrentTimeJobKey(expected.Value) is { } key)
             {
                 _currentTimeJobIds.Remove(key);
+            }
+
+            if (expected.Value.WorkflowId is { } workflowId)
+            {
+                _RemoveWorkflowMemberIndex(workflowId, expected.Key);
             }
         }
 

@@ -35,6 +35,7 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
             .Should()
             .Contain([
                 "IX_TimeJobs_ParentId",
+                "IX_TimeJobs_WorkflowId",
                 "IX_TimeJobs_Status_ExecutionTime",
                 "IX_TimeJobs_TenantId_Status_ExecutionTime",
                 "UX_TimeJobs_KeyGeneration_Tenant",
@@ -91,6 +92,25 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
         entity.GetTableName().Should().Be("TimeJobIdempotencyReservations");
         entity.FindPrimaryKey()!.GetName().Should().Be("PK_TimeJobIdempotencyReservations");
         entity.IndexNames().Should().Equal("IX_TimeJobIdempotencyReservations_ExpiresAt");
+    }
+
+    [Fact]
+    public void workflow_instances_table_uses_pascal_case_names()
+    {
+        var entity = _Model.FindEntityType(typeof(JobWorkflowInstanceEntity))!;
+
+        entity.GetTableName().Should().Be("WorkflowInstances");
+        entity.ColumnName(nameof(JobWorkflowInstanceEntity.RootFunction)).Should().Be("RootFunction");
+        entity.ColumnName(nameof(JobWorkflowInstanceEntity.PurgeAfter)).Should().Be("PurgeAfter");
+        entity.FindPrimaryKey()!.GetName().Should().Be("PK_WorkflowInstances");
+        entity
+            .IndexNames()
+            .Should()
+            .Contain([
+                "IX_WorkflowInstances_Status_CreatedAt",
+                "IX_WorkflowInstances_PurgeAfter",
+                "IX_WorkflowInstances_ChangedAt_Id",
+            ]);
     }
 
     [Fact]

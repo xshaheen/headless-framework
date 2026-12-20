@@ -32,14 +32,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!_timeJobs.TryGetValue(jobId, out var job))
+            if (!_timeJobs.TryGetValue(jobId, out var job) || JobContract.IsWorkflowCompletionFunction(job.Function))
             {
                 return Task.FromResult(JobRequeueOutcome.NotFound);
             }
 
             var refusal = JobRequeueRules.RefuseTimeJob(
                 job.Status,
-                job.ParentId is not null || _GetChildrenIds(jobId).Length != 0,
+                job.WorkflowId is not null || job.ParentId is not null || _GetChildrenIds(jobId).Length != 0,
                 job.BusinessKey,
                 job.IsCurrentGeneration
             );

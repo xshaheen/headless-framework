@@ -86,6 +86,32 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return accepted;
     }
 
+    public async Task<bool> CancelWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default)
+    {
+        if (_timeJobManager is not IWorkflowTimeJobManager<TTimeJob> workflowManager)
+        {
+            throw new InvalidOperationException("Workflow cancellation requires a workflow-capable time-job manager.");
+        }
+
+        var accepted = await workflowManager.CancelWorkflowAsync(workflowId, cancellationToken).ConfigureAwait(false);
+        if (accepted)
+        {
+            _jobsHostScheduler.Restart();
+        }
+
+        return accepted;
+    }
+
+    public Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default)
+    {
+        if (_timeJobManager is not IWorkflowTimeJobManager<TTimeJob> workflowManager)
+        {
+            throw new InvalidOperationException("Workflow status reads require a workflow-capable time-job manager.");
+        }
+
+        return workflowManager.GetWorkflowAsync(workflowId, cancellationToken);
+    }
+
     public async Task<bool> PauseCronAsync(Guid cronJobId, CancellationToken cancellationToken = default)
     {
         var accepted = await _internalJobManager.PauseCronJobAsync(cronJobId, cancellationToken).ConfigureAwait(false);
@@ -191,9 +217,11 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         _EnsureFanOutWidth(chain.Root);
 
         // Map to a fresh TTimeJob tree on every call so re-enqueueing the same built chain yields independent trees;
-        // one manager add persists the whole graph atomically via the existing tree-stamping + insert path.
+        // workflow-capable managers persist the instance, tree, and completion row atomically in one transaction.
         var root = _BuildChainEntity(chain.Root, runCondition: null);
-        var persisted = await _timeJobManager.AddAsync(root, cancellationToken).ConfigureAwait(false);
+        var persisted = _timeJobManager is IWorkflowTimeJobManager<TTimeJob> workflowManager
+            ? await workflowManager.AddWorkflowAsync(root, chain.Name, cancellationToken).ConfigureAwait(false)
+            : await _timeJobManager.AddAsync(root, cancellationToken).ConfigureAwait(false);
 
         return persisted.Id;
     }

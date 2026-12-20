@@ -65,6 +65,9 @@ internal interface IJobsDashboardReader
     /// <summary>Returns each branch of the fan-out join <paramref name="joinId"/>; empty for any other row.</summary>
     Task<IReadOnlyList<JobJoinBranch>> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken);
 
+    /// <summary>Returns the workflow instance's current status, or <see langword="null"/> when no instance exists.</summary>
+    Task<JobWorkflowStatus?> GetWorkflowStatusAsync(Guid workflowId, CancellationToken cancellationToken);
+
     Task<IReadOnlyList<JobAttemptEntity>> GetAttemptsAsync(
         JobRunKind kind,
         Guid id,

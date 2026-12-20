@@ -424,7 +424,7 @@ public sealed class JobSchedulerTests : TestBase
             .Where(static method => !Attribute.IsDefined(method, typeof(ObsoleteAttribute)))
             .ToArray();
 
-        methods.Should().HaveCount(31);
+        methods.Should().HaveCount(33);
         methods.Count(static method => method.ReturnType == typeof(Task<JobScheduleResult>)).Should().Be(9);
         methods
             .Single(static method =>
@@ -464,6 +464,8 @@ public sealed class JobSchedulerTests : TestBase
         }
 
         AssertSingleArgMethod<Task<bool>>(nameof(IJobScheduler.CancelAsync), typeof(Guid));
+        AssertSingleArgMethod<Task<bool>>(nameof(IJobScheduler.CancelWorkflowAsync), typeof(Guid));
+        AssertSingleArgMethod<Task<JobWorkflowRun?>>(nameof(IJobScheduler.GetWorkflowAsync), typeof(Guid));
         AssertSingleArgMethod<Task<bool>>(nameof(IJobScheduler.PauseCronAsync), typeof(Guid));
         AssertSingleArgMethod<Task<bool>>(nameof(IJobScheduler.ResumeCronAsync), typeof(Guid));
         AssertSingleArgMethod<Task<JobRequeueOutcome>>(nameof(IJobScheduler.RequeueAsync), typeof(Guid));

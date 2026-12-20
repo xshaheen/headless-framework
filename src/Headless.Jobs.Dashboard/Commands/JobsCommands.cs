@@ -602,7 +602,9 @@ internal sealed class JobsCommands(
         CancellationToken cancellationToken
     )
     {
-        if (JobsRules.Delete(run) is { } refusal)
+        var workflowStatus = await _GetWorkflowStatusAsync(run, cancellationToken).ConfigureAwait(false);
+
+        if (JobsRules.Delete(run, workflowStatus) is { } refusal)
         {
             return (_Skipped(id, refusal), true);
         }
@@ -765,11 +767,12 @@ internal sealed class JobsCommands(
 
         var isChainMember = await _IsChainMemberAsync(run, cancellationToken).ConfigureAwait(false);
         var inChain = await _IsInChainAsync(run, cancellationToken).ConfigureAwait(false);
+        var workflowStatus = await _GetWorkflowStatusAsync(run, cancellationToken).ConfigureAwait(false);
 
         return new RunRefusals(
             JobsRules.Requeue(run, isChainMember),
             JobsRules.Cancel(run),
-            JobsRules.Delete(run),
+            JobsRules.Delete(run, workflowStatus),
             JobsRules.Edit(run),
             _DuplicateRefusal(run, inChain),
             JobsRules.ForceDelete(run, inChain)
@@ -819,8 +822,16 @@ internal sealed class JobsCommands(
             return false;
         }
 
-        return run.ParentId is not null
+        return run.WorkflowId is not null
+            || run.ParentId is not null
             || (await _reader.GetChildIdsAsync(run.Id, cancellationToken).ConfigureAwait(false)).Count != 0;
+    }
+
+    private Task<JobWorkflowStatus?> _GetWorkflowStatusAsync(JobRunSummary run, CancellationToken cancellationToken)
+    {
+        return run.Kind == JobRunKind.TimeJob && run.WorkflowId is { } workflowId && run.ParentId is null
+            ? _reader.GetWorkflowStatusAsync(workflowId, cancellationToken)
+            : Task.FromResult<JobWorkflowStatus?>(null);
     }
 
     // The next scheduled occurrence waits Idle on every active cron job, so only a claimed or running one counts.
@@ -951,7 +962,8 @@ internal sealed class JobsCommands(
             var now = await _reader.GetRunAsync(run.Id, cancellationToken).ConfigureAwait(false);
             var reason = now is null
                 ? JobsRules.RunGone
-                : JobsRules.ForceDelete(now, isChainMember: false) ?? "Changed while deleting — try again";
+                : JobsRules.ForceDelete(now, isChainMember: now.WorkflowId is not null)
+                    ?? "Changed while deleting — try again";
 
             return (_Skipped(id, reason), true);
         }
@@ -1009,7 +1021,8 @@ internal sealed class JobsCommands(
             return false;
         }
 
-        return run.ParentId is not null
+        return run.WorkflowId is not null
+            || run.ParentId is not null
             || (await _reader.GetChildIdsAsync(run.Id, cancellationToken).ConfigureAwait(false)).Count != 0;
     }
 

@@ -60,6 +60,20 @@ public class JobExecutionState
     public Guid? ParentId { get; set; }
 
     /// <summary>
+    /// Identifier of the workflow instance this row belongs to, or <see langword="null"/> when the row is not part of a
+    /// workflow. Carried into execution so terminal writes release the workflow's completion row and cancellation
+    /// settlement covers workflow members.
+    /// </summary>
+    public Guid? WorkflowId { get; set; }
+
+    /// <summary>
+    /// When <see langword="true"/>, the store write refuses to commit if <c>CancelRequested</c> is set on the row,
+    /// leaving the lease active so the caller can settle the row <c>Cancelled</c> under the same generation fence.
+    /// Used by exhaustion and non-terminal release writes on workflow and fan-out group members.
+    /// </summary>
+    public bool RequireNotCancelRequested { get; set; }
+
+    /// <summary>
     /// Identifier of the join this row is a fan-out branch of, or <see langword="null"/> when it is not a branch. A
     /// branch's terminal write is followed by a release of its join.
     /// </summary>

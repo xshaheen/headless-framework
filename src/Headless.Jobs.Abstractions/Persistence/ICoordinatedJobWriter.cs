@@ -76,6 +76,19 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     );
 
     /// <summary>
+    /// Writes a workflow instance, its time-job tree, and its hidden completion row inside the caller's active
+    /// relational transaction, resolving any relative due times against the store's statement clock.
+    /// </summary>
+    Task<TimeJobDueTimeSeedResult> WriteWorkflowAsync(
+        JobWorkflowInstanceEntity instance,
+        TTimeJob root,
+        TTimeJob completionJob,
+        TimeJobDueTimeSeeder? seeder,
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Writes the cron-job rows inside the transaction surfaced by <paramref name="relationalResource" />, preserving
     /// insertion order, seeding each definition's schedule position from the store's instant read inside that same
     /// transaction. Does not invalidate the cron-expressions cache or notify — the manager defers those to commit.
@@ -108,4 +121,10 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     /// table.
     /// </summary>
     Task RestampChangesAsync(JobChangeKind kind, Guid[] ids, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Re-stamps the change marker of a workflow instance row after the caller's transaction committed, so bulk-delete
+    /// high-water marks and future change reads observe it.
+    /// </summary>
+    Task RestampWorkflowInstanceChangeAsync(Guid workflowId, CancellationToken cancellationToken);
 }

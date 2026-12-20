@@ -18,7 +18,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        // Three index seeks on (ChangedAt, Id); the nullable casts make an empty table read as null.
+        // Index seeks on (ChangedAt, Id); the nullable casts make an empty table read as null.
         DateTime?[] latest =
         [
             await dbContext
@@ -33,6 +33,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .Set<CronJobOccurrenceEntity<TCronJob>>()
                 .MaxAsync(x => (DateTime?)x.ChangedAt, cancellationToken)
                 .ConfigureAwait(false),
+            _IsWorkflowInstanceMapped(dbContext)
+                ? await dbContext
+                    .Set<JobWorkflowInstanceEntity>()
+                    .MaxAsync(x => (DateTime?)x.ChangedAt, cancellationToken)
+                    .ConfigureAwait(false)
+                : null,
         ];
 
         // An aggregate bypasses the column's value converter, so the kind is restored here.
@@ -64,7 +70,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return kind switch
         {
             JobChangeKind.TimeJob => await _PageAsync(
-                    _Range(dbContext.Set<TTimeJob>().AsNoTracking(), lower, upper, hasPosition, positionAt, positionId)
+                    _Range(
+                            dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob(),
+                            lower,
+                            upper,
+                            hasPosition,
+                            positionAt,
+                            positionId
+                        )
                         .Select(x => new JobChange
                         {
                             Kind = JobChangeKind.TimeJob,

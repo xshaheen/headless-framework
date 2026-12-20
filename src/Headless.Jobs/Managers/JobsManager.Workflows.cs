@@ -1,0 +1,285 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Checks;
+using Headless.Jobs.Internal;
+using Headless.UnitOfWork;
+
+namespace Headless.Jobs.Managers;
+
+internal partial class JobsManager<TTimeJob, TCronJob>
+    where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    where TCronJob : CronJobEntity, new()
+{
+    internal Task<TTimeJob> AddWorkflowAsync(
+        TTimeJob root,
+        string? workflowName,
+        IUnitOfWork? unitOfWork,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(root);
+        JobIntentFingerprint.RejectOrdinaryMutation(root);
+        _RejectReservedWorkflowFieldsOnTree(root);
+
+        return _AddWorkflowCoreAsync(root, workflowName, unitOfWork, cancellationToken);
+    }
+
+    internal async Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken)
+    {
+        var run = await persistenceProvider.GetWorkflowAsync(workflowId, cancellationToken).ConfigureAwait(false);
+        if (run is null)
+        {
+            return null;
+        }
+
+        return JobContract.IsWorkflowTenantAllowed(run.TenantId, _currentTenant?.Id, _rejectCrossTenant) ? run : null;
+    }
+
+    internal async Task<bool> CancelWorkflowAsync(Guid workflowId, CancellationToken cancellationToken)
+    {
+        var result = await persistenceProvider
+            .CancelWorkflowAsync(workflowId, _currentTenant?.Id, _rejectCrossTenant, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!result.Accepted)
+        {
+            return false;
+        }
+
+        foreach (var cancelledId in result.CancelledIds)
+        {
+            try
+            {
+                await notificationHubSender.CanceledJobNotifyAsync(cancelledId).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                _logger.LogRemovalNotificationFailed(exception, "Workflow cancellation", cancelledId);
+            }
+        }
+
+        // Committed already: re-stamp a ready completion row promptly (even if scheduled in the future), leaving a
+        // missed release to the overdue fallback because the cancel transaction already brought future due times forward.
+        try
+        {
+            var earliest = await persistenceProvider
+                .ReleaseWorkflowCompletionAsync(workflowId, CancellationToken.None)
+                .ConfigureAwait(false);
+            if (earliest is not null)
+            {
+                _jobsHostScheduler.RestartIfNeeded(earliest);
+            }
+        }
+        catch (Exception exception)
+        {
+            _logger.LogRemovalNotificationFailed(exception, "Workflow completion release", workflowId);
+        }
+
+        return true;
+    }
+
+    private async Task<TTimeJob> _AddWorkflowCoreAsync(
+        TTimeJob root,
+        string? workflowName,
+        IUnitOfWork? unitOfWork,
+        CancellationToken cancellationToken
+    )
+    {
+        var coordinated = _TryCaptureCoordinatedContext(unitOfWork, root.Function, requireSavepoints: false);
+        using var scheduleActivity = JobsDiagnostics.StartSchedule(JobType.TimeJob, root.Function);
+        var traceParent = JobTraceParent.Capture(scheduleActivity);
+        var now = timeProvider.GetUtcNow();
+        _StampTimeJobTree(root, now, assignIds: true, traceParent);
+        scheduleActivity?.SetTag("headless.job.id", root.Id.ToString());
+
+        var tenantSnapshot = _SnapshotTreeTenants([root]);
+        var persisted = false;
+
+        try
+        {
+            await _RunSchedulePipelineAsync(root, cancellationToken).ConfigureAwait(false);
+            _StampTimeJobTree(root, now, assignIds: false, traceParent);
+            _ResolveChainTenants(root);
+
+            if (!_functionRegistry.Functions.ContainsKey(root.Function))
+            {
+                throw new JobValidatorException($"Cannot find a registered job with identity {root.Function}");
+            }
+
+            _EnsureValidRetries(root);
+            _EnsureValidJoinGroups(root);
+            _EnsureWorkflowSingleTenantScope(root);
+
+            var workflowId = root.Id;
+            _StampWorkflowId(root, workflowId);
+
+            var dueTimes = new RelativeDueTimes();
+            _ResolveRootDueTime(root, TimeSpan.Zero, dueTimes);
+            _NormalizeDescendantExecutionTimes(root);
+            _LinkJoinGroups(root, TimeSpan.Zero, dueTimes);
+
+            var instance = new JobWorkflowInstanceEntity
+            {
+                Id = workflowId,
+                Name = workflowName ?? root.Function,
+                RootFunction = root.Function,
+                Status = JobWorkflowStatus.Running,
+                TenantId = root.TenantId,
+                CorrelationId = root.CorrelationId,
+                CancelRequested = false,
+                RetentionSeconds = _workflowRetentionSeconds,
+                PurgeAfter = null,
+                CreatedAt = now,
+                CompletedAt = null,
+            };
+
+            var completionJob = new TTimeJob
+            {
+                Id = guidGenerator.Create(),
+                Function = JobContract.WorkflowCompletionFunction,
+                ContractVersion = JobContract.InitialVersion,
+                WorkflowId = workflowId,
+                TenantId = root.TenantId,
+                CorrelationId = root.CorrelationId,
+                TraceParent = traceParent,
+                ParentId = null,
+                OnNodeDeath = NodeDeathPolicy.Retry,
+                Retries = 0,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutionTime = root.ExecutionTime,
+            };
+
+            if (completionJob.ExecutionTime is null)
+            {
+                dueTimes.Add(completionJob.Id, TimeSpan.Zero);
+            }
+
+            var seeder = dueTimes.Seeder;
+
+            if (coordinated is { } context)
+            {
+                _PrepareCoordinatedWrite(context);
+                await context
+                    .Writer.WriteWorkflowAsync(
+                        instance,
+                        root,
+                        completionJob,
+                        seeder,
+                        context.Relational,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                persisted = true;
+
+                Guid[] timeJobIds = [.. _WrittenTimeJobIds([root]), completionJob.Id];
+                _SignalOnCommit(
+                    context,
+                    new TimeJobCommittedSignal(this, _CaptureDue(root, dueTimes)),
+                    JobChangeKind.TimeJob,
+                    timeJobIds,
+                    workflowInstanceId: instance.Id
+                );
+
+                return root;
+            }
+
+            await persistenceProvider
+                .AddWorkflowAsync(instance, root, completionJob, seeder, cancellationToken)
+                .ConfigureAwait(false);
+
+            persisted = true;
+
+            await _RunTimeJobSideEffectsAsync(_CaptureDue(root, dueTimes), nodeUtcNow: null, cancellationToken)
+                .ConfigureAwait(false);
+
+            return root;
+        }
+        finally
+        {
+            if (!persisted)
+            {
+                _RestoreTreeTenants(tenantSnapshot);
+            }
+        }
+    }
+
+    private static void _StampWorkflowId(TTimeJob root, Guid workflowId)
+    {
+        var pending = new Stack<TTimeJob>();
+        pending.Push(root);
+
+        while (pending.TryPop(out var node))
+        {
+            node.WorkflowId = workflowId;
+
+            foreach (var child in node.Children)
+            {
+                pending.Push(child);
+            }
+        }
+    }
+
+    private static void _EnsureWorkflowSingleTenantScope(TTimeJob root)
+    {
+        var errors = new List<string>();
+        var pending = new Stack<TTimeJob>();
+        foreach (var child in root.Children)
+        {
+            pending.Push(child);
+        }
+
+        while (pending.TryPop(out var node))
+        {
+            if (!string.Equals(node.TenantId, root.TenantId, StringComparison.Ordinal))
+            {
+                errors.Add(
+                    $"Workflow step '{node.Function}' resolves to a different tenant scope than the workflow root '{root.Function}'; every step in a workflow must share the root's resolved tenant."
+                );
+            }
+
+            foreach (var child in node.Children)
+            {
+                pending.Push(child);
+            }
+        }
+
+        if (errors.Count != 0)
+        {
+            throw new JobValidatorException(errors);
+        }
+    }
+
+    private static void _RejectReservedWorkflowFieldsOnTree(TTimeJob root)
+    {
+        var visited = new HashSet<TTimeJob>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<TTimeJob>();
+        pending.Push(root);
+
+        while (pending.TryPop(out var node))
+        {
+            if (!visited.Add(node))
+            {
+                continue;
+            }
+
+            if (node.WorkflowId is not null)
+            {
+                throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
+            }
+
+            if (JobContract.IsWorkflowCompletionFunction(node.Function))
+            {
+                throw new JobValidatorException(
+                    $"Job function '{JobContract.WorkflowCompletionFunction}' is reserved for internal workflow completion and cannot be enqueued directly."
+                );
+            }
+
+            foreach (var child in node.Children)
+            {
+                pending.Push(child);
+            }
+        }
+    }
+}

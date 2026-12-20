@@ -19,6 +19,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
             {
                 results.Add(_BuildQueuedTimeJobContext(updatedTimeJob));
 
+                if (JobContract.IsWorkflowCompletionFunction(updatedTimeJob.Function))
+                {
+                    continue;
+                }
+
                 _NotifyStateChanged(
                     updatedTimeJob.Id,
                     JobType.TimeJob,
@@ -124,6 +129,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
             )
             {
                 results.Add(_BuildQueuedTimeJobContext(timedOutTimeJob));
+
+                if (JobContract.IsWorkflowCompletionFunction(timedOutTimeJob.Function))
+                {
+                    continue;
+                }
 
                 _NotifyStateChanged(
                     timedOutTimeJob.Id,

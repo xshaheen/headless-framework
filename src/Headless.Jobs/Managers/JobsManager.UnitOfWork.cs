@@ -173,10 +173,14 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         CoordinatedJobContext context,
         JobsPostCommitSignal signal,
         JobChangeKind kind,
-        Guid[] ids
+        Guid[] ids,
+        Guid? workflowInstanceId = null
     )
     {
-        _SignalOnCommit(context.UnitOfWork, new ChangeMarkerRestampSignal(context.Writer, kind, ids, signal));
+        _SignalOnCommit(
+            context.UnitOfWork,
+            new ChangeMarkerRestampSignal(context.Writer, kind, ids, signal, workflowInstanceId)
+        );
     }
 
     // A coordinated time-job write inserts each entity with its whole chain, so every node of the tree is re-stamped.
@@ -205,7 +209,8 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         ICoordinatedJobWriter<TTimeJob, TCronJob> Writer,
         JobChangeKind Kind,
         Guid[] Ids,
-        JobsPostCommitSignal Inner
+        JobsPostCommitSignal Inner,
+        Guid? WorkflowInstanceId = null
     ) : JobsPostCommitSignal(Inner.JobScope)
     {
         public override async Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
@@ -215,6 +220,12 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
             try
             {
                 await Writer.RestampChangesAsync(Kind, Ids, cancellationToken).ConfigureAwait(false);
+                if (WorkflowInstanceId is { } workflowId)
+                {
+                    await Writer
+                        .RestampWorkflowInstanceChangeAsync(workflowId, cancellationToken)
+                        .ConfigureAwait(false);
+                }
             }
             catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {

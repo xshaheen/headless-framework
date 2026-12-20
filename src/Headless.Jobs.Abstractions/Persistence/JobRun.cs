@@ -204,6 +204,9 @@ public sealed record JobRunSummary
     /// <summary>Gets a chain member's parent.</summary>
     public Guid? ParentId { get; init; }
 
+    /// <summary>Gets the workflow instance identifier this run belongs to, or <see langword="null"/>.</summary>
+    public Guid? WorkflowId { get; init; }
+
     /// <summary>Gets the join a fan-out branch belongs to.</summary>
     public Guid? JoinId { get; init; }
 

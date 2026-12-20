@@ -33,7 +33,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         Argument.IsNotNull(row);
         Argument.IsNotNullOrEmpty(claimOwner);
 
-        if (!_AttemptsMapped<TimeJobAttemptEntity>())
+        if (!AttemptsMapped<TimeJobAttemptEntity>())
         {
             return false;
         }
@@ -68,7 +68,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         Argument.IsNotNull(row);
         Argument.IsNotNullOrEmpty(claimOwner);
 
-        if (!_AttemptsMapped<CronJobOccurrenceAttemptEntity>())
+        if (!AttemptsMapped<CronJobOccurrenceAttemptEntity>())
         {
             return false;
         }
@@ -110,7 +110,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     )
         where TAttempt : JobAttemptEntity
     {
-        if (!_AttemptsMapped<TAttempt>())
+        if (!AttemptsMapped<TAttempt>())
         {
             return [];
         }
@@ -159,14 +159,34 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     /// Runs a write that ends one run's execution, and when it applied, closes the run's attempt in the same
     /// transaction.
     /// </summary>
-    private async Task<int> _WriteEndingAttemptAsync<TAttempt>(
+    private Task<int> _WriteEndingAttemptAsync<TAttempt>(
         Func<TDbContext, CancellationToken, Task<int>> write,
         Func<TDbContext, CancellationToken, Task> closeAttempt,
         CancellationToken cancellationToken
     )
         where TAttempt : JobAttemptEntity
     {
-        if (!_AttemptsMapped<TAttempt>())
+        return _WriteEndingAttemptAsync<TAttempt, int>(
+            write,
+            static affected => affected > 0,
+            (dbContext, _, ct) => closeAttempt(dbContext, ct),
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Runs a write that ends one run's execution, and when <paramref name="wrote"/> reports that the write applied,
+    /// closes the run's attempt in the same transaction.
+    /// </summary>
+    private async Task<TResult> _WriteEndingAttemptAsync<TAttempt, TResult>(
+        Func<TDbContext, CancellationToken, Task<TResult>> write,
+        Func<TResult, bool> wrote,
+        Func<TDbContext, TResult, CancellationToken, Task> closeAttempt,
+        CancellationToken cancellationToken
+    )
+        where TAttempt : JobAttemptEntity
+    {
+        if (!AttemptsMapped<TAttempt>())
         {
             await using var dbContext = await DbContextFactory
                 .CreateDbContextAsync(cancellationToken)
@@ -176,19 +196,19 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         }
 
         return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, int>(
+            .ExecuteAsync<TDbContext, TResult>(
                 DbContextFactory,
                 async (attempt, ct) =>
                 {
-                    var affected = await write(attempt.DbContext, ct).ConfigureAwait(false);
-                    if (affected > 0)
+                    var result = await write(attempt.DbContext, ct).ConfigureAwait(false);
+                    if (wrote(result))
                     {
-                        await closeAttempt(attempt.DbContext, ct).ConfigureAwait(false);
+                        await closeAttempt(attempt.DbContext, result, ct).ConfigureAwait(false);
                     }
 
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
 
-                    return affected;
+                    return result;
                 },
                 cancellationToken
             )
@@ -242,7 +262,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 );
             };
 
-            if (_AttemptsMapped<TAttempt>())
+            if (AttemptsMapped<TAttempt>())
             {
                 movedBetweenAttempts = await _MoveRunsBetweenAttemptsAsync<TRun, TAttempt>(
                         dbContext,
@@ -254,7 +274,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             }
         }
 
-        var attemptsMapped = _AttemptsMapped<TAttempt>();
+        var attemptsMapped = AttemptsMapped<TAttempt>();
 
         if (!attemptsMapped && movedIds is null)
         {
@@ -445,7 +465,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     }
 
     /// <summary>The end of an attempt the store ends itself, stamped now on the store's injected clock.</summary>
-    private JobAttemptEnd _StoreAttemptEnd(JobAttemptOutcome outcome, string? reason, string? failureFingerprint = null)
+    protected JobAttemptEnd StoreAttemptEnd(
+        JobAttemptOutcome outcome,
+        string? reason,
+        string? failureFingerprint = null
+    )
     {
         return new JobAttemptEnd
         {
@@ -464,17 +488,18 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     {
         return settledStatus switch
         {
-            JobStatus.Failed => _StoreAttemptEnd(
+            JobStatus.Failed => StoreAttemptEnd(
                 JobAttemptOutcome.Failed,
                 reason,
                 JobFailureFingerprints.InterruptedByShutdown
             ),
-            JobStatus.Skipped => _StoreAttemptEnd(JobAttemptOutcome.Skipped, reason),
-            _ => _StoreAttemptEnd(JobAttemptOutcome.Released, reason),
+            JobStatus.Skipped => StoreAttemptEnd(JobAttemptOutcome.Skipped, reason),
+            JobStatus.Cancelled => StoreAttemptEnd(JobAttemptOutcome.Cancelled, reason),
+            _ => StoreAttemptEnd(JobAttemptOutcome.Released, reason),
         };
     }
 
-    private bool _AttemptsMapped<TAttempt>()
+    protected bool AttemptsMapped<TAttempt>()
         where TAttempt : JobAttemptEntity
     {
         ref var mapping = ref typeof(TAttempt) == typeof(TimeJobAttemptEntity)

@@ -74,24 +74,26 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         refundChildren[0].Condition.Should().Be(RunCondition.OnSuccess);
         (await _ReadNodeAsync(refundChildren[0].Id, ct)).Status.Should().Be(JobStatus.Idle);
 
-        (await fixture.CountTimeJobsAsync(ct)).Should().Be(4);
+        // 4 workflow step rows + 1 hidden completion row.
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(5);
     }
 
     // The Parent/Children FK is DeleteBehavior.NoAction on every relational provider, so deleting a chain root has to
     // remove the subtree explicitly — nothing cascades. Four levels, because the previous implementation reached two.
+    // Built as a raw time-job tree (workflows are frozen and cannot be deleted while running).
     [Fact]
     public virtual async Task deleting_a_chain_root_removes_every_descendant_row()
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete", ct);
 
-        var builder = JobWorkflow.Start(_Payload("n1"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
-        var n2 = builder.Root.Then(_Payload("n2"));
-        var n3 = n2.Then(_Payload("n3"));
-        n3.Then(_Payload("n4"));
-        n2.Catch(_Payload("n2-catch"));
+        var n1 = _NewRawNode("n1", DateTime.UtcNow.AddHours(1));
+        var n2 = _AddRawChild(n1, "n2", RunCondition.OnSuccess);
+        var n3 = _AddRawChild(n2, "n3", RunCondition.OnSuccess);
+        _AddRawChild(n3, "n4", RunCondition.OnSuccess);
+        _AddRawChild(n2, "n2-catch", RunCondition.OnFailure);
 
-        var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+        var rootId = await _AddRawTreeAsync(host, n1, ct);
         (await fixture.CountTimeJobsAsync(ct)).Should().Be(5);
 
         (await host.Persistence.RemoveTimeJobsAsync([rootId], ct)).Should().Be(5);
@@ -112,13 +114,13 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             timeProvider: useFakeAppClock ? new FakeTimeProvider(DateTimeOffset.UtcNow) : null,
             cancellationToken: ct
         );
-        var builder = JobWorkflow.Start(_Payload("append-root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
-        var child = builder.Root.Then(_Payload("append-child"));
-        var grandchild = child.Then(_Payload("append-grandchild"));
-        grandchild.Then(_Payload("append-great-grandchild"));
-        child.Catch(_Payload("append-catch"));
+        var root = _NewRawNode("append-root", DateTime.UtcNow.AddHours(1));
+        var child = _AddRawChild(root, "append-child", RunCondition.OnSuccess);
+        var grandchild = _AddRawChild(child, "append-grandchild", RunCondition.OnSuccess);
+        _AddRawChild(grandchild, "append-great-grandchild", RunCondition.OnSuccess);
+        _AddRawChild(child, "append-catch", RunCondition.OnFailure);
 
-        var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+        var rootId = await _AddRawTreeAsync(host, root, ct);
         var firstLevelChildId = (await _ChildrenAsync(rootId, ct)).Single().Id;
         // Attempt history cascades from each run, so it adds no conflict of its own and is deleted with its members.
         await using (var scope = host.Services.CreateAsyncScope())
@@ -165,11 +167,11 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-append-after-delete", ct);
-        var builder = JobWorkflow.Start(_Payload("stale-root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
-        var child = builder.Root.Then(_Payload("stale-child"));
-        child.Then(_Payload("stale-grandchild"));
+        var root = _NewRawNode("stale-root", DateTime.UtcNow.AddHours(1));
+        var child = _AddRawChild(root, "stale-child", RunCondition.OnSuccess);
+        _AddRawChild(child, "stale-grandchild", RunCondition.OnSuccess);
 
-        var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+        var rootId = await _AddRawTreeAsync(host, root, ct);
         var staleRoot = await host.Persistence.GetTimeJobByIdAsync(rootId, ct);
         staleRoot.Should().NotBeNull();
         staleRoot!.Children.Add(_NewAppendedChild("stale-append"));
@@ -188,19 +190,21 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete-batch-append", ct);
-        var firstBuilder = JobWorkflow.Start(
-            _Payload("batch-first-root"),
-            executionTime: DateTimeOffset.UtcNow.AddHours(1)
+        var firstRoot = _NewRawNode("batch-first-root", DateTime.UtcNow.AddHours(1));
+        _AddRawChild(
+            _AddRawChild(firstRoot, "batch-first-child", RunCondition.OnSuccess),
+            "batch-first-grandchild",
+            RunCondition.OnSuccess
         );
-        firstBuilder.Root.Then(_Payload("batch-first-child")).Then(_Payload("batch-first-grandchild"));
-        var secondBuilder = JobWorkflow.Start(
-            _Payload("batch-second-root"),
-            executionTime: DateTimeOffset.UtcNow.AddHours(1)
+        var secondRoot = _NewRawNode("batch-second-root", DateTime.UtcNow.AddHours(1));
+        _AddRawChild(
+            _AddRawChild(secondRoot, "batch-second-child", RunCondition.OnSuccess),
+            "batch-second-grandchild",
+            RunCondition.OnSuccess
         );
-        secondBuilder.Root.Then(_Payload("batch-second-child")).Then(_Payload("batch-second-grandchild"));
 
-        var firstRootId = await host.Scheduler.EnqueueAsync(firstBuilder.Build(), ct);
-        var secondRootId = await host.Scheduler.EnqueueAsync(secondBuilder.Build(), ct);
+        var firstRootId = await _AddRawTreeAsync(host, firstRoot, ct);
+        var secondRootId = await _AddRawTreeAsync(host, secondRoot, ct);
         var secondFirstLevelChildId = (await _ChildrenAsync(secondRootId, ct)).Single().Id;
 
         var (deleted, seamCalls) = await _DeleteWithConcurrentAppendAsync(
@@ -224,12 +228,16 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete-root-append", ct);
-        var builder = JobWorkflow.Start(_Payload("root-append-root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
-        var child = builder.Root.Then(_Payload("root-append-child"));
-        child.Then(_Payload("root-append-grandchild")).Then(_Payload("root-append-great-grandchild"));
-        child.Catch(_Payload("root-append-catch"));
+        var root = _NewRawNode("root-append-root", DateTime.UtcNow.AddHours(1));
+        var child = _AddRawChild(root, "root-append-child", RunCondition.OnSuccess);
+        _AddRawChild(
+            _AddRawChild(child, "root-append-grandchild", RunCondition.OnSuccess),
+            "root-append-great-grandchild",
+            RunCondition.OnSuccess
+        );
+        _AddRawChild(child, "root-append-catch", RunCondition.OnFailure);
 
-        var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+        var rootId = await _AddRawTreeAsync(host, root, ct);
 
         var (deleted, seamCalls) = await _DeleteWithConcurrentAppendAsync(
             host,
@@ -252,11 +260,15 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-delete-mid-append", ct);
-        var builder = JobWorkflow.Start(_Payload("mid-root"), executionTime: DateTimeOffset.UtcNow.AddHours(1));
-        builder.Root.Then(_Payload("mid-subtree")).Then(_Payload("mid-grandchild"));
-        builder.Root.Catch(_Payload("mid-sibling"));
+        var root = _NewRawNode("mid-root", DateTime.UtcNow.AddHours(1));
+        _AddRawChild(
+            _AddRawChild(root, "mid-subtree", RunCondition.OnSuccess),
+            "mid-grandchild",
+            RunCondition.OnSuccess
+        );
+        _AddRawChild(root, "mid-sibling", RunCondition.OnFailure);
 
-        var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+        var rootId = await _AddRawTreeAsync(host, root, ct);
         var rootChildren = await _ChildrenAsync(rootId, ct);
         var subtreeId = rootChildren.Single(x => x.Condition == RunCondition.OnSuccess).Id;
         var siblingId = rootChildren.Single(x => x.Condition == RunCondition.OnFailure).Id;
@@ -364,8 +376,12 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             ct
         );
 
-        (await fixture.CountTimeJobsAsync(ct)).Should().Be(4);
+        // 4 workflow step rows + 1 hidden completion row.
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(5);
         (await fixture.CountProbeRowsAsync(ct)).Should().Be(1);
+        var wf = await host.Scheduler.GetWorkflowAsync(rootId, ct);
+        wf.Should().NotBeNull();
+        wf!.Status.Should().Be(JobWorkflowStatus.Running);
         (await _ReadNodeAsync(rootId, ct)).ParentId.Should().BeNull();
         (await _ChildrenAsync(rootId, ct)).Should().HaveCount(2);
     }
@@ -1796,6 +1812,29 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             Description = description,
             RunCondition = RunCondition.OnSuccess,
         };
+
+    private static TimeJobEntity _NewRawNode(string description, DateTime? executionTime = null) =>
+        new()
+        {
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName,
+            Request = [],
+            Description = description,
+            ExecutionTime = executionTime,
+        };
+
+    private static TimeJobEntity _AddRawChild(TimeJobEntity parent, string description, RunCondition condition)
+    {
+        var child = _NewRawNode(description);
+        child.RunCondition = condition;
+        parent.Children.Add(child);
+        return child;
+    }
+
+    private static async Task<Guid> _AddRawTreeAsync(StartedJobsHost host, TimeJobEntity root, CancellationToken ct)
+    {
+        var added = await host.TimeJobs.AddAsync(root, ct);
+        return added.Id;
+    }
 
     private static TimeJobEntity _NewJob(string function, DateTime? executionTime)
     {

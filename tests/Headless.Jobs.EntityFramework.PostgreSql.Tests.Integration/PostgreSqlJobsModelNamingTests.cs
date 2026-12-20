@@ -36,6 +36,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
             .Should()
             .Contain([
                 "ix_time_jobs_parent_id",
+                "ix_time_jobs_workflow_id",
                 "ix_time_jobs_status_execution_time",
                 "ix_time_jobs_tenant_id_status_execution_time",
                 "ux_time_jobs_key_generation_tenant",
@@ -105,6 +106,25 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
         entity.ColumnName(nameof(JobIdempotencyReservationEntity.IdempotencyKey)).Should().Be("idempotency_key");
         entity.FindPrimaryKey()!.GetName().Should().Be("pk_time_job_idempotency_reservations");
         entity.IndexNames().Should().Equal("ix_time_job_idempotency_reservations_expires_at");
+    }
+
+    [Fact]
+    public void workflow_instances_table_uses_snake_case_names()
+    {
+        var entity = _Model.FindEntityType(typeof(JobWorkflowInstanceEntity))!;
+
+        entity.GetTableName().Should().Be("workflow_instances");
+        entity.ColumnName(nameof(JobWorkflowInstanceEntity.RootFunction)).Should().Be("root_function");
+        entity.ColumnName(nameof(JobWorkflowInstanceEntity.PurgeAfter)).Should().Be("purge_after");
+        entity.FindPrimaryKey()!.GetName().Should().Be("pk_workflow_instances");
+        entity
+            .IndexNames()
+            .Should()
+            .Contain([
+                "ix_workflow_instances_status_created_at",
+                "ix_workflow_instances_purge_after",
+                "ix_workflow_instances_changed_at_id",
+            ]);
     }
 
     [Fact]

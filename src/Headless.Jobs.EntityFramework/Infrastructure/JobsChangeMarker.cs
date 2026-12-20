@@ -40,6 +40,14 @@ internal static class JobsChangeMarker
         return setters.SetProperty(x => x.ChangedAt, x => Next(x.ChangedAt));
     }
 
+    /// <summary>Chains the change-marker stamp onto a workflow instance update's setters.</summary>
+    internal static UpdateSettersBuilder<JobWorkflowInstanceEntity> SetChangedAt(
+        this UpdateSettersBuilder<JobWorkflowInstanceEntity> setters
+    )
+    {
+        return setters.SetProperty(x => x.ChangedAt, x => Next(x.ChangedAt));
+    }
+
     /// <summary>
     /// Saves <paramref name="dbContext"/>'s tracked changes, then stamps the change marker of every Jobs row the save
     /// updated.
@@ -59,6 +67,7 @@ internal static class JobsChangeMarker
         List<Guid>? timeJobs = null;
         List<Guid>? cronJobs = null;
         List<Guid>? occurrences = null;
+        List<Guid>? workflowInstances = null;
 
         foreach (var entry in dbContext.ChangeTracker.Entries())
         {
@@ -77,6 +86,9 @@ internal static class JobsChangeMarker
                     break;
                 case CronJobOccurrenceEntity<TCronJob> occurrence:
                     (occurrences ??= []).Add(occurrence.Id);
+                    break;
+                case JobWorkflowInstanceEntity instance:
+                    (workflowInstances ??= []).Add(instance.Id);
                     break;
             }
         }
@@ -112,6 +124,15 @@ internal static class JobsChangeMarker
             await dbContext
                 .Set<CronJobOccurrenceEntity<TCronJob>>()
                 .Where(x => occurrences.Contains(x.Id))
+                .ExecuteUpdateAsync(setters => setters.SetChangedAt(), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (workflowInstances is not null)
+        {
+            await dbContext
+                .Set<JobWorkflowInstanceEntity>()
+                .Where(x => workflowInstances.Contains(x.Id))
                 .ExecuteUpdateAsync(setters => setters.SetChangedAt(), cancellationToken)
                 .ConfigureAwait(false);
         }

@@ -63,6 +63,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Argument.IsNotNull(job);
         Argument.IsPositive(expectedGeneration);
         JobIntentFingerprint.RejectOrdinaryMutation(job);
+        _RejectCallerWorkflowMetadata(job);
         JobIntentFingerprint.Normalize(job);
         JobsKeyedModelConfiguration.ValidateOrdinalScope<TTimeJob>(context);
         var scope = new JobKeyScope(job.Function, job.TenantId);

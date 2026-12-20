@@ -31,7 +31,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     ILogger<JobsManager<TTimeJob, TCronJob>> logger,
     IServiceScopeFactory? serviceScopeFactory = null,
     ICurrentTenant? currentTenant = null,
-    IOptions<JobsTenancyOptions>? tenancyOptions = null
+    IOptions<JobsTenancyOptions>? tenancyOptions = null,
+    SchedulerOptionsBuilder? schedulerOptions = null
 )
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
@@ -48,6 +49,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     // path (no DI registration) and in standalone hosts with no tenancy, where it is treated as no ambient tenant.
     private readonly ICurrentTenant? _currentTenant = currentTenant;
     private readonly bool _rejectCrossTenant = tenancyOptions?.Value.RejectCrossTenantEnqueue ?? false;
+    private readonly int? _workflowRetentionSeconds = schedulerOptions?.WorkflowRetentionSeconds;
 
     // Add is the transaction-enlisting op: it returns the persisted entity and THROWS on any failure — validation
     // (JobValidatorException), a dead/completed enlisted unit of work or a mis-wired provider (InvalidOperationException),
@@ -71,6 +73,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     )
     {
         JobIntentFingerprint.RejectOrdinaryMutation(entity);
+        _RejectReservedWorkflowFieldsOnTree(entity);
         return _AddTimeJobAsync(entity, unitOfWork, cancellationToken);
     }
 
@@ -86,6 +89,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     {
         _RejectInvalidDelayedEntry(entity, delay);
         JobIntentFingerprint.RejectOrdinaryMutation(entity);
+        _RejectReservedWorkflowFieldsOnTree(entity);
         return _AddTimeJobCoreAsync(entity, unitOfWork, idempotency: null, delay, cancellationToken);
     }
 
@@ -99,6 +103,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     )
     {
         JobIntentFingerprint.RejectOrdinaryMutation(entity);
+        _RejectReservedWorkflowFieldsOnTree(entity);
         return _AddIdempotentTimeJobAsync(
             entity,
             idempotencyKey,
@@ -635,6 +640,17 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
         try
         {
+            if (JobContract.IsWorkflowCompletionFunction(timeJob.Function))
+            {
+                return new JobResult<TTimeJob>(TimeJobEditGuard.WorkflowCompletionRowRefused());
+            }
+
+            // Reject any descendant carrying the reserved completion function before hitting storage.
+            foreach (var child in timeJob.Children)
+            {
+                _RejectReservedWorkflowFieldsOnTree(child);
+            }
+
             // New chain descendants attached through UpdateAsync bypass the Add path's tenant resolution/validation, so
             // resolve them against the stored root tenant before persisting. No children → no read, hot path unchanged.
             if (timeJob.Children.Count > 0)
@@ -1037,10 +1053,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                     errors.Add($"Branch function '{branch.Function}' has children; a fan-out branch is a single step.");
                 }
 
-                if (
-                    branch.IsSystemJob != join.IsSystemJob
-                    || !string.Equals(branch.TenantId, join.TenantId, StringComparison.Ordinal)
-                )
+                if (!string.Equals(branch.TenantId, join.TenantId, StringComparison.Ordinal))
                 {
                     errors.Add(
                         $"Branch function '{branch.Function}' runs in another tenant scope than its join '{join.Function}'; a fan-out shares one scope."
@@ -1205,6 +1218,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             RetryIntervals = job.RetryIntervals,
             TenantId = job.TenantId,
             ParentId = job.ParentId,
+            WorkflowId = job.WorkflowId,
             JoinId = job.JoinId,
             JoinPolicy = job.JoinPolicy,
             ExecutionTime = job.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
@@ -1256,6 +1270,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         {
             foreach (var entity in entities)
             {
+                _RejectReservedWorkflowFieldsOnTree(entity);
                 _StampTimeJobTree(entity, now, assignIds: true, traceParent);
 
                 if (!jobFunctionsHashSet.Contains(entity.Function))
@@ -1744,6 +1759,25 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             if (timeJob.ExecutionTime == null)
             {
                 errors.Add(new JobValidatorException("Job ExecutionTime must not be null!"));
+                continue;
+            }
+
+            if (JobContract.IsWorkflowCompletionFunction(timeJob.Function))
+            {
+                errors.Add(TimeJobEditGuard.WorkflowCompletionRowRefused());
+                continue;
+            }
+
+            try
+            {
+                foreach (var child in timeJob.Children)
+                {
+                    _RejectReservedWorkflowFieldsOnTree(child);
+                }
+            }
+            catch (Exception ex)
+            {
+                errors.Add(ex);
                 continue;
             }
 

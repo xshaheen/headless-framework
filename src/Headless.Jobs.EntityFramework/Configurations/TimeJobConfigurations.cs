@@ -80,6 +80,7 @@ public class TimeJobConfigurations<TTimeJob>(string schema, StorageNamingStyle s
         builder.Property(x => x.OnNodeDeath).HasConversion<string>().HasMaxLength(32);
         builder.Property(x => x.RunCondition).HasConversion<string>().HasMaxLength(32);
         builder.Property(x => x.JoinPolicy).HasConversion<string>().HasMaxLength(32);
+        builder.Property(x => x.WorkflowId).IsRequired(false);
 
         builder
             .HasOne(x => x.Parent)

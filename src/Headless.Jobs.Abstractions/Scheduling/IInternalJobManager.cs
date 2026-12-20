@@ -44,15 +44,15 @@ internal interface IInternalJobManager
     /// its retry budget, because a graceful stop kept it from starting. Returns the affected row count; <c>0</c>
     /// means a peer already owns the row.
     /// </summary>
-    Task<int> ReleaseInProgressAsync(JobExecutionState context, CancellationToken cancellationToken = default);
+    Task<JobStatus?> ReleaseInProgressAsync(JobExecutionState context, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Settles a run a graceful stop interrupted, by the row's node-death policy and without charging its retry
     /// budget. <paramref name="retryAfter"/> is the part of a time job's retry wait still owed when the stop caught it
-    /// waiting between retries; the store adds it to its own clock. Returns the affected row count; <c>0</c> means a
-    /// peer already owns the row.
+    /// waiting between retries; the store adds it to its own clock. Returns the status written, or <see langword="null"/>
+    /// when a peer already owns the row.
     /// </summary>
-    Task<int> SettleInterruptedAsync(
+    Task<JobStatus?> SettleInterruptedAsync(
         JobExecutionState context,
         TimeSpan? retryAfter,
         CancellationToken cancellationToken = default
@@ -61,10 +61,11 @@ internal interface IInternalJobManager
     /// <summary>
     /// Hands a failed time job with retries left back to <c>Idle</c> with <paramref name="retryCount"/> spent, due
     /// after <paramref name="retryAfter"/> on the store's clock, so the retry waits in the store rather than in a
-    /// worker; then wakes the local scheduler so it plans for the new due time. Returns the affected row count;
-    /// <c>0</c> means a peer already owns the row.
+    /// worker; then wakes the local scheduler so it plans for the new due time. Returns the status written
+    /// (<see cref="JobStatus.Idle"/> when rescheduled, or <see cref="JobStatus.Cancelled"/> when cancellation settled
+    /// it), or <see langword="null"/> when a peer already owns the row.
     /// </summary>
-    Task<int> RescheduleRetryAsync(
+    Task<JobStatus?> RescheduleRetryAsync(
         JobExecutionState context,
         int retryCount,
         TimeSpan retryAfter,
@@ -211,6 +212,20 @@ internal interface IInternalJobManager
     /// terminal write committed, then wakes the scheduler for it.
     /// </summary>
     Task ReleaseCompletedJoinAsync(Guid fanOutId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Executes the fenced workflow-completion transaction for the claimed completion row <paramref name="context"/>.
+    /// </summary>
+    Task<WorkflowCompletionResult> CompleteWorkflowAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Releases the workflow completion row for <paramref name="workflowId"/> once every sibling member is terminal,
+    /// waking the scheduler when ready.
+    /// </summary>
+    Task ReleaseWorkflowCompletionAsync(Guid workflowId, CancellationToken cancellationToken = default);
 
     Task UpdateSkipTimeJobsWithUnifiedContextAsync(
         JobExecutionState[] context,

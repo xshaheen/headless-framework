@@ -65,6 +65,7 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
         "TimeJobAttempts",
         "TimeJobIdempotencyReservations",
         "TimeJobs",
+        "WorkflowInstances",
     ];
 
     // The lock fence sequence carries the default key prefix, so locks with different prefixes stay independent.
