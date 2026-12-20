@@ -58,6 +58,11 @@ public sealed class RetryPolicyOptions
     /// cancellation. The pipeline is built once from this configuration and reused; mutating the
     /// options after service-provider construction does not reconfigure a running pipeline.
     /// </para>
+    /// <para>
+    /// A send the transport reports as <see cref="OperateResult.IsPermanent"/>, such as a body over the broker's size
+    /// limit or a publish the credentials may not perform, never reaches <c>ShouldHandle</c>: the row ends
+    /// <c>Failed</c> after that one attempt, whatever the strategy returns.
+    /// </para>
     /// </remarks>
     public RetryStrategyOptions RetryStrategy { get; set; } =
         new()
@@ -248,7 +253,7 @@ public sealed class RetryPolicyOptions
     /// </description></item>
     /// <item><description>
     /// <see cref="MessageTerminalReason.PermanentFailure"/>: a failure the publish retry classification calls
-    /// non-retryable, a consumer fail rule, the built-in permanent set (for example an argument validation error), a
+    /// non-retryable, a send the transport reports as <see cref="OperateResult.IsPermanent"/>, a consumer fail rule, the built-in permanent set (for example an argument validation error), a
     /// payload that fails to deserialize, a consumer that is no longer registered, a responder's null response, or a
     /// message poisoned on arrival.
     /// </description></item>
