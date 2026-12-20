@@ -29,6 +29,7 @@ internal abstract class InboxTransactionRunner(
     {
         EnsureNoAmbientTransaction();
 
+        RowSnapshot? written = null;
         var attemptError = await _ExecuteMarkingPreEntryFaultsAsync(
                 message.StorageId,
                 ct =>
@@ -37,6 +38,7 @@ internal abstract class InboxTransactionRunner(
                         handler,
                         async transaction =>
                         {
+                            written = new RowSnapshot(message, message.Lease, message.InboxAttemptFence);
                             var completed = await storage
                                 .CompleteReceivedInboxAsync(message, transaction, CancellationToken.None)
                                 .ConfigureAwait(false);
@@ -53,7 +55,18 @@ internal abstract class InboxTransactionRunner(
             )
             .ConfigureAwait(false);
 
-        attemptError?.Throw();
+        if (attemptError is not null)
+        {
+            // The write rolled back, or may have: the message goes back to the lease and inbox attempt it held before
+            // it, so a failure transition or release is fenced on what the store still holds.
+            if (written is { } snapshot)
+            {
+                snapshot.Message.Lease = snapshot.Lease;
+                snapshot.Message.InboxAttemptFence = snapshot.Fence;
+            }
+
+            attemptError.Throw();
+        }
     }
 
     public async Task ExecuteBatchAsync(

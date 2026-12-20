@@ -577,12 +577,7 @@ internal sealed class SubscribeExecutor(
             _ReleaseHalfOpenProbe(message);
             return MessagingRetryAttempt.Completed(OperateResult.Failed(ex));
         }
-        catch (Exception ex)
-            when (ex
-                    is StaleInboxAttemptException
-                        or UncommittedInboxCommitException
-                        or IndeterminateInboxCommitException
-            )
+        catch (Exception ex) when (ex is StaleInboxAttemptException or IndeterminateInboxCommitException)
         {
             logger.ConsumerExecuteFailed(
                 ex,
@@ -592,6 +587,20 @@ internal sealed class SubscribeExecutor(
             );
             _ReleaseHalfOpenProbe(message);
             return MessagingRetryAttempt.Completed(OperateResult.Failed(ex));
+        }
+        catch (UncommittedInboxCommitException ex)
+        {
+            // The commit rolled back and the runner restored the pre-commit lease identity, so the attempt enters
+            // ordinary failure handling with the real commit error instead of holding its lease until DispatchTimeout.
+            var cause = ex.InnerException ?? ex;
+            logger.ConsumerExecuteFailed(
+                cause,
+                LogSanitizer.Sanitize(message.Origin.Name),
+                message.StorageId,
+                message.Origin.GetExecutionInstanceId()
+            );
+
+            return MessagingRetryAttempt.Retryable(OperateResult.Failed(cause));
         }
         catch (InboxAttemptNotStartedException ex)
         {

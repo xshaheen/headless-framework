@@ -298,6 +298,80 @@ public sealed class BatchSettlementFaultTests : TestBase
     }
 
     [Fact]
+    public async Task should_charge_a_transactional_batch_with_backoff_when_the_commit_rolls_back_with_a_non_transient_fault()
+    {
+        // given: the commit fails with a definite non-transient rollback (UncommittedInboxCommitException)
+        var commitFault = new InvalidOperationException("deferred constraint violation");
+        _runner.FaultAfterHandler = _ => new UncommittedInboxCommitException(Guid.Empty, commitFault);
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        var startedAt = host.Clock.GetUtcNow();
+        await using var executor = _Executor(host, _TransactionalOptions());
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: every row is charged once with delayed-retry backoff and no active lease (not zero-backoff abandoned)
+        host.Storage.CallsFinished(StorageOperation.ReleaseReceiveLeases).Should().Be(0);
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(row =>
+                row.Retries == 1
+                && row.LockedUntil == null
+                && row.NextRetryAt != null
+                && row.NextRetryAt.Value > startedAt
+            );
+        rows.Should().OnlyContain(static row => row.ExceptionInfo!.Contains("deferred constraint violation"));
+        await _circuit
+            .Received(1)
+            .ReportFailureAsync(
+                Arg.Any<string>(),
+                rows[0].ProbeEpoch,
+                Arg.Is<Exception>(ex => ReferenceEquals(ex, commitFault)),
+                Arg.Any<CancellationToken>()
+            );
+        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+    }
+
+    [Fact]
+    public async Task should_hand_back_a_transactional_batch_with_backoff_when_the_commit_rolls_back_with_a_transient_fault()
+    {
+        // given: the commit fails with a definite transient rollback (UncommittedInboxCommitException)
+        var commitFault = new SimulatedStoreException("serialization failure at commit");
+        _runner.FaultAfterHandler = _ => new UncommittedInboxCommitException(Guid.Empty, commitFault);
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        var startedAt = host.Clock.GetUtcNow();
+        await using var executor = _Executor(host, _TransactionalOptions());
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: every row is handed back unspent with pre-entry backoff and no active lease, and circuit hears the failure
+        host.Storage.CallsFinished(StorageOperation.ReleaseReceiveLeases).Should().Be(0);
+        (await _RowsAsync(host))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(row =>
+                row.Retries == 0
+                && row.LockedUntil == null
+                && row.NextRetryAt != null
+                && row.NextRetryAt.Value > startedAt
+            );
+        rows.Should().OnlyContain(static row => row.PreEntryFailures == 1);
+        await _circuit
+            .Received(1)
+            .ReportFailureAsync(
+                Arg.Any<string>(),
+                rows[0].ProbeEpoch,
+                Arg.Is<Exception>(ex => ReferenceEquals(ex, commitFault)),
+                Arg.Any<CancellationToken>()
+            );
+        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+    }
+
+    [Fact]
     public async Task should_release_every_row_uncharged_when_the_host_stops_during_the_handler()
     {
         // given: the host starts stopping while the handler runs

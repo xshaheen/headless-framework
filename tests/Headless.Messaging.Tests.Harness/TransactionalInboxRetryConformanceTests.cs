@@ -109,17 +109,39 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
             return;
         }
 
-        // The failed attempt returns to Messaging, which persists retry state before a later pickup.
-        (
-            await storage.ChangeReceiveStateAsync(
-                message,
-                StatusName.Failed,
-                retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
-                cancellationToken: AbortToken
+        if (failurePoint is FailurePoint.BeforeCommit)
+        {
+            error.Should().BeOfType<UncommittedInboxCommitException>();
+            message.Lease.State.Should().Be(RowLeaseState.Active);
+            (
+                await storage.ChangeReceiveRetryStateAsync(
+                    message,
+                    StatusName.Failed,
+                    MessageContentWrite.Preserve,
+                    retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
+                    keepLease: false,
+                    originalRetries: message.Retries,
+                    originalInlineAttempts: message.InlineAttempts,
+                    cancellationToken: AbortToken
+                )
             )
-        )
-            .Should()
-            .BeTrue();
+                .Should()
+                .BeTrue("a rolled-back commit restores the active lease so fenced failure handling succeeds at once");
+        }
+        else
+        {
+            // The failed attempt returns to Messaging, which persists retry state before a later pickup.
+            (
+                await storage.ChangeReceiveStateAsync(
+                    message,
+                    StatusName.Failed,
+                    retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .BeTrue();
+        }
         var recovered = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken)).Single(
             candidate => candidate.StorageId == message.StorageId
         );

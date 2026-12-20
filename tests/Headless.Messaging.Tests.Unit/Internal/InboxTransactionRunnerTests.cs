@@ -132,6 +132,50 @@ public sealed class InboxTransactionRunnerTests : TestBase
     }
 
     [Fact]
+    public async Task should_restore_message_lease_and_attempt_fence_when_commit_rolls_back()
+    {
+        // given: CompleteReceivedInboxAsync mutates the in-memory lease to Settled inside the transaction before commit
+        var originalLease = new Headless.Fencing.RowLeaseSnapshot(
+            Generation: 4,
+            Headless.Fencing.RowLeaseState.Active,
+            new DateTimeOffset(2026, 6, 1, 0, 5, 0, TimeSpan.Zero),
+            Holder: "node-a",
+            TakeoverCount: 0
+        );
+        var originalFence = new InboxAttemptFence(
+            _message.StorageId,
+            MessageLane.Bus,
+            Generation: 0,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            LeaseGeneration: 4
+        );
+        _message.Lease = originalLease;
+        _message.InboxAttemptFence = originalFence;
+
+        _storage
+            .CompleteReceivedInboxAsync(_message, _transaction, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                _message.Lease = originalLease with { State = Headless.Fencing.RowLeaseState.Settled };
+                _message.InboxAttemptFence = originalFence with { AttemptId = Guid.NewGuid() };
+                return _Record("complete", true);
+            });
+
+        var attempt = new FakeAttempt(this) { CommitFault = new TimeoutException("commit failed") };
+        _Probe(InboxCommitProbe.Indeterminate);
+        var runner = _CreateRunner(attempt);
+
+        // when
+        var act = () => runner.ExecuteAsync(_message, _Handler(), AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<UncommittedInboxCommitException>();
+        _message.Lease.Should().Be(originalLease);
+        _message.InboxAttemptFence.Should().Be(originalFence);
+    }
+
+    [Fact]
     public async Task should_throw_indeterminate_when_commit_and_rollback_both_fault_and_probe_stays_indeterminate()
     {
         // given

@@ -69,12 +69,12 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     }
 
     [Theory]
-    [InlineData(InboxCommit.Commit, 1)]
-    [InlineData(InboxCommit.Rollback, 0)]
-    [InlineData(InboxCommit.Indeterminate, 0)]
+    [InlineData(InboxCommit.Commit, ReplyProtocol.StatusOk)]
+    [InlineData(InboxCommit.Rollback, ReplyProtocol.StatusFault)]
+    [InlineData(InboxCommit.Indeterminate, null)]
     public async Task should_reply_on_the_transactional_tier_only_after_the_commit_is_durable(
         InboxCommit commit,
-        int expectedReplies
+        string? expectedStatus
     )
     {
         // given
@@ -110,7 +110,19 @@ public sealed class SubscribeExecutorReplyTests : TestBase
         // then
         runner.Should().NotBeNull();
         runner!.RepliesBeforeCommit.Should().Be(0, "nothing may leave before the commit");
-        host.Replies.Sent.Should().HaveCount(expectedReplies);
+        if (expectedStatus is null)
+        {
+            host.Replies.Sent.Should().BeEmpty();
+        }
+        else
+        {
+            var (_, reply) = host.Replies.Sent.Should().ContainSingle().Subject;
+            reply.Headers[Headers.ReplyStatus].Should().Be(expectedStatus);
+            if (string.Equals(expectedStatus, ReplyProtocol.StatusFault, StringComparison.Ordinal))
+            {
+                ReplyProtocol.ReadFault(reply.Body)!.Code.Should().Be(RequestFaultCodes.HandlerFailed);
+            }
+        }
     }
 
     [Theory]
