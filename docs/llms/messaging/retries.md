@@ -148,7 +148,7 @@ A [batch consumer](consumers.md#batch-consumers) is judged per message. These ru
 - `RetryStrategy` is a Polly `RetryStrategyOptions`. Its `MaxRetryAttempts` excludes the original execution and controls inline retries. Each attempt is reserved before it runs, so a process crash and recovery do not reset the current inline burst.
 - Once the inline budget is spent, Messaging stores `NextRetryAt`, and the retry processor performs up to `MaxPersistedRetries` (default 15) pickups, each with a fresh inline burst. Total attempts are `(RetryStrategy.MaxRetryAttempts + 1) × (MaxPersistedRetries + 1)`. With the defaults (2 and 15) a publish gets 48 attempts.
 - A row already past a lowered cap is claimed, written `Failed` without another send, and fires `OnTerminal` once with `RetriesExhausted`.
-- A permanent publish failure ends without retry (`PermanentFailure`). A stored lane no registered transport serves ends with `NoTransport`.
+- A publish the broker refuses for good ends `Failed` after one send, with no retry scheduled, and fires `OnTerminal` once with `PermanentFailure` and the transport's reason as `Exception`. This holds whatever `RetryStrategy.ShouldHandle` says, so a custom strategy cannot spend the budget on a send that can never succeed. The messages beside it keep flowing. The [permanent set](#permanent-publish-refusals) lists what each transport reports. A stored lane no registered transport serves ends with `NoTransport`.
 - A publish the transport does not confirm within `MessagingOptions.TransportPublishTimeout` is a failed attempt with a `TimeoutException`, retried like any transient failure. The broker may still have taken it, so delivery stays at-least-once. The timeout runs on the back-off clock, not the registered `TimeProvider` (see [Headless.Messaging.Testing](test-harness.md#headlessmessagingtesting)).
 - Host shutdown stops a publish only before the sender hands it to the transport. Such a publish is not an attempt: it writes no state, and pickup resumes the row after restart.
 - A publish already handed to the transport keeps waiting for the broker's confirm while the host stops, so a publish the broker took is recorded as sent instead of being sent again. The wait ends at `TransportPublishTimeout`. A timeout during shutdown writes no state either, and the row is picked up again once its lease runs out. The lease keeps renewing until the confirm arrives or the timeout fires.
@@ -180,6 +180,24 @@ When you replace `RetryStrategy`, reuse or compose `RetryPolicyOptions.DefaultSh
 
 **Verify:** startup throws an options validation error when `DispatchTimeout` is too short for the burst. A row that exhausts its budget logs EventId 4137 `MessageTerminal` with reason `RetriesExhausted`.
 
+### Permanent publish refusals
+
+A transport reports a send as refused for good only when resending the same message cannot succeed. Anything else, including a refusal the transport cannot tell apart from a transient one, is retried under `RetryStrategy` and `MaxPersistedRetries`. An unreachable broker is always retried.
+
+| Transport | Refused for good | Still retried |
+| --- | --- | --- |
+| Kafka | `MsgSizeTooLarge` or `RecordListTooLarge` (body over `message.max.bytes`); topic, cluster, or transactional-id authorization failure; SASL authentication failure | Unknown topic or partition, timeouts, leader changes |
+| RabbitMQ | Body over the connection's `MaxInboundMessageBodySize`, checked before the send; the broker closing the channel with 406 `PRECONDITION_FAILED` during the publish (for example a body over `max_message_size`); 403 `ACCESS_REFUSED` | 404 `NOT_FOUND` (missing exchange), 406 while declaring a queue |
+| NATS | Payload over the server's `max_payload`; JetStream error 10054 (message over the stream's maximum size) | Missing stream; a permissions violation, which the server reports asynchronously, so the publish only goes unanswered |
+| Azure Service Bus | `MessageSizeExceeded`; `UnauthorizedAccessException` | Missing entity, `QuotaExceeded`, `ServiceBusy` |
+| AWS SQS and SNS | SQS `InvalidMessageContents` or `InvalidParameterValue` (body over 256 KiB among them); SNS `InvalidParameter` or `InvalidParameterValue`; SNS `AuthorizationError`; KMS access denied; `AccessDenied` | Missing queue or topic, throttling |
+| Redis | `NOPERM`, `NOAUTH`, or `WRONGPASS` | A body over `proto-max-bulk-len`, which Redis reports only as free text |
+| InMemory | Nothing | Not applicable |
+
+A size refusal names `ClaimCheck(thresholdBytes)` in its message: enable [claim check](claim-check.md) on the lane so a large body travels as a reference instead. An authorization refusal needs an operator to grant the permission; after that, re-execute the row from the dashboard.
+
+**Verify:** publish a body over the broker's limit with `DeliveryMode.Durable`. Its row ends `Failed` with no `NextRetryAt`, EventId 4137 `MessageTerminal` logs reason `PermanentFailure`, and `OnTerminal` receives `MessageTerminalReason.PermanentFailure`.
+
 ## Terminal callback (`OnTerminal`)
 
 `RetryPolicy.OnTerminal` is one callback for every stored message the framework gives up on. It receives a `TerminalMessageInfo` whose `Reason` says why:
@@ -187,7 +205,7 @@ When you replace `RetryStrategy`, reuse or compose `RetryPolicyOptions.DefaultSh
 | `MessageTerminalReason` | Publish | Consume |
 | --- | --- | --- |
 | `RetriesExhausted` (0) | The publish budget is spent, or a row is already past a lowered cap | The failure policy budget is spent, or a request's remaining retries cannot finish before its deadline |
-| `PermanentFailure` (1) | The retry classification calls the failure non-retryable | A fail rule or the built-in permanent set matches, the payload fails to deserialize, the consumer is no longer registered, a responder returns null, or the message is poisoned on arrival |
+| `PermanentFailure` (1) | The transport refused the send for good, or the retry classification calls the failure non-retryable | A fail rule or the built-in permanent set matches, the payload fails to deserialize, the consumer is no longer registered, a responder returns null, or the message is poisoned on arrival |
 | `DeliveryDeadlineExpired` (2) | The row's `DeliverWithin` deadline passed before the relay sent it | The row's delivery deadline, or a request's response deadline, passed before an attempt ran |
 | `NoTransport` (3) | No registered transport serves the row's lane | Not applicable |
 

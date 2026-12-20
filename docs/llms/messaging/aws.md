@@ -103,7 +103,7 @@ Configure region, service URLs, and credentials through `AmazonSqsMessagingOptio
 To drop the readiness check, and with it the running host's `sns:ListSubscriptionsByTopic`, `sns:GetSubscriptionAttributes`, and `sqs:GetQueueAttributes` rights, call `services.ConfigureResourceProvisioning(o => o.StartupChecks[SetupMessagingAws.TopologyResourceKind] = ResourceStartupCheck.None)`. A missing queue then surfaces only when a consumer starts on it.
 
 - A consumer topology denial surfaces as `AWS_MESSAGING_PROVISIONING_DENIED` with the lane, subscription name, AWS error code, and the action set for that stage. Use the denied AWS API operation to find the exact missing action.
-- A publisher denial returns a failed publish with the AWS exception message and retries as described in [Publish retries](retries.md#publish-retries). A receive denial is logged and retried with back-off.
+- A publisher denial (`AuthorizationError`, `AccessDenied`, or KMS access denied) ends the stored row `Failed` after one send with `PermanentFailure`, as described in [Permanent publish refusals](retries.md#permanent-publish-refusals). Grant the action, then re-execute the row. A receive denial is logged and retried with back-off.
 - Do not grant delete, purge, wildcard SNS/SQS administration, or unrelated IAM actions to the running host. It does not call them.
 
 ### Design and runtime behavior
