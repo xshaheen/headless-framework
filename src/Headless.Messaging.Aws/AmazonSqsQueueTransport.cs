@@ -78,16 +78,13 @@ internal sealed class AmazonSqsQueueTransport(
         }
         catch (Exception ex)
         {
-            var wrapperEx = new PublisherSentFailedException(ex.Message, ex);
             var errors = new OperateError
             {
                 Code = ex.HResult.ToString(CultureInfo.InvariantCulture),
                 Description = ex.Message,
             };
 
-            return AwsBrokerFailures.IsUnreachable(ex)
-                ? OperateResult.BrokerUnreachable(wrapperEx, errors)
-                : OperateResult.Failed(wrapperEx, errors);
+            return AwsBrokerFailures.SendFailed(ex, errors);
         }
     }
 

@@ -57,14 +57,14 @@ internal sealed class NatsTransport(
 
             if (ack.Error is not null)
             {
-                return OperateResult.Failed(
-                    new PublisherSentFailedException(
-                        string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"NATS publish error {ack.Error.Code}: {ack.Error.Description}"
-                        )
-                    )
+                var reason = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"NATS publish error {ack.Error.Code} ({ack.Error.ErrCode}): {ack.Error.Description}"
                 );
+
+                return ack.Error.ErrCode == JetStreamMessageTooLargeErrCode
+                    ? BrokerFailures.MessageTooLarge(reason)
+                    : OperateResult.Failed(new PublisherSentFailedException(reason));
             }
 
             if (ack.Seq == 0)
@@ -107,9 +107,23 @@ internal sealed class NatsTransport(
         {
             var failure = new PublisherSentFailedException(ex.Message, ex);
 
-            return IsBrokerUnreachable(ex) ? OperateResult.BrokerUnreachable(failure) : OperateResult.Failed(failure);
+            if (IsBrokerUnreachable(ex))
+            {
+                return OperateResult.BrokerUnreachable(failure);
+            }
+
+            return IsMessageTooLarge(ex)
+                ? BrokerFailures.MessageTooLarge(ex.Message, ex)
+                : OperateResult.Failed(failure);
         }
     }
+
+    // JetStream's JSStreamMessageExceedsMaximumErr: the body is over the stream's max_msg_size.
+    internal const int JetStreamMessageTooLargeErrCode = 10054;
+
+    // The client refuses a body over the server's max_payload before sending it; the same body fails every time. A
+    // permissions violation is not here: the server reports it apart from the publish, which only goes unanswered.
+    internal static bool IsMessageTooLarge(Exception exception) => exception is NatsPayloadTooLargeException;
 
     // A lost connection or a server that does not answer counts; an oversized payload or no responder does not.
     internal static bool IsBrokerUnreachable(Exception exception) =>

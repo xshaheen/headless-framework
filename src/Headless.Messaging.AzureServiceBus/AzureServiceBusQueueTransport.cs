@@ -66,11 +66,7 @@ internal sealed class AzureServiceBusQueueTransport(
         }
         catch (Exception ex)
         {
-            var failure = new PublisherSentFailedException(ex.Message, ex);
-
-            return AzureServiceBusFailures.IsUnreachable(ex)
-                ? OperateResult.BrokerUnreachable(failure)
-                : OperateResult.Failed(failure);
+            return AzureServiceBusFailures.SendFailed(ex);
         }
     }
 

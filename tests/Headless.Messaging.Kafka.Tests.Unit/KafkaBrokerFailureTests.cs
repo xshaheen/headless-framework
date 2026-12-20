@@ -26,4 +26,42 @@ public sealed class KafkaBrokerFailureTests : TestBase
     {
         KafkaTransport.IsBrokerUnreachable(new KafkaException(new Error(code))).Should().BeFalse();
     }
+
+    [Theory]
+    [InlineData(ErrorCode.MsgSizeTooLarge)]
+    [InlineData(ErrorCode.RecordListTooLarge)]
+    public void should_end_a_message_over_the_size_limit_for_good(ErrorCode code)
+    {
+        var exception = new KafkaException(new Error(code));
+
+        KafkaTransport.IsMessageTooLarge(exception).Should().BeTrue();
+        KafkaTransport.IsAccessDenied(exception).Should().BeFalse();
+        KafkaTransport.IsBrokerUnreachable(exception).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(ErrorCode.TopicAuthorizationFailed)]
+    [InlineData(ErrorCode.ClusterAuthorizationFailed)]
+    [InlineData(ErrorCode.TransactionalIdAuthorizationFailed)]
+    [InlineData(ErrorCode.SaslAuthenticationFailed)]
+    public void should_end_a_publish_the_credentials_may_not_perform_for_good(ErrorCode code)
+    {
+        var exception = new KafkaException(new Error(code));
+
+        KafkaTransport.IsAccessDenied(exception).Should().BeTrue();
+        KafkaTransport.IsMessageTooLarge(exception).Should().BeFalse();
+        KafkaTransport.IsBrokerUnreachable(exception).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(ErrorCode.UnknownTopicOrPart)]
+    [InlineData(ErrorCode.Local_MsgTimedOut)]
+    [InlineData(ErrorCode.NotEnoughReplicas)]
+    public void should_keep_retrying_a_missing_topic_or_a_transient_failure(ErrorCode code)
+    {
+        var exception = new KafkaException(new Error(code));
+
+        KafkaTransport.IsMessageTooLarge(exception).Should().BeFalse();
+        KafkaTransport.IsAccessDenied(exception).Should().BeFalse();
+    }
 }

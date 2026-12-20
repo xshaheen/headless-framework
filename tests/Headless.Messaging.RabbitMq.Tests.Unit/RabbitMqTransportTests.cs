@@ -108,7 +108,9 @@ public sealed class RabbitMqTransportTests : TestBase
         // The broker would keep the larger body, and the consumer's client would close its connection on it.
         atLimit.Succeeded.Should().BeTrue();
         overLimit.Succeeded.Should().BeFalse();
+        overLimit.IsPermanent.Should().BeTrue("resending the same body cannot succeed");
         overLimit.Exception.Should().BeOfType<PublisherSentFailedException>();
+        overLimit.Exception!.Message.Should().Contain("ClaimCheck(");
         await _pool.ReceivedWithAnyArgs(1).Rent(AbortToken);
         _ = _SinglePublishedCall();
     }
@@ -341,6 +343,61 @@ public sealed class RabbitMqTransportTests : TestBase
         result.Exception!.InnerException.Should().BeOfType<PublishReturnException>();
         _pool.Received(1).ForgetQueueForPublish("orders");
         _pool.Received(1).Return(_channel);
+    }
+
+    [Fact]
+    public async Task should_end_a_publish_the_broker_rejected_with_precondition_failed_for_good()
+    {
+        _FailPublishWith(
+            new AlreadyClosedException(
+                new ShutdownEventArgs(ShutdownInitiator.Peer, Constants.PreconditionFailed, "PRECONDITION_FAILED")
+            )
+        );
+        await using var transport = _CreateTransport();
+
+        var result = await transport.SendAsync(_CreateMessage(), AbortToken);
+
+        result.IsPermanent.Should().BeTrue();
+        result.IsBrokerUnreachable.Should().BeFalse();
+        result.Exception!.Message.Should().Contain("ClaimCheck(");
+    }
+
+    [Fact]
+    public async Task should_keep_retrying_when_declaring_the_queue_fails_with_precondition_failed()
+    {
+        // A queue declared elsewhere with other arguments is topology a deploy fixes, not a refusal of this message.
+        _pool
+            .EnsureQueueForPublishAsync(string.Empty, AbortToken)
+            .ReturnsForAnyArgs(
+                Task.FromException(
+                    new OperationInterruptedException(
+                        new ShutdownEventArgs(ShutdownInitiator.Peer, Constants.PreconditionFailed, "inequivalent arg")
+                    )
+                )
+            );
+        await using var transport = _CreateTransport(MessageLane.Queue);
+
+        var result = await transport.SendAsync(_CreateMessage("orders"), AbortToken);
+
+        result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_end_a_publish_the_broker_refused_access_to_for_good()
+    {
+        _FailPublishWith(
+            new AlreadyClosedException(
+                new ShutdownEventArgs(ShutdownInitiator.Peer, Constants.AccessRefused, "ACCESS_REFUSED")
+            )
+        );
+        await using var transport = _CreateTransport();
+
+        var result = await transport.SendAsync(_CreateMessage(), AbortToken);
+
+        result.IsPermanent.Should().BeTrue();
+        result.IsBrokerUnreachable.Should().BeFalse();
+        result.Exception!.InnerException.Should().BeOfType<AlreadyClosedException>();
     }
 
     private RabbitMqTransport _CreateTransport(
