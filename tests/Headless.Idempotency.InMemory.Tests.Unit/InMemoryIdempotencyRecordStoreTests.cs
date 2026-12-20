@@ -60,12 +60,17 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
     [Fact]
     public async Task should_stamp_one_admission_from_one_clock_reading_when_the_wall_clock_steps_back()
     {
-        // given — the clock steps back 27 µs after its first reading, as a wall clock can between the record's insert
-        // and its admission, which are two store calls
+        // given — the clock steps back 27 µs between the locked read and the grant of a re-admission on a released
+        // record, which are two store calls in one unit
         var start = new DateTimeOffset(2026, 9, 26, 12, 0, 0, TimeSpan.Zero);
         var clock = new SteppingBackTimeProvider(start, TimeSpan.FromMicroseconds(27));
         await using var services = _CreateServices(clock);
         var operations = services.GetRequiredService<IIdempotentOperations>();
+        var first = await _AdmitAsync(operations, _Fingerprint);
+        await operations.ReleaseAsync(first, AbortToken);
+
+        // Advance past retention and arm the step-back so the re-admission's first reading is the high water mark.
+        clock.Arm(start + _Retention + TimeSpan.FromMinutes(1));
 
         // when
         var admitted = await _AdmitAsync(operations, _Fingerprint);
@@ -74,7 +79,7 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
         var record = services
             .GetRequiredService<InMemoryIdempotencyStorage>()
             .Table.Read(new IdempotencyRecordKey("", "key-1"));
-        clock.Readings.Should().BeGreaterThan(1, "the scenario needs the clock read more than once");
+        clock.ArmedReadings.Should().BeGreaterThan(1, "the scenario needs the clock read more than once");
         record!.Lease.ExpiresAt.Should().Be(admitted.LeaseExpiresAt);
         (record.RetentionUntil - record.Lease.ExpiresAt!.Value).Should().Be(_Retention - _Lease);
     }
@@ -293,16 +298,28 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
             .AsTask();
     }
 
-    /// <summary>Returns <c>start</c> on the first reading and <c>start - stepBack</c> on every later one.</summary>
+    /// <summary>Returns a fixed instant until armed, then <c>armedAt</c> on the first reading and <c>armedAt - stepBack</c> thereafter.</summary>
     private sealed class SteppingBackTimeProvider(DateTimeOffset start, TimeSpan stepBack) : TimeProvider
     {
-        private int _readings;
+        private DateTimeOffset? _armedAt;
+        private int _armedReadings;
 
-        public int Readings => Volatile.Read(ref _readings);
+        public int ArmedReadings => Volatile.Read(ref _armedReadings);
+
+        public void Arm(DateTimeOffset at)
+        {
+            _armedAt = at;
+            Volatile.Write(ref _armedReadings, 0);
+        }
 
         public override DateTimeOffset GetUtcNow()
         {
-            return Interlocked.Increment(ref _readings) == 1 ? start : start - stepBack;
+            if (_armedAt is not { } at)
+            {
+                return start;
+            }
+
+            return Interlocked.Increment(ref _armedReadings) == 1 ? at : at - stepBack;
         }
     }
 

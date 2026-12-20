@@ -6,20 +6,21 @@ namespace Headless.Idempotency;
 /// A locked idempotency record as a provider read it, inside the transaction that holds its row lock.
 /// </summary>
 /// <param name="Inserted">
-/// Whether the row did not exist and was inserted by this call as <see cref="IdempotencyRecordStatus.Pending" /> with
-/// the caller's fingerprint and no generation.
+/// Whether the row did not exist and was inserted and admitted by <see cref="IIdempotencyRecordStore.LockOrAdmitAsync" />
+/// as <see cref="IdempotencyRecordStatus.Pending" /> with the caller's fingerprint, a newly drawn generation, and a live
+/// lease.
 /// </param>
 /// <param name="Status">The record's state.</param>
 /// <param name="Fingerprint">
 /// The stored fingerprint. Built from the stored algorithm tag as is, even when this version does not know it.
 /// </param>
 /// <param name="Generation">
-/// The generation of the last admitted attempt, or <see langword="null" /> when no attempt holds the record (just
-/// inserted, or released). A completed record keeps the generation that completed it.
+/// The generation of the last admitted attempt, or <see langword="null" /> when no attempt holds the record (released).
+/// A completed record keeps the generation that completed it.
 /// </param>
 /// <param name="LeaseExpiresAt">
-/// When the admitted attempt's lease expires, or <see langword="null" /> when no attempt holds the record (just
-/// inserted, released, or completed).
+/// When the admitted attempt's lease expires, or <see langword="null" /> when no attempt holds the record (released or
+/// completed).
 /// </param>
 /// <param name="Result">The stored result when <paramref name="Status" /> is completed; otherwise <see langword="null" />.</param>
 /// <param name="RetentionUntil">When the record's retention ends.</param>

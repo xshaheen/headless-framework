@@ -763,9 +763,9 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     /// <summary>
-    /// The store's own fence refuses a write whose lease ran out after the caller's lock check judged it current, and
-    /// says so with the same typed refusal: completion, the recovery point, and release all throw
-    /// <see cref="StaleAdmissionException" /> with reason <see cref="IdempotentLeaseStatus.Expired" />.
+    /// The store's own fence refuses a write whose lease ran out and reports the typed refusal: completion and the
+    /// recovery point throw <see cref="StaleAdmissionException" /> with reason <see cref="IdempotentLeaseStatus.Expired" />,
+    /// and release returns <see cref="IdempotentLeaseStatus.Expired" />.
     /// </summary>
     public virtual async Task should_refuse_a_store_write_whose_lease_expired_as_a_stale_admission()
     {
@@ -801,14 +801,17 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
                 RecoveryContract,
                 AbortToken
             );
-        var release = async () => await store.ReleaseAsync(unit.Unit, recordKey, generation, Retention, AbortToken);
 
-        foreach (var write in new[] { complete, recoveryPoint, release })
+        foreach (var write in new[] { complete, recoveryPoint })
         {
             var refused = (await write.Should().ThrowAsync<StaleAdmissionException>()).Which;
             refused.Reason.Should().Be(IdempotentLeaseStatus.Expired);
             refused.Generation.Should().Be(generation);
         }
+
+        (await store.ReleaseAsync(unit.Unit, recordKey, generation, Retention, AbortToken))
+            .Should()
+            .Be(IdempotentLeaseStatus.Expired);
     }
 
     #endregion

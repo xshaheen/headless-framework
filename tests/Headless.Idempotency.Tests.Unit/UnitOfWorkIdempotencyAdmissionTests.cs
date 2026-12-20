@@ -12,13 +12,12 @@ public sealed class UnitOfWorkIdempotencyAdmissionTests : TestBase
     private static readonly IdempotentResult _Stored = new([1, 2, 3], "orders.receipt/v1");
 
     [Fact]
-    public async Task should_admit_a_new_key_and_draw_the_generation_after_locking_the_record()
+    public async Task should_admit_a_new_key_in_a_single_store_call_without_a_second_admit()
     {
         // given
         var context = new IdempotencyTestContext();
         var (unit, _) = ActiveUnit();
         _GivenRecord(context, unit, Inserted());
-        _GivenGrant(context, unit);
 
         // when
         var admission = await context.Feature.AdmitAsync(unit, Key, Fingerprint, cancellationToken: AbortToken);
@@ -31,19 +30,12 @@ public sealed class UnitOfWorkIdempotencyAdmissionTests : TestBase
         admission.Key.Should().Be(new IdempotencyKey("t1", Key));
         admission.Retention.Should().Be(context.Retention);
 
-        Received.InOrder(() =>
-        {
-            _ = context.Store.LockOrInsertAsync(unit, RecordKey, Fingerprint, context.Retention, AbortToken);
-            _ = context.Store.AdmitAsync(
-                unit,
-                RecordKey,
-                Fingerprint,
-                context.LeaseDuration,
-                context.Retention,
-                false,
-                AbortToken
-            );
-        });
+        await context
+            .Store.Received(1)
+            .LockOrAdmitAsync(unit, RecordKey, Fingerprint, context.LeaseDuration, context.Retention, AbortToken);
+        await context
+            .Store.DidNotReceiveWithAnyArgs()
+            .AdmitAsync(default!, default, default!, default, default, default, AbortToken);
     }
 
     [Fact]
@@ -305,10 +297,9 @@ public sealed class UnitOfWorkIdempotencyAdmissionTests : TestBase
         context.Tenant.Id = null;
         var (unit, _) = ActiveUnit();
         var hostKey = new IdempotencyRecordKey(string.Empty, Key);
-        context.Store.LockOrInsertAsync(unit, hostKey, Fingerprint, context.Retention, AbortToken).Returns(Inserted());
         context
-            .Store.AdmitAsync(unit, hostKey, Fingerprint, context.LeaseDuration, context.Retention, false, AbortToken)
-            .Returns(Grant);
+            .Store.LockOrAdmitAsync(unit, hostKey, Fingerprint, context.LeaseDuration, context.Retention, AbortToken)
+            .Returns(Inserted());
 
         // when
         var admission = await context.Feature.AdmitAsync(unit, Key, Fingerprint, cancellationToken: AbortToken);
@@ -326,15 +317,17 @@ public sealed class UnitOfWorkIdempotencyAdmissionTests : TestBase
         var (unit, _) = ActiveUnit();
         var lease = TimeSpan.FromSeconds(45);
         var retention = TimeSpan.FromDays(7);
-        context.Store.LockOrInsertAsync(unit, RecordKey, Fingerprint, retention, AbortToken).Returns(Inserted());
-        context.Store.AdmitAsync(unit, RecordKey, Fingerprint, lease, retention, false, AbortToken).Returns(Grant);
+        context.Store.LockOrAdmitAsync(unit, RecordKey, Fingerprint, lease, retention, AbortToken).Returns(Inserted());
 
         // when
         var admission = await context.Feature.AdmitAsync(unit, Key, Fingerprint, null, lease, retention, AbortToken);
 
         // then
         admission.Retention.Should().Be(retention);
-        await context.Store.Received(1).AdmitAsync(unit, RecordKey, Fingerprint, lease, retention, false, AbortToken);
+        await context.Store.Received(1).LockOrAdmitAsync(unit, RecordKey, Fingerprint, lease, retention, AbortToken);
+        await context
+            .Store.DidNotReceiveWithAnyArgs()
+            .AdmitAsync(default!, default, default!, default, default, default, AbortToken);
     }
 
     [Theory]
@@ -398,7 +391,7 @@ public sealed class UnitOfWorkIdempotencyAdmissionTests : TestBase
         unit.DidNotReceive().PreventRetry(Arg.Any<string>());
         await context
             .Store.DidNotReceiveWithAnyArgs()
-            .LockOrInsertAsync(default!, default, default!, default, AbortToken);
+            .LockOrAdmitAsync(default!, default, default!, default, default, AbortToken);
     }
 
     [Fact]
@@ -410,7 +403,6 @@ public sealed class UnitOfWorkIdempotencyAdmissionTests : TestBase
         unit.State.Returns(UnitOfWorkState.Active);
         unit.Resource.Returns((IUnitOfWorkResource?)null);
         _GivenRecord(context, unit, Inserted());
-        _GivenGrant(context, unit);
 
         // when
         var admission = await context.Feature.AdmitAsync(unit, Key, Fingerprint, cancellationToken: AbortToken);
@@ -423,7 +415,9 @@ public sealed class UnitOfWorkIdempotencyAdmissionTests : TestBase
 
     private void _GivenRecord(IdempotencyTestContext context, IUnitOfWork unit, IdempotencyRecordState state)
     {
-        context.Store.LockOrInsertAsync(unit, RecordKey, Fingerprint, context.Retention, AbortToken).Returns(state);
+        context
+            .Store.LockOrAdmitAsync(unit, RecordKey, Fingerprint, context.LeaseDuration, context.Retention, AbortToken)
+            .Returns(state);
     }
 
     private void _GivenGrant(IdempotencyTestContext context, IUnitOfWork unit)

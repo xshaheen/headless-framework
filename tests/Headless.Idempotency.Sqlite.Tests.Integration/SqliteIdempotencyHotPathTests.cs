@@ -1,0 +1,129 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Data.Common;
+using System.Text;
+using Headless.Idempotency;
+using Headless.Testing.Tests;
+using Headless.UnitOfWork;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Tests;
+
+[Collection<SqliteIdempotencyFixture>]
+public sealed class SqliteIdempotencyHotPathTests(SqliteIdempotencyFixture fixture) : TestBase
+{
+    private const string _Contract = "hot-path.v1";
+    private static readonly TimeSpan _Lease = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan _Retention = TimeSpan.FromHours(1);
+    private static readonly IdempotencyFingerprint _Fingerprint = IdempotencyFingerprint.Compute("hot-path-request");
+
+    [Fact]
+    public async Task should_admit_set_recovery_point_and_complete_each_in_a_single_command()
+    {
+        // given
+        await using var host = await fixture.CreateHostAsync(cancellationToken: AbortToken);
+        var store = host.Services.GetRequiredService<IIdempotencyRecordStore>();
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        var key = $"hot-complete-{Guid.NewGuid():N}";
+        var recordKey = new IdempotencyRecordKey(string.Empty, key);
+
+        await using var connection = new CountingSqliteConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var unit = await factory.BeginAsync(connection, AbortToken);
+
+        // when - first-time admit
+        connection.Reset();
+        var state = await store.LockOrAdmitAsync(unit, recordKey, _Fingerprint, _Lease, _Retention, AbortToken);
+        var admitCommands = connection.CommandsCreated;
+
+        // when - set recovery point
+        connection.Reset();
+        await store.SetRecoveryPointAsync(
+            unit,
+            recordKey,
+            state.Generation!.Value,
+            "step-1",
+            Encoding.UTF8.GetBytes("state"),
+            _Contract,
+            AbortToken
+        );
+        var recoveryCommands = connection.CommandsCreated;
+
+        // when - complete
+        connection.Reset();
+        await store.CompleteAsync(
+            unit,
+            recordKey,
+            state.Generation.Value,
+            Encoding.UTF8.GetBytes("done"),
+            _Contract,
+            _Retention,
+            AbortToken
+        );
+        var completeCommands = connection.CommandsCreated;
+
+        await unit.CompleteAsync(AbortToken);
+
+        // then
+        state.Inserted.Should().BeTrue();
+        state.Generation.Should().BePositive();
+        state.LeaseExpiresAt.Should().NotBeNull();
+        state.IsLeaseLive.Should().BeTrue();
+        admitCommands.Should().Be(1, "first-time admission inserts and grants the lease in one SQL command");
+        recoveryCommands.Should().Be(1, "SetRecoveryPointAsync runs one fenced command");
+        completeCommands.Should().Be(1, "CompleteAsync runs one fenced command");
+
+        var replay = await host.Operations.AdmitAsync(key, _Fingerprint, cancellationToken: AbortToken);
+        replay.Disposition.Should().Be(IdempotentDisposition.Replay);
+        Encoding.UTF8.GetString(replay.Result!.Payload.Span).Should().Be("done");
+    }
+
+    [Fact]
+    public async Task should_release_in_a_single_command()
+    {
+        // given
+        await using var host = await fixture.CreateHostAsync(cancellationToken: AbortToken);
+        var store = host.Services.GetRequiredService<IIdempotencyRecordStore>();
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        var key = $"hot-release-{Guid.NewGuid():N}";
+        var admitted = await host.Operations.AdmitAsync(
+            key,
+            _Fingerprint,
+            leaseDuration: _Lease,
+            retention: _Retention,
+            cancellationToken: AbortToken
+        );
+        var recordKey = new IdempotencyRecordKey(string.Empty, key);
+
+        await using var connection = new CountingSqliteConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var unit = await factory.BeginAsync(connection, AbortToken);
+        connection.Reset();
+
+        // when
+        var status = await store.ReleaseAsync(unit, recordKey, admitted.Generation!.Value, _Retention, AbortToken);
+        var commands = connection.CommandsCreated;
+        await unit.CompleteAsync(AbortToken);
+
+        // then
+        status.Should().Be(IdempotentLeaseStatus.Released);
+        commands.Should().Be(1, "ReleaseAsync runs one fenced command");
+    }
+
+    private sealed class CountingSqliteConnection(string connectionString) : SqliteConnection(connectionString)
+    {
+        private int _commandsCreated;
+
+        public int CommandsCreated => Volatile.Read(ref _commandsCreated);
+
+        public void Reset() => Interlocked.Exchange(ref _commandsCreated, 0);
+
+        protected override DbCommand CreateDbCommand()
+        {
+            Interlocked.Increment(ref _commandsCreated);
+
+            return base.CreateDbCommand();
+        }
+    }
+}

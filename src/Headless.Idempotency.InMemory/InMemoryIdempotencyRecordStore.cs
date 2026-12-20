@@ -66,10 +66,11 @@ internal sealed class InMemoryIdempotencyRecordStore(
 
     #region Lock
 
-    public async ValueTask<IdempotencyRecordState> LockOrInsertAsync(
+    public async ValueTask<IdempotencyRecordState> LockOrAdmitAsync(
         IUnitOfWork unitOfWork,
         IdempotencyRecordKey key,
         IdempotencyFingerprint fingerprint,
+        TimeSpan leaseDuration,
         TimeSpan retention,
         CancellationToken cancellationToken = default
     )
@@ -83,7 +84,8 @@ internal sealed class InMemoryIdempotencyRecordStore(
             return _State(existing, now, inserted: false);
         }
 
-        var inserted = new InMemoryIdempotencyRecord(Lease: default, fingerprint, Result: null, _Add(now, retention));
+        var grant = RowLeaseRules.Grant(default, now, leaseDuration, _AdmitOptions, storage.NextGeneration());
+        var inserted = new InMemoryIdempotencyRecord(grant.Next, fingerprint, Result: null, _Add(now, retention));
         transaction.Stage(key, inserted);
 
         return _State(inserted, now, inserted: true);
@@ -161,15 +163,18 @@ internal sealed class InMemoryIdempotencyRecordStore(
     {
         Argument.IsNotNull(contract);
         var transaction = await _LockAsync(unitOfWork, key, cancellationToken).ConfigureAwait(false);
-        var record = _Require(transaction.Read(key), key, "complete");
+
+        if (transaction.Read(key) is not { } record)
+        {
+            throw new StaleAdmissionException(key.ToKey(), generation, IdempotentLeaseStatus.Stale);
+        }
+
         var now = transaction.Now(timeProvider);
         var settled = RowLeaseRules.Settle(record.Lease, generation, now);
-        _RequireEnded(settled.Status, LeaseSettlementStatus.Settled, key, generation, "complete");
 
-        // A repeat by the generation that already settled writes nothing, so the stored result is never overwritten.
         if (!settled.Wrote)
         {
-            return;
+            throw new StaleAdmissionException(key.ToKey(), generation, _ToLeaseStatus(settled.Status));
         }
 
         // The result copies the caller's bytes.
@@ -196,17 +201,17 @@ internal sealed class InMemoryIdempotencyRecordStore(
     )
     {
         var transaction = await _LockAsync(unitOfWork, key, cancellationToken).ConfigureAwait(false);
-        var record = _Require(transaction.Read(key), key, "set the recovery point of");
-        var status = RowLeaseRules.Judge(record.Lease, generation, transaction.Now(timeProvider));
 
-        if (status == LeaseFenceStatus.Expired)
+        if (transaction.Read(key) is not { } record)
         {
-            throw _Expired(key, generation);
+            throw new StaleAdmissionException(key.ToKey(), generation, IdempotentLeaseStatus.Stale);
         }
+
+        var status = RowLeaseRules.Judge(record.Lease, generation, transaction.Now(timeProvider));
 
         if (status != LeaseFenceStatus.Current)
         {
-            throw _NotOwned(key, "set the recovery point of", status.ToString());
+            throw new StaleAdmissionException(key.ToKey(), generation, _ToLeaseStatus(status));
         }
 
         // Staged like every other write, so the point reaches the table only when the unit completes and a rollback
@@ -220,7 +225,7 @@ internal sealed class InMemoryIdempotencyRecordStore(
         );
     }
 
-    public async ValueTask ReleaseAsync(
+    public async ValueTask<IdempotentLeaseStatus> ReleaseAsync(
         IUnitOfWork unitOfWork,
         IdempotencyRecordKey key,
         long generation,
@@ -229,14 +234,18 @@ internal sealed class InMemoryIdempotencyRecordStore(
     )
     {
         var transaction = await _LockAsync(unitOfWork, key, cancellationToken).ConfigureAwait(false);
-        var record = _Require(transaction.Read(key), key, "release");
+
+        if (transaction.Read(key) is not { } record)
+        {
+            return IdempotentLeaseStatus.Stale;
+        }
+
         var now = transaction.Now(timeProvider);
         var released = RowLeaseRules.Release(record.Lease, generation, now);
-        _RequireEnded(released.Status, LeaseSettlementStatus.Released, key, generation, "release");
 
         if (!released.Wrote)
         {
-            return;
+            return _ToLeaseStatus(released.Status);
         }
 
         transaction.Stage(
@@ -247,6 +256,8 @@ internal sealed class InMemoryIdempotencyRecordStore(
                 RetentionUntil = _Extend(record.RetentionUntil, now, retention),
             }
         );
+
+        return IdempotentLeaseStatus.Released;
     }
 
     #endregion
@@ -488,51 +499,26 @@ internal sealed class InMemoryIdempotencyRecordStore(
         return lease.State == RowLeaseState.Active && lease.ExpiresAt > now;
     }
 
-    private static InMemoryIdempotencyRecord _Require(
-        InMemoryIdempotencyRecord? record,
-        IdempotencyRecordKey key,
-        string verb
-    )
+    private static IdempotentLeaseStatus _ToLeaseStatus(LeaseSettlementStatus status)
     {
-        return record ?? throw _NotWritten(key, verb);
-    }
-
-    private static void _RequireEnded(
-        LeaseSettlementStatus status,
-        LeaseSettlementStatus expected,
-        IdempotencyRecordKey key,
-        long generation,
-        string verb
-    )
-    {
-        if (status == LeaseSettlementStatus.Expired)
+        return status switch
         {
-            throw _Expired(key, generation);
-        }
+            LeaseSettlementStatus.Released => IdempotentLeaseStatus.Released,
+            LeaseSettlementStatus.Expired => IdempotentLeaseStatus.Expired,
+            LeaseSettlementStatus.Settled => IdempotentLeaseStatus.Completed,
+            _ => IdempotentLeaseStatus.Stale,
+        };
+    }
 
-        if (status != expected)
+    private static IdempotentLeaseStatus _ToLeaseStatus(LeaseFenceStatus status)
+    {
+        return status switch
         {
-            throw _NotOwned(key, verb, status.ToString());
-        }
-    }
-
-    /// <summary>
-    /// The attempt's lease ran out after the caller's lock read judged it current; it no longer owns the key, the same
-    /// answer that read would have given a moment later.
-    /// </summary>
-    private static StaleAdmissionException _Expired(IdempotencyRecordKey key, long generation)
-    {
-        return new StaleAdmissionException(key.ToKey(), generation, IdempotentLeaseStatus.Expired);
-    }
-
-    private static InvalidOperationException _NotOwned(IdempotencyRecordKey key, string verb, string found)
-    {
-        // The caller locked the record and judged its lease in this unit, so the lease cannot have moved since;
-        // reaching here means the caller skipped the lock, or ended the attempt one way and then tried the other.
-        return new InvalidOperationException(
-            $"Could not {verb} the idempotency record '{key.Key}': its lease was not current at the expected "
-                + $"generation inside the unit that locked it (found: {found})."
-        );
+            LeaseFenceStatus.Expired => IdempotentLeaseStatus.Expired,
+            LeaseFenceStatus.Settled => IdempotentLeaseStatus.Completed,
+            LeaseFenceStatus.Released => IdempotentLeaseStatus.Released,
+            _ => IdempotentLeaseStatus.Stale,
+        };
     }
 
     private static InvalidOperationException _NotWritten(IdempotencyRecordKey key, string verb)
