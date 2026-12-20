@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Encryption.Internal;
 
 namespace Headless.Encryption;
 
@@ -13,6 +14,9 @@ namespace Headless.Encryption;
 /// Use one context per column, kept in one place: a column whose writes and queries use different scopes or lengths
 /// matches nothing.
 /// </remarks>
+/// <exception cref="ArgumentException">
+/// <paramref name="purpose" /> is <see langword="null" />, white space, or contains a lone surrogate.
+/// </exception>
 [PublicAPI]
 public sealed class BlindIndexContext(string purpose)
 {
@@ -23,7 +27,7 @@ public sealed class BlindIndexContext(string purpose)
     public const int MaxLength = 32;
 
     /// <summary>Gets the column the hash indexes.</summary>
-    public string Purpose { get; } = Argument.IsNotNullOrWhiteSpace(purpose);
+    public string Purpose { get; } = ContextPurpose.Validate(purpose);
 
     /// <summary>
     /// Gets the scope whose lookup key hashes the value: a tenant id, <see cref="FieldContext.HostScope" /> for the
