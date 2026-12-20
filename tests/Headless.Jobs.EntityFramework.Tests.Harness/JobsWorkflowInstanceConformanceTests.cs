@@ -346,6 +346,55 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
     }
 
     [Fact]
+    public virtual async Task last_member_stranded_untimed_child_settled_by_reclaim_completes_workflow()
+    {
+        var ct = AbortToken;
+        await using var host = await _StartStoppedHostAsync("wf-stranded-child", ct);
+
+        // 1. Mismatched untimed child stranded Idle after parent Succeeded -> reclaim skips it -> workflow ends Succeeded.
+        var mismatchedBuilder = JobWorkflow.Start(new WorkflowStepArgs("stranded-skip", "root"));
+        mismatchedBuilder.Root.Catch(new WorkflowStepArgs("stranded-skip", "catch"));
+        var wfSkip = await host.Scheduler.EnqueueAsync(mismatchedBuilder.Build(), ct);
+
+        var peek1 = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs.Single(x => x.Id == wfSkip);
+        var claimed1 = (await host.Persistence.QueueTimeJobsAsync([peek1], ct).ToArrayAsync(ct)).Single();
+        var strandedCatch = claimed1.Children.Single();
+        await _CompleteRowAsync(host.Persistence, claimed1, JobStatus.InProgress, ct);
+        await _CompleteRowAsync(host.Persistence, claimed1, JobStatus.Succeeded, ct);
+
+        // Expire the untimed child's lease without running the executor's skip write (owner remains alive).
+        await _ExpireLeaseAsync(strandedCatch.Id, ct);
+        (await host.Persistence.GetEarliestTimeJobsAsync(ct))
+            .Jobs.Should()
+            .NotContain(x => x.WorkflowId == wfSkip && JobContract.IsWorkflowCompletionFunction(x.Function));
+
+        await host.Persistence.ReclaimStalledTimeJobsAsync(ct);
+        await host.Persistence.ApplyParentTerminalRunConditionsAsync(parentId: null, ct);
+
+        (await host.Persistence.GetTimeJobByIdAsync(strandedCatch.Id, ct))!.Status.Should().Be(JobStatus.Skipped);
+        (await _DriveCompletionAsync(host.Persistence, wfSkip, ct)).Should().Be(JobWorkflowStatus.Succeeded);
+
+        // 2. Matching untimed child stranded Idle after parent Succeeded -> reclaim promotes it -> runs -> workflow ends Succeeded.
+        var matchingBuilder = JobWorkflow.Start(new WorkflowStepArgs("stranded-run", "root"));
+        matchingBuilder.Root.Then(new WorkflowStepArgs("stranded-run", "next"));
+        var wfRun = await host.Scheduler.EnqueueAsync(matchingBuilder.Build(), ct);
+
+        var peek2 = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs.Single(x => x.Id == wfRun);
+        var claimed2 = (await host.Persistence.QueueTimeJobsAsync([peek2], ct).ToArrayAsync(ct)).Single();
+        var strandedNext = claimed2.Children.Single();
+        await _CompleteRowAsync(host.Persistence, claimed2, JobStatus.InProgress, ct);
+        await _CompleteRowAsync(host.Persistence, claimed2, JobStatus.Succeeded, ct);
+
+        await _ExpireLeaseAsync(strandedNext.Id, ct);
+        await host.Persistence.ReclaimStalledTimeJobsAsync(ct);
+        await host.Persistence.ApplyParentTerminalRunConditionsAsync(parentId: null, ct);
+
+        var nextClaimed = (await host.Persistence.AcquireImmediateTimeJobsAsync([strandedNext.Id], ct)).Single();
+        await _CompleteRowAsync(host.Persistence, nextClaimed, JobStatus.Succeeded, ct);
+        (await _DriveCompletionAsync(host.Persistence, wfRun, ct)).Should().Be(JobWorkflowStatus.Succeeded);
+    }
+
+    [Fact]
     public virtual async Task reclaim_and_dead_node_settle_cancelled_workflow_members_across_every_policy()
     {
         var ct = AbortToken;

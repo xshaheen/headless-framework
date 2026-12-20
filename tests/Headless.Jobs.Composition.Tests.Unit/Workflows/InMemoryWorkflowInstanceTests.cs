@@ -342,6 +342,105 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task last_member_stranded_untimed_child_settled_by_reclaim_completes_workflow()
+    {
+        var clock = new FakeTimeProvider(_Start);
+        using var host = new HostBuilder()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton<TimeProvider>(clock);
+                services.AddHeadlessJobs(jobs =>
+                {
+                    jobs.AddModule<WorkflowInstanceTestModule>();
+                    jobs.ConfigureScheduler(s => s.LeaseDuration = TimeSpan.FromSeconds(10));
+                    jobs.DisableBackgroundServices();
+                });
+            })
+            .Build();
+        await host.StartAsync(AbortToken);
+
+        try
+        {
+            var scheduler = host.Services.GetRequiredService<IJobScheduler>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+
+            // 1. Mismatched untimed child stranded Idle after parent Succeeded -> reclaim skips it -> workflow ends Succeeded.
+            var mismatchedBuilder = JobWorkflow.Start(new WorkflowStepArgs("stranded-skip", "root"));
+            mismatchedBuilder.Root.Catch(new WorkflowStepArgs("stranded-skip", "catch"));
+            var wfSkip = await scheduler.EnqueueAsync(mismatchedBuilder.Build(), AbortToken);
+
+            var peek1 = (await store.GetEarliestTimeJobsAsync(AbortToken)).Jobs.Single(x => x.Id == wfSkip);
+            var claimed1 = (await store.QueueTimeJobsAsync([peek1], AbortToken).ToArrayAsync(AbortToken)).Single();
+            var strandedCatch = claimed1.Children.Single();
+            await _CompleteRowAsync(store, claimed1, JobStatus.InProgress, AbortToken);
+            await _CompleteRowAsync(store, claimed1, JobStatus.Succeeded, AbortToken);
+
+            // Advance past lease duration while owner stays alive (no executor skip write ran).
+            clock.Advance(TimeSpan.FromSeconds(15));
+            (await store.GetEarliestTimeJobsAsync(AbortToken))
+                .Jobs.Should()
+                .NotContain(x => x.WorkflowId == wfSkip && JobContract.IsWorkflowCompletionFunction(x.Function));
+
+            await store.ReclaimStalledTimeJobsAsync(AbortToken);
+            await store.ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken);
+
+            (await store.GetTimeJobByIdAsync(strandedCatch.Id, AbortToken))!.Status.Should().Be(JobStatus.Skipped);
+
+            await store.ReleaseWorkflowCompletionAsync(wfSkip, AbortToken);
+            var comp1Candidate = (await store.GetEarliestTimeJobsAsync(AbortToken)).Jobs.Single(x =>
+                x.WorkflowId == wfSkip && JobContract.IsWorkflowCompletionFunction(x.Function)
+            );
+            var comp1 = (
+                await store.QueueTimeJobsAsync([comp1Candidate], AbortToken).ToArrayAsync(AbortToken)
+            ).Single();
+            var res1 = await store.CompleteWorkflowAsync(
+                JobsLeaseTables.TimeJob(comp1.Id, comp1.Lease.Generation),
+                wfSkip,
+                AbortToken
+            );
+            res1.InstanceTransitioned.Should().BeTrue();
+            res1.FinalStatus.Should().Be(JobWorkflowStatus.Succeeded);
+
+            // 2. Matching untimed child stranded Idle after parent Succeeded -> reclaim promotes it -> runs -> workflow ends Succeeded.
+            var matchingBuilder = JobWorkflow.Start(new WorkflowStepArgs("stranded-run", "root"));
+            matchingBuilder.Root.Then(new WorkflowStepArgs("stranded-run", "next"));
+            var wfRun = await scheduler.EnqueueAsync(matchingBuilder.Build(), AbortToken);
+
+            var peek2 = (await store.GetEarliestTimeJobsAsync(AbortToken)).Jobs.Single(x => x.Id == wfRun);
+            var claimed2 = (await store.QueueTimeJobsAsync([peek2], AbortToken).ToArrayAsync(AbortToken)).Single();
+            var strandedNext = claimed2.Children.Single();
+            await _CompleteRowAsync(store, claimed2, JobStatus.InProgress, AbortToken);
+            await _CompleteRowAsync(store, claimed2, JobStatus.Succeeded, AbortToken);
+
+            clock.Advance(TimeSpan.FromSeconds(15));
+            await store.ReclaimStalledTimeJobsAsync(AbortToken);
+            await store.ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken);
+
+            var nextClaimed = (await store.AcquireImmediateTimeJobsAsync([strandedNext.Id], AbortToken)).Single();
+            await _CompleteRowAsync(store, nextClaimed, JobStatus.Succeeded, AbortToken);
+
+            await store.ReleaseWorkflowCompletionAsync(wfRun, AbortToken);
+            var comp2Candidate = (await store.GetEarliestTimeJobsAsync(AbortToken)).Jobs.Single(x =>
+                x.WorkflowId == wfRun && JobContract.IsWorkflowCompletionFunction(x.Function)
+            );
+            var comp2 = (
+                await store.QueueTimeJobsAsync([comp2Candidate], AbortToken).ToArrayAsync(AbortToken)
+            ).Single();
+            var res2 = await store.CompleteWorkflowAsync(
+                JobsLeaseTables.TimeJob(comp2.Id, comp2.Lease.Generation),
+                wfRun,
+                AbortToken
+            );
+            res2.InstanceTransitioned.Should().BeTrue();
+            res2.FinalStatus.Should().Be(JobWorkflowStatus.Succeeded);
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
+
     private static async Task _CompleteRowAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         TimeJobEntity row,
