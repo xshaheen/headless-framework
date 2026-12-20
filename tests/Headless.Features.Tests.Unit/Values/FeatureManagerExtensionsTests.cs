@@ -221,4 +221,187 @@ public sealed class FeatureManagerExtensionsTests : TestBase
     }
 
     #endregion EnsureEnabledAsync (multi-name)
+
+    #region GrantAsync / RevokeAsync
+
+    [Fact]
+    public async Task should_grant_and_revoke_single_feature_with_cancellation_token()
+    {
+        // when
+        await _featureManager.GrantAsync("Reports", FeatureValueProviderNames.Tenant, "t1", AbortToken);
+        await _featureManager.RevokeAsync("Billing", FeatureValueProviderNames.Edition, "e1", AbortToken);
+
+        // then
+        await _featureManager
+            .Received(1)
+            .SetAsync("Reports", "true", FeatureValueProviderNames.Tenant, "t1", forceToSet: true, AbortToken);
+        await _featureManager
+            .Received(1)
+            .SetAsync("Billing", "false", FeatureValueProviderNames.Edition, "e1", forceToSet: true, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_grant_and_revoke_batch_of_features_folding_duplicates()
+    {
+        // when
+        await _featureManager.GrantAsync(["A", "B", "A"], FeatureValueProviderNames.Tenant, "t1", AbortToken);
+        await _featureManager.RevokeAsync(["C", "D", "C"], FeatureValueProviderNames.Edition, "e1", AbortToken);
+
+        // then
+        await _featureManager
+            .Received(1)
+            .SetAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
+                    d.Count == 2 && d["A"] == "true" && d["B"] == "true"
+                ),
+                FeatureValueProviderNames.Tenant,
+                "t1",
+                forceToSet: true,
+                AbortToken
+            );
+        await _featureManager
+            .Received(1)
+            .SetAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
+                    d.Count == 2 && d["C"] == "false" && d["D"] == "false"
+                ),
+                FeatureValueProviderNames.Edition,
+                "e1",
+                forceToSet: true,
+                AbortToken
+            );
+    }
+
+    [Fact]
+    public async Task should_throw_when_batch_grant_or_revoke_names_or_element_is_null()
+    {
+        // when / then
+        var nullGrant = () =>
+            _featureManager.GrantAsync((IReadOnlyCollection<string>)null!, "Tenant", "t1", AbortToken);
+        var nullGrantElement = () => _featureManager.GrantAsync(["A", null!], "Tenant", "t1", AbortToken);
+        var nullRevoke = () =>
+            _featureManager.RevokeAsync((IReadOnlyCollection<string>)null!, "Tenant", "t1", AbortToken);
+        var nullRevokeElement = () => _featureManager.RevokeAsync(["A", null!], "Tenant", "t1", AbortToken);
+
+        await nullGrant.Should().ThrowAsync<ArgumentNullException>();
+        await nullGrantElement.Should().ThrowAsync<ArgumentNullException>();
+        await nullRevoke.Should().ThrowAsync<ArgumentNullException>();
+        await nullRevokeElement.Should().ThrowAsync<ArgumentNullException>();
+    }
+
+    #endregion GrantAsync / RevokeAsync
+
+    #region Scoped batch extensions
+
+    [Fact]
+    public async Task should_delegate_tenant_batch_extensions()
+    {
+        // given
+        string[] names = ["F1", "F2"];
+        Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["F1"] = "1", ["F2"] = null };
+        IReadOnlyList<FeatureValue> expected = [new("F1", "1")];
+        _featureManager.GetAllAsync(names, FeatureValueProviderNames.Tenant, "t1", false, AbortToken).Returns(expected);
+
+        // when
+        var read = await _featureManager.GetAllForTenantAsync(names, "t1", fallback: false, AbortToken);
+        await _featureManager.SetAllForTenantAsync(values, "t1", forceToSet: true, AbortToken);
+        await _featureManager.GrantToTenantAsync(names, "t1", AbortToken);
+        await _featureManager.RevokeFromTenantAsync(names, "t1", AbortToken);
+
+        // then
+        read.Should().BeSameAs(expected);
+        await _featureManager
+            .Received(1)
+            .SetAsync(values, FeatureValueProviderNames.Tenant, "t1", forceToSet: true, AbortToken);
+        await _featureManager
+            .Received(1)
+            .SetAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
+                    d.Count == 2 && d["F1"] == "true" && d["F2"] == "true"
+                ),
+                FeatureValueProviderNames.Tenant,
+                "t1",
+                forceToSet: true,
+                AbortToken
+            );
+        await _featureManager
+            .Received(1)
+            .SetAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
+                    d.Count == 2 && d["F1"] == "false" && d["F2"] == "false"
+                ),
+                FeatureValueProviderNames.Tenant,
+                "t1",
+                forceToSet: true,
+                AbortToken
+            );
+    }
+
+    [Fact]
+    public async Task should_delegate_edition_batch_extensions()
+    {
+        // given
+        string[] names = ["F1", "F2"];
+        Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["F1"] = "10" };
+        IReadOnlyList<FeatureValue> expected = [new("F1", "10")];
+        _featureManager
+            .GetAllAsync(names, FeatureValueProviderNames.Edition, "ed-1", false, AbortToken)
+            .Returns(expected);
+
+        // when
+        var read = await _featureManager.GetAllForEditionAsync(names, "ed-1", fallback: false, AbortToken);
+        await _featureManager.SetAllForEditionAsync(values, "ed-1", forceToSet: true, AbortToken);
+        await _featureManager.GrantToEditionAsync(names, "ed-1", AbortToken);
+        await _featureManager.RevokeFromEditionAsync(names, "ed-1", AbortToken);
+
+        // then
+        read.Should().BeSameAs(expected);
+        await _featureManager
+            .Received(1)
+            .SetAsync(values, FeatureValueProviderNames.Edition, "ed-1", forceToSet: true, AbortToken);
+        await _featureManager
+            .Received(1)
+            .SetAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
+                    d.Count == 2 && d["F1"] == "true" && d["F2"] == "true"
+                ),
+                FeatureValueProviderNames.Edition,
+                "ed-1",
+                forceToSet: true,
+                AbortToken
+            );
+        await _featureManager
+            .Received(1)
+            .SetAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
+                    d.Count == 2 && d["F1"] == "false" && d["F2"] == "false"
+                ),
+                FeatureValueProviderNames.Edition,
+                "ed-1",
+                forceToSet: true,
+                AbortToken
+            );
+    }
+
+    [Fact]
+    public async Task should_delegate_default_value_named_batch_extension()
+    {
+        // given
+        string[] names = ["F1", "F2"];
+        IReadOnlyList<FeatureValue> expected = [new("F1", "true")];
+        _featureManager
+            .GetAllAsync(names, FeatureValueProviderNames.DefaultValue, null, false, AbortToken)
+            .Returns(expected);
+
+        // when
+        var read = await _featureManager.GetAllDefaultAsync(names, fallback: false, AbortToken);
+
+        // then
+        read.Should().BeSameAs(expected);
+        await _featureManager
+            .Received(1)
+            .GetAllAsync(names, FeatureValueProviderNames.DefaultValue, null, false, AbortToken);
+    }
+
+    #endregion Scoped batch extensions
 }

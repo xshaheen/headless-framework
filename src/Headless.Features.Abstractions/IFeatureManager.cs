@@ -78,6 +78,22 @@ public interface IFeatureManager
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>Gets the values of a set of named features for the given provider and key.</summary>
+    /// <param name="featureNames">The feature names to resolve. Duplicate names resolve once.</param>
+    /// <param name="providerName">The provider to query.</param>
+    /// <param name="providerKey">Provider-specific key. When <see langword="null"/>, the provider uses its default logic.</param>
+    /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for features with no value in <paramref name="providerName"/>.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>A read-only list of <see cref="FeatureValue"/> instances for the requested features that resolved.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="featureNames"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+    Task<IReadOnlyList<FeatureValue>> GetAllAsync(
+        IReadOnlyCollection<string> featureNames,
+        string providerName,
+        string? providerKey = null,
+        bool fallback = true,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Sets the value of a feature for the given provider and key.</summary>
     /// <param name="name">The feature name.</param>
     /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>

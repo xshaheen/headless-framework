@@ -242,6 +242,147 @@ public sealed class FeatureManagerTests : TestBase
     }
 
     [Fact]
+    public async Task should_resolve_named_features_for_provider_with_fallback()
+    {
+        // given — chain is Top -> Scoped -> Fallback; requesting Scoped skips Top and falls back to Fallback
+        var top = Substitute.For<IFeatureValueProvider>();
+        top.Name.Returns("Top");
+        var scoped = Substitute.For<IFeatureValueProvider>();
+        scoped.Name.Returns("Scoped");
+        var lower = Substitute.For<IFeatureValueProvider>();
+        lower.Name.Returns("Fallback");
+        _valueProviderManager.ValueProviders.Returns([top, scoped, lower]);
+
+        var fromScoped = new FeatureDefinition("FromScoped");
+        var fromLower = new FeatureDefinition("FromLower");
+        var notRequested = new FeatureDefinition("NotRequested");
+        _definitionManager.GetFeaturesAsync(AbortToken).Returns([fromScoped, fromLower, notRequested]);
+
+        scoped
+            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), "scope-1", AbortToken)
+            .Returns(static callInfo =>
+                [
+                    .. callInfo
+                        .ArgAt<FeatureDefinition[]>(0)
+                        .Select(static d => new FeatureValue(
+                            d.Name,
+                            string.Equals(d.Name, "FromScoped", StringComparison.Ordinal) ? "s" : null
+                        )),
+                ]
+            );
+        lower
+            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), null, AbortToken)
+            .Returns(static callInfo =>
+                [
+                    .. callInfo
+                        .ArgAt<FeatureDefinition[]>(0)
+                        .Select(static d => new FeatureValue(
+                            d.Name,
+                            string.Equals(d.Name, "FromLower", StringComparison.Ordinal) ? "f" : null
+                        )),
+                ]
+            );
+
+        // when
+        var values = await _sut.GetAllAsync(
+            ["FromScoped", "FromLower", "FromScoped", "Undefined"],
+            "Scoped",
+            "scope-1",
+            fallback: true,
+            AbortToken
+        );
+
+        // then
+        values
+            .Should()
+            .Equal(
+                new FeatureValue("FromScoped", "s", new FeatureValueProvider("Scoped", "scope-1")),
+                new FeatureValue("FromLower", "f", new FeatureValueProvider("Fallback", null))
+            );
+        await top.DidNotReceive()
+            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+        await scoped
+            .Received(1)
+            .GetAllAsync(Arg.Is<FeatureDefinition[]>(static d => d.Length == 2), "scope-1", AbortToken);
+        await lower
+            .Received(1)
+            .GetAllAsync(
+                Arg.Is<FeatureDefinition[]>(static d => d.Length == 1 && d[0].Name == "FromLower"),
+                null,
+                AbortToken
+            );
+    }
+
+    [Fact]
+    public async Task should_resolve_named_features_for_provider_without_fallback()
+    {
+        // given
+        var scoped = Substitute.For<IFeatureValueProvider>();
+        scoped.Name.Returns("Scoped");
+        var lower = Substitute.For<IFeatureValueProvider>();
+        lower.Name.Returns("Fallback");
+        _valueProviderManager.ValueProviders.Returns([scoped, lower]);
+
+        var fromScoped = new FeatureDefinition("FromScoped");
+        var fromLower = new FeatureDefinition("FromLower");
+        _definitionManager.GetFeaturesAsync(AbortToken).Returns([fromScoped, fromLower]);
+
+        scoped
+            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), "scope-1", AbortToken)
+            .Returns([new FeatureValue("FromScoped", "s"), new FeatureValue("FromLower", null)]);
+
+        // when
+        var values = await _sut.GetAllAsync(
+            ["FromScoped", "FromLower"],
+            "Scoped",
+            "scope-1",
+            fallback: false,
+            AbortToken
+        );
+
+        // then
+        values.Should().Equal(new FeatureValue("FromScoped", "s", new FeatureValueProvider("Scoped", "scope-1")));
+        await lower
+            .DidNotReceive()
+            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_return_empty_when_scoped_batch_read_is_empty_or_unmatched()
+    {
+        // when — empty names skips definition read
+        var empty = await _sut.GetAllAsync([], "Provider1", "key", fallback: true, AbortToken);
+
+        // then
+        empty.Should().BeEmpty();
+        await _definitionManager.DidNotReceive().GetFeaturesAsync(Arg.Any<CancellationToken>());
+
+        // given — undefined names returns empty without querying providers
+        _definitionManager.GetFeaturesAsync(AbortToken).Returns([new FeatureDefinition("Defined")]);
+
+        // when
+        var undefined = await _sut.GetAllAsync(["Missing"], "Provider1", "key", fallback: true, AbortToken);
+
+        // then
+        undefined.Should().BeEmpty();
+        await _provider
+            .DidNotReceive()
+            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_throw_when_scoped_batch_read_arguments_are_null()
+    {
+        // when / then
+        var nullNames = () =>
+            _sut.GetAllAsync((IReadOnlyCollection<string>)null!, "Provider1", cancellationToken: AbortToken);
+        var nullProvider = () => _sut.GetAllAsync([], null!, cancellationToken: AbortToken);
+
+        await nullNames.Should().ThrowAsync<ArgumentNullException>();
+        await nullProvider.Should().ThrowAsync<ArgumentNullException>();
+    }
+
+    [Fact]
     public async Task should_publish_the_changed_name_and_scope_after_a_write()
     {
         // given

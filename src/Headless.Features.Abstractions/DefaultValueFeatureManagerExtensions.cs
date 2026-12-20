@@ -38,4 +38,26 @@ public static class DefaultValueFeatureManagerExtensions
             cancellationToken
         );
     }
+
+    /// <summary>Gets the values of a named set of features from the default-value provider.</summary>
+    /// <param name="featureManager">The feature manager.</param>
+    /// <param name="featureNames">The feature names to resolve. Duplicate names resolve once.</param>
+    /// <param name="fallback">When <see langword="true"/>, falls back to other providers if the default-value provider has no value for a feature.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>A read-only list of <see cref="FeatureValue"/> instances for the requested features that resolved.</returns>
+    public static Task<IReadOnlyList<FeatureValue>> GetAllDefaultAsync(
+        this IFeatureManager featureManager,
+        IReadOnlyCollection<string> featureNames,
+        bool fallback = true,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return featureManager.GetAllAsync(
+            featureNames,
+            FeatureValueProviderNames.DefaultValue,
+            providerKey: null,
+            fallback,
+            cancellationToken
+        );
+    }
 }

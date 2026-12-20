@@ -177,6 +177,31 @@ public sealed class DefaultSettingManagerExtensionsTests : TestBase
         await _settingManager.Received(1).GetAllAsync(SettingValueProviderNames.DefaultValue, null, false, AbortToken);
     }
 
+    [Fact]
+    public async Task should_get_named_batch_from_default_provider()
+    {
+        // given
+        string[] settingNames = ["Setting1", "Setting2"];
+        List<SettingValue> expectedValues = [new("Setting1", "value1")];
+
+        _settingManager
+            .GetAllAsync(settingNames, SettingValueProviderNames.DefaultValue, null, false, AbortToken)
+            .Returns(expectedValues);
+
+        // when
+        var result = await _settingManager.GetAllDefaultAsync(
+            settingNames,
+            fallback: false,
+            cancellationToken: AbortToken
+        );
+
+        // then
+        result.Should().BeEquivalentTo(expectedValues);
+        await _settingManager
+            .Received(1)
+            .GetAllAsync(settingNames, SettingValueProviderNames.DefaultValue, null, false, AbortToken);
+    }
+
     #endregion
 
     private sealed class TestSettings

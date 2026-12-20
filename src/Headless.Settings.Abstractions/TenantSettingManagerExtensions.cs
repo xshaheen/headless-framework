@@ -172,6 +172,28 @@ public static class TenantSettingManagerExtensions
             return settingManager.GetAllAsync(SettingValueProviderNames.Tenant, tenantId, fallback, cancellationToken);
         }
 
+        /// <summary>Returns a named set of setting values from the <see cref="SettingValueProviderNames.Tenant"/> provider scoped to the specified tenant.</summary>
+        /// <param name="tenantId">The identifier of the tenant whose settings are retrieved.</param>
+        /// <param name="settingNames">The setting names to resolve. Duplicate names resolve once.</param>
+        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a tenant value.</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        /// <returns>A read-only list of <see cref="SettingValue"/> instances for the requested settings that resolved.</returns>
+        public Task<IReadOnlyList<SettingValue>> GetAllForTenantAsync(
+            string tenantId,
+            IReadOnlyCollection<string> settingNames,
+            bool fallback = true,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return settingManager.GetAllAsync(
+                settingNames,
+                SettingValueProviderNames.Tenant,
+                tenantId,
+                fallback,
+                cancellationToken
+            );
+        }
+
         /// <summary>Returns all setting values from the <see cref="SettingValueProviderNames.Tenant"/> provider scoped to the ambient current tenant.</summary>
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a value for the current tenant.</param>
         /// <param name="cancellationToken">The abort token.</param>
@@ -182,6 +204,26 @@ public static class TenantSettingManagerExtensions
         )
         {
             return settingManager.GetAllAsync(
+                SettingValueProviderNames.Tenant,
+                providerKey: null,
+                fallback,
+                cancellationToken
+            );
+        }
+
+        /// <summary>Returns a named set of setting values from the <see cref="SettingValueProviderNames.Tenant"/> provider scoped to the ambient current tenant.</summary>
+        /// <param name="settingNames">The setting names to resolve. Duplicate names resolve once.</param>
+        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a value for the current tenant.</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        /// <returns>A read-only list of <see cref="SettingValue"/> instances for the requested settings that resolved.</returns>
+        public Task<IReadOnlyList<SettingValue>> GetAllForCurrentTenantAsync(
+            IReadOnlyCollection<string> settingNames,
+            bool fallback = true,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return settingManager.GetAllAsync(
+                settingNames,
                 SettingValueProviderNames.Tenant,
                 providerKey: null,
                 fallback,
@@ -326,6 +368,81 @@ public static class TenantSettingManagerExtensions
             return tenantId is not null
                 ? settingManager.SetForTenantAsync(tenantId, name, value, forceToSet, cancellationToken)
                 : settingManager.SetGlobalAsync(name, value, cancellationToken);
+        }
+
+        /// <summary>
+        /// Persists several string setting values scoped to the specified tenant as one batch, announced in one
+        /// <see cref="SettingChangedMessage"/>.
+        /// </summary>
+        /// <param name="tenantId">The identifier of the tenant for which the settings are stored.</param>
+        /// <param name="values">
+        /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
+        /// writes nothing and announces nothing.
+        /// </param>
+        /// <param name="forceToSet">When <see langword="true"/>, stores each value even when it equals the inherited fallback value.</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        public Task SetAllForTenantAsync(
+            string tenantId,
+            IReadOnlyDictionary<string, string?> values,
+            bool forceToSet = false,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return settingManager.SetAsync(
+                values,
+                SettingValueProviderNames.Tenant,
+                tenantId,
+                forceToSet,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Persists several string setting values scoped to the ambient current tenant as one batch, announced in one
+        /// <see cref="SettingChangedMessage"/>.
+        /// </summary>
+        /// <param name="values">
+        /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
+        /// writes nothing and announces nothing.
+        /// </param>
+        /// <param name="forceToSet">When <see langword="true"/>, stores each value even when it equals the inherited fallback value.</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        public Task SetAllForCurrentTenantAsync(
+            IReadOnlyDictionary<string, string?> values,
+            bool forceToSet = false,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return settingManager.SetAsync(
+                values,
+                SettingValueProviderNames.Tenant,
+                providerKey: null,
+                forceToSet,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Persists several string setting values scoped to the specified tenant as one batch, or at the global scope
+        /// when <paramref name="tenantId"/> is <see langword="null"/>.
+        /// </summary>
+        /// <param name="tenantId">The identifier of the tenant, or <see langword="null"/> to write at global scope.</param>
+        /// <param name="values">
+        /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
+        /// writes nothing and announces nothing.
+        /// </param>
+        /// <param name="forceToSet">When <see langword="true"/>, stores each value even when it equals the inherited fallback value.</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        public Task SetAllForTenantOrGlobalAsync(
+            string? tenantId,
+            IReadOnlyDictionary<string, string?> values,
+            bool forceToSet = false,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return tenantId is not null
+                ? settingManager.SetAllForTenantAsync(tenantId, values, forceToSet, cancellationToken)
+                : settingManager.SetAllGlobalAsync(values, cancellationToken);
         }
     }
 }
