@@ -12,37 +12,56 @@ namespace Headless.Messaging;
 /// <item><description>Successful operations with <see cref="Succeeded"/> = true.</description></item>
 /// <item><description>Failed operations with <see cref="Succeeded"/> = false, along with an <see cref="Exception"/> and optional <see cref="OperateError"/> details.</description></item>
 /// </list>
-/// Use the static <see cref="Success"/> property for successful results, or the static <see cref="Failed"/> method for failures.
+/// Use the static <see cref="Success"/> property for successful results, or the static <see cref="Failed"/>,
+/// <see cref="BrokerUnreachable"/>, or <see cref="Permanent"/> methods for failures.
 /// </remarks>
-/// <remarks>
-/// Initializes a new instance of the <see cref="OperateResult"/> struct with the specified status and optional error information.
-/// </remarks>
-/// <param name="succeeded">A value indicating whether the operation succeeded.</param>
-/// <param name="exception">The exception that occurred during the operation, or null if successful.</param>
-/// <param name="error">Additional error details, or null if no structured error information is available.</param>
-/// <param name="isBrokerUnreachable">
-/// Whether the operation failed because the broker could not be reached, as opposed to the broker refusing it.
-/// </param>
 [PublicAPI]
-public readonly struct OperateResult(
-    bool succeeded,
-    Exception? exception = null,
-    OperateError? error = null,
-    bool isBrokerUnreachable = false
-) : IEquatable<OperateResult>
+public readonly struct OperateResult : IEquatable<OperateResult>
 {
-    private readonly OperateError? _operateError = error;
+    private readonly OperateError? _operateError;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="OperateResult"/> struct with the specified status and optional error information.
+    /// </summary>
+    /// <param name="succeeded">A value indicating whether the operation succeeded.</param>
+    /// <param name="exception">The exception that occurred during the operation, or null if successful.</param>
+    /// <param name="error">Additional error details, or null if no structured error information is available.</param>
+    /// <param name="isBrokerUnreachable">
+    /// Whether the operation failed because the broker could not be reached, as opposed to the broker refusing it.
+    /// </param>
+    public OperateResult(
+        bool succeeded,
+        Exception? exception = null,
+        OperateError? error = null,
+        bool isBrokerUnreachable = false
+    )
+        : this(succeeded, exception, error, isBrokerUnreachable, isPermanent: false) { }
+
+    private OperateResult(
+        bool succeeded,
+        Exception? exception,
+        OperateError? error,
+        bool isBrokerUnreachable,
+        bool isPermanent
+    )
+    {
+        Succeeded = succeeded;
+        Exception = exception;
+        _operateError = error;
+        IsBrokerUnreachable = isBrokerUnreachable;
+        IsPermanent = isPermanent;
+    }
 
     /// <summary>
     /// Gets or sets a value indicating whether the operation succeeded.
     /// </summary>
-    public bool Succeeded { get; } = succeeded;
+    public bool Succeeded { get; }
 
     /// <summary>
     /// Gets or sets the exception that occurred during the operation.
     /// This is typically populated when <see cref="Succeeded"/> is false.
     /// </summary>
-    public Exception? Exception { get; } = exception;
+    public Exception? Exception { get; }
 
     /// <summary>
     /// Gets whether the operation failed because the broker could not be reached: a connection, socket, or timeout
@@ -53,7 +72,19 @@ public readonly struct OperateResult(
     /// Only these failures count toward the host's broker reachability, so one message the broker refuses cannot take
     /// a host out of readiness. A transport sets it with <see cref="BrokerUnreachable" />.
     /// </remarks>
-    public bool IsBrokerUnreachable { get; } = isBrokerUnreachable;
+    public bool IsBrokerUnreachable { get; }
+
+    /// <summary>
+    /// Gets whether the broker refused the operation for a reason no resend of the same message can fix, such as a body
+    /// over the broker's size limit or credentials not allowed to publish to the destination.
+    /// </summary>
+    /// <remarks>
+    /// A stored publish whose send returns a permanent result ends <c>Failed</c> after that one attempt, without
+    /// consulting the retry strategy, and its terminal callback reports a permanent failure. Connectivity failures,
+    /// timeouts, throttling, and a destination that does not exist yet are never permanent: they can succeed on a
+    /// later attempt. A transport sets it with <see cref="Permanent" />.
+    /// </remarks>
+    public bool IsPermanent { get; }
 
     /// <summary>
     /// Gets a static <see cref="OperateResult"/> representing a successful operation.
@@ -84,6 +115,18 @@ public readonly struct OperateResult(
     }
 
     /// <summary>
+    /// Creates a failed <see cref="OperateResult"/> for an operation the broker refused for good, which the outbox ends
+    /// without retrying (see <see cref="IsPermanent" />).
+    /// </summary>
+    /// <param name="ex">The broker's refusal.</param>
+    /// <param name="errors">Optional structured error information describing the failure.</param>
+    /// <returns>A failed <see cref="OperateResult"/> with <see cref="IsPermanent" /> set.</returns>
+    public static OperateResult Permanent(Exception ex, OperateError? errors = null)
+    {
+        return new(succeeded: false, ex, errors, isBrokerUnreachable: false, isPermanent: true);
+    }
+
+    /// <summary>
     /// Returns a string representation of the operation result.
     /// </summary>
     /// <returns>
@@ -104,6 +147,7 @@ public readonly struct OperateResult(
     {
         return Succeeded == other.Succeeded
             && IsBrokerUnreachable == other.IsBrokerUnreachable
+            && IsPermanent == other.IsPermanent
             && ReferenceEquals(Exception, other.Exception)
             && Nullable.Equals(_operateError, other._operateError);
     }
@@ -120,7 +164,7 @@ public readonly struct OperateResult(
     /// <returns>A hash code combining the error, success status, and exception information.</returns>
     public override int GetHashCode()
     {
-        return HashCode.Combine(_operateError, Succeeded, IsBrokerUnreachable, Exception);
+        return HashCode.Combine(_operateError, Succeeded, IsBrokerUnreachable, IsPermanent, Exception);
     }
 
     public static bool operator ==(OperateResult left, OperateResult right) => left.Equals(right);
