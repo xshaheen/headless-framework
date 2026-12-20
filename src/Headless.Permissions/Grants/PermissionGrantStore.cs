@@ -1025,15 +1025,7 @@ public sealed class PermissionGrantStore(
             return;
         }
 
-        // Issued together so a networked cache pipelines them instead of paying one round trip per entry in turn.
-        var inserts = new List<Task<bool>>(cacheItems.Count);
-
-        foreach (var (cacheKey, cacheItem) in cacheItems)
-        {
-            inserts.Add(cache.TryInsertAsync(cacheKey, cacheItem, _cacheExpiration, cancellationToken).AsTask());
-        }
-
-        await Task.WhenAll(inserts).ConfigureAwait(false);
+        await cache.TryInsertAllAsync(cacheItems, _cacheExpiration, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<Dictionary<string, PermissionGrantStatus>> _GetCachedItemsAsync(

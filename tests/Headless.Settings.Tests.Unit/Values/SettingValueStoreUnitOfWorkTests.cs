@@ -37,13 +37,12 @@ public sealed class SettingValueStoreUnitOfWorkTests : TestBase
                 )
             );
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<SettingValueCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, SettingValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(ValueTask.FromResult(true));
+            .Returns(call => ValueTask.FromResult(call.ArgAt<IDictionary<string, SettingValueCacheItem>>(0).Count));
 
         _sut = new SettingValueStore(
             _repository,
@@ -258,17 +257,10 @@ public sealed class SettingValueStoreUnitOfWorkTests : TestBase
         return _cache
             .ReceivedCalls()
             .Where(call =>
-                string.Equals(
-                    call.GetMethodInfo().Name,
-                    nameof(ICache<SettingValueCacheItem>.TryInsertAsync),
-                    StringComparison.Ordinal
-                )
+                string.Equals(call.GetMethodInfo().Name, nameof(ICache<>.TryInsertAllAsync), StringComparison.Ordinal)
             )
-            .ToDictionary(
-                call => (string)call.GetArguments()[0]!,
-                call => ((SettingValueCacheItem)call.GetArguments()[1]!).Value,
-                StringComparer.Ordinal
-            );
+            .SelectMany(call => (IDictionary<string, SettingValueCacheItem>)call.GetArguments()[0]!)
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.Ordinal);
     }
 
     private static string _CacheKey(string name)

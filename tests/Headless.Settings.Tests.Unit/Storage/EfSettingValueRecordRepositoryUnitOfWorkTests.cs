@@ -33,13 +33,12 @@ public sealed class EfSettingValueRecordRepositoryUnitOfWorkTests
             .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<string, CacheValue<SettingValueCacheItem>>(StringComparer.Ordinal));
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<SettingValueCacheItem>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, SettingValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(true);
+            .Returns(call => call.ArgAt<IDictionary<string, SettingValueCacheItem>>(0).Count);
 
         services.AddHeadlessSettings(setup => setup.UseEntityFramework<SettingsDbContext>());
         services.AddSingleton(_cache);
@@ -102,9 +101,8 @@ public sealed class EfSettingValueRecordRepositoryUnitOfWorkTests
     {
         _cache
             .When(x =>
-                x.TryInsertAsync(
-                    Arg.Any<string>(),
-                    Arg.Any<SettingValueCacheItem>(),
+                x.TryInsertAllAsync(
+                    Arg.Any<IDictionary<string, SettingValueCacheItem>>(),
                     Arg.Any<TimeSpan?>(),
                     Arg.Any<CancellationToken>()
                 )
@@ -141,11 +139,13 @@ public sealed class EfSettingValueRecordRepositoryUnitOfWorkTests
         _cache.ReceivedCalls().Should().BeEmpty();
         await unit.CompleteAsync(AbortToken);
 
+        var expectedKey = SettingValueCacheItem.CalculateCacheKey(name, "Tenant", "t1");
         await _cache
             .Received(1)
-            .TryInsertAsync(
-                SettingValueCacheItem.CalculateCacheKey(name, "Tenant", "t1"),
-                Arg.Is<SettingValueCacheItem>(item => item.Value == "light"),
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, SettingValueCacheItem>>(items =>
+                    items.ContainsKey(expectedKey) && items[expectedKey].Value == "light"
+                ),
                 Arg.Any<TimeSpan?>(),
                 CancellationToken.None
             );
@@ -189,7 +189,11 @@ public sealed class EfSettingValueRecordRepositoryUnitOfWorkTests
         var key = SettingValueCacheItem.CalculateCacheKey("App.Theme", "Tenant", "t1");
         await _cache
             .Received(3)
-            .TryInsertAsync(key, Arg.Any<SettingValueCacheItem>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>());
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, SettingValueCacheItem>>(items => items.ContainsKey(key)),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -202,14 +206,19 @@ public sealed class EfSettingValueRecordRepositoryUnitOfWorkTests
         var written = new List<string?>();
         _cache
             .When(x =>
-                x.TryInsertAsync(
-                    key,
-                    Arg.Any<SettingValueCacheItem>(),
+                x.TryInsertAllAsync(
+                    Arg.Any<IDictionary<string, SettingValueCacheItem>>(),
                     Arg.Any<TimeSpan?>(),
                     Arg.Any<CancellationToken>()
                 )
             )
-            .Do(call => written.Add(call.Arg<SettingValueCacheItem>().Value));
+            .Do(call =>
+            {
+                if (call.ArgAt<IDictionary<string, SettingValueCacheItem>>(0).TryGetValue(key, out var item))
+                {
+                    written.Add(item.Value);
+                }
+            });
 
         // when the row is inserted, updated, saved in a batch, and deleted outside a unit
         await Repository.InsertAsync(value, AbortToken);

@@ -89,7 +89,11 @@ public sealed class PermissionGrantStoreTests : TestBase
                     new Dictionary<string, CacheValue<PermissionGrantCacheItem>>(StringComparer.Ordinal)
                 )
             );
-        _cache.TryInsertAsync(default!, default, default, AbortToken).ReturnsForAnyArgs(ValueTask.FromResult(true));
+        _cache
+            .TryInsertAllAsync(default!, default, AbortToken)
+            .ReturnsForAnyArgs(call =>
+                ValueTask.FromResult(call.ArgAt<IDictionary<string, PermissionGrantCacheItem>>(0).Count)
+            );
 
         _sut = new PermissionGrantStore(
             _definitionManager,
@@ -189,9 +193,10 @@ public sealed class PermissionGrantStoreTests : TestBase
         result.Should().Be(PermissionGrantStatus.Granted);
         await _cache
             .Received(1)
-            .TryInsertAsync(
-                cacheKey,
-                Arg.Is<PermissionGrantCacheItem>(static x => x.IsGranted == true),
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, PermissionGrantCacheItem>>(items =>
+                    items.ContainsKey(cacheKey) && items[cacheKey].IsGranted == true
+                ),
                 Arg.Any<TimeSpan>(),
                 AbortToken
             );
@@ -279,14 +284,12 @@ public sealed class PermissionGrantStoreTests : TestBase
         result.Should().HaveCount(2);
         await _cache
             .Received(1)
-            .TryInsertAsync(cacheKey2, Arg.Any<PermissionGrantCacheItem>(), Arg.Any<TimeSpan>(), AbortToken);
-        await _cache
-            .DidNotReceive()
-            .TryInsertAsync(
-                cacheKey1,
-                Arg.Any<PermissionGrantCacheItem>(),
-                Arg.Any<TimeSpan?>(),
-                Arg.Any<CancellationToken>()
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, PermissionGrantCacheItem>>(items =>
+                    items.ContainsKey(cacheKey2) && !items.ContainsKey(cacheKey1)
+                ),
+                Arg.Any<TimeSpan>(),
+                AbortToken
             );
     }
 
@@ -914,17 +917,10 @@ public sealed class PermissionGrantStoreTests : TestBase
         return _cache
             .ReceivedCalls()
             .Where(static call =>
-                string.Equals(
-                    call.GetMethodInfo().Name,
-                    nameof(ICache<PermissionGrantCacheItem>.TryInsertAsync),
-                    StringComparison.Ordinal
-                )
+                string.Equals(call.GetMethodInfo().Name, nameof(ICache<>.TryInsertAllAsync), StringComparison.Ordinal)
             )
-            .ToDictionary(
-                static call => (string)call.GetArguments()[0]!,
-                static call => ((PermissionGrantCacheItem)call.GetArguments()[1]!).IsGranted,
-                StringComparer.Ordinal
-            );
+            .SelectMany(static call => (IDictionary<string, PermissionGrantCacheItem>)call.GetArguments()[0]!)
+            .ToDictionary(static pair => pair.Key, static pair => pair.Value.IsGranted, StringComparer.Ordinal);
     }
 
     private static PermissionGrantRecord _Record(

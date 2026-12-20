@@ -37,13 +37,12 @@ public sealed class FeatureValueStoreTests : TestBase
                 )
             );
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<FeatureValueCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, FeatureValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(ValueTask.FromResult(true));
+            .Returns(call => ValueTask.FromResult(call.ArgAt<IDictionary<string, FeatureValueCacheItem>>(0).Count));
 
         _sut = new FeatureValueStore(
             _definitionManager,
@@ -114,9 +113,8 @@ public sealed class FeatureValueStoreTests : TestBase
             )
             .Returns("committed");
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<FeatureValueCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, FeatureValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
@@ -154,9 +152,8 @@ public sealed class FeatureValueStoreTests : TestBase
             .FindAllAsync("Theme", "Tenant", "t1", AbortToken)
             .Returns([new FeatureValueRecord(Guid.NewGuid(), "Theme", "Dark", "Tenant", "t1")]);
         _cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<FeatureValueCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, FeatureValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
@@ -245,17 +242,10 @@ public sealed class FeatureValueStoreTests : TestBase
         result.Should().Be("value-a");
         await _cache
             .Received(1)
-            .TryInsertAsync(
-                requestedKey,
-                Arg.Is<FeatureValueCacheItem>(x => x.Value == "value-a"),
-                Arg.Any<TimeSpan?>(),
-                AbortToken
-            );
-        await _cache
-            .Received(1)
-            .TryInsertAsync(
-                otherKey,
-                Arg.Is<FeatureValueCacheItem>(x => x.Value == "value-b"),
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, FeatureValueCacheItem>>(items =>
+                    items.Count == 2 && items[requestedKey].Value == "value-a" && items[otherKey].Value == "value-b"
+                ),
                 Arg.Any<TimeSpan?>(),
                 AbortToken
             );
@@ -283,9 +273,10 @@ public sealed class FeatureValueStoreTests : TestBase
         result.Should().BeNull();
         await _cache
             .Received(1)
-            .TryInsertAsync(
-                cacheKey,
-                Arg.Is<FeatureValueCacheItem>(x => x.Value == null),
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, FeatureValueCacheItem>>(items =>
+                    items.ContainsKey(cacheKey) && items[cacheKey].Value == null
+                ),
                 Arg.Any<TimeSpan?>(),
                 AbortToken
             );
@@ -371,21 +362,15 @@ public sealed class FeatureValueStoreTests : TestBase
         result.Should().Contain(static v => v.Name == "FeatureB" && v.Value == "db-b");
 
         // and — the miss was cached together with the load
+        var keyB = FeatureValueCacheItem.CalculateCacheKey("FeatureB", providerName, providerKey);
         await _cache
             .Received(1)
-            .TryInsertAsync(
-                FeatureValueCacheItem.CalculateCacheKey("FeatureB", providerName, providerKey),
-                Arg.Is<FeatureValueCacheItem>(static x => x.Value == "db-b"),
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, FeatureValueCacheItem>>(items =>
+                    items.Count == 1 && items[keyB].Value == "db-b" && !items.ContainsKey(keyA)
+                ),
                 Arg.Any<TimeSpan?>(),
                 AbortToken
-            );
-        await _cache
-            .DidNotReceive()
-            .TryInsertAsync(
-                FeatureValueCacheItem.CalculateCacheKey("FeatureA", providerName, providerKey),
-                Arg.Any<FeatureValueCacheItem>(),
-                Arg.Any<TimeSpan?>(),
-                Arg.Any<CancellationToken>()
             );
     }
 
@@ -841,12 +826,9 @@ public sealed class FeatureValueStoreTests : TestBase
         return _cache
             .ReceivedCalls()
             .Where(call =>
-                string.Equals(call.GetMethodInfo().Name, nameof(ICache.TryInsertAsync), StringComparison.Ordinal)
+                string.Equals(call.GetMethodInfo().Name, nameof(ICache.TryInsertAllAsync), StringComparison.Ordinal)
             )
-            .ToDictionary(
-                call => (string)call.GetArguments()[0]!,
-                call => ((FeatureValueCacheItem)call.GetArguments()[1]!).Value,
-                StringComparer.Ordinal
-            );
+            .SelectMany(call => (IDictionary<string, FeatureValueCacheItem>)call.GetArguments()[0]!)
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.Ordinal);
     }
 }

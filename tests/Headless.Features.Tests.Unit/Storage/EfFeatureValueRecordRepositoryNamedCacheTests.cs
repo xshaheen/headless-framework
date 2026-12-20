@@ -30,13 +30,12 @@ public sealed class EfFeatureValueRecordRepositoryNamedCacheTests : TestBase
             .GetAllAsync<FeatureValueCacheItem>(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<string, CacheValue<FeatureValueCacheItem>>(StringComparer.Ordinal));
         _namedCache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<FeatureValueCacheItem>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, FeatureValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(true);
+            .Returns(call => call.ArgAt<IDictionary<string, FeatureValueCacheItem>>(0).Count);
 
         var cacheProvider = Substitute.For<ICacheProvider>();
         cacheProvider.GetCache(_CacheName).Returns(_namedCache);
@@ -83,7 +82,11 @@ public sealed class EfFeatureValueRecordRepositoryNamedCacheTests : TestBase
         // then
         await _namedCache
             .Received(4)
-            .TryInsertAsync(key, Arg.Any<FeatureValueCacheItem>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>());
+            .TryInsertAllAsync(
+                Arg.Is<IDictionary<string, FeatureValueCacheItem>>(items => items.ContainsKey(key)),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            );
         _defaultCache.ReceivedCalls().Should().BeEmpty();
     }
 

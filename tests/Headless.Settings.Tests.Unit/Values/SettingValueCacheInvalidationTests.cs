@@ -69,9 +69,8 @@ public sealed class SettingValueCacheInvalidationTests : TestBase
             .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<string, CacheValue<SettingValueCacheItem>>(StringComparer.Ordinal));
         cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<SettingValueCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, SettingValueCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )

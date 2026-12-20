@@ -144,6 +144,25 @@ public sealed class ScopedCache<T> : ICache<T>
     }
 
     /// <inheritdoc />
+    public ValueTask<int> TryInsertAllAsync(
+        IDictionary<string, T> value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(value);
+        var scopePrefix = _Prefix();
+        var scoped = new Dictionary<string, T>(value.Count, StringComparer.Ordinal);
+
+        foreach (var (key, val) in value)
+        {
+            scoped[string.Concat(scopePrefix, key)] = val;
+        }
+
+        return _cache.TryInsertAllAsync(scoped, expiration, cancellationToken);
+    }
+
+    /// <inheritdoc />
     public ValueTask<bool> TryReplaceAsync(
         string key,
         T? value,

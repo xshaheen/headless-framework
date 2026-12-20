@@ -108,9 +108,8 @@ public sealed class PermissionGrantCacheInvalidationTests : TestBase
             .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<string, CacheValue<PermissionGrantCacheItem>>(StringComparer.Ordinal));
         cache
-            .TryInsertAsync(
-                Arg.Any<string>(),
-                Arg.Any<PermissionGrantCacheItem?>(),
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, PermissionGrantCacheItem>>(),
                 Arg.Any<TimeSpan?>(),
                 Arg.Any<CancellationToken>()
             )

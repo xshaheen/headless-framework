@@ -65,6 +65,15 @@ internal sealed class BenchmarkRemoteCacheAdapter(ICache cache) : IRemoteCache
         return cache.TryInsertAsync(key, value, expiration, cancellationToken);
     }
 
+    public ValueTask<int> TryInsertAllAsync<T>(
+        IDictionary<string, T> value,
+        TimeSpan? expiration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return cache.TryInsertAllAsync(value, expiration, cancellationToken);
+    }
+
     public ValueTask<bool> TryReplaceAsync<T>(
         string key,
         T? value,

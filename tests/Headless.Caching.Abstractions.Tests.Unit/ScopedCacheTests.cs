@@ -179,6 +179,42 @@ public sealed class ScopedCacheTests : TestBase
     }
 
     [Fact]
+    public async Task should_scope_try_insert_all()
+    {
+        // given
+        var sut = _CreateSut();
+        var values = new Dictionary<string, string>(StringComparer.Ordinal) { ["key1"] = "val1", ["key2"] = "val2" };
+
+        _currentScope = "scope-a";
+        var insertedA = await sut.TryInsertAllAsync(values, _DefaultExpiration, AbortToken);
+
+        // when — different scope inserts independently; same scope does not overwrite
+        _currentScope = "scope-b";
+        var insertedB = await sut.TryInsertAllAsync(
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["key1"] = "other1" },
+            _DefaultExpiration,
+            AbortToken
+        );
+        _currentScope = "scope-a";
+        var duplicateA = await sut.TryInsertAllAsync(
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["key1"] = "overwrite", ["key3"] = "val3" },
+            _DefaultExpiration,
+            AbortToken
+        );
+
+        // then
+        insertedA.Should().Be(2);
+        insertedB.Should().Be(1);
+        duplicateA.Should().Be(1);
+        (await sut.GetAsync("key1", AbortToken)).Value.Should().Be("val1");
+        (await sut.GetAsync("key3", AbortToken)).Value.Should().Be("val3");
+
+        _currentScope = "scope-b";
+        (await sut.GetAsync("key1", AbortToken)).Value.Should().Be("other1");
+        (await sut.GetAsync("key2", AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_scope_remove_by_prefix()
     {
         // given

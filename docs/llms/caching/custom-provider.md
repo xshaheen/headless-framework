@@ -105,12 +105,12 @@ Implement it on any cache that keeps a process-local copy of its markers, and on
 
 A logically dead entry (expired inside its reserve, or invalidated by a tag, clear, or remove marker) is still physically present. Every conditional write must treat it as absent, as every read does:
 
-- `TryInsertAsync` inserts when the key is absent or holds a logically dead entry, and returns `false` when a live entry exists. Overwrite the dead entry only while it is still the entry you judged dead, so a live entry another writer stored in between wins.
+- `TryInsertAsync` and `TryInsertAllAsync` insert when a key is absent or holds a logically dead entry, and leave live entries untouched (`TryInsertAllAsync` returns the count of inserted keys). Overwrite a dead entry only while it is still the entry you judged dead, so a live entry another writer stored in between wins.
 - `TryReplaceAsync`, `TryReplaceIfEqualAsync`, and `RemoveIfEqualAsync` return `false` for a logically dead entry and leave it in place.
 - `TryReplaceIfEqualAsync` and `RemoveIfEqualAsync` compare atomically: the whole compare and write is one step, with no write landing between them.
 - Mutations that read the current value (`IncrementAsync`, `SetIfHigherAsync`, `SetIfLowerAsync`, `SetAddAsync`, `SetRemoveAsync`) treat a physically expired entry that has not been reaped yet as absent and start over.
 
-`SyncWithSourceAsync` relies on these rules. It reads the entry, reads the source, then swaps with `TryReplaceIfEqualAsync`, or `TryInsertAsync` when the entry is absent, and retries when another write landed in between. A store whose `TryReplaceIfEqualAsync` is not atomic, or whose `TryInsertAsync` overwrites a live entry, lets an older value win.
+`SyncWithSourceAsync` relies on these rules. It reads the entries, reads the source, then swaps present entries with `TryReplaceIfEqualAsync` and inserts absent entries with `TryInsertAllAsync`, retrying when another write landed in between. A store whose `TryReplaceIfEqualAsync` is not atomic, or whose `TryInsertAsync` or `TryInsertAllAsync` overwrites a live entry, lets an older value win.
 
 ## Stored format
 
@@ -124,4 +124,4 @@ Run the same assertions against your provider that hold for the built-in ones:
 - An entry written after `RemoveByTagAsync` or `ClearAsync` is not invalidated.
 - A write with a stale `ExpectedConcurrencyStamp` returns `false` and leaves the entry unchanged.
 - A marker write with an older timestamp than the stored marker leaves the stored marker unchanged.
-- `TryInsertAsync` succeeds on a key that `ExpireAsync` logically expired, and `TryReplaceIfEqualAsync` returns `false` on it.
+- `TryInsertAsync` and `TryInsertAllAsync` succeed on a key that `ExpireAsync` logically expired, and `TryReplaceIfEqualAsync` returns `false` on it.
