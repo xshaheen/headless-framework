@@ -98,8 +98,113 @@ public sealed class SubscribeExecutorRetryTests : TestBase
         }
         else
         {
-            observer.DidNotReceiveWithAnyArgs().OnStateWritten(default, default!, default, default);
+            observer
+                .DidNotReceive()
+                .OnStateWritten(MessageType.Subscribe, message, StatusName.Succeeded, Arg.Any<bool>());
+            observer.Received().OnStateWritten(MessageType.Subscribe, message, StatusName.Failed, Arg.Any<bool>());
         }
+    }
+
+    [Fact]
+    public async Task should_retry_release_lease_and_record_commit_exception_when_transactional_commit_rolls_back()
+    {
+        // given: a definite commit rollback on every attempt under 1 immediate + 1 delayed retry
+        var commitException = new TimeoutException("commit serialization conflict");
+        var circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
+        var runner = _ThrowingRunner(() => new UncommittedInboxCommitException(Guid.NewGuid(), commitException));
+        await using var harness = new SubscribeExecutorHarness(circuitBreaker: circuitBreaker, inboxRunner: runner);
+        var message = _CreateTransactionalInboxMessage();
+        message.Lease = new Headless.Fencing.RowLeaseSnapshot(
+            Generation: 1,
+            Headless.Fencing.RowLeaseState.Active,
+            new DateTimeOffset(2026, 6, 1, 0, 5, 0, TimeSpan.Zero),
+            Holder: "node-a",
+            TakeoverCount: 0
+        );
+
+        // when: first dispatch runs initial + 1 immediate retry, then schedules delayed retry with lease released
+        var result = await harness.ExecuteAsync(message, _Policy(immediate: 1, delayed: 1));
+
+        // then: both inline attempts ran, lease was released on the delayed-retry write, real commit exception was
+        // recorded (never overwritten by crash recovery), and the circuit breaker observed the real commit exception
+        result.Succeeded.Should().BeFalse();
+        harness.Writes.Should().HaveCount(2);
+        harness.Writes[0].Should().Match<StateWrite>(write => write.Status == StatusName.Scheduled && write.KeepLease);
+        harness
+            .Writes[1]
+            .Should()
+            .Match<StateWrite>(write =>
+                write.Status == StatusName.Failed
+                && !write.KeepLease
+                && write.Delay != null
+                && !write.Delay.Value.KeepsLaterDue
+            );
+        message.Retries.Should().Be(1);
+        message.InlineAttempts.Should().Be(0);
+        message.ExceptionInfo.Should().Contain("commit serialization conflict");
+        await circuitBreaker
+            .Received(2)
+            .ReportFailureAsync(
+                Arg.Any<string>(),
+                Arg.Any<long>(),
+                Arg.Is<Exception>(ex => ReferenceEquals(ex, commitException)),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task should_apply_fail_rules_and_terminate_with_commit_exception_when_transactional_commit_rolls_back()
+    {
+        // given: a fail rule matching the real commit exception
+        var commitException = new InvalidOperationException("deferred unique violation");
+        var policy = new FailurePolicyBuilder()
+            .Immediate(2)
+            .Delayed(3, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10))
+            .FailOn<InvalidOperationException>()
+            .Build();
+        var runner = _ThrowingRunner(() => new UncommittedInboxCommitException(Guid.NewGuid(), commitException));
+        await using var harness = new SubscribeExecutorHarness(inboxRunner: runner);
+        var message = _CreateTransactionalInboxMessage();
+
+        // when
+        var result = await harness.ExecuteAsync(message, policy);
+
+        // then: terminated immediately without retrying, lease released, and OnTerminal sees the real commit exception
+        result.Succeeded.Should().BeFalse();
+        var write = harness.AssertSingleTerminalWrite();
+        write.KeepLease.Should().BeFalse();
+        message.Retries.Should().Be(0);
+        message.ExceptionInfo.Should().Contain("deferred unique violation");
+        harness.Exhausted.Should().ContainSingle().Which.Exception.Should().BeSameAs(commitException);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_write_nothing_and_release_probe_when_inbox_commit_is_stale_or_indeterminate(
+        bool indeterminate
+    )
+    {
+        var circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
+        var runner = _ThrowingRunner(() =>
+            indeterminate
+                ? new IndeterminateInboxCommitException(
+                    Guid.NewGuid(),
+                    new TimeoutException("commit"),
+                    new TimeoutException("rollback")
+                )
+                : new StaleInboxAttemptException(Guid.NewGuid())
+        );
+        await using var harness = new SubscribeExecutorHarness(circuitBreaker: circuitBreaker, inboxRunner: runner);
+        var message = _CreateTransactionalInboxMessage();
+
+        var result = await harness.ExecuteAsync(message, _Policy(immediate: 2, delayed: 2));
+
+        result.Succeeded.Should().BeFalse();
+        harness.Writes.Should().BeEmpty();
+        harness.Exhausted.Should().BeEmpty();
+        circuitBreaker.Received(1).ReleaseHalfOpenProbe(Arg.Any<string>(), message.ProbeEpoch);
+        await circuitBreaker.DidNotReceiveWithAnyArgs().ReportFailureAsync(default!, default, default!, AbortToken);
     }
 
     [Fact]

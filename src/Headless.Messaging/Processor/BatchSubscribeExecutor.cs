@@ -655,9 +655,9 @@ internal sealed class BatchSubscribeExecutor(
             await _AbandonAsync(run, rows, exception).ConfigureAwait(false);
             return [];
         }
-        catch (Exception exception) when (exception is StaleInboxAttemptException or UncommittedInboxCommitException)
+        catch (StaleInboxAttemptException exception)
         {
-            // Nothing committed: the runner rolled back, and each row holds the lease it held before the writes.
+            // Nothing committed: the runner rolled back, and each surviving row holds the lease it held before the writes.
             await _AbandonAsync(run, rows, exception).ConfigureAwait(false);
             return [];
         }
@@ -680,18 +680,19 @@ internal sealed class BatchSubscribeExecutor(
         }
         catch (Exception exception)
             when (handlerReturned
-                && RelationalTransientFaults.IsTransient(exception, run.CancellationToken)
+                && _UnwrapCommitRollback(exception) is var fault
+                && RelationalTransientFaults.IsTransient(fault, run.CancellationToken)
                 && rows.TrueForAll(row => row.PreEntryFailures < _retryPolicy.MaxPreEntryFailures)
             )
         {
-            // The handler finished and the store failed while settling its rows, usually a blip that clears: the
-            // attempt goes back unspent. It counts toward the pre-entry bound, because the fault may come from the
-            // handler's own writes and recur on every pass; past the bound the attempt is charged instead, so such a
-            // batch still reaches its retry budget. The outage counts once toward the circuit, which is how a lasting
-            // outage pauses the consumer.
+            // The handler finished and the store failed while settling or committing its rows, usually a blip that
+            // clears: the attempt goes back unspent with back-off. It counts toward the pre-entry bound, because the
+            // fault may come from the handler's own writes and recur on every pass; past the bound the attempt is
+            // charged instead, so such a batch still reaches its retry budget. The outage counts once toward the
+            // circuit, which is how a lasting outage pauses the consumer.
             _RestorePlannedCounters(planned);
-            await _HandBackAsync(run, rows, exception).ConfigureAwait(false);
-            await _ReportFailureAsync(rows[0], exception, run.CancellationToken).ConfigureAwait(false);
+            await _HandBackAsync(run, rows, fault).ConfigureAwait(false);
+            await _ReportFailureAsync(rows[0], fault, run.CancellationToken).ConfigureAwait(false);
             _ReleaseProbes(rows.Skip(1));
             return [];
         }
@@ -705,7 +706,12 @@ internal sealed class BatchSubscribeExecutor(
 #pragma warning disable ERP022 // False positive: the failure is the attempt's outcome; it is logged and recorded on every row it charges.
         catch (Exception exception)
         {
-            var thrown = exception is InboxAttemptNotStartedException notStarted ? notStarted.Fault : exception;
+            var thrown = exception switch
+            {
+                InboxAttemptNotStartedException notStarted => notStarted.Fault,
+                UncommittedInboxCommitException uncommitted => uncommitted.InnerException ?? uncommitted,
+                _ => exception,
+            };
             _RestorePlannedCounters(planned);
             return await _FailWholeBatchAsync(run, rows, thrown).ConfigureAwait(false);
         }
@@ -1112,6 +1118,13 @@ internal sealed class BatchSubscribeExecutor(
         {
             logger.ConsumeBatchAttemptAbandoned(exception, run.Descriptor.ResolvedConsumerIdentity, rows.Count);
         }
+    }
+
+    private static Exception _UnwrapCommitRollback(Exception exception)
+    {
+        return exception is UncommittedInboxCommitException uncommitted
+            ? uncommitted.InnerException ?? uncommitted
+            : exception;
     }
 
     /// <summary>
