@@ -144,9 +144,19 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             var occRuns = await store.GetJobRunsAsync(JobRunKind.CronJobOccurrence, [o1, o2, o2, missing, t1], ct);
             var emptyRuns = await store.GetJobRunsAsync(JobRunKind.TimeJob, [], ct);
 
+            // Over 500 distinct IDs exercises the parameter-limit chunking loop.
+            var chunkedQuery = new List<Guid>(505) { t1 };
+            for (var i = 0; i < 503; i++)
+            {
+                chunkedQuery.Add(Guid.NewGuid());
+            }
+            chunkedQuery.Add(t2);
+            var chunkedRuns = await store.GetJobRunsAsync(JobRunKind.TimeJob, chunkedQuery, ct);
+
             timeRuns.Keys.Should().BeEquivalentTo([t1, t2]);
             timeRuns[t1].Status.Should().Be(JobStatus.Succeeded);
             timeRuns[t2].Status.Should().Be(JobStatus.Failed);
+            chunkedRuns.Keys.Should().BeEquivalentTo([t1, t2]);
 
             occRuns.Keys.Should().BeEquivalentTo([o1, o2]);
             occRuns[o1].Status.Should().Be(JobStatus.Succeeded);

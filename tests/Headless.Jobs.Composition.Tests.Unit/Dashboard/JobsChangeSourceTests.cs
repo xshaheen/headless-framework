@@ -2,6 +2,7 @@
 
 using Headless.Jobs;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Dashboard;
@@ -105,8 +106,16 @@ public sealed class JobsChangeSourceTests : TestBase
                 }
             );
 
+        IReadOnlyCollection<Guid>? capturedTimeJobIds = null;
+        IReadOnlyCollection<Guid>? capturedOccIds = null;
+        IReadOnlyCollection<Guid>? capturedCronIds = null;
+
         reader
-            .GetRunsAsync(JobRunKind.TimeJob, Arg.Any<IReadOnlyCollection<Guid>>(), AbortToken)
+            .GetRunsAsync(
+                JobRunKind.TimeJob,
+                Arg.Do<IReadOnlyCollection<Guid>>(ids => capturedTimeJobIds = [.. ids]),
+                AbortToken
+            )
             .Returns(
                 new Dictionary<Guid, JobRunSummary>
                 {
@@ -116,7 +125,11 @@ public sealed class JobsChangeSourceTests : TestBase
             );
 
         reader
-            .GetRunsAsync(JobRunKind.CronJobOccurrence, Arg.Any<IReadOnlyCollection<Guid>>(), AbortToken)
+            .GetRunsAsync(
+                JobRunKind.CronJobOccurrence,
+                Arg.Do<IReadOnlyCollection<Guid>>(ids => capturedOccIds = [.. ids]),
+                AbortToken
+            )
             .Returns(
                 new Dictionary<Guid, JobRunSummary>
                 {
@@ -126,7 +139,7 @@ public sealed class JobsChangeSourceTests : TestBase
             );
 
         reader
-            .GetCronJobsByIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), AbortToken)
+            .GetCronJobsByIdsAsync(Arg.Do<IReadOnlyCollection<Guid>>(ids => capturedCronIds = [.. ids]), AbortToken)
             .Returns(
                 new Dictionary<Guid, CronJobEntity>
                 {
@@ -152,6 +165,10 @@ public sealed class JobsChangeSourceTests : TestBase
         await reader.Received(1).GetCronJobsByIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), AbortToken);
         await reader.DidNotReceiveWithAnyArgs().GetRunAsync(default, AbortToken);
         await reader.DidNotReceiveWithAnyArgs().GetCronJobAsync(default, AbortToken);
+
+        capturedTimeJobIds.Should().Equal(timeJob1, missingTimeJob, timeJob2);
+        capturedOccIds.Should().Equal(occ1, occ2, missingOcc);
+        capturedCronIds.Should().Equal(cron1, missingCron, cron2);
 
         batch.Cursor.Should().Be(nextCursor.ToString());
         batch.HasMore.Should().BeFalse();
@@ -204,6 +221,76 @@ public sealed class JobsChangeSourceTests : TestBase
         await reader.DidNotReceiveWithAnyArgs().GetCronJobsByIdsAsync(default!, AbortToken);
         await reader.DidNotReceiveWithAnyArgs().GetRunAsync(default, AbortToken);
         await reader.DidNotReceiveWithAnyArgs().GetCronJobAsync(default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_skip_unused_kind_lookups_when_page_contains_only_time_jobs()
+    {
+        var now = _time.GetUtcNow();
+        var startCursor = JobChangeCursor.StartAt(now.UtcDateTime.AddSeconds(-10));
+        var jobId = Guid.NewGuid();
+        var reader = Substitute.For<IJobsDashboardReader>();
+        reader
+            .ReadChangesAsync(startCursor, 50, TimeSpan.FromSeconds(5), AbortToken)
+            .Returns(
+                new JobChangePage
+                {
+                    Changes =
+                    [
+                        new JobChange
+                        {
+                            Kind = JobChangeKind.TimeJob,
+                            Id = jobId,
+                            ChangedAt = now.UtcDateTime,
+                        },
+                    ],
+                    Cursor = startCursor,
+                }
+            );
+        reader
+            .GetRunsAsync(JobRunKind.TimeJob, Arg.Any<IReadOnlyCollection<Guid>>(), AbortToken)
+            .Returns(
+                new Dictionary<Guid, JobRunSummary> { [jobId] = _RunSummary(jobId, JobRunKind.TimeJob, "fn", now) }
+            );
+
+        var source = new JobsChangeSource("jobs", reader, _time, pageSize: 50, overlapWindow: TimeSpan.FromSeconds(5));
+
+        var batch = await source.ReadChangesAsync(startCursor.ToString(), AbortToken);
+
+        batch.Changes.Should().ContainSingle();
+        await reader.Received(1).GetRunsAsync(JobRunKind.TimeJob, Arg.Any<IReadOnlyCollection<Guid>>(), AbortToken);
+        await reader
+            .DidNotReceive()
+            .GetRunsAsync(JobRunKind.CronJobOccurrence, Arg.Any<IReadOnlyCollection<Guid>>(), AbortToken);
+        await reader.DidNotReceiveWithAnyArgs().GetCronJobsByIdsAsync(default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_batch_and_chunk_cron_jobs_by_ids_through_dashboard_backend()
+    {
+        var now = _time.GetUtcNow();
+        await using var node = JobsModuleNode.Create(_time);
+        var cron1 = _CronJob(Guid.NewGuid(), "fn.c1", now);
+        var cron2 = _CronJob(Guid.NewGuid(), "fn.c2", now);
+        await node.Store.InsertCronJobsAsync([cron1, cron2], AbortToken);
+
+        var reader = node.Services.GetRequiredService<IJobsDashboardReader>();
+
+        // 505 distinct IDs (2 existing + 503 missing) plus a duplicate exercises deduplication and multi-chunk lookup.
+        var queryIds = new List<Guid>(506) { cron1.Id, cron1.Id };
+        for (var i = 0; i < 503; i++)
+        {
+            queryIds.Add(Guid.NewGuid());
+        }
+        queryIds.Add(cron2.Id);
+
+        var found = await reader.GetCronJobsByIdsAsync(queryIds, AbortToken);
+        var empty = await reader.GetCronJobsByIdsAsync([], AbortToken);
+
+        found.Keys.Should().BeEquivalentTo([cron1.Id, cron2.Id]);
+        found[cron1.Id].Function.Should().Be("fn.c1");
+        found[cron2.Id].Function.Should().Be("fn.c2");
+        empty.Should().BeEmpty();
     }
 
     private static JobRunSummary _RunSummary(Guid id, JobRunKind kind, string function, DateTimeOffset now) =>

@@ -207,4 +207,34 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
             .Should()
             .Be("occurrence_lease_state = 1");
     }
+
+    [Fact]
+    public void active_lease_configuration_does_not_mutate_unrelated_consumer_entities()
+    {
+        var model = JobsModelNaming.BuildDesignTimeModel(
+            PostgreSqlDialect.Instance,
+            db => db.UseNpgsql("Host=localhost;Database=model_only"),
+            modelBuilder =>
+            {
+                modelBuilder.Entity<_ConsumerEntityWithLease>(entity =>
+                {
+                    entity.HasKey(x => x.Id);
+                    entity.HasRowLease(x => x.Lease);
+                    entity.ToTable("consumer_items");
+                });
+            }
+        );
+
+        var consumer = model.FindEntityType(typeof(_ConsumerEntityWithLease))!;
+        consumer.GetIndexes().Should().BeEmpty("Jobs lease configuration must only index Jobs tables");
+    }
+
+    private sealed class _ConsumerEntityWithLease
+    {
+        public Guid Id { get; set; }
+
+        public string Status { get; set; } = string.Empty;
+
+        public RowLeaseSnapshot Lease { get; set; }
+    }
 }

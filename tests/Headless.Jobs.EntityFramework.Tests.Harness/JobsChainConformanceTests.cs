@@ -1665,6 +1665,15 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         earliest.Should().BeNull();
         counter.CommandsWithTransaction.Should().Be(0, "a childless parent must not open a reconcile transaction");
         counter.TotalCommands.Should().Be(1, "a childless parent should run only the single non-transactional probe");
+
+        counter.Reset();
+        var allParentsEarliest = await host.Persistence.ApplyParentTerminalRunConditionsAsync(parentId: null, ct);
+
+        allParentsEarliest.Should().BeNull();
+        counter
+            .CommandsWithTransaction.Should()
+            .Be(0, "an all-parents pass with no terminal timed children must not open a transaction");
+        counter.TotalCommands.Should().Be(1, "an all-parents pass with no candidates should run only the single probe");
     }
 
     private sealed class _CommandCounterInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor

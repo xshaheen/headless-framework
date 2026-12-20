@@ -22,42 +22,48 @@ internal static class JobsLeaseModelConfiguration
         CultureInfo.InvariantCulture
     );
 
-    internal static void Configure(ModelBuilder builder, DbContext context)
+    internal static void Configure(ModelBuilder builder, Type timeJobType, Type? occurrenceType, DbContext context)
     {
         builder.UseFencingDatabaseClock(JobsSqlDialects.Resolve(context));
-        _ConfigureActiveLeaseIndexes(builder, context);
+        _ConfigureActiveLeaseIndex(builder, timeJobType, context);
+        if (occurrenceType is not null)
+        {
+            _ConfigureActiveLeaseIndex(builder, occurrenceType, context);
+        }
     }
 
-    private static void _ConfigureActiveLeaseIndexes(ModelBuilder builder, DbContext context)
+    private static void _ConfigureActiveLeaseIndex(ModelBuilder builder, Type entityType, DbContext context)
     {
+        var entity = builder.Model.FindEntityType(entityType);
+        if (entity is null || entity.GetTableName() is not { } tableName)
+        {
+            return;
+        }
+
+        var lease = entity.FindComplexProperty(nameof(TimeJobEntity.Lease));
+        if (lease is null || lease.ClrType != typeof(RowLeaseSnapshot))
+        {
+            return;
+        }
+
+        var table = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
+        var stateColumn = lease.ComplexType.FindProperty(nameof(RowLeaseSnapshot.State))?.GetColumnName(table);
+        var statusProp = entity.FindProperty(nameof(TimeJobEntity.Status));
+
+        if (stateColumn is null || statusProp is null)
+        {
+            return;
+        }
+
+        // EF Core 10 cannot declare an index directly over ComplexProperty members, so the index keys on Status
+        // and filters on the active LeaseState column. Because only currently leased rows have LeaseState = Active,
+        // the index stays O(active concurrency) regardless of table history or future-scheduled Idle backlog,
+        // serving GetTimeJobLockedOwnerCountsAsync, GetActiveOwnerIdsAsync, and stalled/dead-node reclaim queries.
         var style = JobsStorageNaming.StyleOf(context);
         var sql = context.GetService<ISqlGenerationHelper>();
-
-        foreach (var entity in builder.Model.GetEntityTypes())
-        {
-            var lease = entity.FindComplexProperty(nameof(TimeJobEntity.Lease));
-            if (lease is null || entity.GetTableName() is not { } tableName)
-            {
-                continue;
-            }
-
-            var table = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-            var stateColumn = lease.ComplexType.FindProperty(nameof(RowLeaseSnapshot.State))?.GetColumnName(table);
-            var statusProp = entity.FindProperty(nameof(TimeJobEntity.Status));
-
-            if (stateColumn is null || statusProp is null)
-            {
-                continue;
-            }
-
-            // EF Core 10 cannot declare an index directly over ComplexProperty members, so the index keys on Status
-            // and filters on the active LeaseState column. Because only currently leased rows have LeaseState = Active,
-            // the index stays O(active concurrency) regardless of table history or future-scheduled Idle backlog,
-            // serving GetTimeJobLockedOwnerCountsAsync, GetActiveOwnerIdsAsync, and stalled/dead-node reclaim queries.
-            var indexName = HeadlessStorageNaming.IndexName(style, tableName, "ActiveLease");
-            var index = entity.FindIndex(indexName) ?? entity.AddIndex([statusProp], indexName);
-            index.SetDatabaseName(indexName);
-            index.SetFilter($"{sql.DelimitIdentifier(stateColumn)} = {_ActiveStateLiteral}");
-        }
+        var indexName = HeadlessStorageNaming.IndexName(style, tableName, "ActiveLease");
+        var index = entity.FindIndex(indexName) ?? entity.AddIndex([statusProp], indexName);
+        index.SetDatabaseName(indexName);
+        index.SetFilter($"{sql.DelimitIdentifier(stateColumn)} = {_ActiveStateLiteral}");
     }
 }

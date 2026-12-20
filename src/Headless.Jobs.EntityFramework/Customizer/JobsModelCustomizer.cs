@@ -37,6 +37,11 @@ internal sealed class JobsModelCustomizer<TTimeJob, TCronJob>(ModelCustomizerDep
             schema,
             style
         );
-        JobsLeaseModelConfiguration.Configure(builder, context);
+        JobsLeaseModelConfiguration.Configure(
+            builder,
+            typeof(TTimeJob),
+            typeof(CronJobOccurrenceEntity<TCronJob>),
+            context
+        );
     }
 }
