@@ -242,6 +242,33 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
         result.Should().BeEquivalentTo(expectedValues);
     }
 
+    [Fact]
+    public async Task should_get_named_batch_from_user_provider()
+    {
+        // given
+        const string userId = "user-123";
+        string[] settingNames = ["Setting1", "Setting2"];
+        List<SettingValue> expectedValues = [new("Setting1", "value1")];
+
+        _settingManager
+            .GetAllAsync(settingNames, SettingValueProviderNames.User, userId, false, AbortToken)
+            .Returns(expectedValues);
+
+        // when
+        var result = await _settingManager.GetAllForUserAsync(
+            userId,
+            settingNames,
+            fallback: false,
+            cancellationToken: AbortToken
+        );
+
+        // then
+        result.Should().BeEquivalentTo(expectedValues);
+        await _settingManager
+            .Received(1)
+            .GetAllAsync(settingNames, SettingValueProviderNames.User, userId, false, AbortToken);
+    }
+
     #endregion
 
     #region GetAllForCurrentUserAsync
@@ -259,6 +286,31 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
 
         // then
         result.Should().BeEquivalentTo(expectedValues);
+    }
+
+    [Fact]
+    public async Task should_get_named_batch_from_current_user()
+    {
+        // given
+        string[] settingNames = ["Setting1", "Setting2"];
+        List<SettingValue> expectedValues = [new("Setting1", "value1")];
+
+        _settingManager
+            .GetAllAsync(settingNames, SettingValueProviderNames.User, null, false, AbortToken)
+            .Returns(expectedValues);
+
+        // when
+        var result = await _settingManager.GetAllForCurrentUserAsync(
+            settingNames,
+            fallback: false,
+            cancellationToken: AbortToken
+        );
+
+        // then
+        result.Should().BeEquivalentTo(expectedValues);
+        await _settingManager
+            .Received(1)
+            .GetAllAsync(settingNames, SettingValueProviderNames.User, null, false, AbortToken);
     }
 
     #endregion
@@ -366,6 +418,41 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
         await _settingManager
             .Received(1)
             .SetAsync(settingName, expectedJson, SettingValueProviderNames.User, null, false, AbortToken);
+    }
+
+    #endregion
+
+    #region SetAllForUserAsync / SetAllForCurrentUserAsync
+
+    [Fact]
+    public async Task should_set_batch_for_user_provider()
+    {
+        // given
+        const string userId = "user-123";
+        Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["S1"] = "v1", ["S2"] = null };
+
+        // when
+        await _settingManager.SetAllForUserAsync(userId, values, forceToSet: true, cancellationToken: AbortToken);
+
+        // then
+        await _settingManager
+            .Received(1)
+            .SetAsync(values, SettingValueProviderNames.User, userId, forceToSet: true, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_set_batch_for_current_user()
+    {
+        // given
+        Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["S1"] = "v1" };
+
+        // when
+        await _settingManager.SetAllForCurrentUserAsync(values, forceToSet: true, cancellationToken: AbortToken);
+
+        // then
+        await _settingManager
+            .Received(1)
+            .SetAsync(values, SettingValueProviderNames.User, null, forceToSet: true, AbortToken);
     }
 
     #endregion

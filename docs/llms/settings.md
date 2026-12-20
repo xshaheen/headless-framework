@@ -108,10 +108,10 @@ Without a resolver, a host-scope read for a named user falls back through the ho
 
 Scoped helpers on `ISettingManager`:
 
-- `GetForTenantAsync`, `SetForTenantAsync`, `GetAllForTenantAsync`, and their `*ForCurrentTenant*` variants.
-- `GetForUserAsync`, `SetForUserAsync`, `GetAllForUserAsync`, and their `*ForCurrentUser*` variants.
-- `GetGlobalAsync`, `SetGlobalAsync`, `GetAllGlobalAsync`, `SetAllGlobalAsync`.
-- `GetDefaultAsync`, `GetAllDefaultAsync`, `GetInConfigurationAsync`, `GetAllInConfigurationAsync`.
+- `GetForTenantAsync`, `SetForTenantAsync`, `GetAllForTenantAsync` (all or named batch), `SetAllForTenantAsync`, `SetForTenantOrGlobalAsync`, `SetAllForTenantOrGlobalAsync`, and their `*ForCurrentTenant*` variants.
+- `GetForUserAsync`, `SetForUserAsync`, `GetAllForUserAsync` (all or named batch), `SetAllForUserAsync`, and their `*ForCurrentUser*` variants.
+- `GetGlobalAsync`, `SetGlobalAsync`, `GetAllGlobalAsync` (all or named batch), `SetAllGlobalAsync`.
+- `GetDefaultAsync`, `GetAllDefaultAsync` (all or named batch), `GetInConfigurationAsync`, `GetAllInConfigurationAsync` (all or named batch).
 - `IsTrueAsync`, `IsFalseAsync`, `GetAsync<T>` (deserializes JSON), and `SetAsync<T>` (serializes to JSON).
 
 A non-generic scoped `Get*` helper returns the raw `string?`. A generic `Get*<T>` helper deserializes the JSON value to `T`. The `GetAll*` helpers return `IReadOnlyList<SettingValue>`.

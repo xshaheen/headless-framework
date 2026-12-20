@@ -159,6 +159,49 @@ public sealed class FeatureManager(
 
         var definitions = await definitionManager.GetFeaturesAsync(cancellationToken).ConfigureAwait(false);
 
+        return await _GetAllFromProviderAsync(definitions, providerName, providerKey, fallback, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    /// <exception cref="ArgumentNullException"><paramref name="featureNames"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+    public async Task<IReadOnlyList<FeatureValue>> GetAllAsync(
+        IReadOnlyCollection<string> featureNames,
+        string providerName,
+        string? providerKey = null,
+        bool fallback = true,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(featureNames);
+        Argument.IsNotNull(providerName);
+
+        if (featureNames.Count == 0)
+        {
+            return [];
+        }
+
+        var requestedNames = featureNames.ToHashSet(StringComparer.Ordinal);
+        var allDefinitions = await definitionManager.GetFeaturesAsync(cancellationToken).ConfigureAwait(false);
+        var definitions = allDefinitions.Where(d => requestedNames.Contains(d.Name)).ToList();
+
+        return await _GetAllFromProviderAsync(definitions, providerName, providerKey, fallback, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<FeatureValue>> _GetAllFromProviderAsync(
+        IReadOnlyList<FeatureDefinition> definitions,
+        string providerName,
+        string? providerKey,
+        bool fallback,
+        CancellationToken cancellationToken
+    )
+    {
+        if (definitions.Count == 0)
+        {
+            return [];
+        }
+
         var providers = valueProviderManager.ValueProviders.SkipWhile(c =>
             !string.Equals(c.Name, providerName, StringComparison.Ordinal)
         );

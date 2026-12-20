@@ -263,22 +263,102 @@ public static class FeatureManagerExtensions
         /// <param name="name">The feature name.</param>
         /// <param name="providerName">The provider to write the value to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
+        /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
         /// <exception cref="Headless.ConflictException">The feature is not defined, the provider is not registered, or the provider is read-only.</exception>
-        public Task GrantAsync(string name, string providerName, string providerKey)
+        public Task GrantAsync(
+            string name,
+            string providerName,
+            string providerKey,
+            CancellationToken cancellationToken = default
+        )
         {
-            return featureManager.SetAsync(name, "true", providerName, providerKey, forceToSet: true);
+            return featureManager.SetAsync(
+                name,
+                "true",
+                providerName,
+                providerKey,
+                forceToSet: true,
+                cancellationToken
+            );
+        }
+
+        /// <summary>Grants several features as one batch by setting each value to <c>"true"</c> for the given provider and key, forcing every write even when it matches the fallback.</summary>
+        /// <param name="names">The feature names to grant. Duplicate names fold into one entry.</param>
+        /// <param name="providerName">The provider to write the values to.</param>
+        /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="names"/>, any element of <paramref name="names"/>, or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+        /// <exception cref="Headless.ConflictException">A feature is not defined, the provider is not registered, or the provider is read-only.</exception>
+        public Task GrantAsync(
+            IReadOnlyCollection<string> names,
+            string providerName,
+            string providerKey,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(names);
+
+            var values = new Dictionary<string, string?>(names.Count, StringComparer.Ordinal);
+
+            foreach (var name in names)
+            {
+                Argument.IsNotNull(name);
+                values[name] = "true";
+            }
+
+            return featureManager.SetAsync(values, providerName, providerKey, forceToSet: true, cancellationToken);
         }
 
         /// <summary>Revokes a feature by setting its value to <c>"false"</c> for the given provider and key, forcing the write even when the value matches the fallback.</summary>
         /// <param name="name">The feature name.</param>
         /// <param name="providerName">The provider to write the value to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
+        /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
         /// <exception cref="Headless.ConflictException">The feature is not defined, the provider is not registered, or the provider is read-only.</exception>
-        public Task RevokeAsync(string name, string providerName, string providerKey)
+        public Task RevokeAsync(
+            string name,
+            string providerName,
+            string providerKey,
+            CancellationToken cancellationToken = default
+        )
         {
-            return featureManager.SetAsync(name, "false", providerName, providerKey, forceToSet: true);
+            return featureManager.SetAsync(
+                name,
+                "false",
+                providerName,
+                providerKey,
+                forceToSet: true,
+                cancellationToken
+            );
+        }
+
+        /// <summary>Revokes several features as one batch by setting each value to <c>"false"</c> for the given provider and key, forcing every write even when it matches the fallback.</summary>
+        /// <param name="names">The feature names to revoke. Duplicate names fold into one entry.</param>
+        /// <param name="providerName">The provider to write the values to.</param>
+        /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="names"/>, any element of <paramref name="names"/>, or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+        /// <exception cref="Headless.ConflictException">A feature is not defined, the provider is not registered, or the provider is read-only.</exception>
+        public Task RevokeAsync(
+            IReadOnlyCollection<string> names,
+            string providerName,
+            string providerKey,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(names);
+
+            var values = new Dictionary<string, string?>(names.Count, StringComparer.Ordinal);
+
+            foreach (var name in names)
+            {
+                Argument.IsNotNull(name);
+                values[name] = "false";
+            }
+
+            return featureManager.SetAsync(values, providerName, providerKey, forceToSet: true, cancellationToken);
         }
     }
 }

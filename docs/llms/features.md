@@ -331,10 +331,10 @@ public sealed class TenantOnboardingService(IFeatureManager features)
 
 - `IFeatureManager.GetAsync(name, …)` returns a `FeatureValue` with the resolved string value and the `FeatureValueProvider` that supplied it.
 - `IFeatureManager.GetAllAsync(IReadOnlyCollection<string> featureNames)` resolves a list, array, or set of names through the full chain in one call and returns a `Dictionary<string, FeatureValue>`. A feature with no value maps to a `FeatureValue` whose `Value` is `null`. Undefined names are omitted. Each provider is asked once for the whole set, so prefer it over a loop of `GetAsync`.
-- `GetAllAsync(providerName, …)`, `GetAllForTenantAsync`, `GetAllForEditionAsync`, and `GetAllDefaultAsync` read one provider's values and return `IReadOnlyList<FeatureValue>`.
-- Extension members on `IFeatureManager`: `IsEnabledAsync`, `GetAsync<T>`, `EnsureEnabledAsync`, `GrantAsync`, `RevokeAsync`. The multi-name `IsEnabledAsync(requiresAll, featureNames)` and `EnsureEnabledAsync(requiresAll, featureNames)` read every name in one `GetAllAsync` call.
+- `GetAllAsync(providerName, …)`, `GetAllAsync(featureNames, providerName, …)`, `GetAllForTenantAsync`, `GetAllForEditionAsync`, and `GetAllDefaultAsync` read one provider's values (all definitions or a named batch) and return `IReadOnlyList<FeatureValue>`.
+- Extension members on `IFeatureManager`: `IsEnabledAsync`, `GetAsync<T>`, `EnsureEnabledAsync`, `GrantAsync`, `RevokeAsync` (single name or batch). The multi-name `IsEnabledAsync(requiresAll, featureNames)` and `EnsureEnabledAsync(requiresAll, featureNames)` read every name in one `GetAllAsync` call.
 - `EnsureEnabledAsync` throws `ConflictException` for a disabled feature. The Headless exception handler returns it as 409 with error code `g:feature_currently_not_available` (`FeatureErrors.Codes.FeatureCurrentlyNotAvailable`).
-- Tenant members: `GetForTenantAsync`, `GetAllForTenantAsync`, `SetForTenantAsync`, `GrantToTenantAsync`, `RevokeFromTenantAsync`, `DeleteForTenantAsync`. Edition members follow the same pattern (`*ForEditionAsync`, `*ToEditionAsync`). Default members: `GetDefaultAsync`, `GetAllDefaultAsync`.
+- Tenant members: `GetForTenantAsync`, `GetAllForTenantAsync` (all or named batch), `SetForTenantAsync`, `SetAllForTenantAsync`, `GrantToTenantAsync` (single or batch), `RevokeFromTenantAsync` (single or batch), `DeleteForTenantAsync`. Edition members follow the same pattern (`*ForEditionAsync`, `*ToEditionAsync`, `*FromEditionAsync`). Default members: `GetDefaultAsync`, `GetAllDefaultAsync` (all or named batch).
 - `FeatureValueProviderNames` holds the constants `Tenant`, `Edition`, and `DefaultValue`.
 - `FeatureGroupDefinition.GetFlatFeatures()` lists a group's features depth first.
 
