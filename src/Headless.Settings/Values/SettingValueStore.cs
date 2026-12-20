@@ -619,21 +619,64 @@ public sealed class SettingValueStore(
         CancellationToken cancellationToken = default
     )
     {
-        var definitions = await _GetDbSettingDefinitionsAsync(names, cancellationToken).ConfigureAwait(false);
-        var dbValuesMap = await _GetProviderValuesMapAsync(names, providerName, providerKey, cancellationToken)
+        using var loadLock = await _LoadLock
+            .LockAsync($"{providerName}\n{providerKey}", cancellationToken)
             .ConfigureAwait(false);
 
-        var cacheItems = new Dictionary<string, SettingValueCacheItem>(StringComparer.Ordinal);
+        var keyToName = new Dictionary<string, string>(names.Count, StringComparer.Ordinal);
+        var cacheKeys = new List<string>(names.Count);
+
+        foreach (var name in names)
+        {
+            var cacheKey = SettingValueCacheItem.CalculateCacheKey(name, providerName, providerKey);
+            cacheKeys.Add(cacheKey);
+            keyToName[cacheKey] = name;
+        }
+
+        var recheckedMap = await cache.GetAllAsync(cacheKeys, cancellationToken).ConfigureAwait(false);
+        var cacheItems = new Dictionary<string, SettingValueCacheItem>(names.Count, StringComparer.Ordinal);
+        var stillMissedNames = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var cacheKey in cacheKeys)
+        {
+            if (recheckedMap.TryGetValue(cacheKey, out var cached) && cached.HasValue)
+            {
+                cacheItems[cacheKey] = cached.Value ?? new SettingValueCacheItem(value: null);
+
+                continue;
+            }
+
+            _ = stillMissedNames.Add(keyToName[cacheKey]);
+        }
+
+        if (stillMissedNames.Count == 0)
+        {
+            return cacheItems;
+        }
+
+        var definitions = await _GetDbSettingDefinitionsAsync(stillMissedNames, cancellationToken)
+            .ConfigureAwait(false);
+        var dbValuesMap = await _GetProviderValuesMapAsync(
+                stillMissedNames,
+                providerName,
+                providerKey,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        var itemsToFill = new Dictionary<string, SettingValueCacheItem>(StringComparer.Ordinal);
 
         foreach (var definition in definitions)
         {
             var cacheKey = SettingValueCacheItem.CalculateCacheKey(definition.Name, providerName, providerKey);
             var settingValue = dbValuesMap.GetOrDefault(definition.Name);
-            cacheItems[cacheKey] = new SettingValueCacheItem(settingValue);
+            var item = new SettingValueCacheItem(settingValue);
+            itemsToFill[cacheKey] = item;
+            cacheItems[cacheKey] = item;
         }
 
         await SettingValueCacheInvalidation
-            .FillAbsentAsync(cache, cacheItems, _cacheExpiration, cancellationToken)
+            .FillAbsentAsync(cache, itemsToFill, _cacheExpiration, cancellationToken)
             .ConfigureAwait(false);
 
         return cacheItems;

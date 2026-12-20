@@ -163,6 +163,42 @@ public sealed class FeatureValueStoreConcurrentFillTests : TestBase
         values.Should().ContainSingle(x => x.Name == _Feature).Which.Value.Should().Be("false");
     }
 
+    [Fact]
+    public async Task should_coalesce_concurrent_batch_misses_into_one_repository_load()
+    {
+        // given two concurrent batch readers missing the same provider scope
+        const string other = "Reports.Print";
+        IReadOnlyList<FeatureDefinition> definitions = [new(_Feature), new(other)];
+        _definitionManager.GetFeaturesAsync(Arg.Any<CancellationToken>()).Returns(definitions);
+
+        var loads = 0;
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), _ProviderName, _ProviderKey, Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                if (Interlocked.Increment(ref loads) == 1)
+                {
+                    _readerLoaded.SetResult();
+                    await _releaseReader.Task;
+                }
+
+                return _Snapshot();
+            });
+
+        var first = _sut.GetAllAsync([_Feature, other], _ProviderName, _ProviderKey, AbortToken);
+        await _readerLoaded.Task.WaitAsync(AbortToken);
+        var second = _sut.GetAllAsync([_Feature, other], _ProviderName, _ProviderKey, AbortToken);
+
+        // when the first load completes and fills the cache
+        _releaseReader.SetResult();
+        var results = await Task.WhenAll(first, second);
+
+        // then the second caller re-reads from cache instead of hitting the repository again
+        loads.Should().Be(1);
+        results[0].Should().ContainSingle(x => x.Name == _Feature).Which.Value.Should().Be("true");
+        results[1].Should().ContainSingle(x => x.Name == _Feature).Which.Value.Should().Be("true");
+    }
+
     protected override async ValueTask DisposeAsyncCore()
     {
         _cache.Dispose();

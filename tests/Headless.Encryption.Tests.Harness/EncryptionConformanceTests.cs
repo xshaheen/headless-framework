@@ -296,6 +296,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
 
         (await writer.Manager.RetireAsync(scope, DataKeyKind.Lookup, 1, AbortToken)).Should().BeTrue();
         (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().BeNull();
+        reader.Clock.Advance(TimeSpan.FromMinutes(5));
         var remaining = await reader.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
 
         remaining.Should().ContainSingle().Which.Hash.Should().Equal(second.Hash);

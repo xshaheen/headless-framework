@@ -156,14 +156,7 @@ internal sealed class BlindIndexer(DataKeyRing ring, ICurrentTenant currentTenan
             )
             .ConfigureAwait(false);
 
-        var indexes = new BlindIndex[values.Count];
-
-        for (var i = 0; i < values.Count; i++)
-        {
-            indexes[i] = new BlindIndex(key.Version, _Hash(key.Key, context, values[i]));
-        }
-
-        return indexes;
+        return _ComputeAll(key, context, values);
     }
 
     public async ValueTask<IReadOnlyList<IReadOnlyList<BlindIndex>>> ComputeAllCandidatesAsync(
@@ -186,21 +179,7 @@ internal sealed class BlindIndexer(DataKeyRing ring, ICurrentTenant currentTenan
 
         try
         {
-            var candidates = new IReadOnlyList<BlindIndex>[values.Count];
-
-            for (var i = 0; i < values.Count; i++)
-            {
-                var hashes = new BlindIndex[keys.Count];
-
-                for (var k = 0; k < keys.Count; k++)
-                {
-                    hashes[k] = new BlindIndex(keys[k].Version, _Hash(keys[k].Key, context, values[i]));
-                }
-
-                candidates[i] = hashes;
-            }
-
-            return candidates;
+            return _ComputeAllCandidates(keys, context, values);
         }
         finally
         {
@@ -237,6 +216,85 @@ internal sealed class BlindIndexer(DataKeyRing ring, ICurrentTenant currentTenan
         }
     }
 
+    private static BlindIndex[] _ComputeAll(DataKeyLease key, BlindIndexContext context, IReadOnlyList<string> values)
+    {
+        var infoLength = SubkeyInfoPrefix.Length + Encoding.UTF8.GetByteCount(context.Purpose);
+        var info = infoLength <= _StackBufferLength ? stackalloc byte[_StackBufferLength] : new byte[infoLength];
+        info = info[..infoLength];
+        SubkeyInfoPrefix.CopyTo(info);
+        Encoding.UTF8.GetBytes(context.Purpose, info[SubkeyInfoPrefix.Length..]);
+
+        Span<byte> hashKey = stackalloc byte[HMACSHA256.HashSizeInBytes];
+
+        try
+        {
+            HKDF.DeriveKey(HashAlgorithmName.SHA256, key.Key, hashKey, salt: [], info);
+
+            var indexes = new BlindIndex[values.Count];
+
+            for (var i = 0; i < values.Count; i++)
+            {
+                indexes[i] = new BlindIndex(key.Version, _HashWithDerivedKey(hashKey, context.Length, values[i]));
+            }
+
+            return indexes;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(hashKey);
+        }
+    }
+
+    private static BlindIndex[][] _ComputeAllCandidates(
+        IReadOnlyList<DataKeyLease> keys,
+        BlindIndexContext context,
+        IReadOnlyList<string> values
+    )
+    {
+        var candidates = new BlindIndex[values.Count][];
+
+        for (var i = 0; i < values.Count; i++)
+        {
+            candidates[i] = new BlindIndex[keys.Count];
+        }
+
+        if (keys.Count == 0)
+        {
+            return candidates;
+        }
+
+        var infoLength = SubkeyInfoPrefix.Length + Encoding.UTF8.GetByteCount(context.Purpose);
+        var info = infoLength <= _StackBufferLength ? stackalloc byte[_StackBufferLength] : new byte[infoLength];
+        info = info[..infoLength];
+        SubkeyInfoPrefix.CopyTo(info);
+        Encoding.UTF8.GetBytes(context.Purpose, info[SubkeyInfoPrefix.Length..]);
+
+        Span<byte> hashKey = stackalloc byte[HMACSHA256.HashSizeInBytes];
+
+        try
+        {
+            for (var k = 0; k < keys.Count; k++)
+            {
+                var key = keys[k];
+                HKDF.DeriveKey(HashAlgorithmName.SHA256, key.Key, hashKey, salt: [], info);
+
+                for (var i = 0; i < values.Count; i++)
+                {
+                    candidates[i][k] = new BlindIndex(
+                        key.Version,
+                        _HashWithDerivedKey(hashKey, context.Length, values[i])
+                    );
+                }
+            }
+
+            return candidates;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(hashKey);
+        }
+    }
+
     private static byte[] _Hash(ReadOnlySpan<byte> lookupKey, BlindIndexContext context, string value)
     {
         // The purpose and a typical looked-up value are short, so both fit on the stack; a longer one uses the heap.
@@ -246,6 +304,22 @@ internal sealed class BlindIndexer(DataKeyRing ring, ICurrentTenant currentTenan
         SubkeyInfoPrefix.CopyTo(info);
         Encoding.UTF8.GetBytes(context.Purpose, info[SubkeyInfoPrefix.Length..]);
 
+        Span<byte> hashKey = stackalloc byte[HMACSHA256.HashSizeInBytes];
+
+        try
+        {
+            HKDF.DeriveKey(HashAlgorithmName.SHA256, lookupKey, hashKey, salt: [], info);
+
+            return _HashWithDerivedKey(hashKey, context.Length, value);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(hashKey);
+        }
+    }
+
+    private static byte[] _HashWithDerivedKey(ReadOnlySpan<byte> hashKey, int length, string value)
+    {
         int inputLength;
 
         try
@@ -264,19 +338,16 @@ internal sealed class BlindIndexer(DataKeyRing ring, ICurrentTenant currentTenan
         var input = inputLength <= _StackBufferLength ? stackalloc byte[_StackBufferLength] : new byte[inputLength];
         input = input[..inputLength];
         _StrictUtf8.GetBytes(value, input);
-        Span<byte> hashKey = stackalloc byte[HMACSHA256.HashSizeInBytes];
         Span<byte> hash = stackalloc byte[HMACSHA256.HashSizeInBytes];
 
         try
         {
-            HKDF.DeriveKey(HashAlgorithmName.SHA256, lookupKey, hashKey, salt: [], info);
             HMACSHA256.HashData(hashKey, input, hash);
 
-            return hash[..context.Length].ToArray();
+            return hash[..length].ToArray();
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(hashKey);
             CryptographicOperations.ZeroMemory(input);
         }
     }

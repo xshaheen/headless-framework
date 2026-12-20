@@ -126,6 +126,62 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
     }
 
     [Fact]
+    public async Task should_coalesce_concurrent_batched_misses_into_one_repository_load()
+    {
+        // given two concurrent batched checks missing the same provider target
+        _repository.Rows.Add(_Grant(_Permission, isGranted: true));
+        var loadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _repository.DuringNextLoad = async () =>
+        {
+            loadStarted.SetResult();
+            await releaseLoad.Task;
+        };
+
+        var first = _sut.IsGrantedAsync([_Permission, _OtherPermission], _ProviderName, _ProviderKey, AbortToken);
+        await loadStarted.Task.WaitAsync(AbortToken);
+        var second = _sut.IsGrantedAsync([_Permission, _OtherPermission], _ProviderName, _ProviderKey, AbortToken);
+
+        // when the first load completes and fills the cache
+        releaseLoad.SetResult();
+        var results = await Task.WhenAll(first, second);
+
+        // then the second caller observes the filled cache without hitting the repository again
+        _repository.LoadCount.Should().Be(1);
+        results[0][_Permission].Should().Be(PermissionGrantStatus.Granted);
+        results[1][_Permission].Should().Be(PermissionGrantStatus.Granted);
+    }
+
+    [Fact]
+    public async Task should_coalesce_concurrent_multi_key_misses_without_deadlock_when_keys_overlap_in_opposite_order()
+    {
+        // given two concurrent multi-key checks with overlapping keys in opposite order
+        _repository.Rows.Add(_Grant(_Permission, isGranted: true));
+        var loadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _repository.DuringNextLoad = async () =>
+        {
+            loadStarted.SetResult();
+            await releaseLoad.Task;
+        };
+
+        var first = _sut.IsGrantedAsync([_Permission], _ProviderName, [_ProviderKey, "editor"], AbortToken);
+        await loadStarted.Task.WaitAsync(AbortToken);
+        var second = _sut.IsGrantedAsync([_Permission], _ProviderName, ["editor", _ProviderKey], AbortToken);
+
+        // when the first load finishes
+        releaseLoad.SetResult();
+        var results = await Task.WhenAll(first, second).WaitAsync(AbortToken);
+
+        // then locks were acquired in deterministic order (no deadlock) and only one repository load ran
+        _repository.LoadCount.Should().Be(1);
+        results[0][_ProviderKey][_Permission].Should().Be(PermissionGrantStatus.Granted);
+        results[1][_ProviderKey][_Permission].Should().Be(PermissionGrantStatus.Granted);
+        results[0]["editor"][_Permission].Should().Be(PermissionGrantStatus.Undefined);
+        results[1]["editor"][_Permission].Should().Be(PermissionGrantStatus.Undefined);
+    }
+
+    [Fact]
     public async Task should_keep_an_enlisted_revoke_when_a_cache_miss_loaded_the_grant_before_its_commit()
     {
         // given
@@ -294,6 +350,8 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
     {
         public List<PermissionGrantRecord> Rows { get; } = [];
 
+        public int LoadCount { get; private set; }
+
         public Func<Task>? DuringNextLoad { get; set; }
 
         public Func<Task>? DuringNextWrite { get; set; }
@@ -442,6 +500,7 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
 
         private async Task<List<PermissionGrantRecord>> _LoadAsync(Predicate<PermissionGrantRecord> match)
         {
+            LoadCount++;
             var loaded = Rows.FindAll(match);
             var racingWrite = DuringNextLoad;
             DuringNextLoad = null;

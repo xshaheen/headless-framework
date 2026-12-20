@@ -198,52 +198,123 @@ public sealed class PermissionGrantStore(
         CancellationToken cancellationToken
     )
     {
-        var allMissedNames = missedByKey.Values.SelectMany(x => x).ToHashSet(StringComparer.Ordinal);
+        // Acquire locks in deterministic ordinal order across distinct provider keys so concurrent multi-key misses
+        // with overlapping keys never deadlock against each other or against single-key misses.
+        var orderedKeys = missedByKey.Keys.Order(StringComparer.Ordinal).ToArray();
+        var locks = new KeyedAsyncLock.Releaser[orderedKeys.Length];
+        var acquired = 0;
 
-        var definitions = await _GetDbPermissionsDefinitionsAsync([.. allMissedNames], cancellationToken)
-            .ConfigureAwait(false);
-
-        var dbPermissionGrants = await _repository
-            .GetListAsync([.. allMissedNames], providerName, missedByKey.Keys, cancellationToken)
-            .ConfigureAwait(false);
-
-        // (name, key) to IsGranted for every row the repository returned.
-        var grantsLookup = new Dictionary<(string Name, string Key), bool>();
-
-        foreach (var grant in dbPermissionGrants)
+        try
         {
-            grantsLookup[(grant.Name, grant.ProviderKey)] = grant.IsGranted;
-        }
-
-        // Only defined permissions get a cache entry, same as the single-key path: an undefined name stays
-        // uncached so it resolves fresh if its definition appears later.
-        var definedNames = definitions.Select(d => d.Name).ToHashSet(StringComparer.Ordinal);
-
-        logger.LogSettingCacheItems(definitions.Length);
-
-        var cacheItems = new Dictionary<string, PermissionGrantCacheItem>(StringComparer.Ordinal);
-
-        foreach (var (providerKey, missedNames) in missedByKey)
-        {
-            foreach (var name in missedNames)
+            for (var i = 0; i < orderedKeys.Length; i++)
             {
-                if (!definedNames.Contains(name))
-                {
-                    continue;
-                }
+                locks[i] = await _LoadLock
+                    .LockAsync($"{providerName}\n{orderedKeys[i]}", cancellationToken)
+                    .ConfigureAwait(false);
+                acquired++;
+            }
 
-                // A row decides granted or prohibited; no row is undefined, and the cache stores that distinction.
-                bool? isGranted = grantsLookup.TryGetValue((name, providerKey), out var granted) ? granted : null;
-                cacheItems[PermissionGrantCacheItem.CalculateCacheKey(name, providerName, providerKey)] = new(
-                    isGranted
-                );
+            // Double-check the cache under the locks: another concurrent caller may have filled some or all misses.
+            var missedCacheKeys = new List<string>();
+
+            foreach (var (providerKey, missedNames) in missedByKey)
+            {
+                foreach (var name in missedNames)
+                {
+                    missedCacheKeys.Add(PermissionGrantCacheItem.CalculateCacheKey(name, providerName, providerKey));
+                }
+            }
+
+            var recheckedMap = await cache.GetAllAsync(missedCacheKeys, cancellationToken).ConfigureAwait(false);
+            var cacheItems = new Dictionary<string, PermissionGrantCacheItem>(
+                missedCacheKeys.Count,
+                StringComparer.Ordinal
+            );
+            var stillMissedByKey = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+            foreach (var (providerKey, missedNames) in missedByKey)
+            {
+                foreach (var name in missedNames)
+                {
+                    var cacheKey = PermissionGrantCacheItem.CalculateCacheKey(name, providerName, providerKey);
+
+                    if (recheckedMap.TryGetValue(cacheKey, out var cached) && cached.HasValue)
+                    {
+                        cacheItems[cacheKey] = cached.Value ?? new PermissionGrantCacheItem(isGranted: null);
+
+                        continue;
+                    }
+
+                    if (!stillMissedByKey.TryGetValue(providerKey, out var namesForKey))
+                    {
+                        namesForKey = new HashSet<string>(StringComparer.Ordinal);
+                        stillMissedByKey[providerKey] = namesForKey;
+                    }
+
+                    _ = namesForKey.Add(name);
+                }
+            }
+
+            if (stillMissedByKey.Count == 0)
+            {
+                return cacheItems;
+            }
+
+            var allMissedNames = stillMissedByKey.Values.SelectMany(x => x).ToHashSet(StringComparer.Ordinal);
+
+            var definitions = await _GetDbPermissionsDefinitionsAsync([.. allMissedNames], cancellationToken)
+                .ConfigureAwait(false);
+
+            var dbPermissionGrants = await _repository
+                .GetListAsync([.. allMissedNames], providerName, stillMissedByKey.Keys, cancellationToken)
+                .ConfigureAwait(false);
+
+            // (name, key) to IsGranted for every row the repository returned.
+            var grantsLookup = new Dictionary<(string Name, string Key), bool>();
+
+            foreach (var grant in dbPermissionGrants)
+            {
+                grantsLookup[(grant.Name, grant.ProviderKey)] = grant.IsGranted;
+            }
+
+            // Only defined permissions get a cache entry, same as the single-key path: an undefined name stays
+            // uncached so it resolves fresh if its definition appears later.
+            var definedNames = definitions.Select(d => d.Name).ToHashSet(StringComparer.Ordinal);
+
+            logger.LogSettingCacheItems(definitions.Length);
+
+            var itemsToFill = new Dictionary<string, PermissionGrantCacheItem>(StringComparer.Ordinal);
+
+            foreach (var (providerKey, missedNames) in stillMissedByKey)
+            {
+                foreach (var name in missedNames)
+                {
+                    if (!definedNames.Contains(name))
+                    {
+                        continue;
+                    }
+
+                    // A row decides granted or prohibited; no row is undefined, and the cache stores that distinction.
+                    bool? isGranted = grantsLookup.TryGetValue((name, providerKey), out var granted) ? granted : null;
+                    var cacheKey = PermissionGrantCacheItem.CalculateCacheKey(name, providerName, providerKey);
+                    var item = new PermissionGrantCacheItem(isGranted);
+                    itemsToFill[cacheKey] = item;
+                    cacheItems[cacheKey] = item;
+                }
+            }
+
+            await _FillCacheAsync(itemsToFill, cancellationToken).ConfigureAwait(false);
+            logger.LogFinishedSettingCacheItems(definitions.Length);
+
+            return cacheItems;
+        }
+        finally
+        {
+            for (var i = acquired - 1; i >= 0; i--)
+            {
+                locks[i].Dispose();
             }
         }
-
-        await _FillCacheAsync(cacheItems, cancellationToken).ConfigureAwait(false);
-        logger.LogFinishedSettingCacheItems(definitions.Length);
-
-        return cacheItems;
     }
 
     public async Task<List<PermissionGrant>> GetAllGrantsAsync(
@@ -1093,18 +1164,54 @@ public sealed class PermissionGrantStore(
         CancellationToken cancellationToken
     )
     {
+        using var loadLock = await _LoadLock
+            .LockAsync($"{providerName}\n{providerKey}", cancellationToken)
+            .ConfigureAwait(false);
+
+        var cacheKeys = new string[names.Length];
+
+        for (var i = 0; i < names.Length; i++)
+        {
+            cacheKeys[i] = PermissionGrantCacheItem.CalculateCacheKey(names[i], providerName, providerKey);
+        }
+
+        var recheckedMap = await cache.GetAllAsync(cacheKeys, cancellationToken).ConfigureAwait(false);
+        var cacheItems = new Dictionary<string, PermissionGrantCacheItem>(names.Length, StringComparer.Ordinal);
+        var stillMissedNames = new List<string>();
+
+        for (var i = 0; i < names.Length; i++)
+        {
+            var cacheKey = cacheKeys[i];
+
+            if (recheckedMap.TryGetValue(cacheKey, out var cached) && cached.HasValue)
+            {
+                cacheItems[cacheKey] = cached.Value ?? new PermissionGrantCacheItem(isGranted: null);
+
+                continue;
+            }
+
+            stillMissedNames.Add(names[i]);
+        }
+
+        if (stillMissedNames.Count == 0)
+        {
+            return cacheItems;
+        }
+
+        var missedArray = stillMissedNames.ToArray();
+
         logger.LogGettingNotCachedGrantedPermissions(providerName, providerKey);
 
-        var definitions = await _GetDbPermissionsDefinitionsAsync(names, cancellationToken).ConfigureAwait(false);
+        var definitions = await _GetDbPermissionsDefinitionsAsync(missedArray, cancellationToken).ConfigureAwait(false);
         var dbPermissionGrants = await _repository
-            .GetListAsync(names, providerName, providerKey, cancellationToken)
+            .GetListAsync(missedArray, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         var grantsLookup = dbPermissionGrants.ToDictionary(g => g.Name, g => g.IsGranted, StringComparer.Ordinal);
 
         logger.LogSettingCacheItems(definitions.Length);
 
-        var cacheItems = new Dictionary<string, PermissionGrantCacheItem>(StringComparer.Ordinal);
+        var itemsToFill = new Dictionary<string, PermissionGrantCacheItem>(definitions.Length, StringComparer.Ordinal);
 
         foreach (var permission in definitions)
         {
@@ -1113,10 +1220,12 @@ public sealed class PermissionGrantStore(
             // If there's a record in DB, use its IsGranted value (true or false)
             // If no record, it's undefined (null)
             bool? isGranted = grantsLookup.TryGetValue(permission.Name, out var granted) ? granted : null;
-            cacheItems[cacheKey] = new PermissionGrantCacheItem(isGranted);
+            var item = new PermissionGrantCacheItem(isGranted);
+            itemsToFill[cacheKey] = item;
+            cacheItems[cacheKey] = item;
         }
 
-        await _FillCacheAsync(cacheItems, cancellationToken).ConfigureAwait(false);
+        await _FillCacheAsync(itemsToFill, cancellationToken).ConfigureAwait(false);
         logger.LogFinishedSettingCacheItems(definitions.Length);
 
         return cacheItems;

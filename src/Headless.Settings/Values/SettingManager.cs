@@ -79,9 +79,20 @@ public sealed class SettingManager(
         );
 
         var processedNames = new HashSet<string>(StringComparer.Ordinal);
+        var chain = valueProviderManager.Providers;
+        var cached = await _ReadCachedChainAsync(
+                chain,
+                settingDefinitions,
+                providerName: null,
+                providerKey: null,
+                tenantKey: null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
-        foreach (var provider in valueProviderManager.Providers)
+        for (var i = 0; i < chain.Count; i++)
         {
+            var provider = chain[i];
             var supportedDefinitions = settingDefinitions
                 .Where(x => !processedNames.Contains(x.Name) && _AllowsProvider(x, provider.Name))
                 .ToArray();
@@ -93,9 +104,10 @@ public sealed class SettingManager(
                 continue;
             }
 
-            var settingValues = await provider
-                .GetAllAsync(supportedDefinitions, cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
+            var settingValues = _TryAnswerFromCache(cached?[i]?.Entries, supportedDefinitions)
+                ?? await provider
+                    .GetAllAsync(supportedDefinitions, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
             var notNullValues = settingValues.Where(x => x.Value != null).ToList();
 
             foreach (var settingValue in notNullValues)
@@ -265,9 +277,20 @@ public sealed class SettingManager(
         }
 
         var pending = inherited;
+        var cachedInherited = await _ReadCachedChainAsync(
+                providerList,
+                pending,
+                providerName,
+                providerKey,
+                tenantKey,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
-        foreach (var provider in providerList)
+        for (var i = 0; i < providerList.Count; i++)
         {
+            var provider = providerList[i];
+
             if (pending.Count == 0)
             {
                 break;
@@ -282,7 +305,9 @@ public sealed class SettingManager(
                 continue;
             }
 
-            var values = await provider.GetAllAsync([.. allowed], pk, cancellationToken).ConfigureAwait(false);
+            var allowedArray = allowed.ToArray();
+            var values = _TryAnswerFromCache(cachedInherited?[i]?.Entries, allowedArray)
+                ?? await provider.GetAllAsync(allowedArray, pk, cancellationToken).ConfigureAwait(false);
             var resolved = _ToResolvedValues(values);
 
             if (resolved.Count == 0)
@@ -1146,6 +1171,149 @@ public sealed class SettingManager(
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Reads the cached entries of every store-backed provider in <paramref name="chain"/> for
+    /// <paramref name="settings"/> in one cache call, indexed like the chain and keyed by setting name;
+    /// <see langword="null"/> when fewer than two providers read the default store's cache.
+    /// </summary>
+    private static async Task<PrefetchedProvider?[]?> _ReadCachedChainAsync(
+        IReadOnlyList<ISettingValueReadProvider> chain,
+        List<SettingDefinition> settings,
+        string? providerName,
+        string? providerKey,
+        string? tenantKey,
+        CancellationToken cancellationToken
+    )
+    {
+        if (settings.Count == 0)
+        {
+            return null;
+        }
+
+        SettingValueStore? sharedStore = null;
+        string?[]? resolvedKeys = null;
+        bool[]? prefetched = null;
+        var count = 0;
+
+        for (var i = 0; i < chain.Count; i++)
+        {
+            if (chain[i] is not StoreSettingValueProvider { Store: SettingValueStore store } storeProvider)
+            {
+                continue;
+            }
+
+            if (sharedStore is not null && !ReferenceEquals(sharedStore, store))
+            {
+                return null;
+            }
+
+            sharedStore = store;
+            var pk = _KeyFor(storeProvider.Name, providerName, providerKey, tenantKey);
+            resolvedKeys ??= new string?[chain.Count];
+            prefetched ??= new bool[chain.Count];
+            resolvedKeys[i] = storeProvider.ResolveProviderKey(pk);
+            prefetched[i] = true;
+            count++;
+        }
+
+        if (sharedStore is null || resolvedKeys is null || prefetched is null || count < 2)
+        {
+            return null;
+        }
+
+        // Flat, indexed (provider index * setting count + setting index).
+        var cacheKeys = new string?[chain.Count * settings.Count];
+        var allKeys = new List<string>(count * settings.Count);
+
+        for (var i = 0; i < chain.Count; i++)
+        {
+            if (!prefetched[i])
+            {
+                continue;
+            }
+
+            for (var s = 0; s < settings.Count; s++)
+            {
+                if (!_AllowsProvider(settings[s], chain[i].Name))
+                {
+                    continue;
+                }
+
+                var cacheKey = SettingValueCacheItem.CalculateCacheKey(
+                    settings[s].Name,
+                    chain[i].Name,
+                    resolvedKeys[i]
+                );
+                cacheKeys[(i * settings.Count) + s] = cacheKey;
+                allKeys.Add(cacheKey);
+            }
+        }
+
+        if (allKeys.Count == 0)
+        {
+            return null;
+        }
+
+        var entries = await sharedStore.GetCachedAsync(allKeys, cancellationToken).ConfigureAwait(false);
+        var result = new PrefetchedProvider?[chain.Count];
+
+        for (var i = 0; i < chain.Count; i++)
+        {
+            if (!prefetched[i])
+            {
+                continue;
+            }
+
+            var byName = new Dictionary<string, CacheValue<SettingValueCacheItem>>(
+                settings.Count,
+                StringComparer.Ordinal
+            );
+
+            for (var s = 0; s < settings.Count; s++)
+            {
+                if (cacheKeys[(i * settings.Count) + s] is { } cacheKey && entries.TryGetValue(cacheKey, out var entry))
+                {
+                    byName[settings[s].Name] = entry;
+                }
+            }
+
+            result[i] = new(byName);
+        }
+
+        return result;
+    }
+
+    private sealed record PrefetchedProvider(Dictionary<string, CacheValue<SettingValueCacheItem>> Entries);
+
+    /// <summary>
+    /// Answers a provider's batch read from its prefetched entries when every name is a hit, else returns
+    /// <see langword="null"/> so the provider reads (and loads its misses) itself.
+    /// </summary>
+    private static List<SettingValue>? _TryAnswerFromCache(
+        Dictionary<string, CacheValue<SettingValueCacheItem>>? entries,
+        SettingDefinition[] settings
+    )
+    {
+        if (entries is null)
+        {
+            return null;
+        }
+
+        var values = new List<SettingValue>(settings.Length);
+
+        foreach (var setting in settings)
+        {
+            if (!entries.TryGetValue(setting.Name, out var entry) || !entry.HasValue)
+            {
+                return null;
+            }
+
+            values.Add(new SettingValue(setting.Name, entry.Value?.Value));
+        }
+
+        return values;
     }
 }
 

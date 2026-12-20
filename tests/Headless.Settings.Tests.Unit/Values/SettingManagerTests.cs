@@ -1135,5 +1135,100 @@ public sealed class SettingManagerTests : TestBase
         return (_CreateSut(bus: _bus, valueStore: store, tenant: tenant), cache);
     }
 
+    [Fact]
+    public async Task should_read_store_providers_in_one_cache_call_during_batch_get_all_and_preserve_precedence_and_decryption()
+    {
+        // given three store-backed providers sharing one SettingValueStore and two settings (one encrypted)
+        var theme = new SettingDefinition("App.Theme");
+        var secret = new SettingDefinition("App.Secret", isEncrypted: true);
+        var cache = Substitute.For<ICache<SettingValueCacheItem>>();
+        var store = new SettingValueStore(
+            Substitute.For<ISettingValueRecordRepository>(),
+            _definitionManager,
+            Substitute.For<IGuidGenerator>(),
+            cache,
+            Options.Create(new SettingManagementOptions()),
+            NullLogger<SettingValueStore>.Instance
+        );
+
+        var user = Substitute.For<ICurrentUser>();
+        user.UserId.Returns(new UserId("user-1"));
+        var tenant = Substitute.For<ICurrentTenant>();
+        tenant.Id.Returns("tenant-1");
+
+        _SetupAll(
+            [theme, secret],
+            new UserSettingValueProvider(store, user),
+            new TenantSettingValueProvider(store, tenant),
+            new GlobalSettingValueProvider(store)
+        );
+        _SetupDecryptAnyScope(secret, "cipher-tenant", "plain-tenant");
+
+        var userTheme = SettingValueCacheItem.CalculateCacheKey(
+            theme.Name,
+            UserSettingValueProvider.ProviderName,
+            "user-1"
+        );
+        var tenantTheme = SettingValueCacheItem.CalculateCacheKey(
+            theme.Name,
+            TenantSettingValueProvider.ProviderName,
+            "tenant-1"
+        );
+        var globalTheme = SettingValueCacheItem.CalculateCacheKey(
+            theme.Name,
+            GlobalSettingValueProvider.ProviderName,
+            null
+        );
+        var userSecret = SettingValueCacheItem.CalculateCacheKey(
+            secret.Name,
+            UserSettingValueProvider.ProviderName,
+            "user-1"
+        );
+        var tenantSecret = SettingValueCacheItem.CalculateCacheKey(
+            secret.Name,
+            TenantSettingValueProvider.ProviderName,
+            "tenant-1"
+        );
+        var globalSecret = SettingValueCacheItem.CalculateCacheKey(
+            secret.Name,
+            GlobalSettingValueProvider.ProviderName,
+            null
+        );
+
+        IDictionary<string, CacheValue<SettingValueCacheItem>> hits = new Dictionary<
+            string,
+            CacheValue<SettingValueCacheItem>
+        >(StringComparer.Ordinal)
+        {
+            [userTheme] = new(new SettingValueCacheItem(null), hasValue: true),
+            [tenantTheme] = new(new SettingValueCacheItem(null), hasValue: true),
+            [globalTheme] = new(new SettingValueCacheItem("dark"), hasValue: true),
+            [userSecret] = new(new SettingValueCacheItem(null), hasValue: true),
+            [tenantSecret] = new(new SettingValueCacheItem("cipher-tenant"), hasValue: true),
+            [globalSecret] = new(new SettingValueCacheItem("cipher-global"), hasValue: true),
+        };
+
+        cache
+            .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(hits));
+
+        var sut = _CreateSut(bus: _bus, valueStore: store, tenant: tenant);
+
+        // when
+        var result = await sut.GetAllAsync([theme.Name, secret.Name], AbortToken);
+
+        // then one coalesced cache read served all three providers with exact fallback precedence and decryption
+        _ = cache.Received(1).GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>());
+        result[theme.Name].Value.Should().Be("dark");
+        result[theme.Name]
+            .Provider.Should()
+            .Be(new SettingValueProvider(GlobalSettingValueProvider.ProviderName, null));
+        result[secret.Name].Value.Should().Be("plain-tenant");
+        result[secret.Name]
+            .Provider.Should()
+            .Be(new SettingValueProvider(TenantSettingValueProvider.ProviderName, null));
+        _AssertDecryptedOnce(secret, "cipher-tenant");
+    }
+
     #endregion
 }
