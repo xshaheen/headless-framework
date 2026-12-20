@@ -35,12 +35,15 @@ public sealed class DataKeyCacheTests : TestBase
         var key = new byte[32];
         var stored = _Stored("scope-a");
         cache.Add(stored, key, cache.Generation)!.Dispose();
-        cache.SetActive("scope-a", DataKeyKind.Data, stored.KeyId, cache.Generation);
+        cache.SetActive("scope-a", DataKeyKind.Data, stored.KeyId, stored.Version, cache.Generation);
+
+        cache.GetActiveVersion("scope-a", DataKeyKind.Data).Should().Be(stored.Version);
 
         _clock.Advance(TimeSpan.FromMinutes(1));
 
         cache.TryAcquire(stored.KeyId).Should().BeNull();
         cache.GetActive("scope-a", DataKeyKind.Data).Should().BeNull();
+        cache.GetActiveVersion("scope-a", DataKeyKind.Data).Should().BeNull();
     }
 
     [Fact]
@@ -92,8 +95,9 @@ public sealed class DataKeyCacheTests : TestBase
         key.Should().OnlyContain(b => b == 0);
         cache.TryAcquire(stored.KeyId).Should().BeNull();
 
-        cache.SetActive("scope-a", DataKeyKind.Data, stored.KeyId, readBeforeShred);
+        cache.SetActive("scope-a", DataKeyKind.Data, stored.KeyId, stored.Version, readBeforeShred);
         cache.GetActive("scope-a", DataKeyKind.Data).Should().BeNull();
+        cache.GetActiveVersion("scope-a", DataKeyKind.Data).Should().BeNull();
     }
 
     [Fact]
@@ -122,14 +126,16 @@ public sealed class DataKeyCacheTests : TestBase
         var idle = Enumerable.Repeat((byte)8, 32).ToArray();
         var lease = cache.Add(first, leased, before)!;
         cache.Add(second, idle, before)!.Dispose();
-        cache.SetActive(first.Scope, first.Kind, first.KeyId, before);
-        cache.SetActive(second.Scope, second.Kind, second.KeyId, before);
+        cache.SetActive(first.Scope, first.Kind, first.KeyId, first.Version, before);
+        cache.SetActive(second.Scope, second.Kind, second.KeyId, second.Version, before);
 
         cache.Clear();
 
         cache.Count.Should().Be(0);
         cache.GetActive(first.Scope, first.Kind).Should().BeNull();
+        cache.GetActiveVersion(first.Scope, first.Kind).Should().BeNull();
         cache.GetActive(second.Scope, second.Kind).Should().BeNull();
+        cache.GetActiveVersion(second.Scope, second.Kind).Should().BeNull();
         idle.Should().OnlyContain(b => b == 0);
         lease.Key.ToArray().Should().OnlyContain(b => b == 7);
         lease.Dispose();
@@ -137,12 +143,13 @@ public sealed class DataKeyCacheTests : TestBase
 
         var fresh = _Stored("a");
         cache.Add(fresh, new byte[32], cache.Generation)!.Dispose();
-        cache.SetActive(fresh.Scope, fresh.Kind, fresh.KeyId, cache.Generation);
+        cache.SetActive(fresh.Scope, fresh.Kind, fresh.KeyId, fresh.Version, cache.Generation);
         var late = Enumerable.Repeat((byte)9, 32).ToArray();
         cache.Add(first, late, before).Should().BeNull();
-        cache.SetActive(first.Scope, first.Kind, first.KeyId, before);
+        cache.SetActive(first.Scope, first.Kind, first.KeyId, first.Version, before);
         late.Should().OnlyContain(b => b == 0);
         cache.GetActive(first.Scope, first.Kind).Should().Be(fresh.KeyId);
+        cache.GetActiveVersion(first.Scope, first.Kind).Should().Be(fresh.Version);
         cache.Count.Should().Be(1);
     }
 
@@ -179,6 +186,29 @@ public sealed class DataKeyCacheTests : TestBase
 
         cache.Clear();
         cache.GetVersions("scope-b", DataKeyKind.Lookup).Should().BeNull();
+    }
+
+    [Fact]
+    public void should_reject_stale_active_fill_after_forget_active()
+    {
+        using var cache = _Cache(size: 10);
+        var stale = _Stored("scope-a");
+        var genBeforeForget = cache.Generation;
+
+        cache.SetActive("scope-a", DataKeyKind.Lookup, stale.KeyId, version: 1, genBeforeForget);
+        cache.GetActiveVersion("scope-a", DataKeyKind.Lookup).Should().Be(1);
+
+        cache.ForgetActive("scope-a", DataKeyKind.Lookup);
+        cache.GetActive("scope-a", DataKeyKind.Lookup).Should().BeNull();
+        cache.GetActiveVersion("scope-a", DataKeyKind.Lookup).Should().BeNull();
+
+        cache.SetActive("scope-a", DataKeyKind.Lookup, stale.KeyId, version: 1, genBeforeForget);
+        cache.GetActiveVersion("scope-a", DataKeyKind.Lookup).Should().BeNull();
+
+        var fresh = _Stored("scope-a");
+        cache.SetActive("scope-a", DataKeyKind.Lookup, fresh.KeyId, version: 2, cache.Generation);
+        cache.GetActive("scope-a", DataKeyKind.Lookup).Should().Be(fresh.KeyId);
+        cache.GetActiveVersion("scope-a", DataKeyKind.Lookup).Should().Be(2);
     }
 
     private DataKeyCache _Cache(int size) =>

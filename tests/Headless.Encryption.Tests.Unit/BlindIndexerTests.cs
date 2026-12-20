@@ -86,6 +86,7 @@ public sealed class BlindIndexerTests : TestBase
         ambient.Hash.Should().Equal(explicitScope.Hash);
         var context = new BlindIndexContext(_Purpose);
         (await host.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken)).Should().Be(1);
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().Be(1);
         (await host.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken))
             .Should()
             .Be(explicitScope);
@@ -102,8 +103,10 @@ public sealed class BlindIndexerTests : TestBase
         await act.Should().ThrowAsync<MissingTenantContextException>().WithMessage("*BlindIndexContext.Host*");
         var context = new BlindIndexContext(_Purpose);
         var read = () => host.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken).AsTask();
+        var cached = () => host.BlindIndexer.TryGetCachedActiveKeyVersion(context);
         var hash = () => host.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken).AsTask();
         await read.Should().ThrowAsync<MissingTenantContextException>();
+        cached.Should().Throw<MissingTenantContextException>().WithMessage("*BlindIndexContext.Host*");
         await hash.Should().ThrowAsync<MissingTenantContextException>();
         _store.Snapshot().Should().BeEmpty();
     }
@@ -445,6 +448,64 @@ public sealed class BlindIndexerTests : TestBase
         // then
         await high.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("value");
         await low.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("value");
+    }
+
+    [Fact]
+    public async Task should_read_cached_active_key_version_without_touching_store_and_reflect_rotation_expiry_clear_and_shred()
+    {
+        var cacheDuration = TimeSpan.FromMinutes(5);
+        using var host = new EncryptionTestHost(_store, options: o => o.KeyCacheDuration = cacheDuration);
+        var context = _Tenant("charity-a");
+
+        // Null context is refused
+        var nullAct = () => host.BlindIndexer.TryGetCachedActiveKeyVersion(null!);
+        nullAct.Should().ThrowExactly<ArgumentNullException>().WithParameterName("context");
+
+        // Uncached scope returns null without reading or writing the store
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().BeNull();
+        _store.ActiveReads.Should().Be(0);
+        _store.ScopeListings.Should().Be(0);
+        _store.Snapshot().Should().BeEmpty();
+
+        // After computing an index, the cached version is returned with zero store reads
+        await host.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
+        var readsAfterCompute = _store.ActiveReads;
+        var listingsAfterCompute = _store.ScopeListings;
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().Be(1);
+        _store.ActiveReads.Should().Be(readsAfterCompute);
+        _store.ScopeListings.Should().Be(listingsAfterCompute);
+
+        // Local rotation updates the cached active version immediately
+        await host.Manager.RotateAsync("charity-a", DataKeyKind.Lookup, AbortToken);
+        var readsAfterRotate = _store.ActiveReads;
+        var listingsAfterRotate = _store.ScopeListings;
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().Be(2);
+        _store.ActiveReads.Should().Be(readsAfterRotate);
+        _store.ScopeListings.Should().Be(listingsAfterRotate);
+
+        // Expiry clears the cached active version without reading the store
+        host.Clock.Advance(cacheDuration);
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().BeNull();
+        _store.ActiveReads.Should().Be(readsAfterRotate);
+        _store.ScopeListings.Should().Be(listingsAfterRotate);
+
+        // Candidate batch warms the cached active version on a cold cache too
+        await host.BlindIndexer.ComputeAllCandidatesAsync(context, [_NationalId], AbortToken);
+        var readsAfterCandidates = _store.ActiveReads;
+        var listingsAfterCandidates = _store.ScopeListings;
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().Be(2);
+        _store.ActiveReads.Should().Be(readsAfterCandidates);
+        _store.ScopeListings.Should().Be(listingsAfterCandidates);
+
+        // Explicit cache invalidation clears the cached active version
+        host.Services.GetRequiredService<IDataKeyCacheInvalidator>().Clear();
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().BeNull();
+
+        // Re-warm then shred clears the cached active version
+        await host.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().Be(2);
+        await host.Manager.ShredAsync("charity-a", AbortToken);
+        host.BlindIndexer.TryGetCachedActiveKeyVersion(context).Should().BeNull();
     }
 
     private static BlindIndexContext _Tenant(string tenantId) => new(_Purpose) { Scope = tenantId };

@@ -37,6 +37,8 @@ internal sealed class DataKeyRing(
         return stored?.Version;
     }
 
+    public int? TryGetCachedActiveVersion(string scope, DataKeyKind kind) => cache.GetActiveVersion(scope, kind);
+
     public async ValueTask<DataKeyLease?> TryGetVersionAsync(
         string scope,
         DataKeyKind kind,
@@ -122,7 +124,7 @@ internal sealed class DataKeyRing(
 
             if (await _LoadAsync(stored, generation, cancellationToken).ConfigureAwait(false) is { } loaded)
             {
-                cache.SetActive(scope, kind, stored.KeyId, generation);
+                cache.SetActive(scope, kind, stored.KeyId, stored.Version, generation);
 
                 return loaded;
             }
@@ -159,7 +161,7 @@ internal sealed class DataKeyRing(
             // Null here means the entry was evicted between caching and leasing, not that the key is missing.
             if (await _LoadAsync(stored, generation, cancellationToken).ConfigureAwait(false) is { } loaded)
             {
-                cache.SetActive(scope, kind, stored.KeyId, generation);
+                cache.SetActive(scope, kind, stored.KeyId, stored.Version, generation);
 
                 return loaded;
             }
@@ -231,6 +233,7 @@ internal sealed class DataKeyRing(
             }
 
             cache.SetVersions(scope, kind, keyIds, generation);
+            cache.SetActive(scope, kind, leases[0].KeyId, leases[0].Version, generation);
         }
 
         return leases;
@@ -274,7 +277,7 @@ internal sealed class DataKeyRing(
             return null;
         }
 
-        cache.SetActive(scope, kind, stored.KeyId, generation);
+        cache.SetActive(scope, kind, stored.KeyId, stored.Version, generation);
 
         return stored.KeyId;
     }
@@ -396,7 +399,7 @@ internal sealed class DataKeyRing(
 
             if (lease is not null)
             {
-                cache.SetActive(scope, kind, keyId, generation);
+                cache.SetActive(scope, kind, keyId, version, generation);
             }
 
             return lease;
