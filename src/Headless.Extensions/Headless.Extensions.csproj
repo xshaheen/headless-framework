@@ -5,7 +5,9 @@
     <RootNamespace>Headless</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Domain" />
     <InternalsVisibleTo Include="Headless.Emails.Dev" />
+    <InternalsVisibleTo Include="Headless.MultiTenancy.Abstractions" />
     <InternalsVisibleTo Include="Headless.Sms.Dev" />
   </ItemGroup>
   <ItemGroup>

@@ -28,7 +28,7 @@ public abstract class AggregateRoot : Entity, IAggregateRoot, IIntegrationEventE
     /// <param name="integrationEvent">The integration event to enqueue.</param>
     protected void AddIntegrationEvent(object integrationEvent)
     {
-        AddIntegrationEvent(EventContext.Capture(integrationEvent));
+        AddIntegrationEvent(EventContext.CaptureForEntity(integrationEvent, _GetEntityTenantId()));
     }
 
     /// <summary>Discards all pending integration events without dispatching them.</summary>
@@ -48,7 +48,7 @@ public abstract class AggregateRoot : Entity, IAggregateRoot, IIntegrationEventE
     /// <param name="domainEvent">The domain event to enqueue.</param>
     protected void AddDomainEvent(object domainEvent)
     {
-        AddDomainEvent(EventContext.Capture(domainEvent));
+        AddDomainEvent(EventContext.CaptureForEntity(domainEvent, _GetEntityTenantId()));
     }
 
     /// <summary>Returns the current list of pending domain events.</summary>
@@ -122,4 +122,6 @@ public abstract class AggregateRoot : Entity, IAggregateRoot, IIntegrationEventE
     /// <inheritdoc/>
     void IIntegrationEventEmitter.AddIntegrationEvent<TPayload>(EventContext<TPayload> occurrence) =>
         AddIntegrationEvent(occurrence);
+
+    private string? _GetEntityTenantId() => this is IMultiTenant multiTenant ? multiTenant.TenantId : null;
 }
