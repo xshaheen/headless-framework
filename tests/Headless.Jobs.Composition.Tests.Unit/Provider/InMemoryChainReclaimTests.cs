@@ -45,15 +45,19 @@ public sealed class InMemoryChainReclaimTests : TestBase
     }
 
     [Theory]
-    [InlineData(StrandedUntimedLeasePath.LapsedAfterStartRejected)]
-    [InlineData(StrandedUntimedLeasePath.Released)]
+    [InlineData(StrandedUntimedLeasePath.LapsedAfterStartRejected, JobStatus.Succeeded)]
+    [InlineData(StrandedUntimedLeasePath.LapsedAfterStartRejected, JobStatus.Failed)]
+    [InlineData(StrandedUntimedLeasePath.Released, JobStatus.Succeeded)]
+    [InlineData(StrandedUntimedLeasePath.Released, JobStatus.Cancelled)]
     public Task should_settle_stranded_untimed_children_while_leaving_live_child_claims_intact(
-        StrandedUntimedLeasePath leasePath
+        StrandedUntimedLeasePath leasePath,
+        JobStatus parentStatus
     )
     {
         return JobsChainReclaimScenarios.StrandedUntimedChildrenSettleWhileOwnerStaysAliveAsync(
             new _Backend(),
             leasePath,
+            parentStatus,
             AbortToken
         );
     }

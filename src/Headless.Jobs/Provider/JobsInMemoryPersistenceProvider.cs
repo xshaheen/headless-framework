@@ -1050,7 +1050,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     // Settles any Idle untimed child of an already-terminal parent whose claim lapsed or was released, mirroring EF's
     // ReclaimStalledTimeJobsAsync. Re-checks every invariant against the live row inside the CAS loop so a concurrent
-    // live child claim or transition is never overwritten.
+    // live child claim or transition is never overwritten, and leaves never-claimed RowLeaseState.Idle rows untouched.
     private void _SettleStrandedUntimedChildren(DateTimeOffset now)
     {
         var candidateIds = _timeJobs
@@ -1058,6 +1058,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 x.Status == JobStatus.Idle
                 && x.ExecutionTime is null
                 && x.ParentId is { } parentId
+                && x.Lease.State != RowLeaseState.Idle
                 && !_IsLeaseLive(x.Lease, now)
                 && _timeJobs.TryGetValue(parentId, out var parent)
                 && ChainRunConditionRules.IsTerminal(parent.Status)
@@ -1073,6 +1074,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     child.Status != JobStatus.Idle
                     || child.ExecutionTime is not null
                     || child.ParentId is not { } parentId
+                    || child.Lease.State == RowLeaseState.Idle
                     || _IsLeaseLive(child.Lease, now)
                     || !_timeJobs.TryGetValue(parentId, out var parent)
                     || !ChainRunConditionRules.IsTerminal(parent.Status)

@@ -1195,7 +1195,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     // Idle while its owner stays alive. A gated child gets a due time on the database clock with its expired lease
     // abandoned so the post-reclaim reconcile runs matching children and skips mismatched subtrees; an ungated child
     // is skipped with its subtree. Any child holding a live lease is untouched so its owner's generation fence stays
-    // intact.
+    // intact, and a never-claimed row (RowLeaseState.Idle, such as a node below MaxChainDepth) is never promoted.
     private static async Task _SettleStrandedUntimedChildrenAsync(TDbContext dbContext)
     {
         var jobs = dbContext.Set<TTimeJob>();
@@ -1204,6 +1204,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     x.Status == JobStatus.Idle
                     && x.ExecutionTime == null
                     && x.ParentId != null
+                    && x.Lease.State != RowLeaseState.Idle
                     && !JobsLeaseExpressions.IsLive(x.Lease)
                 )
             )
@@ -1258,6 +1259,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         ((IEnumerable<Guid>)chunk).Contains(x.Id)
                         && x.Status == JobStatus.Idle
                         && x.ExecutionTime == null
+                        && x.Lease.State != RowLeaseState.Idle
                         && !JobsLeaseExpressions.IsLive(x.Lease)
                     )
                 )
@@ -1276,8 +1278,20 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
             if (skipped > 0)
             {
-                await _CascadeSkipSubtreeAsync(jobs, chunk, _AncestorSkippedReason, CancellationToken.None)
-                    .ConfigureAwait(false);
+                var skippedIds =
+                    skipped == chunk.Length
+                        ? chunk
+                        : await jobs.AsNoTracking()
+                            .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id) && x.Status == JobStatus.Skipped)
+                            .Select(x => x.Id)
+                            .ToArrayAsync(CancellationToken.None)
+                            .ConfigureAwait(false);
+
+                if (skippedIds.Length > 0)
+                {
+                    await _CascadeSkipSubtreeAsync(jobs, skippedIds, _AncestorSkippedReason, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
             }
         }
     }

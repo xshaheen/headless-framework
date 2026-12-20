@@ -1548,10 +1548,13 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     /// claims and their generation fences remain untouched.
     /// </summary>
     [Theory]
-    [InlineData(StrandedUntimedLeasePath.LapsedAfterStartRejected)]
-    [InlineData(StrandedUntimedLeasePath.Released)]
+    [InlineData(StrandedUntimedLeasePath.LapsedAfterStartRejected, JobStatus.Succeeded)]
+    [InlineData(StrandedUntimedLeasePath.LapsedAfterStartRejected, JobStatus.Failed)]
+    [InlineData(StrandedUntimedLeasePath.Released, JobStatus.Succeeded)]
+    [InlineData(StrandedUntimedLeasePath.Released, JobStatus.Cancelled)]
     public virtual async Task reclaim_settles_stranded_untimed_children_while_leaving_live_child_claims_intact(
-        StrandedUntimedLeasePath leasePath
+        StrandedUntimedLeasePath leasePath,
+        JobStatus parentStatus
     )
     {
         var ct = AbortToken;
@@ -1569,6 +1572,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await JobsChainReclaimScenarios.StrandedUntimedChildrenSettleWhileOwnerStaysAliveAsync(
             new _ChainReclaimBackend(fixture, deadHost, liveHost),
             leasePath,
+            parentStatus,
             ct
         );
     }
