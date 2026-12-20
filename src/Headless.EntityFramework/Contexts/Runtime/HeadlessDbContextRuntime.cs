@@ -49,12 +49,15 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
     // binding replaces, because something (such as a derived constructor) may read ServiceProvider before binding.
     private bool _explicitlyBound;
 
-    // The unit last found over the context's connection by the replay registration. While it stays active, a later
-    // tracked entity costs one state read instead of the binding lookups.
+    // The unit last found over the context's connection by the replay registration, and the binding generation
+    // at the last check. While the unit stays active or no new EF unit has been bound since the last check, a
+    // later tracked entity skips the EF DI connection lookup and weak-table probe.
     private IUnitOfWork? _replayUnit;
+    private long _checkedBindGeneration;
     private IHeadlessSaveChangesPipeline? _pipeline;
     private ICurrentTenant? _currentTenant;
     private TenantGuardOptions? _guardOptions;
+    private ITenantWriteGuardBypass? _tenantWriteGuardBypass;
 
     /// <summary>
     /// Attaches the change-tracker handlers. Called once from the context constructor, after the runtime field is
@@ -146,6 +149,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         _pipeline = null;
         _currentTenant = null;
         _guardOptions = null;
+        _tenantWriteGuardBypass = null;
         EndOwnedScope(fallbackScope);
 
         _boundServices = services;
@@ -207,10 +211,12 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         IsScopeLeased = false;
         _explicitlyBound = false;
         _replayUnit = null;
+        _checkedBindGeneration = 0;
         _boundServices = null;
         _pipeline = null;
         _currentTenant = null;
         _guardOptions = null;
+        _tenantWriteGuardBypass = null;
 
         return ownedScope;
     }
@@ -294,7 +300,15 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
             return;
         }
 
+        var generation = DbContextUnitOfWorkBinding.BindGeneration;
+
+        if (_checkedBindGeneration == generation)
+        {
+            return;
+        }
+
         _replayUnit = DbContextUnitOfWorkBinding.RegisterTrackingContext(_db);
+        _checkedBindGeneration = generation;
     }
 
     private void _StampTenantOnAdded(EntityEntry entry)
@@ -305,7 +319,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
             plan.IsOwnedType
             || !plan.IsTenantOwned
             || !_GetGuardOptions().GuardWrites
-            || _SingletonServices().GetRequiredService<ITenantWriteGuardBypass>().IsActive
+            || (_tenantWriteGuardBypass ??= _SingletonServices().GetRequiredService<ITenantWriteGuardBypass>()).IsActive
         )
         {
             return;

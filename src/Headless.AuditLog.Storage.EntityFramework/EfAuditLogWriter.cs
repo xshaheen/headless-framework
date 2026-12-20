@@ -46,7 +46,8 @@ internal sealed class EfAuditLogWriter<TContext>(
 
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         enrichers.Enrich(context.Set<AuditLogEntry>().Add(entry), request.Properties);
-        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        // The context is disposed immediately below, so skip AcceptAllChanges and its JSON column snapshotting.
+        await context.SaveChangesAsync(acceptAllChangesOnSuccess: false, cancellationToken).ConfigureAwait(false);
 
         // The context is this writer's own, so its save commits before it returns.
         metrics.RowsCommitted(AuditLogMetrics.StorageEntityFramework, 1);

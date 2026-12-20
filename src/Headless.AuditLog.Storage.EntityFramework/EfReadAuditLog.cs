@@ -76,9 +76,11 @@ internal sealed class EfReadAuditLog<TContext>(IDbContextFactory<TContext> dbFac
         if (position is { } after)
         {
             var (createdAt, id) = after;
+            // State the CreatedAt bound on its own so PostgreSQL and SQL Server seek the (…, CreatedAt, Id)
+            // indexes and prune CreatedAt partitions instead of scanning from the start on the OR predicate.
             entriesQuery = newestFirst
-                ? entriesQuery.Where(e => e.CreatedAt < createdAt || (e.CreatedAt == createdAt && e.Id < id))
-                : entriesQuery.Where(e => e.CreatedAt > createdAt || (e.CreatedAt == createdAt && e.Id > id));
+                ? entriesQuery.Where(e => e.CreatedAt <= createdAt && (e.CreatedAt < createdAt || e.Id < id))
+                : entriesQuery.Where(e => e.CreatedAt >= createdAt && (e.CreatedAt > createdAt || e.Id > id));
         }
 
         var ordered = newestFirst

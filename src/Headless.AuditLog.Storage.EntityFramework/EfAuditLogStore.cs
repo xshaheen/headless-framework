@@ -140,9 +140,9 @@ internal sealed class EfAuditLogStore(
             }
 
             // Counted once the save that writes them commits; a row the pipeline discards is detached and never is.
-            foreach (var added in addedThisCall ?? [])
+            if (addedThisCall is not null)
             {
-                committedRows.Track(context, added);
+                committedRows.Track(context, addedThisCall);
             }
 
             // Do NOT call SaveChanges — entries commit atomically with the entity changes
