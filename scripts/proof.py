@@ -833,7 +833,7 @@ def render_gate(gate: dict | None) -> list[str]:
     detail = [f"- **{reason}**" for reason in gate["reasons"]]
     if gate["result"] == "warn":
         detail.append(
-            "- Add the tests, or explain each miss in a Coverage below floor row of the PR's Verification table "
+            "- Add the tests, or explain each miss in a sentence of the PR description "
             "(AGENTS.md: glue code, integration-only behavior, an unreachable branch, or test cost above the risk)."
         )
     detail += [f"- uncovered: {entry}" for entry in gate["uncovered"][:MAX_LISTED]]

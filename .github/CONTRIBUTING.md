@@ -61,7 +61,7 @@ When multiple providers share a behavior contract, prefer a shared `*.Tests.Harn
 ## Tests And Docs
 
 - Add or update tests with every behavior change.
-- Run the narrowest relevant test first. `make verify-affected` builds, tests, and analyzes everything the change affects and writes a summary for the PR body. Widen to `make test-unit` or `make test` when the change warrants it.
+- Run the narrowest relevant test first. `make verify-affected` builds, tests, and analyzes everything the change affects and writes a summary that the PR description condenses into one sentence. Widen to `make test-unit` or `make test` when the change warrants it.
 - Run `make format-check` before submitting C# changes.
 - Update XML docs for public API changes.
 - Update the owning `docs/llms/` domain guide when package behavior, options, or setup changes.
