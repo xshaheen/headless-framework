@@ -275,6 +275,7 @@ jobs:
             src/Headless.DevInbox.Dashboard/wwwroot/dist
             src/Headless.Jobs.Dashboard/wwwroot/dist
             src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.Notifications.Dashboard/wwwroot/dist
             src/Headless.RateLimiting.Dashboard/wwwroot/dist
             src/Headless.Cluster.Dashboard/wwwroot/dist
             src/Headless.Idempotency.Dashboard/wwwroot/dist
@@ -349,6 +350,9 @@ jobs:
             lockfile: pnpm-lock.yaml
           - name: Messaging
             target: dashboard-messaging-test
+            lockfile: pnpm-lock.yaml
+          - name: Notifications
+            target: dashboard-notifications-test
             lockfile: pnpm-lock.yaml
           - name: Rate limits
             target: dashboard-rate-limiting-test
@@ -481,6 +485,7 @@ jobs:
             src/Headless.DevInbox.Dashboard/wwwroot/dist
             src/Headless.Jobs.Dashboard/wwwroot/dist
             src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.Notifications.Dashboard/wwwroot/dist
             src/Headless.RateLimiting.Dashboard/wwwroot/dist
             src/Headless.Cluster.Dashboard/wwwroot/dist
             src/Headless.Idempotency.Dashboard/wwwroot/dist
@@ -513,6 +518,7 @@ jobs:
             src/Headless.DevInbox.Dashboard/wwwroot/dist
             src/Headless.Jobs.Dashboard/wwwroot/dist
             src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.Notifications.Dashboard/wwwroot/dist
             src/Headless.RateLimiting.Dashboard/wwwroot/dist
             src/Headless.Cluster.Dashboard/wwwroot/dist
             src/Headless.Idempotency.Dashboard/wwwroot/dist
@@ -598,6 +604,7 @@ jobs:
             src/Headless.DevInbox.Dashboard/wwwroot/dist
             src/Headless.Jobs.Dashboard/wwwroot/dist
             src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.Notifications.Dashboard/wwwroot/dist
             src/Headless.RateLimiting.Dashboard/wwwroot/dist
             src/Headless.Cluster.Dashboard/wwwroot/dist
             src/Headless.Idempotency.Dashboard/wwwroot/dist
@@ -667,6 +674,7 @@ jobs:
             src/Headless.DevInbox.Dashboard/wwwroot/dist
             src/Headless.Jobs.Dashboard/wwwroot/dist
             src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.Notifications.Dashboard/wwwroot/dist
             src/Headless.RateLimiting.Dashboard/wwwroot/dist
             src/Headless.Cluster.Dashboard/wwwroot/dist
             src/Headless.Idempotency.Dashboard/wwwroot/dist

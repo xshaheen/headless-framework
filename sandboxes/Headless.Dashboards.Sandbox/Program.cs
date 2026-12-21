@@ -15,6 +15,7 @@ using Headless.Leases;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
+using Headless.Notifications;
 using Headless.RateLimiting;
 using Headless.Sequences;
 using Headless.Sql.PostgreSql;
@@ -99,6 +100,8 @@ builder.Services.AddHeadlessDashboard(dashboard =>
     dashboard.AddLeases();
     // The Sequences module reads the counters AddHeadlessSequences stores below; it never takes a number.
     dashboard.AddSequences();
+    // The Notifications module reads the send ledger AddHeadlessNotifications stores below; it never dispatches.
+    dashboard.AddNotifications();
 });
 
 // In memory in both store modes: the fencing store needs no provisioning, and the in-memory lock provider lists only
@@ -131,6 +134,23 @@ builder.Services.AddHeadlessIdempotency(setup =>
     {
         setup.UseInMemory();
     }
+});
+
+// Notification send-ledger records follow the sandbox store; in Development they also deliver through Dev inbox's
+// development senders so both modules show the dispatched notifications.
+builder.Services.AddHeadlessNotifications(setup =>
+{
+    if (postgres is not null)
+    {
+        setup.UsePostgreSql(postgres);
+    }
+    else
+    {
+        setup.UseInMemory();
+    }
+
+    setup.UseRenderer<SandboxNotificationRenderer>();
+    setup.UsePreferenceProvider<SandboxNotificationPreferenceProvider>();
 });
 
 // Counters live in SQLite for every store, since no in-memory sequences provider exists. Gap-free and reported
@@ -283,6 +303,7 @@ app.MapGet("/", () =>
             devInboxModule = builder.Environment.IsDevelopment() ? "/headless/dev-inbox" : null,
             leasesModule = "/headless/leases",
             sequencesModule = "/headless/sequences",
+            notificationsModule = "/headless/notifications",
             headlessAuth = "host",
             scenarios = SandboxScenarios.Descriptions,
         }
