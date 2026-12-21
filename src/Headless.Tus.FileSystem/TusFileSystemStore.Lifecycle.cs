@@ -158,6 +158,8 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
             }
         }
 
+        _PruneMissingTrackedUploads();
+
         return removed;
     }
 
@@ -362,6 +364,7 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
                 }
 
                 File.Delete(claim);
+                _RecordUploadRemoved(folder, fileId);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
