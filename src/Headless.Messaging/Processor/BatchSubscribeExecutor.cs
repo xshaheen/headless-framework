@@ -299,12 +299,26 @@ internal sealed class BatchSubscribeExecutor(
 
     /// <summary>
     /// Leases and reserves the next attempt of every row: rows handed over unleased in one store call, rows already
-    /// leased (a retry pickup's claim, or an immediate retry's kept lease) one by one. Returns the rows reserved.
+    /// leased (a retry pickup's claim, or an immediate retry's kept lease) in one bulk reservation call. Returns the
+    /// rows reserved.
     /// </summary>
     private async Task<List<MediumMessage>> _ReserveAsync(BatchRun run, List<MediumMessage> rows)
     {
         var reserved = new List<MediumMessage>(rows.Count);
-        var unleased = rows.FindAll(static row => row.Lease.State is not RowLeaseState.Active);
+        var unleased = new List<MediumMessage>();
+        var leased = new List<MediumMessage>();
+        foreach (var row in rows)
+        {
+            if (row.Lease.State is not RowLeaseState.Active)
+            {
+                unleased.Add(row);
+            }
+            else
+            {
+                leased.Add(row);
+            }
+        }
+
         if (unleased.Count > 0)
         {
             var results = await dataStorage
@@ -323,28 +337,21 @@ internal sealed class BatchSubscribeExecutor(
             }
         }
 
-        var bulkLeased = new HashSet<MediumMessage>(unleased, ReferenceEqualityComparer.Instance);
-        foreach (var row in rows)
+        if (leased.Count > 0)
         {
-            if (row.Lease.State is not RowLeaseState.Active || bulkLeased.Contains(row))
+            var results = await dataStorage
+                .ReserveReceiveAttemptsAsync(leased, run.CancellationToken)
+                .ConfigureAwait(false);
+            for (var i = 0; i < leased.Count; i++)
             {
-                continue;
-            }
-
-            var originalInlineAttempts = row.InlineAttempts;
-            row.InlineAttempts++;
-            if (
-                await dataStorage
-                    .ReserveReceiveAttemptAsync(row, originalInlineAttempts, run.CancellationToken)
-                    .ConfigureAwait(false)
-            )
-            {
-                reserved.Add(row);
-            }
-            else
-            {
-                row.InlineAttempts = originalInlineAttempts;
-                _ReleaseProbe(row);
+                if (results[i].IsApplied)
+                {
+                    reserved.Add(leased[i]);
+                }
+                else
+                {
+                    _ReleaseProbe(leased[i]);
+                }
             }
         }
 

@@ -1602,5 +1602,56 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         public string? LeaseHolder { get; init; }
     }
 
+    [Fact]
+    public async Task should_use_partial_indexes_for_delayed_message_claim_with_literal_status_predicates()
+    {
+        var storage = (RelationalDataStorage)GetStorage();
+        var delayedSql = storage.ClaimDelayedSqlForTest;
+        var queuedSql = storage.ClaimStaleQueuedSqlForTest;
+
+        delayedSql.Should().Contain("'Delayed'").And.NotContain("@DelayedStatusName");
+        queuedSql.Should().Contain("'Queued'").And.NotContain("@QueuedStatusName");
+
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+        await connection.ExecuteAsync(
+            new CommandDefinition(
+                "SET LOCAL enable_seqscan = off;",
+                transaction: transaction,
+                cancellationToken: AbortToken
+            )
+        );
+
+        async Task<string> explainAsync(string sql, string windowParam, TimeSpan window)
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "EXPLAIN (FORMAT TEXT) " + sql;
+            command.Parameters.AddWithValue("Version", "v1");
+            command.Parameters.AddWithValue(windowParam, window);
+            command.Parameters.AddWithValue("BatchSize", 100);
+            command.Parameters.AddWithValue("ClaimDuration", TimeSpan.FromMinutes(5));
+            command.Parameters.AddWithValue("ClaimHolder", "explain-node");
+
+            var lines = new List<string>();
+            await using var reader = await command.ExecuteReaderAsync(AbortToken);
+            while (await reader.ReadAsync(AbortToken))
+            {
+                lines.Add(reader.GetString(0));
+            }
+
+            return string.Join('\n', lines);
+        }
+
+        var delayedPlan = await explainAsync(delayedSql, "Lookahead", TimeSpan.FromMinutes(2));
+        var queuedPlan = await explainAsync(queuedSql, "Lookback", TimeSpan.FromMinutes(1));
+
+        await transaction.RollbackAsync(AbortToken);
+
+        delayedPlan.Should().Contain("idx_messaging_published_delayed");
+        queuedPlan.Should().Contain("idx_messaging_published_version_expires_at_queued");
+    }
+
     #endregion
 }

@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Persistence;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging.Processor;
@@ -64,7 +65,7 @@ internal sealed class ConsumerKeySequencers
     /// <param name="backoffClock">The clock that bounds each store call.</param>
     /// <param name="logger">The logger.</param>
     /// <param name="metrics">The meter that observes this dispatcher's waiting rows.</param>
-#pragma warning disable IDE0290 // Fix makes the code worse: a primary constructor would hold six parameters the class only passes on to its keeper.
+#pragma warning disable IDE0290 // Fix makes the code worse: a primary constructor would hold parameters the class only passes on to its keeper.
     public ConsumerKeySequencers(
         Func<SequencedWork, Task> run,
         Func<MediumMessage, TimeSpan, CancellationToken, ValueTask<bool>> defer,
@@ -73,12 +74,24 @@ internal sealed class ConsumerKeySequencers
         TimeProvider clock,
         TimeProvider backoffClock,
         ILogger logger,
-        MessagingMetrics? metrics = null
+        MessagingMetrics? metrics = null,
+        Func<
+            IReadOnlyList<MediumMessage>,
+            TimeSpan,
+            CancellationToken,
+            ValueTask<IReadOnlyList<ReceivedRowResult>>
+        >? deferMany = null,
+        Func<
+            IReadOnlyList<MediumMessage>,
+            TimeSpan,
+            CancellationToken,
+            ValueTask<IReadOnlyList<ReceivedRowResult>>
+        >? renewMany = null
     )
     {
         _run = run;
         _logger = logger;
-        _waiting = new WaitingRows(defer, renew, policy, clock, backoffClock, logger);
+        _waiting = new WaitingRows(defer, renew, policy, clock, backoffClock, logger, deferMany, renewMany);
         _metrics = metrics ?? MessagingMetrics.Default;
         _metrics.RegisterSequencers(this);
     }

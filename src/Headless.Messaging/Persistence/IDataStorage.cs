@@ -253,6 +253,47 @@ public interface IDataStorage
         );
 
     /// <summary>
+    /// Slides the active leases on many published messages forward while their claims wait or run: the batch
+    /// counterpart of <see cref="RenewPublishLeaseAsync"/>, committed on its own.
+    /// </summary>
+    /// <remarks>
+    /// Each row renews only while the lease generation its message holds is still the row's and still live by the
+    /// store's clock, and the store stamps the new deadline from that clock. On a renewal the message's
+    /// <see cref="MediumMessage.Lease"/> carries the new deadline.
+    /// </remarks>
+    /// <param name="messages">The rows whose leases the caller holds, each once.</param>
+    /// <param name="leaseDuration">How long each renewed lease lasts from the store's clock. Must be positive.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>One flag per message, in the order given: <see langword="true"/> when that row's lease was renewed.</returns>
+    /// <exception cref="ArgumentException">Two messages share a storage id.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="leaseDuration"/> is not positive.</exception>
+    /// <exception cref="NotSupportedException">The storage provider does not support lease renewal.</exception>
+    async ValueTask<IReadOnlyList<bool>> RenewPublishLeasesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(messages);
+        Argument.IsPositive(leaseDuration);
+        ReceivedRowBatches.RequireDistinct(messages, static message => message.StorageId, nameof(messages));
+
+        if (messages.Count == 0)
+        {
+            return [];
+        }
+
+        var results = new bool[messages.Count];
+        for (var i = 0; i < messages.Count; i++)
+        {
+            results[i] = await RenewPublishLeaseAsync(messages[i], leaseDuration, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return results;
+    }
+
+    /// <summary>
     /// Writes a pre-attempt lease on a published message, granting the row's lease to this node so
     /// the persisted retry processor excludes it while a dispatch attempt is active.
     /// </summary>
@@ -518,6 +559,25 @@ public interface IDataStorage
     ValueTask<IReadOnlyList<ReceivedRowResult>> LeaseReceivesAndReserveAttemptsAsync(
         IReadOnlyList<MediumMessage> messages,
         TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Reserves the next inline attempt of many already-leased received rows and renews each row's active lease, in
+    /// one transaction: the batch counterpart of <see cref="ReserveReceiveAttemptAsync"/>.
+    /// </summary>
+    /// <remarks>
+    /// Each row applies only while the lease generation and inbox attempt its message carries are still the row's,
+    /// that lease is live by the store's clock, the row is non-terminal, and both durable retry counters match the
+    /// message. On an applied row the store increments <see cref="MediumMessage.InlineAttempts"/> and updates
+    /// <see cref="MediumMessage.Lease"/> to the renewed deadline; a refused message is left untouched.
+    /// </remarks>
+    /// <param name="messages">The leased rows to reserve, each once.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>One result per message, in the order given; an applied result carries the renewed lease.</returns>
+    /// <exception cref="ArgumentException">Two messages share a storage id.</exception>
+    ValueTask<IReadOnlyList<ReceivedRowResult>> ReserveReceiveAttemptsAsync(
+        IReadOnlyList<MediumMessage> messages,
         CancellationToken cancellationToken
     );
 

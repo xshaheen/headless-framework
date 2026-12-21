@@ -61,6 +61,117 @@ internal sealed partial class InMemoryDataStorage
         );
     }
 
+    public ValueTask<IReadOnlyList<ReceivedRowResult>> ReserveReceiveAttemptsAsync(
+        IReadOnlyList<MediumMessage> messages,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(messages);
+        ReceivedRowBatches.RequireDistinct(messages, static message => message.StorageId, nameof(messages));
+
+        var leaseDuration = messagingOptions.Value.RetryPolicy.DispatchTimeout;
+
+        return _EachReceived(
+            messages,
+            (current, message, now) =>
+            {
+                if (message.Lease.State != RowLeaseState.Active)
+                {
+                    return ReceivedRowBatches.Refused(current.StorageId, ReceivedRowOutcome.Stale);
+                }
+
+                if (MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt))
+                {
+                    return ReceivedRowBatches.Refused(current.StorageId, ReceivedRowOutcome.Terminal);
+                }
+
+                if (
+                    current.Retries != message.Retries
+                    || current.InlineAttempts != message.InlineAttempts
+                    || (current.InboxGeneration is not null && !_MatchesInboxFence(current, message.InboxAttemptFence))
+                )
+                {
+                    return ReceivedRowBatches.Refused(current.StorageId, ReceivedRowOutcome.Stale);
+                }
+
+                var renewed = RowLeaseRules.Renew(current.Lease, message.Lease.Generation, now, leaseDuration);
+                if (renewed.Status != LeaseRenewalStatus.Renewed)
+                {
+                    return ReceivedRowBatches.Refused(
+                        current.StorageId,
+                        renewed.Status == LeaseRenewalStatus.Settled
+                            ? ReceivedRowOutcome.Terminal
+                            : ReceivedRowOutcome.Stale
+                    );
+                }
+
+                current.Lease = renewed.Next;
+                current.InlineAttempts = message.InlineAttempts + 1;
+                message.InlineAttempts = current.InlineAttempts;
+                message.Lease = renewed.Next;
+
+                return _Applied(current.StorageId, message.Lease);
+            },
+            cancellationToken,
+            requireActiveLease: true
+        );
+    }
+
+    public ValueTask<IReadOnlyList<bool>> RenewPublishLeasesAsync(
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(messages);
+        Argument.IsPositive(leaseDuration);
+        ReceivedRowBatches.RequireDistinct(messages, static message => message.StorageId, nameof(messages));
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (messages.Count == 0)
+        {
+            return ValueTask.FromResult<IReadOnlyList<bool>>([]);
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var results = new bool[messages.Count];
+        foreach (var i in ReceivedRowBatches.StorageIdOrder(messages, static message => message.StorageId))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var message = messages[i];
+            if (
+                message.Lease.State != RowLeaseState.Active
+                || !PublishedMessages.TryGetValue(message.StorageId, out var current)
+            )
+            {
+                continue;
+            }
+
+            lock (current)
+            {
+                if (
+                    !PublishedMessages.TryGetValue(message.StorageId, out var stored)
+                    || !ReferenceEquals(stored, current)
+                )
+                {
+                    continue;
+                }
+
+                var renewed = RowLeaseRules.Renew(current.Lease, message.Lease.Generation, now, leaseDuration);
+                if (renewed.Status != LeaseRenewalStatus.Renewed)
+                {
+                    continue;
+                }
+
+                current.Lease = renewed.Next;
+                message.Lease = message.Lease with { ExpiresAt = renewed.Next.ExpiresAt };
+                results[i] = true;
+            }
+        }
+
+        return ValueTask.FromResult<IReadOnlyList<bool>>(results);
+    }
+
     public ValueTask<IReadOnlyList<ReceivedRowResult>> RenewReceiveLeasesAsync(
         IReadOnlyList<MediumMessage> messages,
         TimeSpan leaseDuration,
@@ -75,11 +186,6 @@ internal sealed partial class InMemoryDataStorage
             messages,
             (current, message, now) =>
             {
-                if (message.Lease.State != RowLeaseState.Active)
-                {
-                    return ReceivedRowBatches.Refused(current.StorageId, ReceivedRowOutcome.Stale);
-                }
-
                 // Renewal judges the lease alone, as the one-row renewal does.
                 var renewed = RowLeaseRules.Renew(current.Lease, message.Lease.Generation, now, leaseDuration);
                 if (renewed.Status != LeaseRenewalStatus.Renewed)
@@ -97,7 +203,8 @@ internal sealed partial class InMemoryDataStorage
 
                 return _Applied(current.StorageId, message.Lease);
             },
-            cancellationToken
+            cancellationToken,
+            requireActiveLease: true
         );
     }
 
@@ -212,7 +319,8 @@ internal sealed partial class InMemoryDataStorage
 
                 return _Applied(current.StorageId, lease: null);
             },
-            cancellationToken
+            cancellationToken,
+            requireActiveLease: true
         );
     }
 
@@ -223,7 +331,8 @@ internal sealed partial class InMemoryDataStorage
     private ValueTask<IReadOnlyList<ReceivedRowResult>> _EachReceived(
         IReadOnlyList<MediumMessage> messages,
         Func<MemoryMessage, MediumMessage, DateTimeOffset, ReceivedRowResult> write,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool requireActiveLease = false
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -236,6 +345,12 @@ internal sealed partial class InMemoryDataStorage
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var message = messages[i];
+                if (requireActiveLease && message.Lease.State != RowLeaseState.Active)
+                {
+                    results[i] = ReceivedRowBatches.Refused(message.StorageId, ReceivedRowOutcome.Stale);
+                    continue;
+                }
+
                 if (!ReceivedMessages.TryGetValue(message.StorageId, out var current))
                 {
                     results[i] = ReceivedRowBatches.Refused(message.StorageId, ReceivedRowOutcome.NotFound);

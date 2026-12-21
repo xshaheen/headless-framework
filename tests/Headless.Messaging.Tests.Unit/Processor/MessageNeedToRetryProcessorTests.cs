@@ -650,18 +650,49 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         }
 
         var renewed = new ConcurrentQueue<Guid>();
+        var batchSizes = new ConcurrentQueue<int>();
         var renewalCalls = Channel.CreateUnbounded<bool>();
-        ValueTask<bool> renew(CallInfo call)
+        ValueTask<IReadOnlyList<bool>> renewPublishedBatch(CallInfo call)
         {
-            var message = call.Arg<MediumMessage>();
-            message.Lease = _RowLeaseSnapshot(clock.GetUtcNow() + call.Arg<TimeSpan>(), owner: null);
-            renewed.Enqueue(message.StorageId);
+            var batch = call.Arg<IReadOnlyList<MediumMessage>>();
+            var duration = call.Arg<TimeSpan>();
+            batchSizes.Enqueue(batch.Count);
+            var results = new bool[batch.Count];
+            for (var i = 0; i < batch.Count; i++)
+            {
+                batch[i].Lease = _RowLeaseSnapshot(clock.GetUtcNow() + duration, owner: null);
+                renewed.Enqueue(batch[i].StorageId);
+                results[i] = true;
+            }
+
             renewalCalls.Writer.TryWrite(true);
-            return ValueTask.FromResult(true);
+            return ValueTask.FromResult<IReadOnlyList<bool>>(results);
         }
 
-        h.Storage.RenewPublishLeaseAsync(default!, default, AbortToken).ReturnsForAnyArgs(renew);
-        h.Storage.RenewReceiveLeaseAsync(default!, default, AbortToken).ReturnsForAnyArgs(renew);
+        ValueTask<IReadOnlyList<ReceivedRowResult>> renewReceivedBatch(CallInfo call)
+        {
+            var batch = call.Arg<IReadOnlyList<MediumMessage>>();
+            var duration = call.Arg<TimeSpan>();
+            batchSizes.Enqueue(batch.Count);
+            var results = new ReceivedRowResult[batch.Count];
+            for (var i = 0; i < batch.Count; i++)
+            {
+                batch[i].Lease = _RowLeaseSnapshot(clock.GetUtcNow() + duration, owner: null);
+                renewed.Enqueue(batch[i].StorageId);
+                results[i] = new ReceivedRowResult
+                {
+                    StorageId = batch[i].StorageId,
+                    Outcome = ReceivedRowOutcome.Applied,
+                    Lease = batch[i].Lease,
+                };
+            }
+
+            renewalCalls.Writer.TryWrite(true);
+            return ValueTask.FromResult<IReadOnlyList<ReceivedRowResult>>(results);
+        }
+
+        h.Storage.RenewPublishLeasesAsync(default!, default, AbortToken).ReturnsForAnyArgs(renewPublishedBatch);
+        h.Storage.RenewReceiveLeasesAsync(default!, default, AbortToken).ReturnsForAnyArgs(renewReceivedBatch);
 
         var slowDispatch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var leaseAtTurn = new ConcurrentDictionary<Guid, DateTimeOffset?>();
@@ -693,17 +724,19 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
         {
             await clock.AdvanceOnTimerAsync(renewalInterval, AbortToken);
             await renewalCalls.Reader.ReadAsync(AbortToken).Bounded();
-            await renewalCalls.Reader.ReadAsync(AbortToken).Bounded();
         }
 
         clock.GetUtcNow().Should().BeAfter(claimedUntil);
         slowDispatch.SetResult();
         await cycle.Bounded();
 
+        batchSizes.Should().HaveCount(4).And.OnlyContain(static count => count == 2);
         renewed.Should().NotContain(rows[0].StorageId);
         leaseAtTurn.Should().HaveCount(3);
         leaseAtTurn[rows[1].StorageId].Should().BeAfter(clock.GetUtcNow());
         leaseAtTurn[rows[2].StorageId].Should().BeAfter(clock.GetUtcNow());
+        await h.Storage.DidNotReceiveWithAnyArgs().RenewPublishLeaseAsync(default!, default, AbortToken);
+        await h.Storage.DidNotReceiveWithAnyArgs().RenewReceiveLeaseAsync(default!, default, AbortToken);
     }
 
     // -------------------------------------------------------------------------

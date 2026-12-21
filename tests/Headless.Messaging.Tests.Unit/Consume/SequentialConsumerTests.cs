@@ -135,14 +135,15 @@ public sealed class SequentialConsumerTests : TestBase
 
             if (host.Clock.GetUtcNow() - admittedAt >= grace)
             {
-                host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatch)
+                host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatches)
                     .Should()
                     .BePositive("the row must be held before its dispatch grace runs out");
             }
         }
 
         // then: no host can claim the row, and it has not run
-        host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatch).Should().BeGreaterThan(1);
+        host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatches).Should().BeGreaterThan(1);
+        host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatch).Should().Be(0);
         var claimable = await host.Storage.Inner.GetReceivedMessagesOfNeedRetryAsync(
             MessageLane.Queue,
             consumerIdentities: null,
