@@ -121,7 +121,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     && string.Equals(member.ResultName, resultName, StringComparison.Ordinal)
                 )
                 {
-                    groupJoinId ??= joinId;
+                    if (groupJoinId is null)
+                    {
+                        groupJoinId = joinId;
+                    }
+                    else if (groupJoinId.Value != joinId)
+                    {
+                        continue;
+                    }
+
                     branches.Add(member);
                 }
             }

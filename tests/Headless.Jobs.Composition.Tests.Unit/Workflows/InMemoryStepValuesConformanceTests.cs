@@ -30,6 +30,28 @@ public sealed class InMemoryStepValuesConformanceTests : TestBase
     public Task job_context_fail_bypasses_retries_and_catching_middleware_and_triggers_catch() =>
         _RunLiveAsync(JobsStepValuesScenarios.JobContextFailBypassesRetriesAndCatchingMiddlewareAndTriggersCatchAsync);
 
+    [Fact]
+    public Task stale_worker_fenced_writes_cannot_corrupt_results_or_checkpoints() =>
+        _RunStoppedAsync(JobsStepValuesScenarios.StaleWorkerFencedWritesCannotCorruptResultsOrCheckpointsAsync);
+
+    [Fact]
+    public Task concurrent_branch_completions_schedule_join_exactly_once_with_all_results() =>
+        _RunLiveAsync(JobsStepValuesScenarios.ConcurrentBranchCompletionsScheduleJoinExactlyOnceWithAllResultsAsync);
+
+    [Fact]
+    public Task results_and_checkpoints_are_isolated_across_instances_branches_and_executions() =>
+        _RunLiveAsync(
+            JobsStepValuesScenarios.ResultsAndCheckpointsAreIsolatedAcrossInstancesBranchesAndExecutionsAsync
+        );
+
+    [Fact]
+    public Task retention_and_cleanup_never_delete_values_prematurely() =>
+        _RunStoppedAsync(JobsStepValuesScenarios.RetentionAndCleanupNeverDeleteValuesPrematurelyAsync);
+
+    [Fact]
+    public Task idempotent_enqueue_and_immediate_fail_termination() =>
+        _RunLiveAsync(JobsStepValuesScenarios.IdempotentEnqueueAndImmediateFailTerminationAsync);
+
     private async Task _RunLiveAsync(Func<IServiceProvider, CancellationToken, Task> scenario)
     {
         using var host = new HostBuilder()

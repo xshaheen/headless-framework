@@ -294,8 +294,8 @@ public static class SandboxScenarios
     private static JobWorkflow _FanOutJoin()
     {
         var workflow = JobWorkflow
-            .Start(new ChainStepArgs("plan shipment", Fails: false), _NoRetries)
-            .Named("order-fulfilment");
+            .Named("order-fulfilment")
+            .Start(new ChainStepArgs("plan shipment", Fails: false), _NoRetries);
         workflow
             .Root.FanOut(branches =>
                 branches

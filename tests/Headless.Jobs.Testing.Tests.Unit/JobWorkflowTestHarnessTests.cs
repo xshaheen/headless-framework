@@ -48,7 +48,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             prior.TryGetValue(out observed).Should().BeTrue();
         });
 
-        var builder = JobWorkflow.Start(new ReserveArgs("ord-1")).Named("order-flow");
+        var builder = JobWorkflow.Named("order-flow").Start(new ReserveArgs("ord-1"));
         builder.Root.Named(_ReserveKey).Then(new CaptureArgs("ord-1")).Named("capture");
         var workflow = builder.Build();
 
@@ -80,7 +80,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             .AddJob<SummaryArgs>("orders.summarize", (_, _) => ValueTask.CompletedTask)
             .Build();
 
-        var builder = JobWorkflow.Start(new ReserveArgs("ord-2")).Named("fanout-flow");
+        var builder = JobWorkflow.Named("fanout-flow").Start(new ReserveArgs("ord-2"));
         builder
             .Root.FanOut(_LineKey, branches =>
             {
@@ -202,8 +202,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         });
 
         var builder = JobWorkflow
-            .Start(new ReserveArgs("ord-4"), new JobOptions { Retries = 2, RetryIntervals = [10, 20] })
-            .Named("retry-and-fail");
+            .Named("retry-and-fail")
+            .Start(new ReserveArgs("ord-4"), new JobOptions { Retries = 2, RetryIntervals = [10, 20] });
         builder
             .Root.Named("flaky")
             .Then(new CaptureArgs("ord-4"), new JobOptions { Retries = 3, RetryIntervals = [1, 1, 1] })
@@ -321,7 +321,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             observed = await ctx.GetStepResultAsync(_ReserveKey, ct);
         });
 
-        var wf1 = JobWorkflow.Start(new ReserveArgs("ord-7")).Named("term-succeeded");
+        var wf1 = JobWorkflow.Named("term-succeeded").Start(new ReserveArgs("ord-7"));
         wf1.Root.Named(_ReserveKey).Then(new CaptureArgs("ord-7")).Named("reader");
         var wf1Id = await harness.Scheduler.EnqueueAsync(wf1.Build(), AbortToken);
         await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
@@ -337,7 +337,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             throw new TerminateExecutionException(JobStatus.Skipped, "skipped");
         });
 
-        var wf2 = JobWorkflow.Start(new ReserveArgs("ord-8")).Named("term-skipped");
+        var wf2 = JobWorkflow.Named("term-skipped").Start(new ReserveArgs("ord-8"));
         wf2.Root.Named(_ReserveKey).Then(new CaptureArgs("ord-8")).Named("reader");
         var wf2Id = await harness.Scheduler.EnqueueAsync(wf2.Build(), AbortToken);
         await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
@@ -363,7 +363,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         harness.ClearStubs();
         disposeFault = true;
 
-        var wf3 = JobWorkflow.Start(new ReserveArgs("ord-9")).Named("dispose-fault");
+        var wf3 = JobWorkflow.Named("dispose-fault").Start(new ReserveArgs("ord-9"));
         wf3.Root.Named(_ReserveKey).Then(new CaptureArgs("ord-9")).Named("reader");
         var wf3Id = await harness.Scheduler.EnqueueAsync(wf3.Build(), AbortToken);
         await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
@@ -434,8 +434,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         // Workflow root with a 6-minute in-process retry exceeds the default 5-minute lease; lease renewal must keep
         // it alive so attempt 2 runs at t+360s as Succeeded rather than being reclaimed early at t+300s.
         var builder = JobWorkflow
-            .Start(new ReserveArgs("ord-10"), new JobOptions { Retries = 1, RetryIntervals = [360] })
-            .Named("long-retry-wf");
+            .Named("long-retry-wf")
+            .Start(new ReserveArgs("ord-10"), new JobOptions { Retries = 1, RetryIntervals = [360] });
         builder.Root.Named("long-retry").Then(new CaptureArgs("ord-10")).Named("after");
         var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), AbortToken);
 
@@ -590,5 +590,70 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                 onQueued();
             }
         }
+    }
+
+    [Fact]
+    public async Task should_safely_replay_idempotent_external_side_effect_after_crash_before_checkpoint()
+    {
+        // External ledger keyed by deterministic (jobId, page) operation ID so replayed page 2 is idempotent.
+        var committedLedger = new Dictionary<string, int>(StringComparer.Ordinal);
+        var totalExternalCalls = 0;
+        var crashedOnce = false;
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.import-pages", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        harness.StubFunction("orders.import-pages", async (ctx, ct) =>
+        {
+            var cp = await ctx.GetCheckpointAsync(_CursorKey, ct);
+            var startPage = cp.TryGetValue(out var existing) ? existing.NextIndex : 1;
+
+            for (var page = startPage; page <= 3; page++)
+            {
+                // Commit external side effect idempotently under stable operation ID derived from ctx.Id + page.
+                totalExternalCalls++;
+                var opKey = $"{ctx.Id:D}:page-{page}";
+                committedLedger.TryAdd(opKey, page);
+
+                // Crash right AFTER committing page 2 externally and BEFORE saving page 2's checkpoint.
+                if (page == 2 && !crashedOnce)
+                {
+                    crashedOnce = true;
+                    harness.SimulateCrash(ctx);
+                }
+
+                await ctx.SaveCheckpointAsync(_CursorKey, new CheckpointCursor(page + 1), ct);
+            }
+        });
+
+        var jobId = await harness.Scheduler.EnqueueAsync(
+            new ReserveArgs("batch-1"),
+            new JobOptions { Retries = 2 },
+            AbortToken
+        );
+
+        // Attempt 1 commits pages 1 and 2, checkpoints page 1, and crashes before checkpointing page 2.
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        committedLedger.Keys.Should().HaveCount(2);
+
+        // Reclaim after lease expiry: attempt 2 resumes at page 2 (replays page 2 idempotently) and finishes page 3.
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(6), cancellationToken: AbortToken);
+
+        var finished = await harness.GetTimeJobAsync(jobId, AbortToken);
+        finished!.Status.Should().BeOneOf(JobStatus.Succeeded, JobStatus.DueDone);
+        committedLedger
+            .Keys.Should()
+            .HaveCount(3, "idempotent replay of page 2 must not duplicate external ledger entries");
+        totalExternalCalls
+            .Should()
+            .Be(4, "pages 1,2 on attempt 1 + idempotent replay of page 2 and page 3 on attempt 2");
+
+        // Checkpoints must be cleared atomically on success.
+        var store = harness.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        (await store.GetJobCheckpointAsync(JobValueOwnerKind.TimeJob, jobId, _CursorKey.Name, AbortToken))
+            .Should()
+            .BeNull();
     }
 }
