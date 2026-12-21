@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
@@ -12,5 +13,8 @@
     <ProjectReference Include="..\..\src\Headless.Captcha.Turnstile\Headless.Captcha.Turnstile.csproj" />
     <ProjectReference Include="..\..\src\Headless.Captcha.ReCaptcha\Headless.Captcha.ReCaptcha.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\src\Headless.Captcha.Turnstile\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
   </ItemGroup>
 </Project>

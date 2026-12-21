@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Captcha;
 
@@ -9,8 +10,12 @@ namespace Headless.Captcha;
 /// its own provider name uses. Configure it with <c>AddHeadlessCaptchaAspNetCore</c>.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class CaptchaAspNetCoreOptions
 {
+    /// <summary>The canonical configuration section path for CAPTCHA ASP.NET Core options (<c>Headless:Captcha:AspNetCore</c>).</summary>
+    public const string SectionPath = "Headless:Captcha:AspNetCore";
+
     /// <summary>The default for <see cref="HeaderName"/>.</summary>
     public const string DefaultHeaderName = "X-Captcha-Token";
 

@@ -1,13 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Imaging;
 
 /// <summary>Options that govern the core imaging pipeline.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class ImagingOptions
 {
+    /// <summary>The canonical configuration section path for core imaging options (<c>Headless:Imaging</c>).</summary>
+    public const string SectionPath = "Headless:Imaging";
+
     /// <summary>
     /// Gets or sets the resize mode applied when a caller passes
     /// <see cref="ImageResizeMode.Default"/> in <see cref="ImageResizeArgs.Mode"/>.

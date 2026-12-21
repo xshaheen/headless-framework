@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.ConfigurationSchema;
 using k8s;
 
 namespace Headless.Dashboard.K8s;
@@ -9,8 +10,12 @@ namespace Headless.Dashboard.K8s;
 /// Controls which Kubernetes services are listed as peer nodes and how the Kubernetes
 /// client connects to the cluster.
 /// </summary>
+[ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(K8sClientConfig)])]
 public class K8sDiscoveryOptions
 {
+    /// <summary>The canonical configuration section path for Kubernetes discovery options (<c>Headless:Dashboard:K8s</c>).</summary>
+    public const string SectionPath = "Headless:Dashboard:K8s";
+
     /// <summary>
     /// Kubernetes client configuration used to connect to the cluster API.
     /// Defaults to the ambient in-cluster or kubeconfig-file configuration

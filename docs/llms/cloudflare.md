@@ -99,6 +99,8 @@ public sealed class VisitorAddressReader(ICloudflareIpRangeProvider ranges)
 }
 ```
 
+`UseIpRanges()` binds `Headless:Cloudflare:IpRanges` (`CloudflareIpRangeOptions.SectionPath`) when `IConfiguration` is registered, or keeps the compiled-in defaults; `UseCachePurge()` binds `Headless:Cloudflare:CachePurge` (`CloudflareCachePurgerOptions.SectionPath`), and `AddNamedZone(name)` binds `Headless:Cloudflare:CachePurge:{name}` in isolation. `Headless.Cloudflare` ships a generated `ConfigurationSchema.json` for both sections; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
+
 `ICloudflareIpRangeProvider` is a thread-safe singleton. `IsCloudflareIp` reads an in-memory snapshot and does no I/O. `Current` returns that snapshot: `IPv4Networks`, `IPv6Networks`, and `RefreshedAt`, which is `null` for the compiled-in ranges.
 
 The compiled-in snapshot holds Cloudflare's 15 IPv4 and 7 IPv6 published ranges. It never includes the JD Cloud ranges of Cloudflare's China Network.
@@ -333,7 +335,7 @@ builder.Services.AddHeadlessCloudflare(cf => cf
 app.MapGet("/region", (ICloudflareIpLocation location) => Results.Ok(location.Current));
 ```
 
-- `UseCloudflareGeolocation` takes the overloads every provider takes: none, `IConfiguration`, `Action<CloudflareGeolocationOptions>`, and `Action<CloudflareGeolocationOptions, IServiceProvider>`. It requires `UseCloudflareProxy` in the same `AddHeadlessCloudflare` call (in either order; omitting it throws `InvalidOperationException`) and registers `ICloudflareIpLocation` as a scoped service, replacing any earlier registration. A second call throws `InvalidOperationException`. An undefined `FallbackMode` fails startup with `OptionsValidationException`.
+- `UseCloudflareGeolocation` takes the overloads every provider takes: none (binds `Headless:Cloudflare:Geolocation` / `CloudflareGeolocationOptions.SectionPath` when `IConfiguration` is registered, or uses defaults), `IConfiguration`, `Action<CloudflareGeolocationOptions>`, and `Action<CloudflareGeolocationOptions, IServiceProvider>`. Similarly, `UseCloudflareProxy()` binds `Headless:Cloudflare:Proxy` (`CloudflareProxyOptions.SectionPath`) when `IConfiguration` is registered. `Headless.Cloudflare.AspNetCore` ships a generated `ConfigurationSchema.json` covering `Headless:Cloudflare:Proxy`, `Headless:Cloudflare:Geolocation`, and `Headless:Cloudflare:Access`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). It requires `UseCloudflareProxy` in the same `AddHeadlessCloudflare` call (in either order; omitting it throws `InvalidOperationException`) and registers `ICloudflareIpLocation` as a scoped service, replacing any earlier registration. A second call throws `InvalidOperationException`. An undefined `FallbackMode` fails startup with `OptionsValidationException`.
 - Turn on the zone's "Add visitor location headers" Managed Transform for the city, region, postal code, coordinates, and time zone. Without it, Cloudflare sends only `CF-IPCountry`.
 - Cloudflare's `Region` becomes `IpLocation.SubdivisionName`, and `RegionCode` becomes `SubdivisionCode`. Cloudflare sends no country name, accuracy radius, or autonomous system. A latitude without a valid longitude, or the reverse, gives no coordinates.
 
@@ -381,7 +383,7 @@ app.UseAuthorization();
 }
 ```
 
-- `AddCloudflareAccess` takes `Action<CloudflareAccessOptions>` or `IConfiguration`, each with an optional scheme name and display name. The default scheme name is `CloudflareAccessDefaults.AuthenticationScheme` (`CloudflareAccess`). Register one scheme per Zero Trust team; each scheme keeps its own signing keys.
+- `AddCloudflareAccess()` binds `Headless:Cloudflare:Access` (`CloudflareAccessOptions.SectionPath`) for the default scheme, and `AddCloudflareAccess(authenticationScheme[, displayName])` binds `Headless:Cloudflare:Access:{authenticationScheme}` in isolation. Overloads taking `Action<CloudflareAccessOptions>` or `IConfiguration`, each with an optional scheme name and display name, bind from code or a custom section. The default scheme name is `CloudflareAccessDefaults.AuthenticationScheme` (`CloudflareAccess`). Register one scheme per Zero Trust team; each scheme keeps its own signing keys.
 - Take `TeamDomain` from the Zero Trust dashboard's settings, and each AUD tag from the Access application's Overview page.
 
 **Verify:** a request through Cloudflare to an endpoint that returns `User.Identity.Name` shows the signed-in email. `curl -H "Cf-Access-Jwt-Assertion: x" https://<origin>/<endpoint that requires the scheme>` sent straight to the origin gets `401`. A wrong `TeamDomain` or an empty `AllowedAudiences` fails startup with `OptionsValidationException`.

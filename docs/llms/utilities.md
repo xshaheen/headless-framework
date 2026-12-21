@@ -1142,6 +1142,7 @@ builder.Services.ConfigureProductionGuard(options =>
 );
 
 // or, from { "ProductionGuard": { "AllowedRules": [ "Fencing.InMemory" ] } }
+builder.Services.ConfigureProductionGuard(); // binds ProductionGuard (ProductionGuardOptions.SectionPath)
 builder.Services.ConfigureProductionGuard(builder.Configuration.GetSection("ProductionGuard"));
 ```
 
@@ -1168,7 +1169,7 @@ services.AddOptions<AppOptions, AppOptionsValidator>().BindSection("App");
 
 When options are bound from an `IConfigurationSection` with a non-empty `Path` (or by section path via `BindSection`), FluentValidation failures report `Configuration key '<Section>:<Key>'` (for example `Sms:Twilio:From`, `App:Nested:Url`, or `App:Endpoints:0:Url`) in host startup failures and in `describe` / `check` error lines. When `IConfiguration` is registered in DI, each key failure also notes where the value came from (such as `from appsettings.Development.json` or `from environment variable Sms__Twilio__From`), or `not set; env: Sms__Twilio__From` when no provider supplies the key, without echoing secret values. Root rules report `Configuration section '<Section>'`, and unmappable paths (composite `OverridePropertyName` or dictionary `RuleForEach` paths) report `Configuration section '<Section>' (<PropertyName>)`. Named instances include `instance '<name>'` when section-bound and `{TOptions}[{name}].{PropertyName}` when configured only through delegates; default-named delegate-only or root-`IConfiguration` options report `{TOptions}.{PropertyName}` (or `{TOptions}` for a root rule with an empty property name).
 
-Builders that bind configuration outside `Configure<TOptions, TValidator>(IConfiguration)` can bind and track in one call with `optionsBuilder.BindSection(configuration)`, `optionsBuilder.BindSection("Section:Path")`, `services.BindOptions<TOptions>(configuration, name)`, or `services.BindOptions(instance, configuration)`. When source-generated binding (`EnableConfigurationBindingGenerator`) requires calling `services.Configure<TOptions>(configuration)` directly, record the section with the low-level `TrackOptionsConfigurationSection` / `TrackConfigurationSection` helpers.
+Builders that bind configuration outside `Configure<TOptions, TValidator>(IConfiguration)` can bind and track in one call with `optionsBuilder.BindSection(configuration)`, `optionsBuilder.BindSection("Section:Path")`, `services.BindOptions<TOptions>(configuration, name)`, or `services.BindOptions(instance, configuration)`. For parameterless overloads that must still work on a bare `ServiceCollection` without `IConfiguration` registered (such as in unit tests), use `optionsBuilder.BindOptionalSection("Section:Path")` or `services.ConfigureOptionalSection<TOptions, TValidator>("Section:Path")`, which binds and reloads when `IConfiguration` is present and keeps defaults otherwise. When source-generated binding (`EnableConfigurationBindingGenerator`) requires calling `services.Configure<TOptions>(configuration)` directly, record the section with the low-level `TrackOptionsConfigurationSection` / `TrackConfigurationSection` helpers.
 
 **Verify:** with an invalid value under `App:From`, the host start and `dotnet MyApp.dll describe` / `check` fail with an `OptionsValidationException` that names `App:From` and the failed rule.
 
@@ -1176,7 +1177,7 @@ In a trimmed or native AOT application, use the `Action<TOptions>` overloads. Th
 
 ### Configuration schemas and IDE completion
 
-Packages that ship a generated `ConfigurationSchema.json` (starting with `Headless.Emails.Mailkit`) pack a `buildTransitive/<PackageId>.targets` file that registers a `<JsonSchemaSegment>` for `appsettings\..*json`.
+Packages that ship a generated `ConfigurationSchema.json` (including `Headless.Hosting` for `ProductionGuard` and `Headless:HealthChecks`, `Headless.Emails.Mailkit`, and other config-binding packages) pack a `buildTransitive/<PackageId>.targets` file that registers a `<JsonSchemaSegment>` for `appsettings\..*json`.
 
 - **Rider and Visual Studio.** Completion, hover descriptions, defaults, enum values, and unknown-key warnings activate automatically in `appsettings.json` and `appsettings.*.json` after restore.
 - **VS Code.** Each build merges every referenced `<JsonSchemaSegment>` into `obj/headless.appsettings.schema.json` (under `$(BaseIntermediateOutputPath)` so the path stays stable across `Debug`/`Release` and target frameworks). Point `.vscode/settings.json` at that file:

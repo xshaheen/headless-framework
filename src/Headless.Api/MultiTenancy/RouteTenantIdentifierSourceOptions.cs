@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Api;
 
@@ -18,8 +19,12 @@ namespace Headless.Api;
 /// captured value; <c>ITenantCatalogService</c> owns normalization.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class RouteTenantIdentifierSourceOptions
 {
+    /// <summary>The canonical configuration section path for route tenant identifier options (<c>Headless:Api:MultiTenancy:Route</c>).</summary>
+    public const string SectionPath = "Headless:Api:MultiTenancy:Route";
+
     /// <summary>The route value name holding the tenant identifier; the route pattern must capture it.</summary>
     public string RouteValueName { get; set; } = DefaultRouteValueName;
 

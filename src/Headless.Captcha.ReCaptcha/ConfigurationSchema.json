@@ -1,0 +1,98 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Captcha.ReCaptchaOptions": {
+      "type": "object",
+      "description": "Configures settings for a Google reCAPTCHA provider instance.",
+      "properties": {
+        "ExpectedAction": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the reCAPTCHA v3 action the client token must carry, compared ordinally. A valid token minted for another action fails with ReCaptchaError.ActionMismatch. Defaults to null, which skips the check. reCAPTCHA v2 ignores it."
+        },
+        "ExpectedHostName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the hostname the challenge must have been solved on, compared case-insensitively. A valid token solved on another host fails with ReCaptchaError.HostNameMismatch. Defaults to null, which skips the check. Set it when the site key has domain verification turned off."
+        },
+        "MinimumScore": {
+          "type": "number",
+          "description": "Gets or sets the lowest reCAPTCHA v3 score, between 0.0 and 1.0, that verification accepts. A valid token whose score is lower, or that carries no score, fails with ReCaptchaError.ScoreTooLow. Defaults to 0, which accepts every valid token that carries a score: score distributions differ per site, so the threshold is the site's decision. Google suggests 0.5 as a starting point; read Score to tune it before you enforce one. reCAPTCHA v2 ignores it.",
+          "default": 0
+        },
+        "SiteKey": {
+          "type": "string",
+          "description": "Gets or sets the reCAPTCHA site key rendered into the client widget or script."
+        },
+        "SiteSecret": {
+          "type": "string",
+          "description": "Gets or sets the reCAPTCHA secret key used for server-side verification."
+        },
+        "VerifyBaseUrl": {
+          "type": "string",
+          "description": "Gets or sets the base URL of the reCAPTCHA API. External endpoints require HTTPS; HTTP is accepted only for loopback development and test servers. Defaults to the public Google endpoint.",
+          "default": "https://www.google.com/"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Captcha": {
+          "type": "object",
+          "properties": {
+            "ReCaptcha": {
+              "type": "object",
+              "description": "Configures settings for a Google reCAPTCHA provider instance.",
+              "properties": {
+                "ExpectedAction": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the reCAPTCHA v3 action the client token must carry, compared ordinally. A valid token minted for another action fails with ReCaptchaError.ActionMismatch. Defaults to null, which skips the check. reCAPTCHA v2 ignores it."
+                },
+                "ExpectedHostName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the hostname the challenge must have been solved on, compared case-insensitively. A valid token solved on another host fails with ReCaptchaError.HostNameMismatch. Defaults to null, which skips the check. Set it when the site key has domain verification turned off."
+                },
+                "MinimumScore": {
+                  "type": "number",
+                  "description": "Gets or sets the lowest reCAPTCHA v3 score, between 0.0 and 1.0, that verification accepts. A valid token whose score is lower, or that carries no score, fails with ReCaptchaError.ScoreTooLow. Defaults to 0, which accepts every valid token that carries a score: score distributions differ per site, so the threshold is the site's decision. Google suggests 0.5 as a starting point; read Score to tune it before you enforce one. reCAPTCHA v2 ignores it.",
+                  "default": 0
+                },
+                "SiteKey": {
+                  "type": "string",
+                  "description": "Gets or sets the reCAPTCHA site key rendered into the client widget or script."
+                },
+                "SiteSecret": {
+                  "type": "string",
+                  "description": "Gets or sets the reCAPTCHA secret key used for server-side verification."
+                },
+                "VerifyBaseUrl": {
+                  "type": "string",
+                  "description": "Gets or sets the base URL of the reCAPTCHA API. External endpoints require HTTPS; HTTP is accepted only for loopback development and test servers. Defaults to the public Google endpoint.",
+                  "default": "https://www.google.com/"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Captcha.ReCaptchaOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

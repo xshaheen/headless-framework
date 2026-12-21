@@ -95,7 +95,7 @@ catch (Exception exception)
 
 ### Configuration
 
-`builder.AddHeadlessLogging(options?)` on any `IHostApplicationBuilder`. `HeadlessLoggingOptions`:
+`builder.AddHeadlessLogging(options?)` on any `IHostApplicationBuilder`. When `options` is omitted, `AddHeadlessLogging()` binds `HeadlessLoggingOptions` from `Headless:Logging` (`HeadlessLoggingOptions.SectionPath`) if present, while log levels continue to bind from the standard `Logging` section (`Logging:LogLevel`). `Headless.Logging` ships a generated `ConfigurationSchema.json` for `Headless:Logging`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). `HeadlessLoggingOptions`:
 
 | Property | Type | Default | Notes |
 | --- | --- | --- | --- |

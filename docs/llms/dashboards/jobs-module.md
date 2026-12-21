@@ -35,7 +35,7 @@ app.MapHeadlessDashboard();
 | `ChangePageSize` | 200 | The most changed rows one change read returns, 1 to 1000. |
 | `TraceLimit` | 500 | The most runs the trace page lists for one correlation id, oldest first, 1 to 10,000. When more runs carry the id, the page shows the count as `N+` (`500+` by default) and links the runs list filtered by it. |
 
-`AddJobs(Action<JobsDashboardOptions>)`, `AddJobs(Action<JobsDashboardOptions, IServiceProvider>)`, and `AddJobs(IConfiguration)` configure them.
+`AddJobs()` binds `Headless:Jobs:Dashboard` (`JobsDashboardOptions.SectionPath`) when `IConfiguration` is registered, or uses defaults; `AddJobs(Action<JobsDashboardOptions>)`, `AddJobs(Action<JobsDashboardOptions, IServiceProvider>)`, and `AddJobs(IConfiguration)` configure them explicitly. `Headless.Jobs.Dashboard` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion).
 
 ## Object kinds and topics
 

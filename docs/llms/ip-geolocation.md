@@ -139,7 +139,7 @@ The MaxMind GeoIP2 and GeoLite2 provider, with automatic database updates.
 dotnet add package Headless.IpGeolocation.MaxMind
 ```
 
-`UseMaxMind` has three overloads: `UseMaxMind(IConfiguration)`, `UseMaxMind(Action<MaxMindOptions>)`, and `UseMaxMind(Action<MaxMindOptions, IServiceProvider>)`.
+`UseMaxMind` has a parameterless overload that binds `Headless:IpGeolocation:MaxMind` (`MaxMindOptions.SectionPath`), plus `UseMaxMind(IConfiguration)`, `UseMaxMind(Action<MaxMindOptions>)`, and `UseMaxMind(Action<MaxMindOptions, IServiceProvider>)`. `Headless.IpGeolocation.MaxMind` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 ```csharp
 builder.Services.AddHeadlessIpGeolocation(geo =>

@@ -7,11 +7,18 @@
     <PackageReference Include="Humanizer.Core" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="WireMock.Net.Minimal" />
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Payments.Paymob.CashIn\Headless.Payments.Paymob.CashIn.csproj" />
     <ProjectReference Include="..\..\src\Headless.Payments.Paymob\Headless.Payments.Paymob.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None
+      Include="..\..\src\Headless.Payments.Paymob.CashIn\ConfigurationSchema.json"
+      Link="ConfigurationSchema.json"
+    />
   </ItemGroup>
 </Project>

@@ -16,6 +16,21 @@ public static class SetupCoordinationDiscovery
     extension(HeadlessDashboardSetupBuilder dashboard)
     {
         /// <summary>
+        /// Enables Coordination-membership-based node discovery for the Headless dashboard, binding
+        /// <see cref="CoordinationDiscoveryOptions"/> from the <see cref="CoordinationDiscoveryOptions.SectionPath"/>
+        /// (<c>Headless:Dashboard:Coordination</c>) configuration section.
+        /// </summary>
+        /// <returns>The same builder for chaining.</returns>
+        public HeadlessDashboardSetupBuilder UseCoordinationDiscovery()
+        {
+            dashboard.Services.Configure<CoordinationDiscoveryOptions, CoordinationDiscoveryOptionsValidator>(
+                CoordinationDiscoveryOptions.SectionPath
+            );
+
+            return _AddCoordinationDiscovery(dashboard);
+        }
+
+        /// <summary>
         /// Enables Coordination-membership-based node discovery for the Headless dashboard with custom options.
         /// </summary>
         /// <param name="setupAction">Configures <see cref="CoordinationDiscoveryOptions"/>.</param>

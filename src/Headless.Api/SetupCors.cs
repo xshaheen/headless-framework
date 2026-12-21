@@ -21,6 +21,19 @@ public static class SetupCors
     extension(IServiceCollection services)
     {
         /// <summary>
+        /// Registers the <see cref="HeadlessCorsConstants.RestrictedCors"/> policy bound from the
+        /// <see cref="HeadlessCorsOptions.SectionPath"/> (<c>Headless:Api:Cors</c>) configuration section.
+        /// </summary>
+        /// <returns>The same service collection.</returns>
+        /// <exception cref="InvalidOperationException">Thrown when the policy is already registered.</exception>
+        public IServiceCollection AddHeadlessCors()
+        {
+            _AddPolicy(services, HeadlessCorsConstants.RestrictedCors).BindSection(HeadlessCorsOptions.SectionPath);
+
+            return services;
+        }
+
+        /// <summary>
         /// Registers the <see cref="HeadlessCorsConstants.RestrictedCors"/> policy from <paramref name="configuration"/>.
         /// </summary>
         /// <param name="configuration">The section bound to <see cref="HeadlessCorsOptions"/>.</param>
@@ -40,6 +53,25 @@ public static class SetupCors
         public IServiceCollection AddHeadlessCors(Action<HeadlessCorsOptions> setupAction)
         {
             return services.AddHeadlessCors(HeadlessCorsConstants.RestrictedCors, setupAction);
+        }
+
+        /// <summary>
+        /// Registers the CORS policy <paramref name="policyName"/> bound from the
+        /// <c>Headless:Api:Cors:{policyName}</c> configuration section. Named policies read only their own sub-section
+        /// and never inherit values from the default section.
+        /// </summary>
+        /// <param name="policyName">The policy name passed to <c>UseCors</c> or <c>RequireCors</c>.</param>
+        /// <returns>The same service collection.</returns>
+        /// <exception cref="ArgumentException">Thrown when <paramref name="policyName"/> is blank.</exception>
+        /// <exception cref="InvalidOperationException">Thrown when the policy is already registered.</exception>
+        public IServiceCollection AddHeadlessCors(string policyName)
+        {
+            Argument.IsNotNullOrWhiteSpace(policyName);
+
+            var sectionPath = ConfigurationPath.Combine(HeadlessCorsOptions.SectionPath, policyName);
+            _AddPolicy(services, policyName).BindSection(sectionPath);
+
+            return services;
         }
 
         /// <summary>Registers the CORS policy <paramref name="policyName"/> from <paramref name="configuration"/>.</summary>

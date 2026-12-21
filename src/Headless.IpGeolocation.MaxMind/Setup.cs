@@ -23,6 +23,22 @@ public static class SetupMaxMind
 
     extension(HeadlessIpGeolocationSetupBuilder setup)
     {
+        /// <summary>
+        /// Uses MaxMind databases, binding <see cref="MaxMindOptions" /> from the
+        /// <see cref="MaxMindOptions.SectionPath" /> (<c>Headless:IpGeolocation:MaxMind</c>) configuration section.
+        /// </summary>
+        /// <returns>The same builder.</returns>
+        public HeadlessIpGeolocationSetupBuilder UseMaxMind()
+        {
+            setup.RegisterExtension(
+                new MaxMindOptionsExtension(static services =>
+                    services.AddOptions<MaxMindOptions>().BindSection(MaxMindOptions.SectionPath)
+                )
+            );
+
+            return setup;
+        }
+
         /// <summary>Uses MaxMind databases, binding <see cref="MaxMindOptions" /> from <paramref name="configuration" />.</summary>
         /// <param name="configuration">The section bound to <see cref="MaxMindOptions" />.</param>
         /// <returns>The same builder.</returns>

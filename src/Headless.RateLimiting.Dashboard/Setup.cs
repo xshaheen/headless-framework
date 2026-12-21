@@ -16,6 +16,8 @@ public static class SetupRateLimitingDashboard
     {
         /// <summary>
         /// Adds the Rate limits module to the unified dashboard under <see cref="RateLimitingDashboardOptions.ModuleId"/>,
+        /// binding <see cref="RateLimitingDashboardOptions"/> from <see cref="RateLimitingDashboardOptions.SectionPath"/>
+        /// (<c>Headless:RateLimiting:Dashboard</c>) when <see cref="IConfiguration"/> is registered,
         /// in the Platform product: the purposes <see cref="IAttemptPurposeCatalog"/> serves, a lookup of one
         /// subject's attempts, and a confirmed reset of its current window.
         /// </summary>
@@ -27,7 +29,12 @@ public static class SetupRateLimitingDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>rate-limiting</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddRateLimiting()
         {
-            return dashboard.AddRateLimiting(static _ => { });
+            dashboard.Services.ConfigureOptionalSection<
+                RateLimitingDashboardOptions,
+                RateLimitingDashboardOptionsValidator
+            >(RateLimitingDashboardOptions.SectionPath);
+
+            return _AddRateLimitingModule(dashboard);
         }
 
         /// <summary>Adds the Rate limits module configured by <paramref name="setupAction"/>.</summary>
