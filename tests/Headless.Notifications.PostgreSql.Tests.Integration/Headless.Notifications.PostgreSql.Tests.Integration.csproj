@@ -1,0 +1,18 @@
+<Project Sdk="Headless.NET.Sdk.Test">
+  <PropertyGroup>
+    <RootNamespace>Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="xunit.v3.mtp-v2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Messaging.InMemory\Headless.Messaging.InMemory.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Messaging.Storage.PostgreSql\Headless.Messaging.Storage.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Notifications.PostgreSql\Headless.Notifications.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Testing.Testcontainers\Headless.Testing.Testcontainers.csproj" />
+    <ProjectReference Include="..\Headless.Notifications.Tests.Harness\Headless.Notifications.Tests.Harness.csproj" />
+  </ItemGroup>
+</Project>

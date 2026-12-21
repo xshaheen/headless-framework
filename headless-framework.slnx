@@ -569,6 +569,23 @@
         <Project Path="tests\Headless.EntityFramework.Tests.Integration\Headless.EntityFramework.Tests.Integration.csproj" />
         <Project Path="tests\Headless.EntityFramework.Tests.Unit\Headless.EntityFramework.Tests.Unit.csproj" />
     </Folder>
+    <Folder Name="/Notifications/">
+        <Project Path="src\Headless.Notifications.Abstractions\Headless.Notifications.Abstractions.csproj" />
+        <Project Path="src\Headless.Notifications\Headless.Notifications.csproj" />
+        <Project Path="src\Headless.Notifications.InMemory\Headless.Notifications.InMemory.csproj" />
+        <Project Path="src\Headless.Notifications.PostgreSql\Headless.Notifications.PostgreSql.csproj" />
+        <Project Path="src\Headless.Notifications.SqlServer\Headless.Notifications.SqlServer.csproj" />
+        <Project Path="src\Headless.Notifications.AspNetCore\Headless.Notifications.AspNetCore.csproj" />
+        <Project Path="src\Headless.Notifications.Testing\Headless.Notifications.Testing.csproj" />
+    </Folder>
+    <Folder Name="/Notifications/Tests/">
+        <Project Path="tests\Headless.Notifications.Tests.Harness\Headless.Notifications.Tests.Harness.csproj" />
+        <Project Path="tests\Headless.Notifications.Tests.Unit\Headless.Notifications.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Notifications.InMemory.Tests.Unit\Headless.Notifications.InMemory.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Notifications.AspNetCore.Tests.Unit\Headless.Notifications.AspNetCore.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Notifications.PostgreSql.Tests.Integration\Headless.Notifications.PostgreSql.Tests.Integration.csproj" />
+        <Project Path="tests\Headless.Notifications.SqlServer.Tests.Integration\Headless.Notifications.SqlServer.Tests.Integration.csproj" />
+    </Folder>
     <Folder Name="/Payments/">
         <Project Path="src\Headless.Payments.Paymob\Headless.Payments.Paymob.csproj" />
         <Project Path="src\Headless.Payments.Paymob.CashIn\Headless.Payments.Paymob.CashIn.csproj" />

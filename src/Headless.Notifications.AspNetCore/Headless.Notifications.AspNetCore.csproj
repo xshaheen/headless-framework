@@ -1,0 +1,14 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>ASP.NET Core Minimal API and MVC helpers for Headless notification delivery-status webhook callbacks, with bounded raw-body capture for provider signature verification.</Description>
+    <PackageTags>headless;notifications;aspnetcore;webhooks;minimal-api;mvc;dotnet</PackageTags>
+    <RootNamespace>Headless.Notifications</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Notifications.Abstractions\Headless.Notifications.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,145 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Fencing;
+using Headless.Hosting.Schema;
+using Headless.Sql.SqlServer;
+
+namespace Headless.Notifications.SqlServer;
+
+/// <summary>
+/// Schema contribution for the SQL Server notification send ledger: the generation sequence,
+/// <c>NotificationSends</c> table with <c>FencedRows</c> columns, unique natural/provider/callback indexes, and
+/// sweep/inspection indexes.
+/// </summary>
+internal static class SqlServerNotificationsSchemaContribution
+{
+    public const string StepVersion = "1";
+
+    private const string _KeyCollation = "Latin1_General_100_BIN2";
+
+    public static SchemaContribution Create(
+        RelationalNotificationsOptions options,
+        NotificationsStorageOptions storageOptions
+    )
+    {
+        var dialect = SqlServerDialect.Instance;
+        var schema = storageOptions.Schema;
+        var t = new NotificationLedgerTable(dialect, schema);
+        var idle = NotificationLedgerTable.LeaseStateLiteral(RowLeaseState.Idle);
+        var active = NotificationLedgerTable.LeaseStateLiteral(RowLeaseState.Active);
+        var revoked = NotificationLedgerTable.LeaseStateLiteral(RowLeaseState.Revoked);
+        var pending = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Pending);
+        var retrying = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Retrying);
+        var denied = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Denied);
+        var tableName = $"{schema}.{t.TableName}";
+        var sequenceName = $"{schema}.{t.SequenceName}";
+        const string collation = _KeyCollation;
+
+        string name(string pascal) => dialect.Quote(dialect.Name(pascal));
+
+        var uxNatural = $"UX_{t.TableName}_NaturalKey";
+        var uxProvider = $"UX_{t.TableName}_ProviderMessageId";
+        var uxToken = $"UX_{t.TableName}_CallbackToken";
+        var ixActiveLease = $"IX_{t.TableName}_ActiveLease";
+        var ixPendingAbandoned = $"IX_{t.TableName}_PendingAbandoned";
+        var ixInspect = $"IX_{t.TableName}_Inspect";
+
+        var sql = $"""
+            IF OBJECT_ID(N'{sequenceName}', N'SO') IS NULL
+                CREATE SEQUENCE {t.Sequence} AS bigint START WITH 1 INCREMENT BY 1 NO CYCLE;
+
+            IF OBJECT_ID(N'{tableName}', N'U') IS NULL
+                CREATE TABLE {t.Table} (
+                    {t.Id} uniqueidentifier NOT NULL,
+                    {t.TenantId} nvarchar({NotificationFieldLimits.TenantIdMaxLength}) COLLATE {collation} NOT NULL,
+                    {t.EventId} nvarchar({NotificationFieldLimits.EventIdMaxLength}) COLLATE {collation} NOT NULL,
+                    {t.NotificationType} nvarchar({NotificationFieldLimits.NotificationTypeMaxLength}) COLLATE {collation} NOT NULL,
+                    {t.TemplateCode} nvarchar({NotificationFieldLimits.TemplateCodeMaxLength}) COLLATE {collation} NOT NULL,
+                    {t.Channel} nvarchar({NotificationFieldLimits.ChannelMaxLength}) COLLATE {collation} NOT NULL,
+                    {t.RecipientKind} nvarchar({NotificationFieldLimits.RecipientKindMaxLength}) COLLATE {collation} NOT NULL,
+                    {t.RecipientId} nvarchar({NotificationFieldLimits.RecipientIdMaxLength}) COLLATE {collation} NOT NULL,
+                    {t.Locale} nvarchar({NotificationFieldLimits.LocaleMaxLength}) COLLATE {collation} NULL,
+                    {t.SendStatus} smallint NOT NULL,
+                    {t.DeliveryStatus} smallint NOT NULL DEFAULT 0,
+                    {t.DenialReason} nvarchar({NotificationFieldLimits.DenialReasonMaxLength}) NULL,
+                    {t.ProviderMessageId} nvarchar({NotificationFieldLimits.ProviderMessageIdMaxLength}) COLLATE {collation} NULL,
+                    {t.CallbackToken} nvarchar({NotificationFieldLimits.CallbackTokenMaxLength}) COLLATE {collation} NULL,
+                    {t.FailureKind} nvarchar({NotificationFieldLimits.FailureKindMaxLength}) NULL,
+                    {t.FailureError} nvarchar({NotificationFieldLimits.FailureErrorMaxLength}) NULL,
+                    {t.AttemptCount} int NOT NULL DEFAULT 0,
+                    {t.CreatedAt} datetimeoffset(7) NOT NULL,
+                    {t.UpdatedAt} datetimeoffset(7) NOT NULL,
+                    {t.SentAt} datetimeoffset(7) NULL,
+                    {t.DeliveredAt} datetimeoffset(7) NULL,
+                    {t.LastCallbackAt} datetimeoffset(7) NULL,
+                    {t.ExpiresAt} datetimeoffset(7) NULL,
+                    {t.LeaseGeneration} bigint NOT NULL DEFAULT 0,
+                    {t.LeaseState} smallint NOT NULL DEFAULT {idle},
+                    {t.LeaseExpiresAt} datetimeoffset(7) NULL,
+                    {t.LeaseHolder} nvarchar({FencingFieldLimits.HolderMaxLength}) NULL,
+                    {t.LeaseTakeoverCount} int NOT NULL DEFAULT 0,
+                    CONSTRAINT {name("PK_NotificationSends")} PRIMARY KEY CLUSTERED ({t.Id} ASC),
+                    CONSTRAINT {name(
+                "CK_NotificationSends_SendStatus"
+            )} CHECK ({t.SendStatus} BETWEEN {pending} AND {denied}),
+                    CONSTRAINT {name("CK_NotificationSends_DeliveryStatus")} CHECK ({t.DeliveryStatus} >= 0),
+                    CONSTRAINT {name("CK_NotificationSends_AttemptCount")} CHECK ({t.AttemptCount} >= 0),
+                    CONSTRAINT {name(
+                "CK_NotificationSends_LeaseState"
+            )} CHECK ({t.LeaseState} BETWEEN {idle} AND {revoked}),
+                    CONSTRAINT {name("CK_NotificationSends_Lease")} CHECK (
+                        {t.LeaseTakeoverCount} >= 0
+                        AND (
+                            ({t.LeaseState} = {idle} AND {t.LeaseGeneration} = 0)
+                            OR ({t.LeaseState} = {active} AND {t.LeaseGeneration} > 0 AND {t.LeaseExpiresAt} IS NOT NULL)
+                            OR ({t.LeaseState} > {active} AND {t.LeaseGeneration} > 0)
+                        )
+                    )
+                );
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{uxNatural}')
+                CREATE UNIQUE NONCLUSTERED INDEX {dialect.Quote(uxNatural)}
+                    ON {t.Table} ({t.TenantId}, {t.EventId}, {t.Channel}, {t.RecipientKind}, {t.RecipientId});
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{uxProvider}')
+                CREATE UNIQUE NONCLUSTERED INDEX {dialect.Quote(uxProvider)}
+                    ON {t.Table} ({t.TenantId}, {t.Channel}, {t.ProviderMessageId})
+                    WHERE {t.ProviderMessageId} IS NOT NULL;
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{uxToken}')
+                CREATE UNIQUE NONCLUSTERED INDEX {dialect.Quote(uxToken)}
+                    ON {t.Table} ({t.CallbackToken})
+                    WHERE {t.CallbackToken} IS NOT NULL;
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixActiveLease}')
+                CREATE NONCLUSTERED INDEX {dialect.Quote(ixActiveLease)}
+                    ON {t.Table} ({t.LeaseExpiresAt}, {t.Id})
+                    WHERE {t.LeaseState} = {active};
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixPendingAbandoned}')
+                CREATE NONCLUSTERED INDEX {dialect.Quote(ixPendingAbandoned)}
+                    ON {t.Table} ({t.UpdatedAt}, {t.Id})
+                    WHERE {t.SendStatus} IN ({pending}, {retrying}) AND {t.LeaseState} <> {active};
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixInspect}')
+                CREATE NONCLUSTERED INDEX {dialect.Quote(ixInspect)}
+                    ON {t.Table} ({t.CreatedAt} DESC, {t.Id} DESC);
+            """;
+
+        return new SchemaContribution(
+            feature: "Notifications",
+            dialect: SqlServerSchemaDialect.Instance,
+            createConnection: () => dialect.CreateConnection(options.ConnectionString),
+            schema: schema,
+            steps:
+            [
+                new SchemaStep(
+                    StepVersion,
+                    "Create the notification send-ledger sequence, table, unique constraints, and sweep/inspect indexes.",
+                    sql
+                ),
+            ],
+            objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]
+        );
+    }
+}

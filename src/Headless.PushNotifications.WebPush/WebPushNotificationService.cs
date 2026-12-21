@@ -163,7 +163,7 @@ internal sealed class WebPushNotificationService(
                 logger.LogSendFailed(errorKind);
             }
 
-            response = PushNotificationResponse.Failed(clientIdentifier, errorKind);
+            response = PushNotificationResponse.Failed(clientIdentifier, errorKind, PushFailureKinds.FromException(e));
         }
 
         if (response.IsSucceeded())
@@ -232,9 +232,19 @@ internal sealed class WebPushNotificationService(
             return PushNotificationResponse.Unregistered(clientIdentifier);
         }
 
+        var failureKind = status switch
+        {
+            HttpStatusCode.TooManyRequests => PushFailureKind.RateLimited,
+            HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => PushFailureKind.AuthFailure,
+            _ when code >= 500 => PushFailureKind.Transient,
+            _ when code is >= 400 and < 500 => PushFailureKind.InvalidPayload,
+            _ => PushFailureKind.Unknown,
+        };
+
         return PushNotificationResponse.Failed(
             clientIdentifier,
-            string.Create(CultureInfo.InvariantCulture, $"Web Push service rejected the request (HTTP {code})")
+            string.Create(CultureInfo.InvariantCulture, $"Web Push service rejected the request (HTTP {code})"),
+            failureKind
         );
     }
 

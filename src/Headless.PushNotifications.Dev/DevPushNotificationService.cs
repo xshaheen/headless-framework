@@ -65,7 +65,7 @@ internal sealed class DevPushNotificationService(
     {
         return captured.Succeeded
             ? PushNotificationResponse.Succeeded(clientIdentifier, captured.Id.ToString())
-            : PushNotificationResponse.Failed(clientIdentifier, captured.FailureError);
+            : PushNotificationResponse.Failed(clientIdentifier, captured.FailureError, PushFailureKind.InvalidPayload);
     }
 
     private CapturedPushNotification _Capture(

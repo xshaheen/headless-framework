@@ -54,6 +54,18 @@ public sealed class FcmFailureClassificationTests : TestBase
         foreach (var result in batch.Prepend(single))
         {
             result.Response.Status.Should().Be(status);
+            result
+                .Response.FailureKind.Should()
+                .Be(
+                    kind switch
+                    {
+                        FcmFailureKind.TokenInvalid => PushFailureKind.InvalidToken,
+                        FcmFailureKind.Configuration => PushFailureKind.Configuration,
+                        FcmFailureKind.Payload => PushFailureKind.InvalidPayload,
+                        FcmFailureKind.Authentication => PushFailureKind.AuthFailure,
+                        _ => PushFailureKind.Unknown,
+                    }
+                );
             result.ErrorCode.Should().Be(code);
             result.FailureKind.Should().Be(kind);
             result.IsRetryable.Should().BeFalse();
@@ -114,6 +126,9 @@ public sealed class FcmFailureClassificationTests : TestBase
         foreach (var result in batch.Prepend(single))
         {
             result.Response.IsFailed().Should().BeTrue();
+            result
+                .Response.FailureKind.Should()
+                .Be(kind == FcmFailureKind.Throttled ? PushFailureKind.RateLimited : PushFailureKind.Transient);
             result.ErrorCode.Should().Be(code);
             result.FailureKind.Should().Be(kind);
             result.IsRetryable.Should().BeTrue();

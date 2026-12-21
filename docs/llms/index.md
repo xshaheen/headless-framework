@@ -84,6 +84,7 @@ Package READMEs only route to these guides; they are not API reference.
 | Send email | [Email](emails.md) |
 | Send SMS | [SMS](sms.md) |
 | Send push notifications | [Push Notifications](push-notifications.md) |
+| Dispatch notifications with an at-most-once send ledger, channel preferences, outbox fan-out, and delivery-status webhooks | [Notifications](notifications.md) |
 | Process Paymob cash-in, cash-out, or service operations | [Payments](payments.md) |
 | Implement resumable TUS uploads | [TUS](tus.md) |
 | Resize, encode, or inspect images | [Imaging](imaging.md) |

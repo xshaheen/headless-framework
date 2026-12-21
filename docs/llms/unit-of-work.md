@@ -213,6 +213,7 @@ The first-party features and the setup call that registers each:
 | `unit.Permissions` | `Headless.Permissions.Abstractions` | `AddHeadlessPermissions` | [permissions.md § Writing grants inside a unit of work](permissions.md#writing-grants-inside-a-unit-of-work). Clears the grant cache only after the unit commits. |
 | `unit.Settings` | `Headless.Settings.Abstractions` | `AddHeadlessSettings` | [settings.md § Writing settings inside a unit of work](settings.md#writing-settings-inside-a-unit-of-work) |
 | `unit.Features` | `Headless.Features.Abstractions` | `AddHeadlessFeatures` | [features.md § Writing feature values inside a unit of work](features.md#writing-feature-values-inside-a-unit-of-work) |
+| `unit.Notifications` | `Headless.Notifications.Abstractions` | `AddHeadlessNotifications` | [notifications.md](notifications.md). Writes send-ledger rows and `unit.Outbox` fan-out messages in the unit's transaction. |
 
 All accessors are in the `Headless.UnitOfWork` namespace.
 

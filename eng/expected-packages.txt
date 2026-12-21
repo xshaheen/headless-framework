@@ -161,6 +161,13 @@ Headless.MultiTenancy
 Headless.MultiTenancy.Abstractions
 Headless.MultiTenancy.Storage.EntityFramework
 Headless.NetTopologySuite
+Headless.Notifications
+Headless.Notifications.Abstractions
+Headless.Notifications.AspNetCore
+Headless.Notifications.InMemory
+Headless.Notifications.PostgreSql
+Headless.Notifications.SqlServer
+Headless.Notifications.Testing
 Headless.OpenApi
 Headless.OpenApi.Scalar
 Headless.Payments.Paymob
