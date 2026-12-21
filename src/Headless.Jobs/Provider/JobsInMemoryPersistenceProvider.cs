@@ -282,6 +282,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         _SyncSkippedCascadeParent(jobId);
+
+        // If a child returns to Idle (via claim release/reclaim) or is edited into an eligible condition under an
+        // already-Skipped parent that was previously evicted from _skippedCascadeParents, re-index that parent.
+        if (
+            _timeJobs.TryGetValue(jobId, out var current)
+            && current.Status == JobStatus.Idle
+            && current.ParentId is { } parentId
+        )
+        {
+            _SyncSkippedCascadeParent(parentId);
+        }
     }
 
     private void _SyncSkippedCascadeParent(Guid jobId)
@@ -1337,12 +1348,21 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         string reason,
         string cascadeReason,
         bool requireUnscheduled,
-        List<Guid> skippedIds
+        List<Guid> skippedIds,
+        bool excludeUngatedTimed = false
     )
     {
         while (_timeJobs.TryGetValue(jobId, out var job))
         {
-            if (job.Status != JobStatus.Idle || (requireUnscheduled && job.ExecutionTime is not null))
+            if (
+                job.Status != JobStatus.Idle
+                || (requireUnscheduled && job.ExecutionTime is not null)
+                || (
+                    excludeUngatedTimed
+                    && job.ExecutionTime is not null
+                    && job.RunCondition is null or RunCondition.InProgress
+                )
+            )
             {
                 return;
             }
@@ -1364,7 +1384,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         foreach (var childId in _GetChildrenIds(jobId))
         {
-            _SkipRejectedBranchCore(childId, now, cascadeReason, cascadeReason, requireUnscheduled: false, skippedIds);
+            _SkipRejectedBranchCore(
+                childId,
+                now,
+                cascadeReason,
+                cascadeReason,
+                requireUnscheduled: false,
+                skippedIds,
+                excludeUngatedTimed
+            );
         }
     }
 
@@ -1444,7 +1472,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             foreach (var childId in _GetChildrenIds(parentId))
             {
-                _SkipRejectedBranchCore(childId, now, reason, reason, requireUnscheduled: false, skippedIds);
+                _SkipRejectedBranchCore(
+                    childId,
+                    now,
+                    reason,
+                    reason,
+                    requireUnscheduled: false,
+                    skippedIds,
+                    excludeUngatedTimed: true
+                );
             }
         }
 
@@ -1454,6 +1490,33 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         return Task.FromResult(skippedIds.Count);
+    }
+
+    private bool _HasPendingCascadeChild(Guid parentId)
+    {
+        if (
+            !_timeJobs.TryGetValue(parentId, out var parent)
+            || parent.Status != JobStatus.Skipped
+            || !_childrenIndex.TryGetValue(parentId, out var childMap)
+            || childMap.IsEmpty
+        )
+        {
+            return false;
+        }
+
+        foreach (var childId in childMap.Keys)
+        {
+            if (
+                _timeJobs.TryGetValue(childId, out var child)
+                && child.Status == JobStatus.Idle
+                && (child.ExecutionTime is null || (child.RunCondition is not null and not RunCondition.InProgress))
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool _IsInterruptedCascadeEligible(TTimeJob job, DateTimeOffset now) =>
@@ -1521,6 +1584,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 if (!hasAnyPendingEligibleChild && !hasAnyIdleLeaseHeldChild)
                 {
                     _skippedCascadeParents.TryRemove(parentId, out _);
+
+                    // Re-check after removal (matching _SyncReconcileCandidate) so a child that transitioned to an
+                    // eligible Idle state concurrently cannot be stranded by a stale eviction.
+                    if (_HasPendingCascadeChild(parentId))
+                    {
+                        _skippedCascadeParents.TryAdd(parentId, 0);
+                    }
                 }
             }
 

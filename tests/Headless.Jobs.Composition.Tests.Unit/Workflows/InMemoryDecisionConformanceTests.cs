@@ -109,6 +109,50 @@ public sealed class InMemoryDecisionConformanceTests : TestBase
 
             (await store.FinishInterruptedSkipCascadesAsync(maxBatchSize: 10, AbortToken)).Should().Be(2);
             pruned.Should().BeEquivalentTo([childId, grandchildId]);
+
+            // Eviction + re-index check: once a Skipped parent is evicted because its only child is ungated timed,
+            // editing that child into a gated RunCondition must re-index the Skipped parent so the next sweep finds it.
+            var evictedParentId = Guid.NewGuid();
+            var editedChildId = Guid.NewGuid();
+            await store.AddTimeJobsAsync(
+                [
+                    new TimeJobEntity
+                    {
+                        Id = evictedParentId,
+                        Function = DecisionTestModule.FunctionName,
+                        Status = JobStatus.Skipped,
+                        SkippedReason = ChainRunConditionRules.DecisionPathNotSelectedReason,
+                        ExecutedAt = now,
+                    },
+                ],
+                AbortToken
+            );
+            await store.AddTimeJobsAsync(
+                [
+                    new TimeJobEntity
+                    {
+                        Id = editedChildId,
+                        ParentId = evictedParentId,
+                        Function = DecisionTestModule.FunctionName,
+                        Status = JobStatus.Idle,
+                        ExecutionTime = now.UtcDateTime.AddHours(1),
+                        RunCondition = null,
+                    },
+                ],
+                AbortToken
+            );
+
+            // First pass sees only the ungated timed child and evicts evictedParentId from _skippedCascadeParents.
+            (await store.FinishInterruptedSkipCascadesAsync(maxBatchSize: 10, AbortToken)).Should().Be(0);
+
+            // Editing the child to RunCondition.OnSuccess re-indexes evictedParentId so the next sweep prunes it.
+            var toEdit = (await store.GetTimeJobByIdAsync(editedChildId, AbortToken))!;
+            toEdit.RunCondition = RunCondition.OnSuccess;
+            (await store.UpdateTimeJobsAsync([toEdit], AbortToken)).Should().Be(1);
+
+            pruned.Clear();
+            (await store.FinishInterruptedSkipCascadesAsync(maxBatchSize: 10, AbortToken)).Should().Be(1);
+            pruned.Should().Equal(editedChildId);
         }
         finally
         {

@@ -1774,43 +1774,43 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         var now = timeProvider.GetUtcNow();
         List<JobExecutionState> skippedResources = [];
 
-        foreach (
-            var reasonGroup in resources.GroupBy(
-                static r =>
-                    string.IsNullOrEmpty(r.ExceptionDetails)
-                        ? ChainRunConditionRules.RunConditionMismatchReason
-                        : r.ExceptionDetails,
-                StringComparer.Ordinal
-            )
-        )
-        {
-            var reason = reasonGroup.Key;
-            var groupSkipped = await _ApplyUnifiedContextAsync(
-                    [.. reasonGroup],
-                    claimOwner =>
-                        new JobExecutionState { FunctionName = string.Empty, ClaimOwner = claimOwner }
-                            .SetProperty(x => x.Status, JobStatus.Skipped)
-                            .SetProperty(x => x.ExecutedAt, now)
-                            .SetProperty(x => x.ExceptionDetails, reason),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-
-            foreach (var resource in groupSkipped)
-            {
-                resource.ExecutedAt = now;
-                resource.Status = JobStatus.Skipped;
-                resource.ExceptionDetails = reason;
-                skippedResources.Add(resource);
-            }
-        }
-
-        // Durably prune any unhydrated descendants (for example timed steps, fan-out branches, joins, or nested
-        // deciders beneath an untimed rejected path root) right after skipping the in-tree roots. Failures here are
-        // non-fatal: FinishInterruptedSkipCascadesAsync recovers any unhydrated descendants on the safety-net sweep,
-        // and already-committed skip notifications and selected-path release must still proceed.
         try
         {
+            foreach (
+                var reasonGroup in resources.GroupBy(
+                    static r =>
+                        string.IsNullOrEmpty(r.ExceptionDetails)
+                            ? ChainRunConditionRules.RunConditionMismatchReason
+                            : r.ExceptionDetails,
+                    StringComparer.Ordinal
+                )
+            )
+            {
+                var reason = reasonGroup.Key;
+                var groupSkipped = await _ApplyUnifiedContextAsync(
+                        [.. reasonGroup],
+                        claimOwner =>
+                            new JobExecutionState { FunctionName = string.Empty, ClaimOwner = claimOwner }
+                                .SetProperty(x => x.Status, JobStatus.Skipped)
+                                .SetProperty(x => x.ExecutedAt, now)
+                                .SetProperty(x => x.ExceptionDetails, reason),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                foreach (var resource in groupSkipped)
+                {
+                    resource.ExecutedAt = now;
+                    resource.Status = JobStatus.Skipped;
+                    resource.ExceptionDetails = reason;
+                    skippedResources.Add(resource);
+                }
+            }
+
+            // Durably prune any unhydrated descendants (for example timed steps, fan-out branches, joins, or nested
+            // deciders beneath an untimed rejected path root) right after skipping the in-tree roots. Failures here are
+            // non-fatal: FinishInterruptedSkipCascadesAsync recovers any unhydrated descendants on the safety-net sweep,
+            // and already-committed skip notifications and selected-path release must still proceed.
             if (skippedResources.Count > 0)
             {
                 foreach (

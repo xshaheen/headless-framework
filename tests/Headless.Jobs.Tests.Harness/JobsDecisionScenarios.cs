@@ -670,6 +670,19 @@ public static class JobsDecisionScenarios
         (await store.GetTimeJobByIdAsync(ungatedNullId, ct))!.Status.Should().Be(JobStatus.Idle);
         (await store.GetTimeJobByIdAsync(ungatedInProgressId, ct))!.Status.Should().Be(JobStatus.Idle);
         (await store.GetTimeJobByIdAsync(liveLeasedChildId, ct))!.Status.Should().Be(JobStatus.Idle);
+
+        // CascadeSkipDescendantsAsync must also preserve ungated timed children (RunCondition null or InProgress).
+        (
+            await store.CascadeSkipDescendantsAsync(
+                [skippedParentId],
+                ChainRunConditionRules.DecisionDescendantSkippedReason,
+                ct
+            )
+        )
+            .Should()
+            .Be(1, "only the untimed live-leased child is skipped by direct cascade; ungated timed rows stay Idle");
+        (await store.GetTimeJobByIdAsync(ungatedNullId, ct))!.Status.Should().Be(JobStatus.Idle);
+        (await store.GetTimeJobByIdAsync(ungatedInProgressId, ct))!.Status.Should().Be(JobStatus.Idle);
     }
 
     private static async Task _AssertInvalidDecisionFailsWithoutRetryAsync(

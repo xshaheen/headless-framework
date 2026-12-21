@@ -53,7 +53,13 @@ internal sealed class HarnessExecuteMiddleware(HarnessStubRegistry registry, Tim
                     ResultName = jobContext.ResultName,
                     ResultVersion = jobContext.ResultVersion,
                     DecisionPath = jobContext.DecisionPath,
-                    SelectedDecisionPath = jobContext.AttemptState?.SelectedDecisionPath,
+                    SelectedDecisionPath =
+                        thrown
+                            is null
+                                or TerminateExecutionException { Status: JobStatus.Succeeded or JobStatus.DueDone }
+                        && jobContext.AttemptState?.FatalVerdict is null
+                            ? jobContext.AttemptState?.SelectedDecisionPath
+                            : null,
                     Attempt = context.Attempt,
                     StartedAt = startedAt,
                     CompletedAt = timeProvider.GetUtcNow(),
