@@ -45,7 +45,7 @@ public sealed class JobWorkflowNode
         StepName = stepName;
         ResultName = resultName;
         ResultVersion = resultVersion;
-        DecisionPaths = decisionPaths ?? [];
+        DecisionPaths = decisionPaths is { Count: > 0 } ? Array.AsReadOnly([.. decisionPaths]) : [];
         DecisionPath = decisionPath;
     }
 

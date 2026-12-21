@@ -36,6 +36,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Argument.IsNotNull(root);
         Argument.IsNotNull(completionJob);
         JobIntentFingerprint.RejectOrdinaryMutation(root);
+        _ValidateWorkflowGraphMetadata(root, completionJob);
 
         return await JobsStoreTransaction
             .ExecuteAsync<TDbContext, TimeJobDueTimeSeedResult>(
@@ -81,6 +82,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Argument.IsNotNull(root);
         Argument.IsNotNull(completionJob);
         JobIntentFingerprint.RejectOrdinaryMutation(root);
+        _ValidateWorkflowGraphMetadata(root, completionJob);
 
         await using var dbContext = _CreateCoordinatedContext(relationalResource);
 
@@ -102,6 +104,33 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
 
         return new TimeJobDueTimeSeedResult { StoreUtcNow = storeUtcNow, AffectedRows = affected };
+    }
+
+    private static void _ValidateWorkflowGraphMetadata(TTimeJob root, TTimeJob completionJob)
+    {
+        var pending = new Stack<TTimeJob>();
+        pending.Push(root);
+        pending.Push(completionJob);
+
+        while (pending.Count > 0)
+        {
+            var node = pending.Pop();
+            ChainRunConditionRules.ValidateWorkflowStepMetadata(
+                node.Function,
+                node.StepName,
+                node.ResultName,
+                node.ResultVersion,
+                node.SelectedDecisionPath,
+                node.DecisionPath,
+                node.DeclaredDecisionPaths,
+                static message => new InvalidOperationException(message)
+            );
+
+            foreach (var child in node.Children)
+            {
+                pending.Push(child);
+            }
+        }
     }
 
     async Task ICoordinatedJobWriter<TTimeJob, TCronJob>.RestampWorkflowInstanceChangeAsync(

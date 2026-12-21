@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
+
 namespace Headless.Jobs.Infrastructure;
 
 /// <summary>
@@ -37,13 +39,22 @@ internal static class TimedChildGateSql
         const string cancelled = nameof(JobStatus.Cancelled);
 
         var runCondition = mapping.RunCondition;
+        var outerIdentifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            _UnquoteIdentifier(mapping.ParentId),
+            _UnquoteIdentifier(mapping.DecisionPath),
+        };
+        var idAlias = _UniqueAlias("gate_id", outerIdentifiers);
+        var statusAlias = _UniqueAlias("gate_status", outerIdentifiers);
+        var selectedPathAlias = _UniqueAlias("gate_selected_decision_path", outerIdentifiers);
+
         var onSuccessParent = parentExists($"'{succeeded}', '{dueDone}'");
         var onFailureParent = parentExists($"'{failed}'");
         var onCancelledParent = parentExists($"'{cancelled}'");
         var onFailureOrCancelledParent = parentExists($"'{failed}', '{cancelled}'");
         var onAnyParent = parentExists($"'{succeeded}', '{dueDone}', '{failed}', '{cancelled}'");
         var onDecisionParent =
-            $"{mapping.DecisionPath} IS NOT NULL AND EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS gate_id, {mapping.Status} AS gate_status, {mapping.SelectedDecisionPath} AS gate_selected_decision_path FROM {mapping.Table}) AS gate_parent WHERE gate_parent.gate_id = {mapping.ParentId} AND gate_parent.gate_status IN ('{succeeded}', '{dueDone}') AND gate_parent.gate_selected_decision_path IS NOT NULL AND gate_parent.gate_selected_decision_path = {mapping.DecisionPath})";
+            $"{mapping.DecisionPath} IS NOT NULL AND EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {idAlias}, {mapping.Status} AS {statusAlias}, {mapping.SelectedDecisionPath} AS {selectedPathAlias} FROM {mapping.Table}) AS gate_parent WHERE gate_parent.{idAlias} = {mapping.ParentId} AND gate_parent.{statusAlias} IN ('{succeeded}', '{dueDone}') AND gate_parent.{selectedPathAlias} IS NOT NULL AND gate_parent.{selectedPathAlias} = {mapping.DecisionPath})";
 
         // A NULL RunCondition is ungated (matches the in-memory and EF C#-null-semantics behavior). It needs its own
         // arm because SQL three-valued logic makes `NULL NOT IN (...)` evaluate to UNKNOWN — without this the row
@@ -60,11 +71,45 @@ internal static class TimedChildGateSql
                  OR ({runCondition} = '{onDecision}' AND {onDecisionParent}))
             """;
 
-        // gate_id and gate_status exist only inside the derived table, and the derived table has no parent-id column,
-        // so the unqualified parent id resolves to the candidate row in every dialect without naming its alias.
+        // Derived-table aliases are chosen disjoint from the mapped outer ParentId and DecisionPath column names, so
+        // the unqualified outer column references can only bind to the candidate row in every dialect without naming
+        // an outer table alias.
         string parentExists(string statuses)
         {
-            return $"EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS gate_id, {mapping.Status} AS gate_status FROM {mapping.Table}) AS gate_parent WHERE gate_parent.gate_id = {mapping.ParentId} AND gate_parent.gate_status IN ({statuses}))";
+            return $"EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {idAlias}, {mapping.Status} AS {statusAlias} FROM {mapping.Table}) AS gate_parent WHERE gate_parent.{idAlias} = {mapping.ParentId} AND gate_parent.{statusAlias} IN ({statuses}))";
         }
+    }
+
+    internal static string UnquoteIdentifier(string delimited) => _UnquoteIdentifier(delimited);
+
+    internal static string UniqueAlias(string baseAlias, IReadOnlySet<string> reservedIdentifiers) =>
+        _UniqueAlias(baseAlias, reservedIdentifiers);
+
+    private static string _UnquoteIdentifier(string delimited)
+    {
+        if (delimited.Length >= 2)
+        {
+            var first = delimited[0];
+            var last = delimited[^1];
+            if ((first == '"' && last == '"') || (first == '[' && last == ']') || (first == '`' && last == '`'))
+            {
+                return delimited[1..^1];
+            }
+        }
+
+        return delimited;
+    }
+
+    private static string _UniqueAlias(string baseAlias, IReadOnlySet<string> reservedIdentifiers)
+    {
+        var candidate = baseAlias;
+        var suffix = 1;
+        while (reservedIdentifiers.Contains(candidate))
+        {
+            candidate = $"{baseAlias}_{suffix.ToString(CultureInfo.InvariantCulture)}";
+            suffix++;
+        }
+
+        return candidate;
     }
 }

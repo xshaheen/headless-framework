@@ -187,7 +187,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         if (
             job.ParentId is not { } parentId
-            || job.ExecutionTime is null
+            || (job.ExecutionTime is null && job.RunCondition != RunCondition.OnDecision)
             || !ChainRunConditionRules.IsParentTerminalGated(job.RunCondition)
         )
         {
@@ -1535,125 +1535,172 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         var now = _timeProvider.GetUtcNow();
-        var skippedIds = new List<Guid>();
+        var skippedIds = new List<Guid>(Math.Min(maxBatchSize, 64));
         var affectedWorkflows = new HashSet<Guid>();
 
-        while (skippedIds.Count < maxBatchSize)
+        try
         {
-            var remaining = maxBatchSize - skippedIds.Count;
-            var candidates = new List<Guid>();
-
-            foreach (var parentId in _skippedCascadeParents.Keys)
+            while (skippedIds.Count < maxBatchSize)
             {
-                if (
-                    !_timeJobs.TryGetValue(parentId, out var parent)
-                    || parent.Status != JobStatus.Skipped
-                    || !_childrenIndex.TryGetValue(parentId, out var childMap)
-                    || childMap.IsEmpty
-                )
-                {
-                    _skippedCascadeParents.TryRemove(parentId, out _);
-                    _SyncSkippedCascadeParent(parentId);
-                    continue;
-                }
+                cancellationToken.ThrowIfCancellationRequested();
 
-                var hasAnyPendingEligibleChild = false;
-                var hasAnyIdleLeaseHeldChild = false;
-                foreach (var childId in childMap.Keys)
+                var movedInRound = 0;
+
+                // Enumerate the ConcurrentDictionary directly (no .Keys snapshot, no full-backlog sort) and stop as
+                // soon as maxBatchSize rows transition. Partially-visited parents remain indexed for the next pass.
+                foreach (var parentEntry in _skippedCascadeParents)
                 {
-                    if (!_timeJobs.TryGetValue(childId, out var child) || child.Status != JobStatus.Idle)
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    var parentId = parentEntry.Key;
+                    if (
+                        !_timeJobs.TryGetValue(parentId, out var parent)
+                        || parent.Status != JobStatus.Skipped
+                        || !_childrenIndex.TryGetValue(parentId, out var childMap)
+                        || childMap.IsEmpty
+                    )
                     {
+                        _skippedCascadeParents.TryRemove(parentId, out _);
+                        _SyncSkippedCascadeParent(parentId);
                         continue;
                     }
 
-                    if (child.ExecutionTime is not null && child.RunCondition is null or RunCondition.InProgress)
+                    var visitedAllChildren = true;
+                    var hasAnyPendingEligibleChild = false;
+                    var hasAnyIdleLeaseHeldChild = false;
+
+                    foreach (var childEntry in childMap)
                     {
-                        continue;
-                    }
+                        cancellationToken.ThrowIfCancellationRequested();
 
-                    if (_IsLeaseLive(child.Lease, now))
-                    {
-                        hasAnyIdleLeaseHeldChild = true;
-                        continue;
-                    }
-
-                    hasAnyPendingEligibleChild = true;
-                    candidates.Add(childId);
-                }
-
-                if (!hasAnyPendingEligibleChild && !hasAnyIdleLeaseHeldChild)
-                {
-                    _skippedCascadeParents.TryRemove(parentId, out _);
-
-                    // Re-check after removal (matching _SyncReconcileCandidate) so a child that transitioned to an
-                    // eligible Idle state concurrently cannot be stranded by a stale eviction.
-                    if (_HasPendingCascadeChild(parentId))
-                    {
-                        _skippedCascadeParents.TryAdd(parentId, 0);
-                    }
-                }
-            }
-
-            if (candidates.Count == 0)
-            {
-                break;
-            }
-
-            candidates.Sort();
-            var batch = candidates.Count > remaining ? candidates.GetRange(0, remaining) : candidates;
-            var movedInRound = 0;
-
-            foreach (var candidateId in batch)
-            {
-                while (_timeJobs.TryGetValue(candidateId, out var job))
-                {
-                    if (!_IsInterruptedCascadeEligible(job, now))
-                    {
-                        break;
-                    }
-
-                    var skipped = _CloneTicker(job);
-                    skipped.Status = JobStatus.Skipped;
-                    skipped.ExecutedAt = now;
-                    skipped.Lease = _Revoked(job.Lease);
-                    skipped.SkippedReason = ChainRunConditionRules.InterruptedCascadeSkippedReason;
-                    skipped.UpdatedAt = now;
-                    skipped.ChangedAt = _NextChangeMarker();
-                    if (_TryUpdateTimeJob(candidateId, skipped, job))
-                    {
-                        _SyncReconcileCandidate(skipped);
-                        skippedIds.Add(candidateId);
-                        movedInRound++;
-                        if (skipped.WorkflowId is { } workflowId)
+                        if (skippedIds.Count >= maxBatchSize)
                         {
-                            affectedWorkflows.Add(workflowId);
+                            visitedAllChildren = false;
+                            break;
                         }
 
+                        var childId = childEntry.Key;
+                        if (!_timeJobs.TryGetValue(childId, out var child) || child.Status != JobStatus.Idle)
+                        {
+                            continue;
+                        }
+
+                        if (child.ParentId != parentId)
+                        {
+                            continue;
+                        }
+
+                        if (child.ExecutionTime is not null && child.RunCondition is null or RunCondition.InProgress)
+                        {
+                            continue;
+                        }
+
+                        if (_IsLeaseLive(child.Lease, now))
+                        {
+                            hasAnyIdleLeaseHeldChild = true;
+                            continue;
+                        }
+
+                        var transitioned = false;
+                        while (_timeJobs.TryGetValue(childId, out var current))
+                        {
+                            // Re-verify expected parent membership and skipped parent status on every CAS attempt so
+                            // a concurrent reparenting edit to a pending parent cannot be discarded.
+                            if (
+                                current.ParentId != parentId
+                                || !_timeJobs.TryGetValue(parentId, out var currentParent)
+                                || currentParent.Status != JobStatus.Skipped
+                                || !_IsInterruptedCascadeEligible(current, now)
+                            )
+                            {
+                                break;
+                            }
+
+                            var skipped = _CloneTicker(current);
+                            skipped.Status = JobStatus.Skipped;
+                            skipped.ExecutedAt = now;
+                            skipped.Lease = _Revoked(current.Lease);
+                            skipped.SkippedReason = ChainRunConditionRules.InterruptedCascadeSkippedReason;
+                            skipped.UpdatedAt = now;
+                            skipped.ChangedAt = _NextChangeMarker();
+                            if (_TryUpdateTimeJob(childId, skipped, current))
+                            {
+                                _SyncReconcileCandidate(skipped);
+                                skippedIds.Add(childId);
+                                movedInRound++;
+                                transitioned = true;
+                                if (skipped.WorkflowId is { } workflowId)
+                                {
+                                    affectedWorkflows.Add(workflowId);
+                                }
+
+                                break;
+                            }
+                        }
+
+                        if (
+                            !transitioned
+                            && _timeJobs.TryGetValue(childId, out var postAttempt)
+                            && postAttempt.ParentId == parentId
+                            && postAttempt.Status == JobStatus.Idle
+                            && !(
+                                postAttempt.ExecutionTime is not null
+                                && postAttempt.RunCondition is null or RunCondition.InProgress
+                            )
+                        )
+                        {
+                            if (_IsLeaseLive(postAttempt.Lease, now))
+                            {
+                                hasAnyIdleLeaseHeldChild = true;
+                            }
+                            else
+                            {
+                                hasAnyPendingEligibleChild = true;
+                            }
+                        }
+                    }
+
+                    if (visitedAllChildren && !hasAnyPendingEligibleChild && !hasAnyIdleLeaseHeldChild)
+                    {
+                        _skippedCascadeParents.TryRemove(parentId, out _);
+
+                        // Re-check after removal (matching _SyncReconcileCandidate) so a child that transitioned to an
+                        // eligible Idle state concurrently cannot be stranded by a stale eviction.
+                        if (_HasPendingCascadeChild(parentId))
+                        {
+                            _skippedCascadeParents.TryAdd(parentId, 0);
+                        }
+                    }
+
+                    if (skippedIds.Count >= maxBatchSize)
+                    {
                         break;
+                    }
+                }
+
+                if (movedInRound == 0)
+                {
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            if (affectedWorkflows.Count > 0)
+            {
+                lock (_keyedOperations)
+                {
+                    foreach (var workflowId in affectedWorkflows)
+                    {
+                        _ReleaseReadyWorkflowCompletion(workflowId, now);
                     }
                 }
             }
 
-            if (movedInRound == 0)
+            if (skippedIds.Count > 0)
             {
-                break;
+                OnPrunedRowsSkipped?.Invoke(skippedIds);
             }
-        }
-
-        if (affectedWorkflows.Count > 0)
-        {
-            lock (_keyedOperations)
-            {
-                foreach (var workflowId in affectedWorkflows)
-                {
-                    _ReleaseReadyWorkflowCompletion(workflowId, now);
-                }
-            }
-        }
-
-        if (skippedIds.Count > 0)
-        {
-            OnPrunedRowsSkipped?.Invoke(skippedIds);
         }
 
         return Task.FromResult(skippedIds.Count);
@@ -1700,6 +1747,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 !_timeJobs.TryGetValue(childParentId, out var parent)
                 || !ChainRunConditionRules.IsTerminal(parent.Status)
             )
+            {
+                continue;
+            }
+
+            // All-parents reconciliation leaves workflow children of already-Skipped parents to the bounded
+            // FinishInterruptedSkipCascadesAsync sweep so a large interrupted cascade stays bounded.
+            if (parentId is null && child.WorkflowId is not null && parent.Status == JobStatus.Skipped)
             {
                 continue;
             }
@@ -6107,9 +6161,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             job.SkippedReason = context.ExceptionDetails;
         }
 
-        // SELECTED DECISION PATH — persisted only alongside a successful terminal status.
+        // SELECTED DECISION PATH — persisted only alongside a successful terminal status update.
         if (
-            propsToUpdate.Contains(nameof(JobExecutionState.SelectedDecisionPath))
+            propsToUpdate.Contains(nameof(JobExecutionState.Status))
+            && propsToUpdate.Contains(nameof(JobExecutionState.SelectedDecisionPath))
             && context.Status is JobStatus.Succeeded or JobStatus.DueDone
         )
         {

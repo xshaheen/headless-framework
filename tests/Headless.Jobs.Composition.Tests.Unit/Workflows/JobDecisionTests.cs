@@ -6,6 +6,7 @@ using Headless.Jobs.Internal;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Workflows;
 
@@ -439,11 +440,244 @@ public sealed class JobDecisionTests : TestBase
             var editDeclaredPaths = await manager.UpdateAsync(ordinary, AbortToken);
             editDeclaredPaths.IsSucceeded.Should().BeFalse();
             editDeclaredPaths.Exception.Should().BeOfType<InvalidOperationException>();
+
+            ordinary.DeclaredDecisionPaths = null;
+            ordinary.RunCondition = RunCondition.OnDecision;
+            var editOnDecision = await manager.UpdateAsync(ordinary, AbortToken);
+            editOnDecision.IsSucceeded.Should().BeFalse();
+            editOnDecision.Exception.Should().BeOfType<InvalidOperationException>();
+
+            var addOnDecision = () =>
+                manager.AddAsync(
+                    new TimeJobEntity
+                    {
+                        Function = "unit.decision.step",
+                        RunCondition = RunCondition.OnDecision,
+                        ExecutionTime = host
+                            .Services.GetRequiredService<TimeProvider>()
+                            .GetUtcNow()
+                            .UtcDateTime.AddHours(1),
+                    },
+                    AbortToken
+                );
+            await addOnDecision.Should().ThrowAsync<InvalidOperationException>();
         }
         finally
         {
             await host.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public void built_decision_paths_are_immutable_and_mixed_then_handles_extend_the_tail()
+    {
+        var approve = new JobDecisionPath("approve");
+        var reject = new JobDecisionPath("reject");
+
+        var builder = JobWorkflow.Named("mixed-then").Start(new DecideArgs("o1"));
+        builder.Root.Decide(paths =>
+        {
+            paths
+                .Path(approve, p =>
+                {
+                    var first = p.Then(new StepArgs("a1")).Named("a1");
+                    first.Then(new StepArgs("a2")).Named("a2");
+                    p.Then(new StepArgs("a3")).Named("a3");
+                })
+                .Path(reject);
+        });
+
+        var workflow = builder.Build();
+        var approveRoot = workflow.Root.DecisionPaths[0].Root!;
+        approveRoot.StepName.Should().Be("a1");
+        approveRoot.OnSuccess!.StepName.Should().Be("a2");
+        approveRoot.OnSuccess!.OnSuccess!.StepName.Should().Be("a3");
+
+        // Built DecisionPaths refuses mutation even when cast to IList<JobWorkflowDecisionPath>.
+        var asList = (IList<JobWorkflowDecisionPath>)workflow.Root.DecisionPaths;
+        var mutate = () => asList[0] = workflow.Root.DecisionPaths[1];
+        mutate.Should().Throw<NotSupportedException>();
+
+        // Mixing handles still rejects extending a tail that already declared a nested Decide.
+        var nestedBad = JobWorkflow.Named("nested-bad").Start(new DecideArgs("o2"));
+        var act = () =>
+            nestedBad.Root.Decide(paths =>
+            {
+                paths.Path(approve, p =>
+                {
+                    var first = p.Then(new StepArgs("a1"));
+                    first.Decide(inner => inner.Path(reject));
+                    p.Then(new StepArgs("after-decide"));
+                });
+            });
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task metadata_only_fenced_write_does_not_persist_selected_decision_path()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        await using var sp = new ServiceCollection()
+            .AddSingleton<TimeProvider>(clock)
+            .AddHeadlessJobs(static options =>
+            {
+                options.DisableBackgroundServices();
+                options.DisableStartupInitialization();
+            })
+            .BuildServiceProvider();
+        var provider = sp.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var now = clock.GetUtcNow();
+        var wfId = Guid.NewGuid();
+        var job = new TimeJobEntity
+        {
+            Id = wfId,
+            WorkflowId = wfId,
+            Function = "unit.decision.decide",
+            Status = JobStatus.Idle,
+            ExecutionTime = now.UtcDateTime.AddSeconds(-1),
+            DeclaredDecisionPaths = ["approve"],
+        };
+        await provider.AddWorkflowAsync(
+            new JobWorkflowInstanceEntity
+            {
+                Id = wfId,
+                Name = "meta-only-write",
+                RootFunction = "unit.decision.decide",
+                Status = JobWorkflowStatus.Running,
+            },
+            job,
+            new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                WorkflowId = wfId,
+                Function = JobContract.WorkflowCompletionFunction,
+                Status = JobStatus.Idle,
+            },
+            seeder: null,
+            AbortToken
+        );
+
+        var claimed = (await provider.AcquireImmediateTimeJobsAsync([job.Id], AbortToken)).Single();
+        var state = new JobExecutionState
+        {
+            JobId = claimed.Id,
+            FunctionName = claimed.Function,
+            Type = JobType.TimeJob,
+            ClaimGeneration = claimed.Lease.Generation,
+            ClaimOwner = claimed.Lease.Holder,
+            Status = JobStatus.Succeeded,
+        };
+        // Only SelectedDecisionPath is in PropertiesToUpdate — Status is NOT updated.
+        state.SetProperty(static x => x.SelectedDecisionPath, "approve");
+
+        (await provider.UpdateTimeJobAsync(state, AbortToken)).Should().Be(1);
+        var stored = await provider.GetTimeJobByIdAsync(job.Id, AbortToken);
+        stored!.Status.Should().Be(JobStatus.InProgress);
+        stored.SelectedDecisionPath.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task in_memory_interrupted_cascade_honors_cancellation_and_preserves_reparented_children()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        await using var sp = new ServiceCollection()
+            .AddSingleton<TimeProvider>(clock)
+            .AddHeadlessJobs(static options =>
+            {
+                options.DisableBackgroundServices();
+                options.DisableStartupInitialization();
+            })
+            .BuildServiceProvider();
+        var provider = sp.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var now = clock.GetUtcNow();
+        var skippedParentId = Guid.NewGuid();
+        var activeParentId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+
+        await provider.AddTimeJobsAsync(
+            [
+                new TimeJobEntity
+                {
+                    Id = skippedParentId,
+                    Function = "unit.decision.decide",
+                    Status = JobStatus.Skipped,
+                    ExecutedAt = now,
+                },
+                new TimeJobEntity
+                {
+                    Id = activeParentId,
+                    Function = "unit.decision.decide",
+                    Status = JobStatus.Idle,
+                    ExecutionTime = now.UtcDateTime.AddHours(1),
+                },
+            ],
+            AbortToken
+        );
+        await provider.AddTimeJobsAsync(
+            [
+                new TimeJobEntity
+                {
+                    Id = childId,
+                    ParentId = skippedParentId,
+                    Function = "unit.decision.step",
+                    Status = JobStatus.Idle,
+                    RunCondition = RunCondition.OnSuccess,
+                },
+            ],
+            AbortToken
+        );
+
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        var act = () => provider.FinishInterruptedSkipCascadesAsync(maxBatchSize: 10, cancelled.Token);
+        await act.Should().ThrowAsync<OperationCanceledException>();
+
+        // Reparent child to activeParentId before sweep: sweep must leave it Idle.
+        var edited = (await provider.GetTimeJobByIdAsync(childId, AbortToken))!;
+        edited.ParentId = activeParentId;
+        await provider.UpdateTimeJobsAsync([edited], AbortToken);
+
+        (await provider.FinishInterruptedSkipCascadesAsync(maxBatchSize: 10, AbortToken)).Should().Be(0);
+        (await provider.GetTimeJobByIdAsync(childId, AbortToken))!.Status.Should().Be(JobStatus.Idle);
+    }
+
+    [Fact]
+    public void timed_child_gate_sql_avoids_derived_alias_shadowing_on_mapped_decision_columns()
+    {
+        var mapping = new Headless.Jobs.Infrastructure.TimeJobRelationalMapping(
+            Table: "\"time_jobs\"",
+            Id: "\"id\"",
+            Status: "\"status\"",
+            Lease: new Headless.Jobs.Infrastructure.JobsLeaseColumns(
+                "\"lease_generation\"",
+                "\"lease_state\"",
+                "\"lease_holder\"",
+                "\"lease_expires_at\"",
+                "\"lease_takeover_count\""
+            ),
+            OnNodeDeath: "\"on_node_death\"",
+            UpdatedAt: "\"updated_at\"",
+            ExecutionTime: "\"execution_time\"",
+            ParentId: "\"gate_id\"",
+            RunCondition: "\"run_condition\"",
+            DecisionPath: "\"gate_selected_decision_path\"",
+            SelectedDecisionPath: "\"selected_decision_path\"",
+            Function: "\"function\"",
+            ChangedAt: "\"changed_at\"",
+            JoinId: "\"join_id\"",
+            JoinPolicy: "\"join_policy\"",
+            JoinIdIndex: null,
+            WorkflowId: "\"workflow_id\"",
+            WorkflowIdIndex: null,
+            CancelRequested: "\"cancel_requested\""
+        );
+
+        var sql = Headless.Jobs.Infrastructure.TimedChildGateSql.Build(mapping);
+
+        sql.Should().Contain("AS gate_id_1");
+        sql.Should().Contain("AS gate_selected_decision_path_1");
+        sql.Should().Contain("gate_parent.gate_id_1 = \"gate_id\"");
+        sql.Should().Contain("gate_parent.gate_selected_decision_path_1 = \"gate_selected_decision_path\"");
     }
 
     private sealed class DecisionUnitTestModule : IJobsModule

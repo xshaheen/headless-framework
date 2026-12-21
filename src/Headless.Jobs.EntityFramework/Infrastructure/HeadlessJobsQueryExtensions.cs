@@ -234,7 +234,7 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(e =>
             e.ParentId == null
-            || e.ExecutionTime == null
+            || (e.ExecutionTime == null && e.RunCondition != RunCondition.OnDecision)
             || (
                 e.RunCondition != RunCondition.OnSuccess
                 && e.RunCondition != RunCondition.OnFailure

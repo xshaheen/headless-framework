@@ -310,11 +310,26 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
             ct
         );
 
+        // A non-transient exception thrown inside OnPrunedRowsSkippedAsync must roll back the entire sweep
+        // transaction so the attempted rows remain Idle in an independent context.
+        provider.OnPrunedRowsSkipped = static (_, _) =>
+            throw new InvalidOperationException("Simulated transactional pruning hook failure.");
+        var failSweep = () => host.Persistence.FinishInterruptedSkipCascadesAsync(maxBatchSize: 10, ct);
+        await failSweep.Should().ThrowAsync<InvalidOperationException>();
+        (await host.Persistence.GetTimeJobByIdAsync(childId, ct))!.Status.Should().Be(JobStatus.Idle);
+        (await host.Persistence.GetTimeJobByIdAsync(grandchildId, ct))!.Status.Should().Be(JobStatus.Idle);
+
+        // Restoring the recording hook lets the retry commit cleanly and emit the exact skipped IDs.
+        provider.OnPrunedRowsSkipped = (ids, _) =>
+        {
+            pruned.AddRange(ids);
+            return Task.CompletedTask;
+        };
         (await host.Persistence.FinishInterruptedSkipCascadesAsync(maxBatchSize: 10, ct)).Should().Be(2);
         pruned.Should().BeEquivalentTo([childId, grandchildId]);
 
-        // Cancelling an Idle decider via RequestTimeJobCancellationAsync also fires OnPrunedRowsSkippedAsync for its
-        // untimed OnDecision children and their descendants inside the cancel transaction.
+        // Cancelling an Idle decider via RequestTimeJobCancellationAsync also runs OnPrunedRowsSkippedAsync inside
+        // the cancel transaction: a hook failure rolls back both the decider cancel and its descendant skips.
         pruned.Clear();
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
         var futureAt = host.Services.GetRequiredService<TimeProvider>().GetUtcNow().AddHours(1);
@@ -335,8 +350,74 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
                     .Path(JobsDecisionScenarios.Review, p => p.Then(new DecisionArgs("cancel-hook", "r1")).Named("r1"));
             });
         var cancelWfId = await scheduler.EnqueueAsync(wfBuilder.Build(), ct);
+
+        provider.OnPrunedRowsSkipped = static (_, _) =>
+            throw new InvalidOperationException("Simulated transactional cancel hook failure.");
+        var failCancel = () => host.Persistence.RequestTimeJobCancellationAsync(cancelWfId, ct);
+        await failCancel.Should().ThrowAsync<InvalidOperationException>();
+        (await host.Persistence.GetTimeJobByIdAsync(cancelWfId, ct))!.Status.Should().Be(JobStatus.Idle);
+
+        provider.OnPrunedRowsSkipped = (ids, _) =>
+        {
+            pruned.AddRange(ids);
+            return Task.CompletedTask;
+        };
         (await host.Persistence.RequestTimeJobCancellationAsync(cancelWfId, ct)).Should().BeTrue();
         pruned.Should().HaveCount(3);
+    }
+
+    [Fact]
+    public virtual async Task relational_metadata_only_write_does_not_persist_selected_decision_path()
+    {
+        var ct = AbortToken;
+        await using var host = await _StartStoppedHostAsync("dec-meta-write", ct);
+        var now = host.Services.GetRequiredService<TimeProvider>().GetUtcNow();
+
+        var jobId = Guid.NewGuid();
+        await host.Persistence.AddWorkflowAsync(
+            new JobWorkflowInstanceEntity
+            {
+                Id = jobId,
+                Name = "rel-meta-only-write",
+                RootFunction = DecisionTestModule.FunctionName,
+                Status = JobWorkflowStatus.Running,
+            },
+            new TimeJobEntity
+            {
+                Id = jobId,
+                WorkflowId = jobId,
+                Function = DecisionTestModule.FunctionName,
+                Status = JobStatus.Idle,
+                ExecutionTime = now.UtcDateTime.AddSeconds(-1),
+                DeclaredDecisionPaths = ["approve"],
+            },
+            new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                WorkflowId = jobId,
+                Function = JobContract.WorkflowCompletionFunction,
+                Status = JobStatus.Idle,
+            },
+            seeder: null,
+            ct
+        );
+
+        var claimed = (await host.Persistence.AcquireImmediateTimeJobsAsync([jobId], ct)).Single();
+        var state = new JobExecutionState
+        {
+            JobId = claimed.Id,
+            FunctionName = claimed.Function,
+            Type = JobType.TimeJob,
+            ClaimGeneration = claimed.Lease.Generation,
+            ClaimOwner = claimed.Lease.Holder,
+            Status = JobStatus.Succeeded,
+        };
+        state.SetProperty(static x => x.SelectedDecisionPath, "approve");
+
+        (await host.Persistence.UpdateTimeJobAsync(state, ct)).Should().Be(1);
+        var stored = await host.Persistence.GetTimeJobByIdAsync(jobId, ct);
+        stored!.Status.Should().Be(JobStatus.InProgress);
+        stored.SelectedDecisionPath.Should().BeNull();
     }
 
     private Task<StartedJobsHost> _StartLiveHostAsync(string nodeId, CancellationToken ct) =>

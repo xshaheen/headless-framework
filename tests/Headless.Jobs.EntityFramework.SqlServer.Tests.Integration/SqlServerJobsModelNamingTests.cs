@@ -209,4 +209,38 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
             .Should()
             .Be("[occurrence_lease_state] = 1");
     }
+
+    [Fact]
+    public void finalized_sql_server_model_rejects_non_ordinal_decision_column_collations()
+    {
+        var actDecisionPath = () =>
+            JobsModelNaming.BuildDesignTimeModel(
+                SqlServerDialect.Instance,
+                db => db.UseSqlServer("Server=localhost;Database=model_only"),
+                modelBuilder =>
+                    modelBuilder
+                        .Entity<TimeJobEntity>()
+                        .Property(x => x.DecisionPath)
+                        .UseCollation("Latin1_General_100_CI_AS")
+            );
+        actDecisionPath
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*Latin1_General_100_BIN2*DecisionPath*");
+
+        var actSelectedPath = () =>
+            JobsModelNaming.BuildDesignTimeModel(
+                SqlServerDialect.Instance,
+                db => db.UseSqlServer("Server=localhost;Database=model_only"),
+                modelBuilder =>
+                    modelBuilder
+                        .Entity<TimeJobEntity>()
+                        .Property(x => x.SelectedDecisionPath)
+                        .UseCollation("Latin1_General_100_CI_AS")
+            );
+        actSelectedPath
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*Latin1_General_100_BIN2*SelectedDecisionPath*");
+    }
 }

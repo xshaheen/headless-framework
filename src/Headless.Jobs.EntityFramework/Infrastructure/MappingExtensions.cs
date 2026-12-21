@@ -432,14 +432,14 @@ internal static class MappingExtensions
             {
                 set.Value(nameof(TimeJobEntity.SkippedReason), functionContext.ExceptionDetails);
             }
-        }
 
-        if (
-            functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.SelectedDecisionPath))
-            && functionContext.Status is JobStatus.Succeeded or JobStatus.DueDone
-        )
-        {
-            set.Value(nameof(TimeJobEntity.SelectedDecisionPath), functionContext.SelectedDecisionPath);
+            if (
+                functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.SelectedDecisionPath))
+                && functionContext.Status is JobStatus.Succeeded or JobStatus.DueDone
+            )
+            {
+                set.Value(nameof(TimeJobEntity.SelectedDecisionPath), functionContext.SelectedDecisionPath);
+            }
         }
 
         _RenderCommon(set, functionContext);

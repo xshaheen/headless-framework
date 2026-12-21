@@ -845,8 +845,25 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         var wfId = await harness.Scheduler.EnqueueAsync(wf, AbortToken);
         await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
 
-        // Crash left decider InProgress with no decision persisted and no path pruned yet.
+        // Crash left decider InProgress with no decision or step result persisted and no path pruned yet.
+        var crashedDecider = await harness.GetTimeJobAsync(wfId, AbortToken);
+        crashedDecider!.Status.Should().Be(JobStatus.InProgress);
         (await harness.GetSelectedDecisionAsync(wfId, AbortToken)).Should().BeNull();
+        var approveStepId = (await harness.GetWorkflowStepsAsync(wfId, AbortToken))
+            .Single(static s => string.Equals(s.StepName, "approve-step", StringComparison.Ordinal))
+            .Id;
+        var provider = harness.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var preRetryResult = await provider.ReadWorkflowStepResultAsync(
+            wfId,
+            approveStepId,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            _ReserveKey.Name,
+            AbortToken
+        );
+        preRetryResult.Authorized.Should().BeTrue();
+        preRetryResult.ProducerStatus.Should().Be(JobStatus.InProgress);
+        preRetryResult.Payload.Should().BeNull("a crashed attempt must not leak its buffered step result before retry");
         harness.InvocationCount("approve-step").Should().Be(0);
         harness.InvocationCount("reject-step").Should().Be(0);
 
@@ -863,16 +880,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         harness.ClearStubs();
         harness.Stub("score", async (ctx, ct) =>
         {
-            await ctx.RequestCancellationAsync(ct);
-            try
-            {
-                ctx.Decide(unknown);
-            }
-            catch (InvalidOperationException)
-            {
-                // Swallow InvalidDecision exception; handler exits via cancellation after durable cancel was requested.
-                throw new OperationCanceledException();
-            }
+            (await ctx.RequestCancellationAsync(ct)).Should().BeTrue();
+            ctx.Decide(unknown);
         });
 
         var cancelWfId = await harness.Scheduler.EnqueueAsync(wf, AbortToken);

@@ -511,7 +511,8 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     /// <summary>
     /// Returns all non-internal <see cref="JobStatus.Skipped"/> steps belonging to workflow
     /// <paramref name="workflowId"/>, ordered by ID, with each row's <see cref="TimeJobEntity{TTicker}.SkippedReason"/>
-    /// and <see cref="TimeJobEntity{TTicker}.DecisionPath"/> populated.
+    /// populated and <see cref="TimeJobEntity{TTicker}.DecisionPath"/> set for decision path roots (or
+    /// <see langword="null"/> for deeper descendants).
     /// </summary>
     public async Task<IReadOnlyList<TimeJobEntity>> GetSkippedWorkflowStepsAsync(
         Guid workflowId,

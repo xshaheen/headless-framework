@@ -1550,23 +1550,50 @@ describe('jobs create form', () => {
 
   it('shows selected decision path on a decider and decision path plus skip reason on a pruned path run', async () => {
     const decider = run('Succeeded', { function: 'orders.score', selectedDecisionPath: 'approve' })
+    const nestedDecider = run('Succeeded', {
+      function: 'orders.route',
+      parentId: decider.id,
+      decisionPath: 'manual  review',
+      selectedDecisionPath: 'escalate  tier',
+    })
     const pruned = run('Skipped', {
       function: 'orders.review',
       parentId: decider.id,
-      decisionPath: 'review',
+      decisionPath: 'manual review',
       skippedReason: 'Decision path was not selected.',
     })
     const actor = user()
 
-    list({ runs: [decider, pruned] })
+    list({ runs: [decider, nestedDecider, pruned] })
 
     await actor.click(await screen.findByRole('row', { name: /orders\.score/ }))
     await actor.click(within(panel(decider.id)).getByRole('tab', { name: 'Overview' }))
     expect(field(panel(decider.id), 'Selected path')).toBe('approve')
 
+    await actor.click(screen.getByRole('row', { name: /orders\.route/ }))
+    await actor.click(within(panel(nestedDecider.id)).getByRole('tab', { name: 'Overview' }))
+    const overviewDecision = within(panel(nestedDecider.id)).getByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'manual  review',
+    )
+    expect(overviewDecision.style.whiteSpace).toBe('break-spaces')
+    const overviewSelected = within(panel(nestedDecider.id)).getByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'escalate  tier',
+    )
+    expect(overviewSelected.style.whiteSpace).toBe('break-spaces')
+
+    await actor.click(within(panel(nestedDecider.id)).getByRole('tab', { name: 'Chain' }))
+    const chainDecision = within(panel(nestedDecider.id)).getByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'manual  review',
+    )
+    expect(chainDecision.style.whiteSpace).toBe('break-spaces')
+    const chainSelected = within(panel(nestedDecider.id)).getByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'escalate  tier',
+    )
+    expect(chainSelected.style.whiteSpace).toBe('break-spaces')
+
     await actor.click(screen.getByRole('row', { name: /orders\.review/ }))
     await actor.click(within(panel(pruned.id)).getByRole('tab', { name: 'Overview' }))
-    expect(field(panel(pruned.id), 'Decision path')).toBe('review')
+    expect(field(panel(pruned.id), 'Decision path')).toBe('manual review')
     expect(field(panel(pruned.id), 'Skipped because')).toBe('Decision path was not selected.')
   })
 })

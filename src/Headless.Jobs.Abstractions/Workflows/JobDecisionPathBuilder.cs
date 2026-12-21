@@ -121,7 +121,12 @@ public sealed class JobDecisionPathBuilder
             return root;
         }
 
-        var next = _tail!.AddSuccessStep(jobType, payload, payloadType, options, executionTime);
+        while (_tail!.OnSuccessNode is { } advanced)
+        {
+            _tail = advanced;
+        }
+
+        var next = _tail.AddSuccessStep(jobType, payload, payloadType, options, executionTime);
         _tail = next;
         return next;
     }

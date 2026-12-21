@@ -106,4 +106,66 @@ internal static class ChainRunConditionRules
                 && string.Equals(parentSelectedDecisionPath, childDecisionPath, StringComparison.Ordinal),
             _ => false,
         };
+
+    /// <summary>
+    /// Validates workflow step and decision metadata on a node before persistence. Shared across manager enqueue and
+    /// persistence providers so direct provider writes enforce the exact same invariants as scheduler enqueues.
+    /// </summary>
+    public static void ValidateWorkflowStepMetadata(
+        string function,
+        string? stepName,
+        string? resultName,
+        string? resultVersion,
+        string? selectedDecisionPath,
+        string? decisionPath,
+        string[]? declaredDecisionPaths,
+        Func<string, Exception> createError
+    )
+    {
+        if (stepName is not null)
+        {
+            JobContract.ValidateName(stepName);
+        }
+
+        if ((resultName is null) != (resultVersion is null))
+        {
+            throw createError($"Workflow step '{function}' must specify both ResultName and ResultVersion or neither.");
+        }
+
+        if (resultName is not null)
+        {
+            JobContract.ValidateName(resultName);
+            JobContract.ValidateVersion(resultVersion!);
+        }
+
+        if (selectedDecisionPath is not null)
+        {
+            throw createError($"Workflow step '{function}' cannot supply SelectedDecisionPath at enqueue.");
+        }
+
+        if (decisionPath is not null)
+        {
+            JobContract.ValidateName(decisionPath);
+        }
+
+        if (declaredDecisionPaths is null)
+        {
+            return;
+        }
+
+        if (declaredDecisionPaths.Length == 0)
+        {
+            throw createError($"Workflow decider '{function}' must declare at least one decision path.");
+        }
+
+        var seenPaths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in declaredDecisionPaths)
+        {
+            var validated = JobContract.ValidateName(path);
+            if (!seenPaths.Add(validated))
+            {
+                throw createError($"Workflow decider '{function}' declares duplicate decision path '{validated}'.");
+            }
+        }
+    }
 }

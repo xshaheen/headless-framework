@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 
@@ -97,6 +98,43 @@ public sealed class JobsModuleViewsTests : TestBase
         runView.UICulture.Should().Be("ar-EG");
         cronView.Culture.Should().Be("de-DE");
         cronView.UICulture.Should().Be("en-GB");
+    }
+
+    [Fact]
+    public void should_serialize_distinct_decision_path_and_selected_decision_path_fields()
+    {
+        var nestedDecider = new JobRunSummary
+        {
+            Kind = JobRunKind.TimeJob,
+            Id = Guid.NewGuid(),
+            Function = "orders.route",
+            Status = JobStatus.Succeeded,
+            DecisionPath = "manual  review",
+            SelectedDecisionPath = "escalate  tier",
+        };
+        var plainRun = new JobRunSummary
+        {
+            Kind = JobRunKind.TimeJob,
+            Id = Guid.NewGuid(),
+            Function = "orders.ship",
+            Status = JobStatus.Succeeded,
+        };
+
+        var deciderJson = JsonSerializer.Serialize(
+            JobsRunView.From(nestedDecider),
+            JobsDashboardJsonContext.Default.JobsRunView
+        );
+        using var deciderDoc = JsonDocument.Parse(deciderJson);
+        deciderDoc.RootElement.GetProperty("decisionPath").GetString().Should().Be("manual  review");
+        deciderDoc.RootElement.GetProperty("selectedDecisionPath").GetString().Should().Be("escalate  tier");
+
+        var plainJson = JsonSerializer.Serialize(
+            JobsRunView.From(plainRun),
+            JobsDashboardJsonContext.Default.JobsRunView
+        );
+        using var plainDoc = JsonDocument.Parse(plainJson);
+        plainDoc.RootElement.TryGetProperty("decisionPath", out _).Should().BeFalse();
+        plainDoc.RootElement.TryGetProperty("selectedDecisionPath", out _).Should().BeFalse();
     }
 
     private static Exception _Thrown()

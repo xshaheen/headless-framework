@@ -294,57 +294,16 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
             if (allowStepMetadata)
             {
-                if (node.StepName is not null)
-                {
-                    JobContract.ValidateName(node.StepName);
-                }
-
-                if ((node.ResultName is null) != (node.ResultVersion is null))
-                {
-                    throw new JobValidatorException(
-                        $"Workflow step '{node.Function}' must specify both ResultName and ResultVersion or neither."
-                    );
-                }
-
-                if (node.ResultName is not null)
-                {
-                    JobContract.ValidateName(node.ResultName);
-                    JobContract.ValidateVersion(node.ResultVersion!);
-                }
-
-                if (node.SelectedDecisionPath is not null)
-                {
-                    throw new JobValidatorException(
-                        $"Workflow step '{node.Function}' cannot supply SelectedDecisionPath at enqueue."
-                    );
-                }
-
-                if (node.DecisionPath is not null)
-                {
-                    JobContract.ValidateName(node.DecisionPath);
-                }
-
-                if (node.DeclaredDecisionPaths is { } declaredPaths)
-                {
-                    if (declaredPaths.Length == 0)
-                    {
-                        throw new JobValidatorException(
-                            $"Workflow decider '{node.Function}' must declare at least one decision path."
-                        );
-                    }
-
-                    var seenPaths = new HashSet<string>(StringComparer.Ordinal);
-                    foreach (var path in declaredPaths)
-                    {
-                        var validated = JobContract.ValidateName(path);
-                        if (!seenPaths.Add(validated))
-                        {
-                            throw new JobValidatorException(
-                                $"Workflow decider '{node.Function}' declares duplicate decision path '{validated}'."
-                            );
-                        }
-                    }
-                }
+                ChainRunConditionRules.ValidateWorkflowStepMetadata(
+                    node.Function,
+                    node.StepName,
+                    node.ResultName,
+                    node.ResultVersion,
+                    node.SelectedDecisionPath,
+                    node.DecisionPath,
+                    node.DeclaredDecisionPaths,
+                    static message => new JobValidatorException(message)
+                );
             }
             else if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(node))
             {

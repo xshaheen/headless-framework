@@ -473,6 +473,18 @@ public static class JobsDecisionScenarios
         settle.SetProperty(static x => x.ExecutedAt, services.GetRequiredService<TimeProvider>().GetUtcNow());
         (await store.UpdateTimeJobAsync(settle, ct)).Should().Be(1);
 
+        // Before reclaim runs, a standalone AcquireImmediateTimeJobsAsync call targeting the rejected untimed
+        // OnDecision child must refuse to acquire it and leave it Idle for pruning.
+        var preReclaimSteps = await _LoadWorkflowStepsAsync(store, workflowId, ct);
+        var preReclaimMismatch = preReclaimSteps.Single(s =>
+            string.Equals(s.StepName, "mismatch-child", StringComparison.Ordinal)
+        );
+        var immediateMismatch = await store.AcquireImmediateTimeJobsAsync([preReclaimMismatch.Id], ct);
+        immediateMismatch
+            .Should()
+            .BeEmpty("untimed OnDecision children must still honor the decision gate on immediate acquire");
+        (await JobsScenarioReads.ReadAsync(store, preReclaimMismatch.Id, ct))!.Status.Should().Be(JobStatus.Idle);
+
         // Poll stalled reclaim until the stopped host's short LeaseDuration (1s) lapses on the store clock and
         // promotes the stranded untimed OnDecision children to timed children with abandoned leases.
         using var reclaimBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -530,8 +542,8 @@ public static class JobsDecisionScenarios
         var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var now = services.GetRequiredService<TimeProvider>().GetUtcNow();
 
-        // Simulate a crash mid-cascade: root is already Skipped, while 5 Idle descendants across 3 levels (both timed
-        // and untimed) were never marked Skipped.
+        // Simulate a crash mid-cascade inside a workflow: root is already Skipped, while 5 Idle descendants across
+        // 3 levels (both timed and untimed) were never marked Skipped.
         var rootId = Guid.NewGuid();
         var level1A = Guid.NewGuid();
         var level1B = Guid.NewGuid();
@@ -539,64 +551,91 @@ public static class JobsDecisionScenarios
         var level2B = Guid.NewGuid();
         var level3A = Guid.NewGuid();
 
-        var root = new TimeJobEntity
-        {
-            Id = rootId,
-            Function = DecisionTestModule.FunctionName,
-            Status = JobStatus.Skipped,
-            SkippedReason = ChainRunConditionRules.DecisionPathNotSelectedReason,
-            ExecutedAt = now.AddMinutes(-5),
-        };
-        var row1A = new TimeJobEntity
-        {
-            Id = level1A,
-            ParentId = rootId,
-            Function = DecisionTestModule.FunctionName,
-            Status = JobStatus.Idle,
-            ExecutionTime = null,
-            RunCondition = RunCondition.OnSuccess,
-        };
-        var row1B = new TimeJobEntity
-        {
-            Id = level1B,
-            ParentId = rootId,
-            Function = DecisionTestModule.FunctionName,
-            Status = JobStatus.Idle,
-            ExecutionTime = now.UtcDateTime.AddHours(1),
-            RunCondition = RunCondition.OnSuccess,
-        };
-        var row2A = new TimeJobEntity
-        {
-            Id = level2A,
-            ParentId = level1A,
-            Function = DecisionTestModule.FunctionName,
-            Status = JobStatus.Idle,
-            ExecutionTime = null,
-            RunCondition = RunCondition.OnSuccess,
-        };
-        var row2B = new TimeJobEntity
-        {
-            Id = level2B,
-            ParentId = level1B,
-            Function = DecisionTestModule.FunctionName,
-            Status = JobStatus.Idle,
-            ExecutionTime = now.UtcDateTime.AddHours(2),
-            RunCondition = RunCondition.OnSuccess,
-        };
         var row3A = new TimeJobEntity
         {
             Id = level3A,
+            WorkflowId = rootId,
             ParentId = level2A,
             Function = DecisionTestModule.FunctionName,
             Status = JobStatus.Idle,
             ExecutionTime = null,
             RunCondition = RunCondition.OnSuccess,
         };
+        var row2A = new TimeJobEntity
+        {
+            Id = level2A,
+            WorkflowId = rootId,
+            ParentId = level1A,
+            Function = DecisionTestModule.FunctionName,
+            Status = JobStatus.Idle,
+            ExecutionTime = null,
+            RunCondition = RunCondition.OnSuccess,
+            Children = [row3A],
+        };
+        var row2B = new TimeJobEntity
+        {
+            Id = level2B,
+            WorkflowId = rootId,
+            ParentId = level1B,
+            Function = DecisionTestModule.FunctionName,
+            Status = JobStatus.Idle,
+            ExecutionTime = now.UtcDateTime.AddHours(2),
+            RunCondition = RunCondition.OnSuccess,
+        };
+        var row1A = new TimeJobEntity
+        {
+            Id = level1A,
+            WorkflowId = rootId,
+            ParentId = rootId,
+            Function = DecisionTestModule.FunctionName,
+            Status = JobStatus.Idle,
+            ExecutionTime = null,
+            RunCondition = RunCondition.OnSuccess,
+            Children = [row2A],
+        };
+        var row1B = new TimeJobEntity
+        {
+            Id = level1B,
+            WorkflowId = rootId,
+            ParentId = rootId,
+            Function = DecisionTestModule.FunctionName,
+            Status = JobStatus.Idle,
+            ExecutionTime = now.UtcDateTime.AddHours(1),
+            RunCondition = RunCondition.OnSuccess,
+            Children = [row2B],
+        };
+        var root = new TimeJobEntity
+        {
+            Id = rootId,
+            WorkflowId = rootId,
+            Function = DecisionTestModule.FunctionName,
+            Status = JobStatus.Skipped,
+            SkippedReason = ChainRunConditionRules.DecisionPathNotSelectedReason,
+            ExecutedAt = now.AddMinutes(-5),
+            Children = [row1A, row1B],
+        };
+        var completion = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            WorkflowId = rootId,
+            Function = JobContract.WorkflowCompletionFunction,
+            Status = JobStatus.Idle,
+        };
+        var wfInstance = new JobWorkflowInstanceEntity
+        {
+            Id = rootId,
+            Name = "interrupted-cascade-sweep",
+            RootFunction = DecisionTestModule.FunctionName,
+            Status = JobWorkflowStatus.Running,
+        };
 
-        await store.AddTimeJobsAsync([root], ct);
-        await store.AddTimeJobsAsync([row1A, row1B], ct);
-        await store.AddTimeJobsAsync([row2A, row2B], ct);
-        await store.AddTimeJobsAsync([row3A], ct);
+        await store.AddWorkflowAsync(wfInstance, root, completion, seeder: null, ct);
+
+        // SkipStrandedTimedChildrenAsync and all-parents ApplyParentTerminalRunConditionsAsync must leave workflow
+        // children of already-Skipped parents to the bounded recovery pass instead of expanding an unbounded cascade.
+        (await store.SkipStrandedTimedChildrenAsync(ct)).Should().Be(0);
+        await store.ApplyParentTerminalRunConditionsAsync(parentId: null, ct);
+        (await store.GetTimeJobByIdAsync(level1B, ct))!.Status.Should().Be(JobStatus.Idle);
 
         // Bounded sweep with maxBatchSize = 2 drains monotonically across passes until 0 remain.
         var pass1 = await store.FinishInterruptedSkipCascadesAsync(maxBatchSize: 2, ct);
@@ -617,6 +656,67 @@ public static class JobsDecisionScenarios
             row!.Status.Should().Be(JobStatus.Skipped);
             row.SkippedReason.Should().Be(ChainRunConditionRules.InterruptedCascadeSkippedReason);
         }
+
+        // Verify IInternalJobManager.ReclaimStalledResources also drives the bounded sweep for orphaned descendants.
+        var manager = services.GetRequiredService<IInternalJobManager>();
+        var reclaimRootId = Guid.NewGuid();
+        var reclaimChildId = Guid.NewGuid();
+        await store.AddTimeJobsAsync(
+            [
+                new TimeJobEntity
+                {
+                    Id = reclaimRootId,
+                    Function = DecisionTestModule.FunctionName,
+                    Status = JobStatus.Skipped,
+                    SkippedReason = ChainRunConditionRules.DecisionPathNotSelectedReason,
+                    ExecutedAt = now.AddMinutes(-5),
+                },
+            ],
+            ct
+        );
+        await store.AddTimeJobsAsync(
+            [
+                new TimeJobEntity
+                {
+                    Id = reclaimChildId,
+                    ParentId = reclaimRootId,
+                    Function = DecisionTestModule.FunctionName,
+                    Status = JobStatus.Idle,
+                    ExecutionTime = null,
+                    RunCondition = RunCondition.OnSuccess,
+                },
+            ],
+            ct
+        );
+        await manager.ReclaimStalledResources(ct);
+        var reclaimedChild = await store.GetTimeJobByIdAsync(reclaimChildId, ct);
+        reclaimedChild!.Status.Should().Be(JobStatus.Skipped);
+        reclaimedChild.SkippedReason.Should().Be(ChainRunConditionRules.InterruptedCascadeSkippedReason);
+
+        // Verify direct AddWorkflowAsync persistence boundary rejects empty DeclaredDecisionPaths uniformly across stores.
+        var badWfId = Guid.NewGuid();
+        var badInstance = new JobWorkflowInstanceEntity
+        {
+            Id = badWfId,
+            Name = "bad-empty-declared",
+            RootFunction = DecisionTestModule.FunctionName,
+            Status = JobWorkflowStatus.Running,
+        };
+        var badRoot = new TimeJobEntity
+        {
+            Id = badWfId,
+            WorkflowId = badWfId,
+            Function = DecisionTestModule.FunctionName,
+            DeclaredDecisionPaths = [],
+        };
+        var badCompletion = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            WorkflowId = badWfId,
+            Function = JobContract.WorkflowCompletionFunction,
+        };
+        var addBad = () => store.AddWorkflowAsync(badInstance, badRoot, badCompletion, seeder: null, ct);
+        await addBad.Should().ThrowAsync<InvalidOperationException>();
 
         // Verify ungated timed children (RunCondition null or InProgress) and live-leased children under a Skipped
         // parent are NEVER skipped by FinishInterruptedSkipCascadesAsync.
