@@ -2,6 +2,7 @@
 
 using System.Net;
 using System.Security.Claims;
+using Headless;
 using Headless.Dashboard;
 using Headless.Fencing;
 using Headless.Jobs;
@@ -202,13 +203,19 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         source.Retries = 3;
         source.RetryIntervals = [30, 60, 300];
         source.Description = "Monthly charge";
+        source.Culture = "fr-FR";
+        source.UICulture = "ar-EG";
         await node.Store.AddTimeJobsAsync([source], AbortToken);
 
         // when
-        var result = await node.Module.ExecuteAsync(
-            _Request("jobs.duplicate", source.Id, "executionTime", "2026-11-05T13:00:00Z"),
-            AbortToken
-        );
+        DashboardCommandResult result;
+        using (CultureHelper.Use("de-DE", "ja-JP"))
+        {
+            result = await node.Module.ExecuteAsync(
+                _Request("jobs.duplicate", source.Id, "executionTime", "2026-11-05T13:00:00Z"),
+                AbortToken
+            );
+        }
 
         // then
         result.Refusal.Should().BeNull();
@@ -224,6 +231,8 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         copy.Retries.Should().Be(3);
         copy.RetryIntervals.Should().Equal(30, 60, 300);
         copy.Description.Should().Be("Monthly charge");
+        copy.Culture.Should().Be("fr-FR");
+        copy.UICulture.Should().Be("ar-EG");
         copy.BusinessKey.Should().BeNull();
         copy.ParentId.Should().BeNull();
         copy.Status.Should().Be(JobStatus.Idle);

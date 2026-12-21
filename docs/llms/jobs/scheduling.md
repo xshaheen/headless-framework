@@ -96,7 +96,7 @@ Claims decide whether a row is due on the store's clock, so the store also sets 
 
 ### Set per-call options
 
-`JobOptions` carries per-call values: `Description`, `Retries`, `RetryIntervals`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `TenantId`, `IsSystemJob`, `IdempotencyKey`, and `IdempotencyTtl`. `RecurringJobOptions`, for recurring calls, carries `Description`, `Retries`, `RetryIntervals`, `OnNodeDeath`, `CorrelationId`, `CausationId`, and a nullable IANA `TimeZoneId`. The execution time and the cron expression are method arguments, not options.
+`JobOptions` carries per-call values: `Description`, `Retries`, `RetryIntervals`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `TenantId`, `Culture`, `UICulture`, `IsSystemJob`, `IdempotencyKey`, and `IdempotencyTtl`. `RecurringJobOptions`, for recurring calls, carries `Description`, `Retries`, `RetryIntervals`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `Culture`, `UICulture`, and a nullable IANA `TimeZoneId`. The execution time and the cron expression are method arguments, not options.
 
 - **Nullable fields inherit.** A null `Retries`, `RetryIntervals`, or `OnNodeDeath` inherits the configured default. `Retries = 0` disables retries for that call.
 - **Retries override the policy for one call.** A call's `Retries` or `RetryIntervals` overrides what the job's [failure policy](failures.md#failure-policy) would store for that run.
@@ -123,6 +123,15 @@ public sealed class JobCaller(IJobScheduler scheduler)
 - `Build()` returns a plain `JobOptions` without validation or resolved defaults. Builders copy retry arrays, so mutating an input array or a reused builder never changes an earlier snapshot. Concurrent mutation of one builder is unsupported.
 - `WithIdempotencyKey` and `WithIdempotencyTtl` set the enqueue idempotency window for one call.
 - Keyed, recurring, and chain conveniences are outside this fluent surface. Use `JobOptions` records, or `builder.Build() with { ... }`.
+
+### Culture propagation
+
+By default (`SchedulerOptionsBuilder.PropagateCulture = true`), scheduling a non-system time job captures `CultureInfo.CurrentCulture` and `CultureInfo.CurrentUICulture` on the persisted row and restores both via `CultureHelper.Use(...)` around every handler attempt, retry, `IJobExceptionHandler`, and `OnExhausted` callback. Handlers also see the persisted tags on `JobContext.Culture` and `JobContext.UICulture`.
+
+- **Explicit overrides.** Set `Culture` and `UICulture` on `JobOptions` or call `options.WithCulture(culture, uiCulture)` on `JobOptionsBuilder`. Setting `Culture` alone (`UICulture` omitted) applies that tag to both formatting and UI culture. Explicit values still apply when `PropagateCulture` is `false` or `IsSystemJob` is `true`.
+- **When ambient capture is skipped.** System jobs (`IsSystemJob = true`), `PropagateCulture = false`, `CultureInfo.InvariantCulture`, and all cron definitions skip ambient capture.
+- **Chains and updates.** Chain and workflow descendants inherit their root's resolved `Culture` and `UICulture` unless a descendant sets its own explicit culture. Ordinary updates on existing time jobs cannot overwrite the scheduling culture.
+- **Validation.** Explicit tags are validated strictly at schedule time (`CultureHelper.TryGetCultureInfo`, max `JobContract.CultureMaxLength` = 128); invalid tags throw `JobValidatorException`. Startup scheduling policies (`ConfigureDefaults`, `ConfigureJob<TRequest>`, `Tune(...).Options(...)`) reject `Culture` and `UICulture`. At execute time, an unreadable stored tag logs a warning (EventId 3410) and leaves the host default culture untouched.
 
 ### Set startup defaults
 

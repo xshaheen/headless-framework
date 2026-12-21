@@ -95,7 +95,9 @@ public readonly record struct CronSeedDefinition(
     NodeDeathPolicy OnNodeDeath = NodeDeathPolicy.Retry,
     string? CorrelationId = null,
     string? CausationId = null,
-    string? RequestHash = null
+    string? RequestHash = null,
+    string? Culture = null,
+    string? UICulture = null
 )
 {
     /// <summary>
@@ -112,7 +114,9 @@ public readonly record struct CronSeedDefinition(
         string contractVersion = JobContract.InitialVersion,
         string? timeZoneId = null,
         int retries = 0,
-        int[]? retryIntervals = null
+        int[]? retryIntervals = null,
+        string? culture = null,
+        string? uiCulture = null
     )
     {
         return new(
@@ -127,7 +131,9 @@ public readonly record struct CronSeedDefinition(
             contractVersion,
             timeZoneId,
             retries,
-            retryIntervals
+            retryIntervals,
+            Culture: culture,
+            UICulture: uiCulture
         );
     }
 
@@ -157,7 +163,9 @@ public readonly record struct CronSeedDefinition(
         string? description = null,
         NodeDeathPolicy onNodeDeath = NodeDeathPolicy.Retry,
         string? correlationId = null,
-        string? causationId = null
+        string? causationId = null,
+        string? culture = null,
+        string? uiCulture = null
     )
     {
         return new(
@@ -178,7 +186,9 @@ public readonly record struct CronSeedDefinition(
             onNodeDeath,
             correlationId,
             causationId,
-            Argument.IsNotNullOrWhiteSpace(requestHash)
+            Argument.IsNotNullOrWhiteSpace(requestHash),
+            culture,
+            uiCulture
         );
     }
 }

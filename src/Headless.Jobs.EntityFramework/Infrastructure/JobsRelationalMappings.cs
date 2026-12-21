@@ -70,6 +70,8 @@ internal sealed record CronOccurrenceRelationalMapping(
     string Request,
     string CorrelationId,
     string CausationId,
+    string Culture,
+    string UICulture,
     string ChangedAt
 )
 {
@@ -135,6 +137,8 @@ internal sealed record CronOccurrenceRelationalMapping(
             Column(nameof(CronJobOccurrenceEntity<>.Request)),
             Column(nameof(CronJobOccurrenceEntity<>.CorrelationId)),
             Column(nameof(CronJobOccurrenceEntity<>.CausationId)),
+            Column(nameof(CronJobOccurrenceEntity<>.Culture)),
+            Column(nameof(CronJobOccurrenceEntity<>.UICulture)),
             // Every native claim stamps the change marker beside the claim, so a change read on any node sees it.
             Column(nameof(CronJobOccurrenceEntity<>.ChangedAt))
         );

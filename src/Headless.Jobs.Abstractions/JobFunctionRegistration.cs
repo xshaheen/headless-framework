@@ -99,4 +99,17 @@ public readonly record struct JobFunctionRegistration
     /// <see langword="null"/> or an invalid policy fails startup. Optional by the additive-only policy above.
     /// </remarks>
     public Func<Reliability.FailurePolicy>? FailurePolicy { get; init; }
+
+    /// <summary>
+    /// Formatting culture tag seeded onto this function's cron definition, or <see langword="null"/> to use the
+    /// executing host's default culture. Ignored for time jobs. Optional by the additive-only policy above.
+    /// </summary>
+    public string? Culture { get; init; }
+
+    /// <summary>
+    /// UI culture tag seeded onto this function's cron definition, or <see langword="null"/> to follow
+    /// <see cref="Culture"/> (when set) or the executing host's default UI culture. Ignored for time jobs.
+    /// Optional by the additive-only policy above.
+    /// </summary>
+    public string? UICulture { get; init; }
 }

@@ -57,6 +57,8 @@ public class TimeJobConfigurations<TTimeJob>(string schema, StorageNamingStyle s
         builder.Property(x => x.ExecutionTime).IsRequired(false).HasConversion(nullableUtcDateTimeConverter);
 
         builder.Property(x => x.TenantId).IsRequired(false).HasMaxLength(JobsTenancyOptions.TenantIdMaxLength);
+        builder.Property(x => x.Culture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);
+        builder.Property(x => x.UICulture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);
         builder.Property(x => x.ProgressMessage).HasMaxLength(JobProgress.MessageMaxLength);
         builder.Property(x => x.TraceParent).HasMaxLength(JobTraceParent.MaxLength);
 

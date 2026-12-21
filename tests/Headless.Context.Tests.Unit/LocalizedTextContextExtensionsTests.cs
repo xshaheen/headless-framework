@@ -50,5 +50,7 @@ public sealed class LocalizedTextContextExtensionsTests
         public string Locale { get; } = locale;
 
         public CultureInfo LocaleCulture { get; } = culture ?? CultureInfo.GetCultureInfo(locale);
+
+        public CultureInfo UICulture => LocaleCulture;
     }
 }

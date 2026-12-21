@@ -35,6 +35,12 @@ public class CronJobOccurrenceEntity<TCronJob>
     /// <summary>Cron occurrences are system scoped; this value must remain null.</summary>
     public virtual string? TenantId { get; set; }
 
+    /// <summary>Formatting culture tag snapshotted from the parent cron definition at materialization.</summary>
+    public virtual string? Culture { get; set; }
+
+    /// <summary>UI culture tag snapshotted from the parent cron definition at materialization.</summary>
+    public virtual string? UICulture { get; set; }
+
     /// <summary>
     /// W3C <c>traceparent</c> of the span that created this occurrence on demand (a dashboard run-now) or requeued it,
     /// so its execution links to that request. Occurrences the scheduler generates from the definition carry none:
@@ -57,6 +63,8 @@ public class CronJobOccurrenceEntity<TCronJob>
         }
 
         TenantId = null;
+        Culture = definition.Culture;
+        UICulture = definition.UICulture;
     }
 
     /// <summary>Current lifecycle state of this occurrence.</summary>

@@ -967,6 +967,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             CausationId = x.CausationId,
             TraceParent = x.TraceParent,
             TenantId = x.TenantId,
+            Culture = x.Culture,
+            UICulture = x.UICulture,
             Description = x.Description,
             ParentId = x.ParentId,
             WorkflowId = x.WorkflowId,
@@ -1007,6 +1009,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             CausationId = x.CausationId,
             TraceParent = x.TraceParent,
             TenantId = x.TenantId,
+            Culture = x.Culture,
+            UICulture = x.UICulture,
             CronJobId = x.CronJobId,
         });
     }

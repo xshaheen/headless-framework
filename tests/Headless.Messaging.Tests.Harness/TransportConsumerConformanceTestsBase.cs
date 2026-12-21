@@ -1044,6 +1044,8 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
                 CultureInfo.InvariantCulture
             ),
             [MessagingHeaders.TenantId] = "tenant-42",
+            [MessagingHeaders.Culture] = "fr-FR",
+            [MessagingHeaders.UICulture] = "ar-EG",
             [MessagingHeaders.TraceParent] = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
         };
         var (message, delivery) = await _PublishAndReceiveAsync(

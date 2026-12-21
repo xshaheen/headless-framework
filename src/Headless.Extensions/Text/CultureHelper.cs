@@ -60,6 +60,142 @@ public static class CultureHelper
         });
     }
 
+    /// <summary>
+    /// Temporarily overrides the current formatting and/or UI culture when either argument is non-null and differs from
+    /// the active culture. Returns <see langword="null"/> when neither culture needs to change.
+    /// </summary>
+    /// <param name="culture">Optional formatting culture override; leaves <see cref="CultureInfo.CurrentCulture"/> unchanged when <see langword="null"/>.</param>
+    /// <param name="uiCulture">Optional UI culture override; leaves <see cref="CultureInfo.CurrentUICulture"/> unchanged when <see langword="null"/>.</param>
+    /// <returns>An <see cref="IDisposable"/> scope to dispose after the work completes, or <see langword="null"/> when no change was needed.</returns>
+    [MustDisposeResource]
+    public static IDisposable? UseOverrides(CultureInfo? culture, CultureInfo? uiCulture = null)
+    {
+        if (culture is null && uiCulture is null)
+        {
+            return null;
+        }
+
+        var targetCulture = culture ?? CultureInfo.CurrentCulture;
+        var targetUICulture = uiCulture ?? CultureInfo.CurrentUICulture;
+
+        if (CultureInfo.CurrentCulture.Equals(targetCulture) && CultureInfo.CurrentUICulture.Equals(targetUICulture))
+        {
+            return null;
+        }
+
+        return Use(targetCulture, targetUICulture);
+    }
+
+    /// <summary>
+    /// Resolves formatting and UI culture tags from optional explicit overrides and optional ambient capture.
+    /// Setting <paramref name="explicitCulture"/> without <paramref name="explicitUICulture"/> applies it to both;
+    /// setting <paramref name="explicitUICulture"/> alone still captures the ambient formatting culture when
+    /// <paramref name="captureAmbient"/> is <see langword="true"/>.
+    /// </summary>
+    /// <param name="explicitCulture">Optional caller-supplied formatting culture tag.</param>
+    /// <param name="explicitUICulture">Optional caller-supplied UI culture tag.</param>
+    /// <param name="captureAmbient">When <see langword="true"/>, captures non-invariant ambient thread cultures for unspecified slots.</param>
+    /// <param name="maxLength">Maximum accepted length of a resolved or captured culture tag.</param>
+    /// <param name="resolvedCulture">Normalized formatting culture tag, or <see langword="null"/> when none applies.</param>
+    /// <param name="resolvedUICulture">Normalized UI culture tag, or <see langword="null"/> when none applies.</param>
+    /// <param name="invalidTag">When returning <see langword="false"/>, the rejected caller-supplied tag.</param>
+    /// <param name="invalidIsUICulture">When returning <see langword="false"/>, <see langword="true"/> if <paramref name="explicitUICulture"/> failed validation; otherwise <see langword="false"/>.</param>
+    /// <returns><see langword="true"/> when all explicit tags are valid; otherwise <see langword="false"/>.</returns>
+    public static bool TryResolveTags(
+        string? explicitCulture,
+        string? explicitUICulture,
+        bool captureAmbient,
+        int maxLength,
+        out string? resolvedCulture,
+        out string? resolvedUICulture,
+        out string? invalidTag,
+        out bool invalidIsUICulture
+    )
+    {
+        invalidTag = null;
+        invalidIsUICulture = false;
+
+        if (explicitCulture is not null)
+        {
+            if (!_TryValidateExplicitTag(explicitCulture, maxLength, out var normalizedCulture))
+            {
+                resolvedCulture = null;
+                resolvedUICulture = null;
+                invalidTag = explicitCulture;
+                return false;
+            }
+
+            if (explicitUICulture is not null)
+            {
+                if (!_TryValidateExplicitTag(explicitUICulture, maxLength, out var normalizedUICulture))
+                {
+                    resolvedCulture = null;
+                    resolvedUICulture = null;
+                    invalidTag = explicitUICulture;
+                    invalidIsUICulture = true;
+                    return false;
+                }
+
+                resolvedCulture = normalizedCulture;
+                resolvedUICulture = normalizedUICulture;
+                return true;
+            }
+
+            resolvedCulture = normalizedCulture;
+            resolvedUICulture = normalizedCulture;
+            return true;
+        }
+
+        if (explicitUICulture is not null)
+        {
+            if (!_TryValidateExplicitTag(explicitUICulture, maxLength, out var normalizedUICulture))
+            {
+                resolvedCulture = null;
+                resolvedUICulture = null;
+                invalidTag = explicitUICulture;
+                invalidIsUICulture = true;
+                return false;
+            }
+
+            resolvedCulture = captureAmbient ? _TryCaptureAmbientName(CultureInfo.CurrentCulture, maxLength) : null;
+            resolvedUICulture = normalizedUICulture;
+            return true;
+        }
+
+        if (!captureAmbient)
+        {
+            resolvedCulture = null;
+            resolvedUICulture = null;
+            return true;
+        }
+
+        resolvedCulture = _TryCaptureAmbientName(CultureInfo.CurrentCulture, maxLength);
+        resolvedUICulture = _TryCaptureAmbientName(CultureInfo.CurrentUICulture, maxLength);
+        return true;
+    }
+
+    private static bool _TryValidateExplicitTag(
+        string tag,
+        int maxLength,
+        [NotNullWhen(true)] out string? normalizedName
+    )
+    {
+        if (tag.Length > maxLength || !TryGetCultureInfo(tag, out var culture))
+        {
+            normalizedName = null;
+            return false;
+        }
+
+        normalizedName = culture.Name;
+        return true;
+    }
+
+    private static string? _TryCaptureAmbientName(CultureInfo culture, int maxLength)
+    {
+        var name = culture.Name;
+        return name.Length > 0 && name.Length <= maxLength ? name : null;
+    }
+
     /// <summary>Determines whether <paramref name="cultureCode"/> names a culture supported by the runtime.</summary>
     /// <param name="cultureCode">The culture code to validate (for example <c>"en-US"</c>).</param>
     /// <returns>
@@ -67,22 +203,57 @@ public static class CultureHelper
     /// </returns>
     public static bool IsValidCultureCode(string? cultureCode)
     {
-        if (string.IsNullOrWhiteSpace(cultureCode))
+        return TryGetCultureInfo(cultureCode, out _);
+    }
+
+    /// <summary>
+    /// Resolves <paramref name="cultureCode"/> to a read-only <see cref="CultureInfo"/> supported by the runtime.
+    /// Rejects blank values, surrounding white space, control characters, and unknown tags that ICU would synthesize
+    /// as <see cref="CultureTypes.UserCustomCulture"/>.
+    /// </summary>
+    /// <param name="cultureCode">The culture code to resolve (for example <c>"en-US"</c> or <c>"ar-EG"</c>).</param>
+    /// <param name="culture">When this method returns <see langword="true"/>, the resolved read-only culture.</param>
+    /// <returns><see langword="true"/> when <paramref name="cultureCode"/> resolves to a known culture; otherwise <see langword="false"/>.</returns>
+    public static bool TryGetCultureInfo(string? cultureCode, [NotNullWhen(true)] out CultureInfo? culture)
+    {
+        if (
+            string.IsNullOrWhiteSpace(cultureCode)
+            || char.IsWhiteSpace(cultureCode[0])
+            || char.IsWhiteSpace(cultureCode[^1])
+        )
         {
+            culture = null;
             return false;
+        }
+
+        foreach (var ch in cultureCode.AsSpan())
+        {
+            if (char.IsControl(ch))
+            {
+                culture = null;
+                return false;
+            }
         }
 
         try
         {
-            var culture = CultureInfo.GetCultureInfo(cultureCode);
+            var resolved = CultureInfo.GetCultureInfo(cultureCode);
 
             // On ICU runtimes GetCultureInfo does not throw for well-formed-but-unknown tags (e.g. "xx-XX");
             // it synthesizes a placeholder culture flagged UserCustomCulture. Real cultures (including genuine
             // pseudo-locales such as "qps-ploc") never carry that flag, so treat synthesized ones as invalid.
-            return !culture.CultureTypes.HasFlag(CultureTypes.UserCustomCulture);
+            if (resolved.CultureTypes.HasFlag(CultureTypes.UserCustomCulture))
+            {
+                culture = null;
+                return false;
+            }
+
+            culture = resolved;
+            return true;
         }
         catch (CultureNotFoundException)
         {
+            culture = null;
             return false;
         }
     }

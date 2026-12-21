@@ -580,6 +580,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     foreach (var entry in context.ChangeTracker.Entries<TTimeJob>())
                     {
                         entry.Property(nameof(BaseJobEntity.TenantId)).IsModified = false;
+                        entry.Property(nameof(BaseJobEntity.Culture)).IsModified = false;
+                        entry.Property(nameof(BaseJobEntity.UICulture)).IsModified = false;
                         entry.Property(nameof(BaseJobEntity.CorrelationId)).IsModified = false;
                         entry.Property(nameof(BaseJobEntity.CausationId)).IsModified = false;
                         entry.Property(nameof(TimeJobEntity.TraceParent)).IsModified = false;
@@ -1589,6 +1591,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                         .SetProperty(x => x.Description, update.Definition.Description)
                                         .SetProperty(x => x.Expression, update.Definition.Expression)
                                         .SetProperty(x => x.TimeZoneId, update.Definition.TimeZoneId)
+                                        .SetProperty(x => x.Culture, update.Definition.Culture)
+                                        .SetProperty(x => x.UICulture, update.Definition.UICulture)
                                         .SetProperty(x => x.Request, update.Definition.Request)
                                         .SetProperty(x => x.Retries, update.Definition.Retries)
                                         .SetProperty(x => x.RetryIntervals, update.Definition.RetryIntervals)

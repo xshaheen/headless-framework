@@ -388,6 +388,7 @@ public sealed class MessagingOptionsCopyToTests : TestBase
         options.RetryBatchSize = 8;
         options.UseStorageLock = true;
         options.TenantContextRequired = true;
+        options.PropagateCulture = false;
         options.TransportPublishTimeout = TimeSpan.FromSeconds(17);
         options.CommandTimeout = TimeSpan.FromSeconds(19);
         options.RetryPolicy.DispatchTimeout = TimeSpan.FromSeconds(23);

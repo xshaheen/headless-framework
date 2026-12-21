@@ -691,6 +691,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             CausationId = job.CausationId,
             TraceParent = job.TraceParent,
             TenantId = job.TenantId,
+            Culture = job.Culture,
+            UICulture = job.UICulture,
             Description = job.Description,
             ParentId = job.ParentId,
             WorkflowId = job.WorkflowId,
@@ -733,6 +735,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             CausationId = occurrence.CausationId,
             TraceParent = occurrence.TraceParent,
             TenantId = occurrence.TenantId,
+            Culture = occurrence.Culture,
+            UICulture = occurrence.UICulture,
             CronJobId = occurrence.CronJobId,
         };
     }

@@ -101,6 +101,18 @@ public class JobExecutionState
     /// </summary>
     public string? TenantId { get; set; }
 
+    /// <summary>
+    /// Formatting culture tag restored around every execution attempt; <see langword="null"/> leaves host default
+    /// unchanged. Must be carried by every entity-to-state projection.
+    /// </summary>
+    public string? Culture { get; set; }
+
+    /// <summary>
+    /// UI culture tag restored around every execution attempt; <see langword="null"/> leaves host default unchanged.
+    /// Must be carried by every entity-to-state projection.
+    /// </summary>
+    public string? UICulture { get; set; }
+
     /// <summary>Current lifecycle status of the job row.</summary>
     public JobStatus Status { get; set; }
 

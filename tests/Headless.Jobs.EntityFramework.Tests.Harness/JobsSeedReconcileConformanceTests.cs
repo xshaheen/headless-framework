@@ -268,6 +268,63 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     }
 
     [Fact]
+    public virtual async Task culture_only_drift_updates_culture_in_place_without_resetting_schedule_position()
+    {
+        var ct = AbortToken;
+        await using var host = await _PrepareAsync("seed-culture-only-drift", ct);
+        var persistence = host.Persistence;
+        var initial = CronSeedDefinition.ForCronFunction(
+            owner: _Owner,
+            function: _Function,
+            expression: _SeededExpression,
+            onMissedRun: MissedRunPolicy.Coalesce,
+            missedRunGraceSeconds: JobsRecoveryDefaults.MissedRunGraceSeconds,
+            onOverlap: CronOverlapPolicy.Allow,
+            timeZoneId: null,
+            contractVersion: JobContract.InitialVersion,
+            culture: "fr-FR",
+            uiCulture: "ar-EG"
+        );
+        await persistence.MigrateDefinedCronJobsAsync(_Owner, [initial], ct);
+
+        var reconciledAt = new DateTime(2026, 11, 5, 12, 0, 0, DateTimeKind.Utc);
+        var nextDue = new DateTime(2026, 11, 5, 12, 5, 0, DateTimeKind.Utc);
+        var seeded = await _EditAndReloadAsync(
+            persistence,
+            initial.Id,
+            row =>
+            {
+                row.ReconciledThroughUtc = reconciledAt;
+                row.NextDueUtc = nextDue;
+            },
+            ct
+        );
+        var revisionBefore = seeded.ScheduleRevision;
+
+        var updated = CronSeedDefinition.ForCronFunction(
+            owner: _Owner,
+            function: _Function,
+            expression: _SeededExpression,
+            onMissedRun: MissedRunPolicy.Coalesce,
+            missedRunGraceSeconds: JobsRecoveryDefaults.MissedRunGraceSeconds,
+            onOverlap: CronOverlapPolicy.Allow,
+            timeZoneId: null,
+            contractVersion: JobContract.InitialVersion,
+            culture: "de-DE",
+            uiCulture: "ja-JP"
+        );
+
+        await persistence.MigrateDefinedCronJobsAsync(_Owner, [updated], ct);
+
+        var after = (await persistence.GetCronJobByIdAsync(initial.Id, ct))!;
+        after.Culture.Should().Be("de-DE");
+        after.UICulture.Should().Be("ja-JP");
+        after.ScheduleRevision.Should().Be(revisionBefore);
+        after.ReconciledThroughUtc.Should().Be(reconciledAt);
+        after.NextDueUtc.Should().Be(nextDue);
+    }
+
+    [Fact]
     public virtual async Task removing_a_declaration_deletes_its_row_and_occurrences_and_nothing_else()
     {
         var ct = AbortToken;
