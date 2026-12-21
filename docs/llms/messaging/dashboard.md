@@ -40,7 +40,7 @@ app.MapHeadlessDashboard();
 
 ### Configuration
 
-`AddMessaging(...)` takes `Action<MessagingDashboardOptions>`, its `IServiceProvider` overload, or an `IConfiguration` section. [Messaging module](../dashboards/messaging-module.md) lists every member: `ViewPolicy`, `OperatePolicy`, `PayloadPolicy`, `NodeName`, `ChangeOverlapWindow`, `ChangePageSize`, `StoreTimeout`, and `Forwarding`.
+`AddMessaging()` and `AddMessagingStandalone()` bind `MessagingDashboardOptions` from `Headless:Messaging:Dashboard` (`MessagingDashboardOptions.SectionPath`), alongside the `Action<MessagingDashboardOptions>`, `Action<MessagingDashboardOptions, IServiceProvider>`, and `IConfiguration` overloads. `Headless.Messaging.Dashboard` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion under `Headless:Messaging:Dashboard`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion). [Messaging module](../dashboards/messaging-module.md) lists every member: `ViewPolicy`, `OperatePolicy`, `PayloadPolicy`, `NodeName` (defaults to `Environment.MachineName` when `null`), `ChangeOverlapWindow`, `ChangePageSize`, `StoreTimeout`, `SearchTimeout`, `TraceLimit`, and `Forwarding`.
 
 ### Behavior
 

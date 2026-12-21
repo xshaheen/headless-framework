@@ -37,14 +37,26 @@ public static class SetupMessagingRedis
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
-        /// Registers Redis Streams as the Bus and Queue transport on the <see cref="IConnectionMultiplexer"/> registered
-        /// in the service collection, or on localhost at the default Redis port when none is registered, with all other
-        /// options at their defaults.
+        /// Registers Redis Streams as the Bus and Queue transport, binding <see cref="RedisMessagingOptions"/> from
+        /// the <see cref="RedisMessagingOptions.SectionPath"/> (<c>Headless:Messaging:Redis</c>) configuration section
+        /// when <see cref="IConfiguration"/> is registered, and sharing the <see cref="IConnectionMultiplexer"/>
+        /// registered in the service collection (or falling back to localhost at the default Redis port).
         /// </summary>
         /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
         public MessagingSetupBuilder UseRedis()
         {
-            return setup.UseRedis(_ => { });
+            return _RegisterRedis(setup, static services =>
+                services
+                    .AddOptions<RedisMessagingOptions, RedisMessagingOptionsValidator>()
+                    .Configure<IServiceProvider>(
+                        static (options, serviceProvider) =>
+                            serviceProvider
+                                .GetService<IConfiguration>()
+                                ?.GetSection(RedisMessagingOptions.SectionPath)
+                                .Bind(options)
+                    )
+                    .TrackConfigurationSection(RedisMessagingOptions.SectionPath)
+            );
         }
 
         /// <summary>

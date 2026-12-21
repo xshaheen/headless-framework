@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
@@ -15,8 +16,19 @@ namespace Headless.Messaging.RabbitMq;
 /// (<c>guest</c>/<c>guest</c>) to prevent accidental use in production environments.
 /// </remarks>
 // ReSharper disable once InconsistentNaming
+[ConfigurationSchema(
+    SectionPath,
+    AllowNamedSections = true,
+    ExclusionPaths = [nameof(CustomHeadersBuilder), nameof(ConnectionFactoryOptions), nameof(BasicQosOptions)]
+)]
 public sealed class RabbitMqMessagingOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for RabbitMQ messaging options (<c>Headless:Messaging:RabbitMq</c>).
+    /// Default registrations bind this section; named transports bind <c>Headless:Messaging:RabbitMq:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:RabbitMq";
+
     /// <summary>
     /// Default virtual host (value: "/").
     /// </summary>

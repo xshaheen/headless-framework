@@ -51,7 +51,7 @@ internal sealed class MessagingForwarding(
 
     public ForwardingClient Client => client;
 
-    public string NodeName => options.NodeName;
+    public string NodeName => options.EffectiveNodeName;
 
     /// <summary>Gets a value indicating whether this host reads no store and serves every node through forwarding.</summary>
     public bool IsStandalone => standalone;
@@ -77,7 +77,7 @@ internal sealed class MessagingForwarding(
         client.SendAsync(
             peer,
             MessagingDashboardOptions.ModuleId,
-            options.NodeName,
+            options.EffectiveNodeName,
             method,
             path,
             user,
@@ -380,7 +380,7 @@ internal sealed class MessagingForwarding(
         }
 
         var items = new List<DashboardAttentionItem>(
-            local.Items.Select(item => _Label(item, options.NodeName, peer: false))
+            local.Items.Select(item => _Label(item, options.EffectiveNodeName, peer: false))
         );
         var unavailable = new List<string>(local.UnavailableSources);
         var answers = await Task.WhenAll(peers.Select(peer => _PeerAttentionAsync(peer, cancellationToken)))

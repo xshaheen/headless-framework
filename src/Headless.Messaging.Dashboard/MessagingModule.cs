@@ -79,7 +79,7 @@ internal sealed class MessagingModule
         );
         LocalChanges = new MessagingChangeSource(stores, options.ChangePageSize, options.ChangeOverlapWindow);
         PeerChanges = new PeerChangeFeed(LocalChanges, circuitChanges);
-        SequentialStates = new MessagingSequentialStates(services, options.NodeName, forwarding);
+        SequentialStates = new MessagingSequentialStates(services, options.EffectiveNodeName, forwarding);
         _api = new MessagingModuleApi(
             stores,
             LocalSources,
@@ -95,7 +95,7 @@ internal sealed class MessagingModule
         _peerChanges = peerChanges;
     }
 
-    internal string NodeName => _options.NodeName;
+    internal string NodeName => _options.EffectiveNodeName;
 
     internal MessagingSources LocalSources { get; }
 
@@ -160,7 +160,7 @@ internal sealed class MessagingModule
 
         if (MessagingForwarding.IsViewOnly(request.User))
         {
-            var refusal = PeerStates.ViewOnly(_options.NodeName);
+            var refusal = PeerStates.ViewOnly(_options.EffectiveNodeName);
 
             return Task.FromResult(
                 new DashboardCommandResult
@@ -424,7 +424,7 @@ internal sealed class MessagingModule
     // This node caps forwarded calls at view, so every command shows why it is disabled here.
     private IReadOnlyList<DashboardCommandAvailability> _ViewOnlyAnswers(IReadOnlyList<ObjectRef> targets)
     {
-        var reason = PeerStates.ViewOnly(_options.NodeName);
+        var reason = PeerStates.ViewOnly(_options.EffectiveNodeName);
 
         return
         [

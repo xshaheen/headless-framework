@@ -48,7 +48,7 @@ internal sealed class MessagingStores
     {
         Argument.IsNotNull(options);
 
-        return new MessagingStores(options.NodeName, [], options.StoreTimeout, logger);
+        return new MessagingStores(options.EffectiveNodeName, [], options.StoreTimeout, logger);
     }
 
     /// <summary>Builds the store set of a host from the outboxes <c>AddHeadlessMessaging</c> registered.</summary>
@@ -78,7 +78,7 @@ internal sealed class MessagingStores
             )),
         ];
 
-        return new MessagingStores(options.NodeName, stores, options.StoreTimeout, logger);
+        return new MessagingStores(options.EffectiveNodeName, stores, options.StoreTimeout, logger);
     }
 
     /// <summary>Gets the name this node writes into the ids of the objects it serves.</summary>

@@ -59,7 +59,7 @@ dotnet MyApp.dll resources provision -k MessagingClaimCheck
 | `Cleanup.Enabled` | `true` | Whether this host runs the pass that deletes bodies older than `Retention`. |
 | `Cleanup.Interval` | 1 hour | How often the pass runs. Each pass lists the prefix, a billed call on most object stores. |
 
-`UseClaimCheck` also takes an `IConfiguration` section, or an `Action<ClaimCheckOptions, IServiceProvider>`.
+`UseClaimCheck()` binds `Headless:Messaging:ClaimCheck` (`ClaimCheckOptions.SectionPath`); `UseClaimCheck` also takes an `IConfiguration` section, `Action<ClaimCheckOptions>`, or `Action<ClaimCheckOptions, IServiceProvider>`. `Headless.Messaging.ClaimCheck` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion under `Headless:Messaging:ClaimCheck`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion).
 
 ### Retention and the replay window
 

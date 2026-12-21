@@ -43,6 +43,28 @@ public static class SetupMessagingNats
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
+        /// Registers NATS JetStream as the message transport, binding and validating
+        /// <see cref="NatsMessagingOptions"/> from the <see cref="NatsMessagingOptions.SectionPath"/>
+        /// (<c>Headless:Messaging:Nats</c>) configuration section when <see cref="IConfiguration"/> is registered.
+        /// </summary>
+        /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
+        public MessagingSetupBuilder UseNats()
+        {
+            return _RegisterNats(setup, static services =>
+                services
+                    .AddOptions<NatsMessagingOptions, NatsMessagingOptionsValidator>()
+                    .Configure<IServiceProvider>(
+                        static (options, serviceProvider) =>
+                            serviceProvider
+                                .GetService<IConfiguration>()
+                                ?.GetSection(NatsMessagingOptions.SectionPath)
+                                .Bind(options)
+                    )
+                    .TrackConfigurationSection(NatsMessagingOptions.SectionPath)
+            );
+        }
+
+        /// <summary>
         /// Registers NATS JetStream as the message transport, optionally overriding the server URL.
         /// </summary>
         /// <param name="bootstrapServers">
