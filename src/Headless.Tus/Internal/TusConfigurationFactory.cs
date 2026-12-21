@@ -4,6 +4,7 @@ using System.Net;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Options;
+using tusdotnet.Constants;
 using tusdotnet.FileLocks;
 using tusdotnet.Interfaces;
 using tusdotnet.Models;
@@ -46,7 +47,15 @@ internal sealed class TusConfigurationFactory(
 
         configuration.Events = new Events
         {
-            OnAuthorizeAsync = authorize => authorizer.AuthorizeAsync(authorize, endpoint, caller),
+            OnAuthorizeAsync = async authorize =>
+            {
+                await authorizer.AuthorizeAsync(authorize, endpoint, caller).ConfigureAwait(false);
+
+                if (!authorize.HasFailed && _RefuseDeclaredLengthAboveMaxSize(authorize, endpointOptions.MaxSize))
+                {
+                    metrics.UploadRefused(endpoint.Name, TusMetrics.StageCreate);
+                }
+            },
             OnBeforeDeleteAsync = authorizer.AuthorizeDeleteAsync,
             OnDeleteCompleteAsync = _ =>
             {
@@ -191,6 +200,38 @@ internal sealed class TusConfigurationFactory(
     }
 
     /// <summary>
+    /// Refuses a creating request that declares more bytes than the endpoint allows, with the same status tusdotnet
+    /// would answer. tusdotnet checks the declared length only after authorization, and words its refusal in
+    /// English whatever the request's culture, so the check runs here first, once the caller is authorized.
+    /// </summary>
+    /// <returns>Whether the request was refused.</returns>
+    private static bool _RefuseDeclaredLengthAboveMaxSize(AuthorizeContext context, long maxSize)
+    {
+        // A malformed header is left to tusdotnet, which refuses it with its own 400.
+        if (
+            context.Intent != IntentType.CreateFile
+            || !long.TryParse(
+                context.HttpContext.Request.Headers[HeaderConstants.UploadLength],
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var length
+            )
+            || length <= maxSize
+        )
+        {
+            return false;
+        }
+
+        TusProtocol.Fail(
+            context,
+            HttpStatusCode.RequestEntityTooLarge,
+            TusText.Refusal.DeclaredLengthTooLarge(length, maxSize, formatCulture: CultureInfo.InvariantCulture)
+        );
+
+        return true;
+    }
+
+    /// <summary>
     /// Refuses a write to an upload whose declared length the endpoint no longer allows. tusdotnet checks a length
     /// against the limit only when a request declares it, so an upload created under a higher limit could otherwise
     /// finish after the limit was lowered. It runs under the upload's file lock.
@@ -208,10 +249,7 @@ internal sealed class TusConfigurationFactory(
 
         context.FailRequest(
             HttpStatusCode.RequestEntityTooLarge,
-            string.Create(
-                CultureInfo.InvariantCulture,
-                $"The upload is {length} bytes long, which is more than the {maxSize} bytes the endpoint allows."
-            )
+            TusText.Refusal.StoredLengthTooLarge(length.Value, maxSize, formatCulture: CultureInfo.InvariantCulture)
         );
 
         return true;

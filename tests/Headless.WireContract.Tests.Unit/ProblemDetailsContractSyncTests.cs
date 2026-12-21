@@ -172,6 +172,7 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
                     typeof(VersionMismatchException),
                     typeof(PreconditionFailedException),
                     typeof(IfMatchRequiredException),
+                    typeof(IfMatchInvalidException),
                     typeof(TooManyRequestsException),
                     typeof(ServiceUnavailableException),
                 ],

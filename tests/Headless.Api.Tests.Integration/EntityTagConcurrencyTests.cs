@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using Headless;
@@ -347,6 +348,67 @@ public sealed class EntityTagConcurrencyTests : TestBase
     // profiles must still answer a broken precondition with the body the full setup writes, never a 500 for the
     // missing service.
     [Theory]
+    [InlineData("")]
+    [InlineData(_MvcPrefix)]
+    public async Task should_read_the_uint32_version_of_an_if_match_tag_and_answer_400_for_a_non_numeric_one(
+        string prefix
+    )
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var validRequest = new HttpRequestMessage(HttpMethod.Put, $"{prefix}/uint-version/42");
+        validRequest.Headers.TryAddWithoutValidation("If-Match", EntityTag.FromUInt32(42).HeaderValue);
+        using var validResponse = await client.SendAsync(validRequest, AbortToken);
+        using var invalidRequest = new HttpRequestMessage(HttpMethod.Put, $"{prefix}/uint-version/42");
+        invalidRequest.Headers.TryAddWithoutValidation("If-Match", "\"version-42\"");
+        using var invalidResponse = await client.SendAsync(invalidRequest, AbortToken);
+        using var missingResponse = await client.PutAsync($"{prefix}/uint-version/42", content: null, AbortToken);
+
+        validResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await validResponse.Content.ReadAsStringAsync(AbortToken)).Should().Be("42");
+        invalidResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var invalid = await _JsonAsync(invalidResponse);
+        invalid.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.BadRequest);
+        invalid.GetProperty("error").GetProperty("code").GetString().Should().Be(GeneralErrors.Codes.IfMatchInvalid);
+        missingResponse.StatusCode.Should().Be(HttpStatusCode.PreconditionRequired);
+        (await _ErrorCodeAsync(missingResponse)).Should().Be(GeneralErrors.Codes.IfMatchRequired);
+    }
+
+    // A non-numeric tag must get the body an IfMatchValidator rejection writes before the handler runs, so an app
+    // answers it the same way whether or not it configures the validator.
+    [Fact]
+    public async Task should_answer_a_non_numeric_uint32_version_as_an_if_match_validator_rejection_does()
+    {
+        await using var app = await _CreateAppAsync();
+        await using var validatingApp = await _CreateAppAsync(configure: static options =>
+            options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
+        );
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var validatingClient = new HttpClient { BaseAddress = new Uri(validatingApp.Urls.Single()) };
+
+        using var thrownRequest = new HttpRequestMessage(HttpMethod.Put, "/uint-version/42");
+        thrownRequest.Headers.TryAddWithoutValidation("If-Match", "\"version-42\"");
+        using var thrownResponse = await client.SendAsync(thrownRequest, AbortToken);
+        using var rejectedRequest = new HttpRequestMessage(HttpMethod.Put, "/uint-version/42");
+        rejectedRequest.Headers.TryAddWithoutValidation("If-Match", "\"version-42\"");
+        using var rejectedResponse = await validatingClient.SendAsync(rejectedRequest, AbortToken);
+
+        thrownResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        rejectedResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var thrown = await _JsonAsync(thrownResponse);
+        var rejected = await _JsonAsync(rejectedResponse);
+        _PropertyNames(thrown).Should().Equal(_PropertyNames(rejected));
+        thrown.GetProperty("detail").GetString().Should().Be(rejected.GetProperty("detail").GetString());
+        thrown
+            .GetProperty("error")
+            .GetProperty("code")
+            .GetString()
+            .Should()
+            .Be(rejected.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    [Theory]
     [InlineData("/orders/42")]
     [InlineData("/metadata-only/42")]
     [InlineData(_MvcPrefix + "/orders/42")]
@@ -454,6 +516,10 @@ public sealed class EntityTagConcurrencyTests : TestBase
         app.MapPut("/versioned/{id}", (string id, IIfMatchContext ifMatch) =>
             ifMatch.GetRequiredEntityTag().OpaqueValue
         );
+        app.MapPut("/uint-version/42", (IIfMatchContext ifMatch) =>
+                ifMatch.GetRequiredUInt32().ToString(CultureInfo.InvariantCulture)
+            )
+            .RequireIfMatch();
         app.MapPut("/create-only/{id}", (string id, IIfMatchContext ifMatch) =>
                 ifMatch.IsCreateOnly ? "created" : ifMatch.GetRequiredEntityTag().OpaqueValue
             )
@@ -573,6 +639,11 @@ public sealed class EntityTagConcurrencyController : ControllerBase
     [HttpPut("orders/42")]
     [RequireIfMatch]
     public string Update([FromServices] IIfMatchContext ifMatch) => ifMatch.GetRequiredEntityTag().OpaqueValue;
+
+    [HttpPut("uint-version/42")]
+    [RequireIfMatch]
+    public string UpdateUInt32Version([FromServices] IIfMatchContext ifMatch) =>
+        ifMatch.GetRequiredUInt32().ToString(CultureInfo.InvariantCulture);
 
     [HttpGet("envelopes/tagged/{id}")]
     public DataEnvelope<EntityTaggedOrder> GetTagged(string id) =>
