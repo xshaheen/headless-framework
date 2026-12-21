@@ -407,6 +407,7 @@
         <Project Path="src\Headless.Hashing.Argon2\Headless.Hashing.Argon2.csproj" />
         <Project Path="src\Headless.NetTopologySuite\Headless.NetTopologySuite.csproj" />
         <Project Path="src\Headless.Testing.AspNetCore\Headless.Testing.AspNetCore.csproj" />
+        <Project Path="src\Headless.Testing.Database\Headless.Testing.Database.csproj" />
         <Project Path="src\Headless.Testing.Testcontainers\Headless.Testing.Testcontainers.csproj" />
         <Project Path="src\Headless.Testing\Headless.Testing.csproj" />
     </Folder>
@@ -430,8 +431,9 @@
         <Project Path="tests\Headless.Chaos.Tests.Harness\Headless.Chaos.Tests.Harness.csproj" />
         <Project Path="tests\Headless.Testing.AspNetCore.Tests.TestHost\Headless.Testing.AspNetCore.Tests.TestHost.csproj" />
         <Project Path="benchmarks\Headless.Testing.Benchmarks\Headless.Testing.Benchmarks.csproj" />
-        <Project Path="tests\Headless.Testing.AspNetCore.Tests.Integration\Headless.Testing.AspNetCore.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Testing.AspNetCore.Tests.Unit\Headless.Testing.AspNetCore.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Testing.Database.Tests.Integration\Headless.Testing.Database.Tests.Integration.csproj" />
+        <Project Path="tests\Headless.Testing.Database.Tests.Unit\Headless.Testing.Database.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Testing.Tests.Unit\Headless.Testing.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Testing.Testcontainers.Tests.Integration\Headless.Testing.Testcontainers.Tests.Integration.csproj" />
     </Folder>

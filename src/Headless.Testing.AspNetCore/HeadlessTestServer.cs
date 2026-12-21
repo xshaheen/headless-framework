@@ -9,6 +9,8 @@ using Headless.Checks;
 using Headless.Context;
 using Headless.Hosting;
 using Headless.MultiTenancy;
+using Headless.Testing.Database;
+using Headless.Testing.Database.Internal;
 using Headless.Testing.DependencyInjection;
 using Headless.Threading;
 using Microsoft.AspNetCore.Hosting;
@@ -114,7 +116,7 @@ public sealed class HeadlessTestServer<TProgram>(
     private Task? _disposal;
 
     internal Func<DatabaseReset, DbConnection, CancellationToken, Task> ResetAction { get; set; } =
-        (reset, connection, cancellationToken) => reset.ResetAsync(connection, cancellationToken);
+        (reset, connection, cancellationToken) => reset.ResetOnceAsync(connection, cancellationToken);
 
     /// <summary>
     /// Runs inside <see cref="DeriveAsync"/> after the variant started and before this server adopts it, so a test can
@@ -423,9 +425,8 @@ public sealed class HeadlessTestServer<TProgram>(
     }
 
     /// <summary>
-    /// Resets the database using the configured <see cref="DatabaseReset"/>. The underlying
-    /// <see cref="Respawn.Respawner"/> is created lazily on the first call (after migrations
-    /// have completed during host startup). Thread-safe for concurrent test execution.
+    /// Resets the database using the configured <see cref="DatabaseReset"/>. Schema discovery runs lazily on the first
+    /// call (after migrations have completed during host startup). Thread-safe for concurrent test execution.
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// Reset is not configured, the connection provider is missing, or all reset attempts failed transiently.
@@ -435,7 +436,7 @@ public sealed class HeadlessTestServer<TProgram>(
     /// <see cref="DatabaseResetOptions.RetryDelay"/> returned a negative delay or one too long for <see cref="Task.Delay(TimeSpan)"/>.
     /// </exception>
     /// <param name="cancellationToken">
-    /// Token used to cancel connection opening, retry delays, and waiting for Respawn. When omitted,
+    /// Token used to cancel connection opening, retry delays, and database reset commands. When omitted,
     /// <see cref="TestContext.Current"/> supplies the active test's cancellation token.
     /// </param>
     public async Task ResetDatabaseAsync(CancellationToken cancellationToken = default)
@@ -447,7 +448,7 @@ public sealed class HeadlessTestServer<TProgram>(
             );
         }
 
-        cancellationToken = DatabaseResetOperation.ResolveCancellationToken(cancellationToken);
+        cancellationToken = DatabaseResetSupport.ResolveCancellationToken(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         Ensure.NotDisposed(_disposed, this);
 

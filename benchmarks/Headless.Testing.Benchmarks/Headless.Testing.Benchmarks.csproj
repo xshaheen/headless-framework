@@ -10,6 +10,6 @@
     <PackageReference Include="Testcontainers.PostgreSql" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Headless.Testing.AspNetCore\Headless.Testing.AspNetCore.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Testing.Database\Headless.Testing.Database.csproj" />
   </ItemGroup>
 </Project>
