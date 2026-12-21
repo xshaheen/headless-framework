@@ -198,6 +198,38 @@ public sealed class DevEmailConfigurationSchemaTests : TestBase
             );
     }
 
+    [Fact]
+    public void should_reload_dev_email_options_when_configuration_reloads()
+    {
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["Headless:Emails:Dev:CaptureCapacity"] = "10",
+            ["Headless:Emails:Dev:audit:CaptureCapacity"] = "20",
+        };
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessEmails(static setup =>
+        {
+            setup.UseDevelopment();
+            setup.AddNamed("audit", static i => i.UseDevelopment());
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var monitor = provider.GetRequiredService<IOptionsMonitor<DevEmailOptions>>();
+
+        monitor.CurrentValue.CaptureCapacity.Should().Be(10);
+        monitor.Get("audit").CaptureCapacity.Should().Be(20);
+
+        configuration["Headless:Emails:Dev:CaptureCapacity"] = "75";
+        configuration["Headless:Emails:Dev:audit:CaptureCapacity"] = "90";
+        configuration.Reload();
+
+        monitor.CurrentValue.CaptureCapacity.Should().Be(75);
+        monitor.Get("audit").CaptureCapacity.Should().Be(90);
+    }
+
     private static string _FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

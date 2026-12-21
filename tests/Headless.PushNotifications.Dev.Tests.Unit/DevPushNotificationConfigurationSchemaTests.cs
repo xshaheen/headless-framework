@@ -135,6 +135,38 @@ public sealed class DevPushNotificationConfigurationSchemaTests : TestBase
             );
     }
 
+    [Fact]
+    public void should_reload_dev_push_options_when_configuration_reloads()
+    {
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["Headless:PushNotifications:Dev:CaptureCapacity"] = "10",
+            ["Headless:PushNotifications:Dev:ios:CaptureCapacity"] = "20",
+        };
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessPushNotifications(static setup =>
+        {
+            setup.UseDevelopment();
+            setup.AddNamed("ios", static i => i.UseDevelopment());
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var monitor = provider.GetRequiredService<IOptionsMonitor<DevPushNotificationOptions>>();
+
+        monitor.CurrentValue.CaptureCapacity.Should().Be(10);
+        monitor.Get("ios").CaptureCapacity.Should().Be(20);
+
+        configuration["Headless:PushNotifications:Dev:CaptureCapacity"] = "75";
+        configuration["Headless:PushNotifications:Dev:ios:CaptureCapacity"] = "90";
+        configuration.Reload();
+
+        monitor.CurrentValue.CaptureCapacity.Should().Be(75);
+        monitor.Get("ios").CaptureCapacity.Should().Be(90);
+    }
+
     private static string _FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

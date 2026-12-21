@@ -80,10 +80,12 @@ builder.Services.AddHeadlessEmails(setup =>
 builder.Services.AddHeadlessEmails(setup =>
 {
     setup.UseAwsSes(awsOptions); // default (optional)
-    setup.AddNamed("marketing", i => i.UseMailkit(smtpSection)); // keyed "marketing"
-    setup.AddNamed("alerts", i => i.UseAzure(acsSection)); // keyed "alerts"
+    setup.AddNamed("marketing", i => i.UseMailkit()); // keyed "marketing", binds Headless:Emails:Mailkit:marketing
+    setup.AddNamed("alerts", i => i.UseAzure()); // keyed "alerts", binds Headless:Emails:Azure:alerts
 });
 ```
+
+`Headless.Emails.Azure`, `Headless.Emails.Dev`, and `Headless.Emails.Mailkit` ship generated `ConfigurationSchema.json` files for `appsettings.json` completion and typo checking under `Headless:Emails:{Provider}` (`*Options.SectionPath`), with strict validation for named `Headless:Emails:{Provider}:{name}` sub-sections; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). Parameterless `Use*()` overloads bind those canonical sections on both default and named builders (named instances read only their own sub-section and never inherit default values), while `IConfiguration` and delegate overloads remain available for custom sections or code configuration.
 
 - The default resolves as the unkeyed `IEmailSender`. Every sender is a singleton.
 - A named sender resolves as a keyed `IEmailSender` under its name, and through `IEmailSenderProvider`.

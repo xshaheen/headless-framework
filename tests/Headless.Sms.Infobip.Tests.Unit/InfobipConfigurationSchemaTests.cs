@@ -77,6 +77,8 @@ public sealed class InfobipConfigurationSchemaTests : TestBase
                     ["Headless:Sms:Infobip:marketing:Sender"] = "MKT",
                     ["Headless:Sms:Infobip:marketing:ApiKey"] = "mkt-key",
                     ["Headless:Sms:Infobip:marketing:BasePath"] = "https://mkt.api.infobip.com",
+                    ["Headless:Sms:Infobip:no-inherit:Sender"] = "NOINHERIT",
+                    ["Headless:Sms:Infobip:no-inherit:ApiKey"] = "no-inherit-key",
                 }
             )
             .Build();
@@ -88,6 +90,7 @@ public sealed class InfobipConfigurationSchemaTests : TestBase
         {
             setup.UseInfobip();
             setup.AddNamed("marketing", static i => i.UseInfobip());
+            setup.AddNamed("no-inherit", static i => i.UseInfobip());
         });
 
         using var provider = services.BuildServiceProvider();
@@ -96,6 +99,16 @@ public sealed class InfobipConfigurationSchemaTests : TestBase
         monitor.CurrentValue.BasePath.Should().Be("https://default.api.infobip.com");
         monitor.Get("marketing").BasePath.Should().Be("https://mkt.api.infobip.com");
         monitor.Get("marketing").Sender.Should().Be("MKT");
+
+        // Named instance with BasePath omitted must not inherit the default section's BasePath.
+        var noInheritAct = () => monitor.Get("no-inherit");
+        noInheritAct
+            .Should()
+            .Throw<OptionsValidationException>()
+            .Which.Failures.Should()
+            .Contain(static failure =>
+                failure.Contains("Headless:Sms:Infobip:no-inherit:BasePath", StringComparison.Ordinal)
+            );
 
         provider.GetRequiredService<ISmsSender>().Should().BeOfType<InfobipSmsSender>();
         provider.GetRequiredKeyedService<ISmsSender>("marketing").Should().BeOfType<InfobipSmsSender>();

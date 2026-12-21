@@ -34,6 +34,7 @@ public sealed class FirebaseConfigurationSchemaTests : TestBase
         retryProps.GetProperty("MaxDelay").GetProperty("default").GetString().Should().Be("00:05:00");
 
         ConfigurationSchemaTestHelper.AssertAllPropertiesHaveDescriptions(section);
+        ConfigurationSchemaTestHelper.AssertAllPropertiesHaveDescriptions(props.GetProperty("Retry"));
 
         await ConfigurationSchemaTestHelper.AssertPayloadsAsync(
             schemaJson,

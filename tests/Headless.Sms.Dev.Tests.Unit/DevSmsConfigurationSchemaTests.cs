@@ -111,4 +111,36 @@ public sealed class DevSmsConfigurationSchemaTests : TestBase
                 failure.Contains("Headless:Sms:Dev:otp:CaptureCapacity", StringComparison.Ordinal)
             );
     }
+
+    [Fact]
+    public void should_reload_dev_sms_options_when_configuration_reloads()
+    {
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["Headless:Sms:Dev:CaptureCapacity"] = "10",
+            ["Headless:Sms:Dev:otp:CaptureCapacity"] = "20",
+        };
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessSms(static setup =>
+        {
+            setup.UseDevelopment();
+            setup.AddNamed("otp", static i => i.UseDevelopment());
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var monitor = provider.GetRequiredService<IOptionsMonitor<DevSmsOptions>>();
+
+        monitor.CurrentValue.CaptureCapacity.Should().Be(10);
+        monitor.Get("otp").CaptureCapacity.Should().Be(20);
+
+        configuration["Headless:Sms:Dev:CaptureCapacity"] = "75";
+        configuration["Headless:Sms:Dev:otp:CaptureCapacity"] = "90";
+        configuration.Reload();
+
+        monitor.CurrentValue.CaptureCapacity.Should().Be(75);
+        monitor.Get("otp").CaptureCapacity.Should().Be(90);
+    }
 }
