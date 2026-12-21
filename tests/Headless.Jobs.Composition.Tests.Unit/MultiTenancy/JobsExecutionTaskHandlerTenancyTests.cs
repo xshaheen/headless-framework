@@ -216,13 +216,10 @@ public sealed class JobsExecutionTaskHandlerTenancyTests : TestBase
         var manager = Substitute.For<IInternalJobManager>();
         manager
             .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
+            .Returns(Task.FromResult(JobLeaseRenewalResult.Cancelled));
         manager
             .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(1));
-        manager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(true));
 
         string? observedByCancellationHandler = null;
         var services = new ServiceCollection();
