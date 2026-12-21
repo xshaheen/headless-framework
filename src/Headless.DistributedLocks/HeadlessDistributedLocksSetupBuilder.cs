@@ -38,7 +38,7 @@ public sealed class HeadlessDistributedLocksSetupBuilder
     /// <returns>The same <see cref="HeadlessDistributedLocksSetupBuilder"/> for chaining.</returns>
     public HeadlessDistributedLocksSetupBuilder ConfigureOptions()
     {
-        Services.Configure<DistributedLockOptions, DistributedLockOptionsValidator>(DistributedLockOptions.SectionPath);
+        Services.AddOptions<DistributedLockOptions>().BindSection(DistributedLockOptions.SectionPath);
 
         return this;
     }

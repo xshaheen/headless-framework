@@ -6,7 +6,6 @@ using Headless.DistributedLocks.SqlServer;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Sql;
-using Headless.Sql.SqlServer;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -42,28 +41,12 @@ public static class SetupDistributedLocksSqlServer
             setup.RegisterExtension(
                 new SqlServerDistributedLocksOptionsExtension(
                     static (options, services) =>
-                    {
-                        var section = services
-                            .GetService<IConfiguration>()
-                            ?.GetSection(SqlServerDistributedLockOptions.SectionPath);
-                        var hasSection = section is not null && section.Exists();
-                        if (hasSection)
-                        {
-                            section!.Bind(options);
-                        }
-
-                        if (string.IsNullOrWhiteSpace(options.ConnectionString))
-                        {
-                            if (services.GetService<ISqlConnectionFactory>() is SqlServerConnectionFactory factory)
-                            {
-                                options.ConnectionString = factory.GetConnectionString();
-                            }
-                            else if (!hasSection)
-                            {
-                                options.ConnectionString = services.GetSqlServerConnectionString();
-                            }
-                        }
-                    },
+                        services.BindSectionOrSharedSqlServerConnection(
+                            options,
+                            SqlServerDistributedLockOptions.SectionPath,
+                            static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString
+                        ),
                     SqlServerDistributedLockOptions.SectionPath
                 )
             );

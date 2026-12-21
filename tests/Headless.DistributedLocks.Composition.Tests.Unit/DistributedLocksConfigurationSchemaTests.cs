@@ -239,6 +239,73 @@ public sealed class DistributedLocksConfigurationSchemaTests
             );
     }
 
+    [Fact]
+    public void should_fall_back_to_shared_postgresql_connection_and_throw_when_neither_section_nor_shared_exists()
+    {
+        var partialConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:DistributedLocks:PostgreSql:EnablePushWakeup"] = "false",
+                }
+            )
+            .Build();
+
+        var withShared = new ServiceCollection();
+        withShared.AddLogging();
+        withShared.AddSingleton<IConfiguration>(partialConfig);
+        withShared.AddPostgreSqlSql("Host=localhost;Database=shared_locks");
+        withShared.AddHeadlessDistributedLocks(static setup => setup.UsePostgreSql());
+
+        using (var provider = withShared.BuildServiceProvider())
+        {
+            var pg = provider.GetRequiredService<IOptions<PostgreSqlDistributedLockOptions>>().Value;
+            pg.ConnectionString.Should().Be("Host=localhost;Database=shared_locks");
+            pg.EnablePushWakeup.Should().BeFalse();
+        }
+
+        var missingAll = new ServiceCollection();
+        missingAll.AddLogging();
+        missingAll.AddHeadlessDistributedLocks(static setup => setup.UsePostgreSql());
+
+        using (var provider = missingAll.BuildServiceProvider())
+        {
+            var act = () => provider.GetRequiredService<IOptions<PostgreSqlDistributedLockOptions>>().Value;
+            act.Should().Throw<InvalidOperationException>().WithMessage("*AddPostgreSqlSql*");
+        }
+    }
+
+    [Fact]
+    public void should_report_configuration_key_when_storage_schema_is_invalid()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:DistributedLocks:Storage:Schema"] = "bad schema!",
+                    ["Headless:DistributedLocks:PostgreSql:ConnectionString"] = "Host=localhost;Database=locks",
+                }
+            )
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessDistributedLocks(static setup =>
+        {
+            setup.ConfigureStorage();
+            setup.UsePostgreSql();
+        });
+
+        using var provider = services.BuildServiceProvider();
+
+        var act = () => provider.GetRequiredService<IOptions<DistributedLocksStorageOptions>>().Value;
+        act.Should()
+            .Throw<OptionsValidationException>()
+            .Which.Failures.Should()
+            .Contain(static f => f.Contains("Headless:DistributedLocks:Storage:Schema", StringComparison.Ordinal));
+    }
+
     private async Task<string> _ReadSchemaAsync(string packageName)
     {
         var path = Path.Combine(_repoRoot, "src", packageName, "ConfigurationSchema.json");

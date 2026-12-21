@@ -98,7 +98,7 @@ Names follow the database's convention: snake_case on PostgreSQL, PascalCase on 
 
 Precedence, per feature:
 
-- **Connection.** An explicit overload (`UsePostgreSql(connectionString)`, `UsePostgreSql(IConfiguration)`, or an options callback that sets `ConnectionString`) wins for that feature and ignores the shared registration. The parameterless overload uses only the shared connection.
+- **Connection.** An explicit overload (`UsePostgreSql(connectionString)`, `UsePostgreSql(IConfiguration)`, or an options callback that sets `ConnectionString`) wins for that feature and ignores the shared registration. On Coordination, DistributedLocks, Fencing, Idempotency, and Sequences, the parameterless overload first binds the feature's canonical `Headless:<Feature>:<Provider>` section when present and falls back to the shared `Add*Sql` connection when `ConnectionString` is not configured there; other modules' parameterless overloads use the shared connection directly.
 - **Schema.** `ConfigureStorage(storage => storage.Schema = "…")` on a feature's setup builder moves that feature's objects only. Sequences has no `ConfigureStorage`. Set `Schema` on `PostgreSqlSequencesOptions` or `SqlServerSequencesOptions` instead.
 
 The parameterless overloads read the connection string when the feature's options are first resolved, so `AddPostgreSqlSql` can come before or after the feature. Resolution throws `InvalidOperationException` when no `ISqlConnectionFactory` is registered, or when the registered factory belongs to another provider, such as `UsePostgreSql()` with `AddSqlServerSql`.

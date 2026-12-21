@@ -40,28 +40,12 @@ public static class SetupCoordinationPostgreSql
                 new Extension(
                     _Provider,
                     static (options, services) =>
-                    {
-                        var section = services
-                            .GetService<IConfiguration>()
-                            ?.GetSection(PostgreSqlCoordinationOptions.SectionPath);
-                        var hasSection = section is not null && section.Exists();
-                        if (hasSection)
-                        {
-                            section!.Bind(options);
-                        }
-
-                        if (options.DataSource is null && string.IsNullOrWhiteSpace(options.ConnectionString))
-                        {
-                            if (services.GetService<ISqlConnectionFactory>() is NpgsqlConnectionFactory factory)
-                            {
-                                options.ConnectionString = factory.GetConnectionString();
-                            }
-                            else if (!hasSection)
-                            {
-                                options.ConnectionString = services.GetPostgreSqlConnectionString();
-                            }
-                        }
-                    },
+                        services.BindSectionOrSharedPostgreSqlConnection(
+                            options,
+                            PostgreSqlCoordinationOptions.SectionPath,
+                            static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString
+                        ),
                     PostgreSqlCoordinationOptions.SectionPath
                 )
             );

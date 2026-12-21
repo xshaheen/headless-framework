@@ -30,18 +30,10 @@ public static class SetupIdempotencyDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>idempotency</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddIdempotency()
         {
-            dashboard
-                .Services.AddOptions<IdempotencyDashboardOptions, IdempotencyDashboardOptionsValidator>()
-                .Configure<IServiceProvider>(
-                    static (options, provider) =>
-                        provider
-                            .GetService<IConfiguration>()
-                            ?.GetSection(IdempotencyDashboardOptions.SectionPath)
-                            .Bind(options)
-                );
-            dashboard.Services.TrackOptionsConfigurationSection<IdempotencyDashboardOptions>(
-                IdempotencyDashboardOptions.SectionPath
-            );
+            dashboard.Services.BindOptionalIdempotencySection<
+                IdempotencyDashboardOptions,
+                IdempotencyDashboardOptionsValidator
+            >(IdempotencyDashboardOptions.SectionPath);
 
             return _AddIdempotencyModule(dashboard);
         }

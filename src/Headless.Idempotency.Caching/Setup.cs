@@ -118,16 +118,9 @@ internal sealed class CacheIdempotencyOptionsExtension(
         }
         else
         {
-            services
-                .AddOptions<CacheIdempotencyOptions, CacheIdempotencyOptionsValidator>()
-                .Configure<IServiceProvider>(
-                    static (options, provider) =>
-                        provider
-                            .GetService<IConfiguration>()
-                            ?.GetSection(CacheIdempotencyOptions.SectionPath)
-                            .Bind(options)
-                );
-            services.TrackOptionsConfigurationSection<CacheIdempotencyOptions>(CacheIdempotencyOptions.SectionPath);
+            services.BindOptionalIdempotencySection<CacheIdempotencyOptions, CacheIdempotencyOptionsValidator>(
+                CacheIdempotencyOptions.SectionPath
+            );
         }
 
         if (sharedCache is null)

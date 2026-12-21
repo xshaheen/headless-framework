@@ -40,28 +40,12 @@ public static class SetupCoordinationSqlite
                 new Extension(
                     _Provider,
                     static (options, services) =>
-                    {
-                        var section = services
-                            .GetService<IConfiguration>()
-                            ?.GetSection(SqliteCoordinationOptions.SectionPath);
-                        var hasSection = section is not null && section.Exists();
-                        if (hasSection)
-                        {
-                            section!.Bind(options);
-                        }
-
-                        if (string.IsNullOrWhiteSpace(options.ConnectionString))
-                        {
-                            if (services.GetService<ISqlConnectionFactory>() is SqliteConnectionFactory factory)
-                            {
-                                options.ConnectionString = factory.GetConnectionString();
-                            }
-                            else if (!hasSection)
-                            {
-                                options.ConnectionString = services.GetSqliteConnectionString();
-                            }
-                        }
-                    },
+                        services.BindSectionOrSharedSqliteConnection(
+                            options,
+                            SqliteCoordinationOptions.SectionPath,
+                            static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString
+                        ),
                     SqliteCoordinationOptions.SectionPath
                 )
             );

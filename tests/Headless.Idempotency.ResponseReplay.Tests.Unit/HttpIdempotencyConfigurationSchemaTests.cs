@@ -44,6 +44,13 @@ public sealed class HttpIdempotencyConfigurationSchemaTests
         props.TryGetProperty("KeyDeriver", out _).Should().BeFalse();
         props.TryGetProperty("RequestFingerprint", out _).Should().BeFalse();
 
+        props.GetProperty("HeaderName").GetProperty("default").GetString().Should().Be("Idempotency-Key");
+        props.GetProperty("Retention").GetProperty("default").GetString().Should().Be("1.00:00:00");
+        props.GetProperty("MismatchStatusCode").GetProperty("default").GetInt32().Should().Be(422);
+        props.GetProperty("InFlightStrategy").GetProperty("default").GetString().Should().Be("Reject");
+        props.GetProperty("KeyRequired").GetProperty("default").GetBoolean().Should().BeFalse();
+        props.GetProperty("RequireUserIdentity").GetProperty("default").GetBoolean().Should().BeTrue();
+
         foreach (var property in props.EnumerateObject())
         {
             property.Value.GetProperty("description").GetString().Should().NotBeNullOrWhiteSpace(property.Name);
@@ -60,12 +67,14 @@ public sealed class HttpIdempotencyConfigurationSchemaTests
                       "ResponseReplay": {
                         "HeaderName": "X-Idempotency-Key",
                         "KeyRequired": true,
+                        "RequireUserIdentity": false,
                         "InFlightStrategy": "WaitAndReplay",
                         "InFlightLockTimeout": "00:00:15",
                         "OversizeBehavior": "PassThrough",
                         "OnStoreError": "Throw",
                         "MismatchStatusCode": 409,
-                        "Methods": ["POST", "PUT"]
+                        "Methods": ["POST", "PUT"],
+                        "ReplayHeaderAllowlist": ["Content-Type", "ETag"]
                       }
                     }
                   }

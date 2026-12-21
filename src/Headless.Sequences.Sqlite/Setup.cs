@@ -34,28 +34,12 @@ public static class SetupSequencesSqlite
             setup.RegisterExtension(
                 new SqliteSequencesOptionsExtension(
                     static (options, services) =>
-                    {
-                        var section = services
-                            .GetService<IConfiguration>()
-                            ?.GetSection(SqliteSequencesOptions.SectionPath);
-                        var hasSection = section is not null && section.Exists();
-                        if (hasSection)
-                        {
-                            section!.Bind(options);
-                        }
-
-                        if (string.IsNullOrWhiteSpace(options.ConnectionString))
-                        {
-                            if (services.GetService<ISqlConnectionFactory>() is SqliteConnectionFactory factory)
-                            {
-                                options.ConnectionString = factory.GetConnectionString();
-                            }
-                            else if (!hasSection)
-                            {
-                                options.ConnectionString = services.GetSqliteConnectionString();
-                            }
-                        }
-                    },
+                        services.BindSectionOrSharedSqliteConnection(
+                            options,
+                            SqliteSequencesOptions.SectionPath,
+                            static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString
+                        ),
                     SqliteSequencesOptions.SectionPath
                 )
             );

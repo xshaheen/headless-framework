@@ -223,6 +223,98 @@ public sealed class FencingConfigurationSchemaTests
         opts.CommandTimeout.Should().Be(TimeSpan.FromSeconds(20));
     }
 
+    [Fact]
+    public void should_preserve_call_order_precedence_between_delegate_and_configuration_overloads()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:Fencing:MinimumLeaseDuration"] = "00:00:15",
+                    ["Headless:Fencing:TakeoverWarningThreshold"] = "7",
+                }
+            )
+            .Build();
+
+        // Action first, then parameterless ConfigureOptions() -> configuration overrides the earlier delegate.
+        var configLast = new ServiceCollection();
+        configLast.AddLogging();
+        configLast.AddSingleton<IConfiguration>(configuration);
+        configLast.AddHeadlessFencing(static setup =>
+        {
+            setup.ConfigureOptions(static o =>
+            {
+                o.MinimumLeaseDuration = TimeSpan.FromSeconds(3);
+                o.TakeoverWarningThreshold = 2;
+            });
+            setup.ConfigureOptions();
+            setup.UsePostgreSql("Host=localhost;Database=fence");
+        });
+
+        using (var provider = configLast.BuildServiceProvider())
+        {
+            var opts = provider.GetRequiredService<IOptions<FencingOptions>>().Value;
+            opts.MinimumLeaseDuration.Should().Be(TimeSpan.FromSeconds(15));
+            opts.TakeoverWarningThreshold.Should().Be(7);
+        }
+
+        // Explicit IConfiguration first, then Action -> delegate overrides configuration.
+        var delegateLast = new ServiceCollection();
+        delegateLast.AddLogging();
+        delegateLast.AddHeadlessFencing(setup =>
+        {
+            setup.ConfigureOptions(configuration.GetSection(FencingOptions.SectionPath));
+            setup.ConfigureOptions(static o => o.TakeoverWarningThreshold = 9);
+            setup.UsePostgreSql("Host=localhost;Database=fence");
+        });
+
+        using (var provider = delegateLast.BuildServiceProvider())
+        {
+            var opts = provider.GetRequiredService<IOptions<FencingOptions>>().Value;
+            opts.MinimumLeaseDuration.Should().Be(TimeSpan.FromSeconds(15));
+            opts.TakeoverWarningThreshold.Should().Be(9);
+        }
+    }
+
+    [Fact]
+    public void should_report_configuration_key_for_invalid_storage_schema_and_partial_provider_section()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:Fencing:Storage:Schema"] = "bad schema!",
+                    ["Headless:Fencing:PostgreSql:CommandTimeout"] = "00:00:25",
+                }
+            )
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessFencing(static setup =>
+        {
+            setup.ConfigureStorage();
+            setup.UsePostgreSql();
+        });
+
+        using var provider = services.BuildServiceProvider();
+
+        var storageAct = () => provider.GetRequiredService<IOptions<FencingStorageOptions>>().Value;
+        storageAct
+            .Should()
+            .Throw<OptionsValidationException>()
+            .Which.Failures.Should()
+            .Contain(static f => f.Contains("Headless:Fencing:Storage:Schema", StringComparison.Ordinal));
+
+        var pgAct = () => provider.GetRequiredService<IOptions<PostgreSqlFencingOptions>>().Value;
+        pgAct
+            .Should()
+            .Throw<OptionsValidationException>()
+            .Which.Failures.Should()
+            .Contain(static f => f.Contains("Headless:Fencing:PostgreSql:ConnectionString", StringComparison.Ordinal));
+    }
+
     private async Task<string> _ReadSchemaAsync(string packageName)
     {
         var path = Path.Combine(_repoRoot, "src", packageName, "ConfigurationSchema.json");

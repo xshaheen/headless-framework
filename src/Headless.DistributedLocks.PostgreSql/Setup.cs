@@ -55,49 +55,40 @@ public static class SetupDistributedLocksPostgreSql
             setup.RegisterExtension(
                 new PostgreSqlDistributedLocksOptionsExtension(
                     static (options, services) =>
-                    {
-                        var section = services
-                            .GetService<IConfiguration>()
-                            ?.GetSection(PostgreSqlDistributedLockOptions.SectionPath);
-                        var hasSection = section is not null && section.Exists();
-                        if (hasSection)
-                        {
-                            section!.Bind(options);
-                        }
-
-                        if (options.DataSource is not null || !string.IsNullOrWhiteSpace(options.ConnectionString))
-                        {
-                            return;
-                        }
-
-                        // The application's own data source wins, so locks draw from the pool (and the settings) the
-                        // application already configured instead of opening a second one against the same server. A
-                        // multiplexing one cannot hold a session lock, so the shared connection string serves instead when
-                        // one is registered; with none, the multiplexing source stays and validation names the setting.
-                        if (services.GetService<NpgsqlDataSource>() is { } dataSource)
-                        {
-                            if (
-                                !PostgresDataSourceFactory.IsMultiplexing(dataSource.ConnectionString)
-                                || services.GetService<ISqlConnectionFactory>() is not NpgsqlConnectionFactory
-                            )
+                        services.BindSectionOrSharedPostgreSqlConnection(
+                            options,
+                            PostgreSqlDistributedLockOptions.SectionPath,
+                            static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) =>
                             {
-                                options.DataSource = dataSource;
+                                o.ConnectionString = connectionString;
+                                o.UseSharedConnectionPool = true;
+                            },
+                            static (o, sp) =>
+                            {
+                                // The application's own data source wins, so locks draw from the pool (and the
+                                // settings) the application already configured instead of opening a second one against
+                                // the same server. A multiplexing one cannot hold a session lock, so the shared
+                                // connection string serves instead when one is registered; with none, the multiplexing
+                                // source stays and validation names the setting.
+                                if (sp.GetService<NpgsqlDataSource>() is not { } dataSource)
+                                {
+                                    return false;
+                                }
 
-                                return;
+                                if (
+                                    PostgresDataSourceFactory.IsMultiplexing(dataSource.ConnectionString)
+                                    && sp.GetService<ISqlConnectionFactory>() is NpgsqlConnectionFactory
+                                )
+                                {
+                                    return false;
+                                }
+
+                                o.DataSource = dataSource;
+
+                                return true;
                             }
-                        }
-
-                        if (services.GetService<ISqlConnectionFactory>() is NpgsqlConnectionFactory factory)
-                        {
-                            options.ConnectionString = factory.GetConnectionString();
-                            options.UseSharedConnectionPool = true;
-                        }
-                        else if (!hasSection)
-                        {
-                            options.ConnectionString = services.GetPostgreSqlConnectionString();
-                            options.UseSharedConnectionPool = true;
-                        }
-                    },
+                        ),
                     PostgreSqlDistributedLockOptions.SectionPath
                 )
             );

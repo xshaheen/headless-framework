@@ -219,6 +219,100 @@ public sealed class IdempotencyConfigurationSchemaTests
         opts.CommandTimeout.Should().Be(TimeSpan.FromSeconds(25));
     }
 
+    [Fact]
+    public void should_preserve_call_order_precedence_between_delegate_and_configuration_overloads()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:Idempotency:PurgeBatchSize"] = "400",
+                    ["Headless:Idempotency:DefaultLeaseDuration"] = "00:03:00",
+                }
+            )
+            .Build();
+
+        // Action first, then parameterless ConfigureOptions() -> configuration overrides the earlier delegate.
+        var configLast = new ServiceCollection();
+        configLast.AddLogging();
+        configLast.AddSingleton<IConfiguration>(configuration);
+        configLast.AddHeadlessIdempotency(static setup =>
+        {
+            setup.ConfigureOptions(static o =>
+            {
+                o.PurgeBatchSize = 50;
+                o.DefaultLeaseDuration = TimeSpan.FromSeconds(10);
+            });
+            setup.ConfigureOptions();
+            setup.UsePostgreSql("Host=localhost;Database=idem");
+        });
+
+        using (var provider = configLast.BuildServiceProvider())
+        {
+            var opts = provider.GetRequiredService<IOptions<IdempotentOperationsOptions>>().Value;
+            opts.PurgeBatchSize.Should().Be(400);
+            opts.DefaultLeaseDuration.Should().Be(TimeSpan.FromMinutes(3));
+        }
+
+        // Explicit IConfiguration first, then Action -> delegate overrides configuration.
+        var delegateLast = new ServiceCollection();
+        delegateLast.AddLogging();
+        delegateLast.AddHeadlessIdempotency(setup =>
+        {
+            setup.ConfigureOptions(configuration.GetSection(IdempotentOperationsOptions.SectionPath));
+            setup.ConfigureOptions(static o => o.PurgeBatchSize = 750);
+            setup.UsePostgreSql("Host=localhost;Database=idem");
+        });
+
+        using (var provider = delegateLast.BuildServiceProvider())
+        {
+            var opts = provider.GetRequiredService<IOptions<IdempotentOperationsOptions>>().Value;
+            opts.PurgeBatchSize.Should().Be(750);
+            opts.DefaultLeaseDuration.Should().Be(TimeSpan.FromMinutes(3));
+        }
+    }
+
+    [Fact]
+    public void should_report_configuration_key_for_invalid_storage_schema_and_partial_provider_section()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:Idempotency:Storage:Schema"] = "bad schema!",
+                    ["Headless:Idempotency:PostgreSql:CommandTimeout"] = "00:00:25",
+                }
+            )
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessIdempotency(static setup =>
+        {
+            setup.ConfigureStorage();
+            setup.UsePostgreSql();
+        });
+
+        using var provider = services.BuildServiceProvider();
+
+        var storageAct = () => provider.GetRequiredService<IOptions<IdempotencyStorageOptions>>().Value;
+        storageAct
+            .Should()
+            .Throw<OptionsValidationException>()
+            .Which.Failures.Should()
+            .Contain(static f => f.Contains("Headless:Idempotency:Storage:Schema", StringComparison.Ordinal));
+
+        var pgAct = () => provider.GetRequiredService<IOptions<PostgreSqlIdempotencyOptions>>().Value;
+        pgAct
+            .Should()
+            .Throw<OptionsValidationException>()
+            .Which.Failures.Should()
+            .Contain(static f =>
+                f.Contains("Headless:Idempotency:PostgreSql:ConnectionString", StringComparison.Ordinal)
+            );
+    }
+
     private async Task<string> _ReadSchemaAsync(string packageName)
     {
         var path = Path.Combine(_repoRoot, "src", packageName, "ConfigurationSchema.json");

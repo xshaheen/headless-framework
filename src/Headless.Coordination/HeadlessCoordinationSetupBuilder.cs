@@ -47,7 +47,7 @@ public sealed class HeadlessCoordinationSetupBuilder
     /// <returns>The same builder for chaining.</returns>
     public HeadlessCoordinationSetupBuilder Configure()
     {
-        Services.Configure<CoordinationOptions, CoordinationOptionsValidator>(CoordinationOptions.SectionPath);
+        Services.AddOptions<CoordinationOptions>().BindSection(CoordinationOptions.SectionPath);
 
         return this;
     }

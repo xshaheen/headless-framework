@@ -39,28 +39,12 @@ public static class SetupIdempotencyPostgreSql
                 new Extension(
                     _Provider,
                     static (options, services) =>
-                    {
-                        var section = services
-                            .GetService<IConfiguration>()
-                            ?.GetSection(PostgreSqlIdempotencyOptions.SectionPath);
-                        var hasSection = section is not null && section.Exists();
-                        if (hasSection)
-                        {
-                            section!.Bind(options);
-                        }
-
-                        if (string.IsNullOrWhiteSpace(options.ConnectionString))
-                        {
-                            if (services.GetService<ISqlConnectionFactory>() is NpgsqlConnectionFactory factory)
-                            {
-                                options.ConnectionString = factory.GetConnectionString();
-                            }
-                            else if (!hasSection)
-                            {
-                                options.ConnectionString = services.GetPostgreSqlConnectionString();
-                            }
-                        }
-                    },
+                        services.BindSectionOrSharedPostgreSqlConnection(
+                            options,
+                            PostgreSqlIdempotencyOptions.SectionPath,
+                            static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString
+                        ),
                     PostgreSqlIdempotencyOptions.SectionPath
                 )
             );

@@ -21,9 +21,6 @@ public sealed class HeadlessFencingSetupBuilder
 
     internal IServiceCollection Services { get; }
 
-    // Composed in call order rather than last-write-wins, so setup split across several calls keeps every part.
-    internal Action<FencingOptions>? OptionsConfigurator { get; private set; }
-
     internal IList<IFencingProviderOptionsExtension> Extensions { get; } = [];
 
     /// <summary>
@@ -64,14 +61,7 @@ public sealed class HeadlessFencingSetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        var previous = OptionsConfigurator;
-        OptionsConfigurator = previous is null
-            ? configure
-            : options =>
-            {
-                previous(options);
-                configure(options);
-            };
+        Services.Configure(configure);
 
         return this;
     }

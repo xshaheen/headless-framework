@@ -21,9 +21,6 @@ public sealed class HeadlessIdempotencySetupBuilder
 
     internal IServiceCollection Services { get; }
 
-    // Composed in call order rather than last-write-wins, so setup split across several calls keeps every part.
-    internal Action<IdempotentOperationsOptions>? OptionsConfigurator { get; private set; }
-
     internal IList<IIdempotencyProviderOptionsExtension> Extensions { get; } = [];
 
     /// <summary>
@@ -64,14 +61,7 @@ public sealed class HeadlessIdempotencySetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        var previous = OptionsConfigurator;
-        OptionsConfigurator = previous is null
-            ? configure
-            : options =>
-            {
-                previous(options);
-                configure(options);
-            };
+        Services.Configure(configure);
 
         return this;
     }

@@ -39,6 +39,16 @@ public sealed class RateLimitingConfigurationSchemaTests
             property.Value.GetProperty("description").GetString().Should().NotBeNullOrWhiteSpace(property.Name);
         }
 
+        var quotaSchema = props.GetProperty("Purposes").GetProperty("additionalProperties");
+        quotaSchema.GetProperty("additionalProperties").GetBoolean().Should().BeFalse();
+
+        var quotaProps = quotaSchema.GetProperty("properties");
+        quotaProps.GetProperty("Limit").GetProperty("type").GetString().Should().Be("integer");
+        quotaProps.GetProperty("Limit").GetProperty("description").GetString().Should().NotBeNullOrWhiteSpace();
+        quotaProps.GetProperty("Window").GetProperty("type").GetString().Should().Be("string");
+        quotaProps.GetProperty("Window").GetProperty("description").GetString().Should().NotBeNullOrWhiteSpace();
+        quotaProps.GetProperty("Lockout").GetProperty("description").GetString().Should().NotBeNullOrWhiteSpace();
+
         var schema = await JsonSchema.FromJsonAsync(schemaJson, TestContext.Current.CancellationToken);
 
         schema
@@ -66,6 +76,40 @@ public sealed class RateLimitingConfigurationSchemaTests
             .BeEmpty();
 
         schema.Validate("""{ "Headless": { "RateLimiting": { "SubjectKeyTypo": "abc" } } }""").Should().NotBeEmpty();
+
+        schema
+            .Validate(
+                """
+                {
+                  "Headless": {
+                    "RateLimiting": {
+                      "Purposes": {
+                        "otp.verify": { "LimitTypo": 5 }
+                      }
+                    }
+                  }
+                }
+                """
+            )
+            .Should()
+            .NotBeEmpty();
+
+        schema
+            .Validate(
+                """
+                {
+                  "Headless": {
+                    "RateLimiting": {
+                      "Purposes": {
+                        "otp.verify": { "Limit": "five", "Window": 123 }
+                      }
+                    }
+                  }
+                }
+                """
+            )
+            .Should()
+            .NotBeEmpty();
     }
 
     [Fact]

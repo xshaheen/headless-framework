@@ -618,6 +618,113 @@ public sealed class ConfigurationSchemaGeneratorTests : IDisposable
             .Contain("array");
     }
 
+    [Fact]
+    public async Task should_emit_constructor_bound_properties_and_forbid_additional_properties_on_nested_objects()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using Headless.ConfigurationSchema;
+
+            [assembly: ConfigurationSchema("Headless:CtorBound", typeof(CtorBound.CtorBoundOptions))]
+
+            namespace CtorBound;
+
+            /// <summary>A budget bound via its parameterized constructor.</summary>
+            public sealed record QuotaBudget
+            {
+                public QuotaBudget(int limit, TimeSpan window)
+                {
+                    Limit = limit;
+                    Window = window;
+                }
+
+                /// <summary>Maximum allowed attempts.</summary>
+                public int Limit { get; }
+
+                /// <summary>Window duration.</summary>
+                public TimeSpan Window { get; }
+
+                /// <summary>Optional lockout duration.</summary>
+                public TimeSpan? Lockout { get; init; }
+
+                /// <summary>Computed property not in constructor parameters; must stay omitted.</summary>
+                public bool HasLockout => Lockout.HasValue;
+            }
+
+            public sealed class CtorBoundOptions
+            {
+                /// <summary>Named budgets.</summary>
+                public IDictionary<string, QuotaBudget> Budgets { get; } =
+                    new Dictionary<string, QuotaBudget>(StringComparer.Ordinal);
+            }
+            """;
+
+        var (dllPath, refs) = _CompileAssembly("CtorBoundProvider", source);
+        var schemaJson = ConfigurationSchemaGenerator.Generate(dllPath, refs, refs);
+        schemaJson.Should().NotBeNullOrWhiteSpace();
+
+        using var doc = JsonDocument.Parse(schemaJson!);
+        var budgetSchema = doc
+            .RootElement.GetProperty("properties")
+            .GetProperty("Headless")
+            .GetProperty("properties")
+            .GetProperty("CtorBound")
+            .GetProperty("properties")
+            .GetProperty("Budgets")
+            .GetProperty("additionalProperties");
+
+        budgetSchema.GetProperty("additionalProperties").GetBoolean().Should().BeFalse();
+
+        var budgetProps = budgetSchema.GetProperty("properties");
+        budgetProps.GetProperty("Limit").GetProperty("type").GetString().Should().Be("integer");
+        budgetProps
+            .GetProperty("Limit")
+            .GetProperty("description")
+            .GetString()
+            .Should()
+            .Be("Maximum allowed attempts.");
+        budgetProps.GetProperty("Window").GetProperty("type").GetString().Should().Be("string");
+        budgetProps.GetProperty("Window").GetProperty("description").GetString().Should().Be("Window duration.");
+        budgetProps.TryGetProperty("Lockout", out _).Should().BeTrue();
+        budgetProps.TryGetProperty("HasLockout", out _).Should().BeFalse();
+
+        var schema = await JsonSchema.FromJsonAsync(schemaJson!, TestContext.Current.CancellationToken);
+        schema
+            .Validate(
+                """
+                {
+                  "Headless": {
+                    "CtorBound": {
+                      "Budgets": {
+                        "login": { "Limit": 5, "Window": "00:05:00", "Lockout": "00:15:00" }
+                      }
+                    }
+                  }
+                }
+                """
+            )
+            .Should()
+            .BeEmpty();
+
+        schema
+            .Validate(
+                """
+                {
+                  "Headless": {
+                    "CtorBound": {
+                      "Budgets": {
+                        "login": { "LimitTypo": 5 }
+                      }
+                    }
+                  }
+                }
+                """
+            )
+            .Should()
+            .NotBeEmpty();
+    }
+
     private (string DllPath, string[] ReferencePaths) _CompileAssembly(string assemblyName, string source)
     {
         var attributePath = Path.Combine(
