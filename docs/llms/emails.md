@@ -96,11 +96,11 @@ Resolve `IBatchEmailSender` directly (or `[FromKeyedServices("name")] IBatchEmai
 | `IdempotencyKey` | Ignored | Ignored | Ignored | Native (`Idempotency-Key`) | Captured + `X-Headless-Idempotency-Key` | Ignored |
 | `IBatchEmailSender` | Not implemented | Not implemented | Pooled single-connection batch | Native (`POST /emails/batch`, no attachments) | Implemented | Implemented |
 
-`SendSingleEmailResponse` has `Success`, `ProviderMessageId`, `FailureError`, and `FailureKind`:
+`SendSingleEmailResponse` has `Success`, `ProviderMessageId`, `FailureError`, `FailureKind`, and `RetryAfter`:
 
-- On success, `ProviderMessageId` holds the backend's id when it returns one: the SES message id, the ACS operation id, or the SMTP server's final response (otherwise `null`), and `FailureKind` is `EmailFailureKind.None`.
-- On failure, `FailureError` is non-null (the compiler knows this after `if (!response.Success)`, so you need no null check) and `FailureKind` classifies the cause (`Unknown`, `Transient`, `RateLimited`, `InvalidRecipient`, `AuthFailure`, `QuotaExceeded`, `MessageRejected`) for retry and routing decisions.
-- Build responses in a test double with `SendSingleEmailResponse.Succeeded(providerMessageId)`, `Failed(reason, failureKind = Unknown)` (a blank reason throws `ArgumentException`), or `FromException(exception, failureKind = Unknown)`. Use `EmailFailureKinds.FromException(exception)` in custom providers to classify pre-send transport faults consistently.
+- On success, `ProviderMessageId` holds the backend's id when it returns one: the SES message id, the ACS operation id, the Resend email id, or the SMTP server's final response (otherwise `null`), `FailureKind` is `EmailFailureKind.None`, and `RetryAfter` is `null`.
+- On failure, `FailureError` is non-null (the compiler knows this after `if (!response.Success)`, so you need no null check), `FailureKind` classifies the cause (`Unknown`, `Transient`, `RateLimited`, `InvalidRecipient`, `AuthFailure`, `QuotaExceeded`, `MessageRejected`), and `RetryAfter` (`TimeSpan?`) holds the provider-advised retry delay when returned (for example HTTP `Retry-After` or Resend `ratelimit-reset` on `429` / `503`).
+- Build responses in a test double with `SendSingleEmailResponse.Succeeded(providerMessageId)`, `Failed(reason, failureKind = Unknown, retryAfter = null)` (a blank reason throws `ArgumentException`, a negative delay throws `ArgumentOutOfRangeException`), or `FromException(exception, failureKind = Unknown, retryAfter = null)`. Use `EmailFailureKinds.FromException(exception)` in custom providers to classify pre-send transport faults consistently.
 
 ### Default and named senders
 
@@ -657,4 +657,47 @@ builder.Services.AddHeadlessEmails(setup =>
 - **Batch sends.** Implements `IBatchEmailSender` via `POST /emails/batch`. Sends `x-batch-validation: permissive` by default (returning per-item partial success in request order) or `strict` when `SendBatchEmailRequest.ValidationMode` is `EmailBatchValidationMode.Strict`.
 - **Batch limits.** Resend's batch API does not support attachments: any batch containing an attachment fails locally with `EmailFailureKind.MessageRejected` without making an HTTP call. Permissive batches over 100 emails are chunked into requests of 100 (deriving `{key}:{chunkIndex}` when `IdempotencyKey` is set); strict batches over 100 emails fail locally to preserve all-or-nothing semantics.
 - **Retries and resilience.** Automatic HTTP retry is disabled by default (`OutboundEffect.Unsafe`) because sends without an `IdempotencyKey` are not idempotent. Pass `configureResilience` to opt in when every caller supplies an idempotency key.
-- **Failures and logging.** Maps Resend error names (`rate_limit_exceeded`, `daily_quota_exceeded`, `monthly_quota_exceeded`, `invalid_api_key`, `service_unavailable`, `concurrent_idempotent_requests`, `invalid_idempotent_request`, `validation_error`) and HTTP status codes to `EmailFailureKind`. Logs only HTTP status code and error name (or exception type), never API keys or recipient addresses.
+- **Failures and logging.** Maps Resend error names (`rate_limit_exceeded`, `daily_quota_exceeded`, `monthly_quota_exceeded`, `invalid_api_key`, `service_unavailable`, `concurrent_idempotent_requests`, `invalid_idempotent_request`, `validation_error`) and HTTP status codes to `EmailFailureKind`, and surfaces `Retry-After` (or `ratelimit-reset` on `429`) in `SendSingleEmailResponse.RetryAfter`. Logs only HTTP status code and error name (or exception type), never API keys or recipient addresses.
+
+### Webhook event tracking and verification
+
+Resend publishes email lifecycle webhooks (`email.sent`, `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.complained`, `email.opened`, `email.clicked`, `email.failed`, `email.scheduled`, `email.suppressed`, `email.received`) signed with Standard Webhooks / Svix v1 HMAC-SHA256 (`svix-id`, `svix-timestamp`, `svix-signature`). The `Headless.Emails.Resend.Tracking` namespace provides typed event records and a zero-dependency signature verifier (`ResendWebhookVerifier`).
+
+Pass the exact raw UTF-8 request body string (before re-serialization) to `ResendWebhookVerifier.TryVerifyAndDeserialize`, which verifies the timestamp replay window (default 5 minutes) and constant-time HMAC-SHA256 signature before parsing JSON:
+
+```csharp
+using Headless.Emails.Resend.Tracking;
+
+// Read the raw request body and svix-* headers in your webhook endpoint.
+var ok = ResendWebhookVerifier.TryVerifyAndDeserialize(
+    rawBody,
+    svixId,
+    svixTimestamp,
+    svixSignature,
+    webhookSigningSecret, // whsec_...
+    out var webhookEvent
+);
+
+if (!ok)
+{
+    return Results.Unauthorized();
+}
+
+switch (webhookEvent.EventType)
+{
+    case ResendWebhookEventTypes.EmailBounced:
+        // Correlate with SendSingleEmailResponse.ProviderMessageId via webhookEvent.Data.EmailId
+        // Inspect webhookEvent.Data.Bounce!.Type / SubType / Message
+        break;
+
+    case ResendWebhookEventTypes.EmailComplained:
+    case ResendWebhookEventTypes.EmailSuppressed:
+        // Suppress future sends to webhookEvent.Data.To
+        break;
+
+    case ResendWebhookEventTypes.EmailDelivered:
+        break;
+}
+```
+
+Use `ResendWebhookVerifier.ComputeSignature(...)` in tests to generate valid `svix-signature` headers. Types: `ResendWebhookEvent`, `ResendEmailEventData`, `ResendWebhookHeader`, `ResendWebhookAttachment`, `ResendBounceEvent`, `ResendClickEvent`, `ResendOpenEvent`, `ResendFailedEvent`, `ResendSuppressedEvent`, `ResendWebhookEventTypes`, and `ResendWebhookVerifier`.

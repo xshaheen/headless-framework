@@ -171,7 +171,8 @@ public static class SetupResend
                 instanceClientName,
                 sp.GetRequiredService<IOptionsMonitor<ResendEmailOptions>>(),
                 optionsName: null,
-                sp.GetRequiredService<ILogger<ResendEmailSender>>()
+                sp.GetRequiredService<ILogger<ResendEmailSender>>(),
+                sp.GetService<TimeProvider>()
             ));
 
             services.AddSingleton<IBatchEmailSender>(static sp =>
@@ -187,7 +188,8 @@ public static class SetupResend
                 instanceClientName,
                 sp.GetRequiredService<IOptionsMonitor<ResendEmailOptions>>(),
                 name,
-                sp.GetRequiredService<ILogger<ResendEmailSender>>()
+                sp.GetRequiredService<ILogger<ResendEmailSender>>(),
+                sp.GetService<TimeProvider>()
             )
         );
 

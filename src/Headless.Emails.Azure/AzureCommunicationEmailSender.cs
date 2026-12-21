@@ -80,7 +80,11 @@ internal sealed class AzureCommunicationEmailSender(EmailClient client, ILogger<
             // Surface the provider's raw rejection reason to the caller (parity with the SES/Mailkit
             // providers). The calling app owns the recipient data, so the message is not a leak in the
             // response — only log sinks are kept PII-free (see the non-PII log above).
-            return SendSingleEmailResponse.FromException(ex, _ClassifyRequestFailedException(ex));
+            return SendSingleEmailResponse.FromException(
+                ex,
+                _ClassifyRequestFailedException(ex),
+                _TryGetRetryAfter(ex)
+            );
         }
         catch (Exception ex)
         {
@@ -118,6 +122,31 @@ internal sealed class AzureCommunicationEmailSender(EmailClient client, ILogger<
             && response.Headers.TryGetValue("x-ms-request-id", out var requestId)
             ? requestId
             : null;
+    }
+
+    private static TimeSpan? _TryGetRetryAfter(RequestFailedException exception)
+    {
+        if (exception.GetRawResponse() is not { } response)
+        {
+            return null;
+        }
+
+        if (response.Headers.TryGetValue("Retry-After", out var retryAfter))
+        {
+            return EmailRetryAfterParser.ParseHeaderValue(retryAfter);
+        }
+
+        if (response.Headers.TryGetValue("retry-after-ms", out var retryAfterMs))
+        {
+            return EmailRetryAfterParser.ParseMilliseconds(retryAfterMs);
+        }
+
+        if (response.Headers.TryGetValue("x-ms-retry-after-ms", out var msRetryAfterMs))
+        {
+            return EmailRetryAfterParser.ParseMilliseconds(msRetryAfterMs);
+        }
+
+        return null;
     }
 
     private static EmailFailureKind _ClassifyRequestFailedException(RequestFailedException exception)

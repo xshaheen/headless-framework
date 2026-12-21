@@ -34,7 +34,8 @@ internal sealed class ResendEmailSender(
     string httpClientName,
     IOptionsMonitor<ResendEmailOptions> options,
     string? optionsName,
-    ILogger<ResendEmailSender> logger
+    ILogger<ResendEmailSender> logger,
+    TimeProvider? timeProvider = null
 ) : IEmailSender, IBatchEmailSender
 {
     internal const int MaxBatchSize = 100;
@@ -391,6 +392,7 @@ internal sealed class ResendEmailSender(
 
         var statusCode = response.StatusCode;
         var failureKind = _ClassifyError(statusCode, error?.Name);
+        var retryAfter = _ExtractRetryAfter(response, failureKind, timeProvider);
 
         logger.LogResendRequestRejected((int)statusCode, error?.Name);
 
@@ -401,7 +403,29 @@ internal sealed class ResendEmailSender(
                 $"Resend API request failed with HTTP {(int)statusCode} ({statusCode})."
             );
 
-        return SendSingleEmailResponse.Failed(message, failureKind);
+        return SendSingleEmailResponse.Failed(message, failureKind, retryAfter);
+    }
+
+    private static TimeSpan? _ExtractRetryAfter(
+        HttpResponseMessage response,
+        EmailFailureKind failureKind,
+        TimeProvider? timeProvider
+    )
+    {
+        if (EmailRetryAfterParser.Parse(response.Headers.RetryAfter, timeProvider) is { } retryAfter)
+        {
+            return retryAfter;
+        }
+
+        if (
+            failureKind == EmailFailureKind.RateLimited
+            && response.Headers.TryGetValues("ratelimit-reset", out var resetValues)
+        )
+        {
+            return EmailRetryAfterParser.ParseSeconds(resetValues.FirstOrDefault());
+        }
+
+        return null;
     }
 
     private static EmailFailureKind _ClassifyError(HttpStatusCode statusCode, string? errorName)

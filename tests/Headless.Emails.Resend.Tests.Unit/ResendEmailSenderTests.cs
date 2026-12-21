@@ -502,9 +502,235 @@ public sealed class ResendEmailSenderTests : TestBase
         response.Results.Should().AllSatisfy(r => r.FailureKind.Should().Be(EmailFailureKind.AuthFailure));
     }
 
+    [Fact]
+    public async Task should_surface_retry_after_from_delta_date_and_ratelimit_reset_headers()
+    {
+        var fixedNow = new DateTimeOffset(2026, 12, 21, 16, 0, 0, TimeSpan.Zero);
+        var clock = new FixedTimeProvider(fixedNow);
+
+        // Case 1: Retry-After delta seconds
+        var deltaHandler = new StubHttpMessageHandler(
+            (_, _) =>
+            {
+                var resp = _JsonResponse(
+                    HttpStatusCode.TooManyRequests,
+                    """{"statusCode":429,"name":"rate_limit_exceeded","message":"Slow down"}"""
+                );
+                resp.Headers.TryAddWithoutValidation("Retry-After", "42");
+
+                return Task.FromResult(resp);
+            }
+        );
+        var deltaResponse = await _CreateSender(deltaHandler, timeProvider: clock).SendAsync(_Request(), AbortToken);
+        deltaResponse.FailureKind.Should().Be(EmailFailureKind.RateLimited);
+        deltaResponse.RetryAfter.Should().Be(TimeSpan.FromSeconds(42));
+
+        // Case 2: Retry-After HTTP date (future and past clamped to zero)
+        var dateHandler = new StubHttpMessageHandler(
+            (_, _) =>
+            {
+                var resp = _JsonResponse(
+                    HttpStatusCode.ServiceUnavailable,
+                    """{"statusCode":503,"name":"service_unavailable","message":"Try later"}"""
+                );
+                resp.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(
+                    fixedNow.AddSeconds(90)
+                );
+
+                return Task.FromResult(resp);
+            }
+        );
+        var dateResponse = await _CreateSender(dateHandler, timeProvider: clock).SendAsync(_Request(), AbortToken);
+        dateResponse.RetryAfter.Should().Be(TimeSpan.FromSeconds(90));
+
+        // Case 3: ratelimit-reset fallback on 429 when Retry-After is absent
+        var resetHandler = new StubHttpMessageHandler(
+            (_, _) =>
+            {
+                var resp = _JsonResponse(
+                    HttpStatusCode.TooManyRequests,
+                    """{"statusCode":429,"name":"rate_limit_exceeded","message":"Slow down"}"""
+                );
+                resp.Headers.TryAddWithoutValidation("ratelimit-reset", "15");
+
+                return Task.FromResult(resp);
+            }
+        );
+        var resetResponse = await _CreateSender(resetHandler, timeProvider: clock).SendAsync(_Request(), AbortToken);
+        resetResponse.RetryAfter.Should().Be(TimeSpan.FromSeconds(15));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests, EmailFailureKind.RateLimited)]
+    [InlineData(HttpStatusCode.Unauthorized, EmailFailureKind.AuthFailure)]
+    [InlineData(HttpStatusCode.Forbidden, EmailFailureKind.AuthFailure)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, EmailFailureKind.Transient)]
+    [InlineData(HttpStatusCode.BadRequest, EmailFailureKind.MessageRejected)]
+    [InlineData(HttpStatusCode.Conflict, EmailFailureKind.MessageRejected)]
+    [InlineData(HttpStatusCode.UnprocessableEntity, EmailFailureKind.MessageRejected)]
+    [InlineData(HttpStatusCode.BadGateway, EmailFailureKind.Unknown)]
+    public async Task should_fall_back_to_http_status_classification_for_unknown_error_name(
+        HttpStatusCode statusCode,
+        EmailFailureKind expected
+    )
+    {
+        var handler = new StubHttpMessageHandler(
+            (_, _) =>
+                Task.FromResult(
+                    _JsonResponse(
+                        statusCode,
+                        $$"""{"statusCode":{{(int)statusCode}},"name":"future_unknown_code","message":"failed"}"""
+                    )
+                )
+        );
+
+        var response = await _CreateSender(handler).SendAsync(_Request(), AbortToken);
+
+        response.Success.Should().BeFalse();
+        response.FailureKind.Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task should_preserve_base_url_sub_path_when_building_endpoint_uri()
+    {
+        Uri? capturedUri = null;
+        var handler = new StubHttpMessageHandler(
+            (req, _) =>
+            {
+                capturedUri = req.RequestUri;
+
+                return Task.FromResult(_JsonResponse(HttpStatusCode.OK, """{"id":"msg-sub"}"""));
+            }
+        );
+
+        var sender = _CreateSender(handler, baseUrl: "https://proxy.example.com/resend");
+        var response = await sender.SendAsync(_Request(), AbortToken);
+
+        response.Success.Should().BeTrue();
+        capturedUri.Should().Be(new Uri("https://proxy.example.com/resend/emails"));
+    }
+
+    [Fact]
+    public async Task should_reject_batch_when_derived_chunk_idempotency_key_exceeds_256_chars()
+    {
+        var calls = 0;
+        var handler = new StubHttpMessageHandler(
+            (_, _) =>
+            {
+                calls++;
+
+                return Task.FromResult(_JsonResponse(HttpStatusCode.OK, """{"data":[]}"""));
+            }
+        );
+        var sender = _CreateSender(handler);
+
+        // 255 chars + ":1" (2 chars) = 257 > 256
+        var batch = new SendBatchEmailRequest
+        {
+            Emails = Enumerable.Range(0, 105).Select(i => _Request($"u{i}@example.com")).ToList(),
+            IdempotencyKey = new string('k', 255),
+        };
+
+        var response = await sender.SendBatchAsync(batch, AbortToken);
+
+        calls.Should().Be(0);
+        response.FailureCount.Should().Be(105);
+        response.Results.Should().AllSatisfy(r => r.FailureKind.Should().Be(EmailFailureKind.MessageRejected));
+    }
+
+    [Fact]
+    public async Task should_continue_to_next_chunk_after_transport_failure_on_first_chunk()
+    {
+        var calls = 0;
+        var handler = new StubHttpMessageHandler(
+            (_, _) =>
+            {
+                calls++;
+                if (calls == 1)
+                {
+                    return Task.FromException<HttpResponseMessage>(
+                        new HttpRequestException(HttpRequestError.ConnectionError, "Connection refused")
+                    );
+                }
+
+                var ids = string.Join(',', Enumerable.Range(0, 5).Select(i => $$"""{"id":"ok-{{i}}"}"""));
+
+                return Task.FromResult(_JsonResponse(HttpStatusCode.OK, $$"""{"data":[{{ids}}]}"""));
+            }
+        );
+        var sender = _CreateSender(handler);
+
+        var batch = new SendBatchEmailRequest
+        {
+            Emails = Enumerable.Range(0, 105).Select(i => _Request($"u{i}@example.com")).ToList(),
+        };
+
+        var response = await sender.SendBatchAsync(batch, AbortToken);
+
+        calls.Should().Be(2);
+        response.SuccessCount.Should().Be(5);
+        response.FailureCount.Should().Be(100);
+        response.Results[0].FailureKind.Should().Be(EmailFailureKind.Transient);
+        response.Results[100].Success.Should().BeTrue();
+        response.Results[100].ProviderMessageId.Should().Be("ok-0");
+    }
+
+    [Theory]
+    [InlineData("not-json")]
+    [InlineData("null")]
+    [InlineData("""{"data":[{"id":"id-0"}],"errors":[{"index":1,"message":""}]}""")]
+    public async Task should_handle_malformed_null_or_short_batch_responses_gracefully(string json)
+    {
+        var handler = new StubHttpMessageHandler((_, _) => Task.FromResult(_JsonResponse(HttpStatusCode.OK, json)));
+        var sender = _CreateSender(handler);
+
+        var batch = new SendBatchEmailRequest
+        {
+            Emails = [_Request("a@example.com"), _Request("b@example.com"), _Request("c@example.com")],
+        };
+
+        var response = await sender.SendBatchAsync(batch, AbortToken);
+
+        response.Results.Should().HaveCount(3);
+        response.AllSucceeded.Should().BeFalse();
+
+        if (json.Contains("id-0", StringComparison.Ordinal))
+        {
+            response.Results[0].Success.Should().BeTrue();
+            response.Results[1].FailureKind.Should().Be(EmailFailureKind.MessageRejected);
+            response.Results[2].FailureKind.Should().Be(EmailFailureKind.Unknown);
+        }
+        else
+        {
+            response.Results.Should().AllSatisfy(r => r.FailureKind.Should().Be(EmailFailureKind.Unknown));
+        }
+    }
+
+    [Fact]
+    public async Task should_propagate_caller_cancellation_during_batch_send()
+    {
+        using var cts = new CancellationTokenSource();
+        var handler = new StubHttpMessageHandler(
+            (_, ct) =>
+            {
+                cts.Cancel();
+                ct.ThrowIfCancellationRequested();
+
+                return Task.FromResult(_JsonResponse(HttpStatusCode.OK, """{"data":[]}"""));
+            }
+        );
+        var sender = _CreateSender(handler);
+
+        var act = async () =>
+            await sender.SendBatchAsync(new SendBatchEmailRequest { Emails = [_Request()] }, cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
     private static ResendEmailSender _CreateSender(
         HttpMessageHandler handler,
-        string baseUrl = "https://api.resend.com"
+        string baseUrl = "https://api.resend.com",
+        TimeProvider? timeProvider = null
     )
     {
         var factory = Substitute.For<IHttpClientFactory>();
@@ -518,8 +744,14 @@ public sealed class ResendEmailSenderTests : TestBase
             SetupResend.HttpClientName,
             monitor,
             optionsName: null,
-            NullLogger<ResendEmailSender>.Instance
+            NullLogger<ResendEmailSender>.Instance,
+            timeProvider
         );
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
     }
 
     private static SendSingleEmailRequest _Request(string to = "to@example.com")

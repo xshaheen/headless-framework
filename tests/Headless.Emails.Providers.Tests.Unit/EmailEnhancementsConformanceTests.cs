@@ -393,6 +393,131 @@ public sealed class EmailEnhancementsConformanceTests : TestBase
         }
     }
 
+    [Fact]
+    public void should_cover_retry_after_and_additional_request_validation_edge_cases()
+    {
+        var failed = SendSingleEmailResponse.Failed(
+            "rate limited",
+            EmailFailureKind.RateLimited,
+            TimeSpan.FromSeconds(12)
+        );
+        failed.RetryAfter.Should().Be(TimeSpan.FromSeconds(12));
+
+        var negativeAct = () =>
+            SendSingleEmailResponse.Failed("rate limited", EmailFailureKind.RateLimited, TimeSpan.FromSeconds(-1));
+        negativeAct.Should().Throw<ArgumentOutOfRangeException>();
+
+        (_RichRequest() with { Tags = new Dictionary<string, string>(StringComparer.Ordinal) { [""] = "v" } })
+            .Invoking(static r => r.Validate())
+            .Should()
+            .Throw<ArgumentException>();
+
+        (_RichRequest() with { Attachments = [null!] })
+            .Invoking(static r => r.Validate())
+            .Should()
+            .Throw<ArgumentNullException>();
+
+        (
+            _RichRequest() with
+            {
+                Attachments =
+                [
+                    new EmailRequestAttachment
+                    {
+                        Name = "a.png",
+                        File = new byte[] { 1 },
+                        ContentId = "   ",
+                    },
+                ],
+            }
+        )
+            .Invoking(static r => r.Validate())
+            .Should()
+            .Throw<ArgumentException>();
+
+        new SendBatchEmailRequest { Emails = null! }
+            .Invoking(static r => r.Validate())
+            .Should()
+            .Throw<ArgumentNullException>();
+
+        new SendBatchEmailRequest { Emails = [_RichRequest(), null!] }
+            .Invoking(static r => r.Validate())
+            .Should()
+            .Throw<ArgumentNullException>();
+
+        var now = new DateTimeOffset(2026, 12, 21, 16, 0, 0, TimeSpan.Zero);
+        var clock = new FixedTimeProvider(now);
+        EmailRetryAfterParser.ParseHeaderValue(null, clock).Should().BeNull();
+        EmailRetryAfterParser.ParseHeaderValue("invalid", clock).Should().BeNull();
+        EmailRetryAfterParser.ParseHeaderValue("2026-12-21T16:01:00Z", clock).Should().Be(TimeSpan.FromSeconds(60));
+        EmailRetryAfterParser.ParseHeaderValue("2026-12-21T15:59:00Z", clock).Should().Be(TimeSpan.Zero);
+        EmailRetryAfterParser.ParseSeconds("invalid").Should().BeNull();
+        EmailRetryAfterParser.ParseMilliseconds("invalid").Should().BeNull();
+        EmailRetryAfterParser.Parse(null, clock).Should().BeNull();
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+    }
+
+    [Fact]
+    public async Task should_short_circuit_mailkit_batch_on_auth_failure_and_propagate_cancellation()
+    {
+        using var authClient = new FakeAuthFailingSmtpClient();
+
+        var options = new MailkitSmtpOptions
+        {
+            Server = "smtp.example.com",
+            Port = 587,
+            User = "user",
+            Password = "bad",
+            SocketOptions = SecureSocketOptions.None,
+        };
+        var monitor = Substitute.For<IOptionsMonitor<MailkitSmtpOptions>>();
+        monitor.Get(Arg.Any<string?>()).Returns(options);
+
+        var pool = Substitute.For<ObjectPool<SmtpClient>>();
+        pool.Get().Returns(authClient);
+
+        var sender = new MailkitEmailSender(pool, monitor, optionsName: null, NullLogger<MailkitEmailSender>.Instance);
+        var batch = new SendBatchEmailRequest { Emails = [_RichRequest(), _RichRequest(), _RichRequest()] };
+
+        var response = await sender.SendBatchAsync(batch, AbortToken);
+
+        response.FailureCount.Should().Be(3);
+        response.Results.Should().AllSatisfy(r => r.FailureKind.Should().Be(EmailFailureKind.AuthFailure));
+        pool.Received(1).Get();
+
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var cancelAct = async () => await sender.SendBatchAsync(batch, cts.Token);
+        await cancelAct.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    private sealed class FakeAuthFailingSmtpClient : SmtpClient
+    {
+        public override Task ConnectAsync(
+            string host,
+            int port = 0,
+            SecureSocketOptions options = SecureSocketOptions.Auto,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return Task.CompletedTask;
+        }
+
+        public override Task AuthenticateAsync(
+            Encoding encoding,
+            ICredentials credentials,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return Task.FromException(new AuthenticationException("535 Authentication failed"));
+        }
+    }
+
     private static SendSingleEmailRequest _RichRequest()
     {
         return new SendSingleEmailRequest

@@ -169,6 +169,67 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData("Retry-After", "30", 30_000)]
+    [InlineData("retry-after-ms", "2500", 2_500)]
+    [InlineData("x-ms-retry-after-ms", "1500", 1_500)]
+    public async Task should_surface_retry_after_from_raw_response_headers_on_request_failed(
+        string headerName,
+        string headerValue,
+        int expectedMilliseconds
+    )
+    {
+        using var rawResponse = new FakeAzureResponse(
+            429,
+            "Too Many Requests",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [headerName] = headerValue }
+        );
+        var exception = new RequestFailedException(rawResponse);
+        var sender = new AzureCommunicationEmailSender(new FakeEmailClient(_ => throw exception), _logger);
+
+        var response = await sender.SendAsync(_Request(), AbortToken);
+
+        response.Success.Should().BeFalse();
+        response.FailureKind.Should().Be(EmailFailureKind.RateLimited);
+        response.RetryAfter.Should().Be(TimeSpan.FromMilliseconds(expectedMilliseconds));
+    }
+
+    private sealed class FakeAzureResponse(int status, string reasonPhrase, Dictionary<string, string> headers)
+        : Response
+    {
+        public override int Status => status;
+
+        public override string ReasonPhrase => reasonPhrase;
+
+        public override Stream? ContentStream { get; set; }
+
+        public override string ClientRequestId { get; set; } = string.Empty;
+
+        public override void Dispose() { }
+
+        protected override bool ContainsHeader(string name) => headers.ContainsKey(name);
+
+        protected override IEnumerable<Azure.Core.HttpHeader> EnumerateHeaders() =>
+            headers.Select(static kvp => new Azure.Core.HttpHeader(kvp.Key, kvp.Value));
+
+        protected override bool TryGetHeader(string name, [NotNullWhen(true)] out string? value) =>
+            headers.TryGetValue(name, out value);
+
+        protected override bool TryGetHeaderValues(string name, [NotNullWhen(true)] out IEnumerable<string>? values)
+        {
+            if (headers.TryGetValue(name, out var value))
+            {
+                values = [value];
+
+                return true;
+            }
+
+            values = null;
+
+            return false;
+        }
+    }
+
     private void _AssertLogsHaveNoAddress()
     {
         foreach (var message in _logs.Entries.Select(static e => e.Message))
