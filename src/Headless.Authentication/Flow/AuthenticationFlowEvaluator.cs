@@ -7,12 +7,12 @@ namespace Headless.Authentication;
 
 internal sealed class AuthenticationFlowEvaluator(
     TimeProvider timeProvider,
-    IOptions<SignInFlowPolicyOptions> optionsAccessor,
+    IOptionsMonitor<SignInFlowPolicyOptions> optionsMonitor,
     IEnumerable<ISignInFlowPolicy> customPolicies
 ) : IAuthenticationFlowEvaluator
 {
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
-    private readonly SignInFlowPolicyOptions _options = Argument.IsNotNull(optionsAccessor).Value;
+    private readonly IOptionsMonitor<SignInFlowPolicyOptions> _optionsMonitor = Argument.IsNotNull(optionsMonitor);
     private readonly IReadOnlyList<ISignInFlowPolicy> _customPolicies = [.. Argument.IsNotNull(customPolicies)];
 
     public async Task<FlowEvaluationResult> EvaluateAsync(
@@ -22,37 +22,49 @@ internal sealed class AuthenticationFlowEvaluator(
     {
         Argument.IsNotNull(context);
 
+        var options = _optionsMonitor.CurrentValue;
         var proofs = context.Session?.FactorProofs ?? context.Subject?.Proofs ?? [];
         var achievedAssurance = VerifiedSubject.ComputeAssuranceLevel(proofs);
 
-        // 1. Role-based MFA requirement
-        if (_options.RolesRequiringMfa.Count > 0)
+        // 1. Role-based and account-type-based MFA requirement
+        var requiresMfa = false;
+
+        if (options.RolesRequiringMfa.Count > 0)
         {
             var roles = context.Roles.Count > 0 ? context.Roles : (context.Subject?.Roles ?? []);
-            var requiresMfa = false;
 
             foreach (var role in roles)
             {
-                if (_options.RolesRequiringMfa.Contains(role))
+                if (options.RolesRequiringMfa.Contains(role))
                 {
                     requiresMfa = true;
                     break;
                 }
             }
+        }
 
-            if (requiresMfa && achievedAssurance < _options.RoleMfaAssuranceLevel)
+        if (!requiresMfa && options.AccountTypesRequiringMfa.Count > 0)
+        {
+            var accountType = context.AccountType ?? context.Session?.AccountType ?? context.Subject?.AccountType;
+
+            if (!string.IsNullOrWhiteSpace(accountType) && options.AccountTypesRequiringMfa.Contains(accountType))
             {
-                return FlowEvaluationResult.RequireMfa(
-                    _options.RoleMfaAssuranceLevel,
-                    reason: "Multi-factor authentication is required for this role."
-                );
+                requiresMfa = true;
             }
+        }
+
+        if (requiresMfa && achievedAssurance < options.RoleMfaAssuranceLevel)
+        {
+            return FlowEvaluationResult.RequireMfa(
+                options.RoleMfaAssuranceLevel,
+                reason: "Multi-factor authentication is required for this role or account type."
+            );
         }
 
         // 2. Step-up requirement (evaluated against per-factor proof timestamps, never session creation time)
         if (context.Requirement is { } requirement)
         {
-            var maxAge = requirement.MaxAge ?? _options.DefaultStepUpMaxAge;
+            var maxAge = requirement.MaxAge ?? options.DefaultStepUpMaxAge;
             var now = _timeProvider.GetUtcNow();
             var cutoff = maxAge.HasValue ? now - maxAge.Value : (DateTimeOffset?)null;
 

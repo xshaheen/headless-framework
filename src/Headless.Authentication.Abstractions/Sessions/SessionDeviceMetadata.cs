@@ -9,4 +9,7 @@ public sealed record SessionDeviceMetadata
     public string? IpAddress { get; init; }
     public string? UserAgent { get; init; }
     public string? DeviceName { get; init; }
+
+    /// <summary>Optional extensible device/client attributes (e.g., fingerprint, geo region) preserved across refreshes.</summary>
+    public IReadOnlyDictionary<string, string>? Properties { get; init; }
 }

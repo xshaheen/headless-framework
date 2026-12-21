@@ -29,16 +29,24 @@ internal static class SqlServerAuthenticationSchemaContribution
         var challengesPk = dialect.Quote("PK_" + options.ChallengesTableName);
         var challengesTargetIdxName = "IX_" + options.ChallengesTableName + "_PurposeTarget";
         var challengesTargetIdx = dialect.Quote(challengesTargetIdxName);
+        var challengesSubjectIdxName = "IX_" + options.ChallengesTableName + "_PurposeSubject";
+        var challengesSubjectIdx = dialect.Quote(challengesSubjectIdxName);
         var challengesExpiresIdxName = "IX_" + options.ChallengesTableName + "_ExpiresAt";
         var challengesExpiresIdx = dialect.Quote(challengesExpiresIdxName);
 
         var sessionsPk = dialect.Quote("PK_" + options.SessionsTableName);
         var sessionsSubjectIdxName = "IX_" + options.SessionsTableName + "_SubjectId";
         var sessionsSubjectIdx = dialect.Quote(sessionsSubjectIdxName);
+        var sessionsAccountIdxName = "IX_" + options.SessionsTableName + "_SubjectAccount";
+        var sessionsAccountIdx = dialect.Quote(sessionsAccountIdxName);
         var sessionsImpersonatorIdxName = "IX_" + options.SessionsTableName + "_Impersonator";
         var sessionsImpersonatorIdx = dialect.Quote(sessionsImpersonatorIdxName);
         var sessionsAbsoluteIdxName = "IX_" + options.SessionsTableName + "_AbsoluteExpiresAt";
         var sessionsAbsoluteIdx = dialect.Quote(sessionsAbsoluteIdxName);
+        var sessionsIdleIdxName = "IX_" + options.SessionsTableName + "_IdleExpiresAt";
+        var sessionsIdleIdx = dialect.Quote(sessionsIdleIdxName);
+        var sessionsRevokedIdxName = "IX_" + options.SessionsTableName + "_RevokedAt";
+        var sessionsRevokedIdx = dialect.Quote(sessionsRevokedIdxName);
 
         var sql = $"""
             IF OBJECT_ID(N'{challengesObject}', N'U') IS NULL
@@ -55,6 +63,7 @@ internal static class SqlServerAuthenticationSchemaContribution
                     {c.CreatedAt} datetimeoffset(7) NOT NULL,
                     {c.ExpiresAt} datetimeoffset(7) NOT NULL,
                     {c.ConsumedAt} datetimeoffset(7) NULL,
+                    {c.RevokedAt} datetimeoffset(7) NULL,
                     {c.MetadataJson} nvarchar(max) NULL,
                     CONSTRAINT {challengesPk} PRIMARY KEY NONCLUSTERED ({c.ChallengeId})
                 );
@@ -62,6 +71,11 @@ internal static class SqlServerAuthenticationSchemaContribution
             IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{challengesTargetIdxName}' AND object_id = OBJECT_ID(N'{challengesObject}'))
                 CREATE INDEX {challengesTargetIdx}
                     ON {challengesTable} ({c.Purpose} ASC, {c.Target} ASC, {c.CreatedAt} DESC);
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{challengesSubjectIdxName}' AND object_id = OBJECT_ID(N'{challengesObject}'))
+                CREATE INDEX {challengesSubjectIdx}
+                    ON {challengesTable} ({c.Purpose} ASC, {c.SubjectId} ASC)
+                    WHERE {c.SubjectId} IS NOT NULL;
 
             IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{challengesExpiresIdxName}' AND object_id = OBJECT_ID(N'{challengesObject}'))
                 CREATE INDEX {challengesExpiresIdx}
@@ -72,8 +86,10 @@ internal static class SqlServerAuthenticationSchemaContribution
                     {s.SessionId} uniqueidentifier NOT NULL,
                     {s.TenantId} nvarchar({SessionFieldLimits.TenantIdMaxLength}) COLLATE {_KeyCollation} NULL,
                     {s.SubjectId} nvarchar({SessionFieldLimits.SubjectIdMaxLength}) COLLATE {_KeyCollation} NOT NULL,
+                    {s.AccountId} nvarchar({SessionFieldLimits.AccountIdMaxLength}) COLLATE {_KeyCollation} NULL,
                     {s.AccountType} nvarchar({SessionFieldLimits.AccountTypeMaxLength}) COLLATE {_KeyCollation} NULL,
                     {s.LifetimeClass} smallint NOT NULL,
+                    {s.AllowRefresh} bit NOT NULL DEFAULT 1,
                     {s.SessionSalt} binary(32) NOT NULL,
                     {s.KeyId} nvarchar({SessionFieldLimits.KeyIdMaxLength}) COLLATE {_KeyCollation} NOT NULL,
                     {s.Generation} bigint NOT NULL,
@@ -83,18 +99,26 @@ internal static class SqlServerAuthenticationSchemaContribution
                     {s.AbsoluteExpiresAt} datetimeoffset(7) NOT NULL,
                     {s.RevokedAt} datetimeoffset(7) NULL,
                     {s.RevocationReason} smallint NULL,
+                    {s.RevocationDetail} nvarchar({SessionFieldLimits.RevocationDetailMaxLength}) NULL,
+                    {s.RevokedBySubjectId} nvarchar({SessionFieldLimits.SubjectIdMaxLength}) COLLATE {_KeyCollation} NULL,
                     {s.FactorProofsJson} nvarchar(max) NOT NULL,
                     {s.ImpersonatorSessionId} uniqueidentifier NULL,
                     {s.ImpersonatorSubjectId} nvarchar({SessionFieldLimits.SubjectIdMaxLength}) COLLATE {_KeyCollation} NULL,
                     {s.ImpersonationReason} nvarchar({SessionFieldLimits.ImpersonationReasonMaxLength}) NULL,
                     {s.ActorChainJson} nvarchar(max) NULL,
                     {s.DeviceMetadataJson} nvarchar(max) NULL,
+                    {s.MetadataJson} nvarchar(max) NULL,
                     CONSTRAINT {sessionsPk} PRIMARY KEY NONCLUSTERED ({s.SessionId})
                 );
 
             IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{sessionsSubjectIdxName}' AND object_id = OBJECT_ID(N'{sessionsObject}'))
                 CREATE INDEX {sessionsSubjectIdx}
                     ON {sessionsTable} ({s.SubjectId} ASC, {s.CreatedAt} DESC);
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{sessionsAccountIdxName}' AND object_id = OBJECT_ID(N'{sessionsObject}'))
+                CREATE INDEX {sessionsAccountIdx}
+                    ON {sessionsTable} ({s.SubjectId} ASC, {s.AccountId} ASC, {s.CreatedAt} DESC)
+                    WHERE {s.AccountId} IS NOT NULL;
 
             IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{sessionsImpersonatorIdxName}' AND object_id = OBJECT_ID(N'{sessionsObject}'))
                 CREATE INDEX {sessionsImpersonatorIdx}
@@ -104,6 +128,15 @@ internal static class SqlServerAuthenticationSchemaContribution
             IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{sessionsAbsoluteIdxName}' AND object_id = OBJECT_ID(N'{sessionsObject}'))
                 CREATE INDEX {sessionsAbsoluteIdx}
                     ON {sessionsTable} ({s.AbsoluteExpiresAt} ASC);
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{sessionsIdleIdxName}' AND object_id = OBJECT_ID(N'{sessionsObject}'))
+                CREATE INDEX {sessionsIdleIdx}
+                    ON {sessionsTable} ({s.IdleExpiresAt} ASC);
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{sessionsRevokedIdxName}' AND object_id = OBJECT_ID(N'{sessionsObject}'))
+                CREATE INDEX {sessionsRevokedIdx}
+                    ON {sessionsTable} ({s.RevokedAt} ASC)
+                    WHERE {s.RevokedAt} IS NOT NULL;
             """;
 
         return new SchemaContribution(

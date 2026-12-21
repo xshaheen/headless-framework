@@ -23,6 +23,12 @@ public sealed class ChallengeOptions
     /// <summary>Default random byte length for opaque tokens (magic links, invitations). Defaults to 32 bytes.</summary>
     public int DefaultOpaqueTokenByteLength { get; set; } = 32;
 
+    /// <summary>
+    /// How long consumed, revoked, or expired challenges are retained before <see cref="IChallengeService.PurgeExpiredAsync"/>
+    /// deletes them (useful for security auditing). Defaults to <see cref="TimeSpan.Zero"/> (eligible immediately).
+    /// </summary>
+    public TimeSpan ConsumedRetention { get; set; } = TimeSpan.Zero;
+
     /// <summary>Identifier of the active HMAC pepper key. Defaults to <c>"v1"</c>.</summary>
     public string ActiveKeyId { get; set; } = "v1";
 
@@ -46,6 +52,7 @@ internal sealed class ChallengeOptionsValidator : AbstractValidator<ChallengeOpt
         RuleFor(x => x.DefaultMaxAttempts).InclusiveBetween(1, 100);
         RuleFor(x => x.DefaultNumericCodeLength).InclusiveBetween(4, 12);
         RuleFor(x => x.DefaultOpaqueTokenByteLength).InclusiveBetween(16, 64);
+        RuleFor(x => x.ConsumedRetention).GreaterThanOrEqualTo(TimeSpan.Zero);
         RuleFor(x => x.ActiveKeyId)
             .NotEmpty()
             .MaximumLength(ChallengeFieldLimits.KeyIdMaxLength)

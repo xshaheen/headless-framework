@@ -1,24 +1,55 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Security.Claims;
+using Headless.Authentication.AspNetCore;
 using Headless.Checks;
 using Headless.Security;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Authentication;
 
+#pragma warning disable MA0048 // Topic file: structured failure reason paired with StepUpAuthorizationHandler.
+
+/// <summary>
+/// Structured authorization failure reason emitted by Headless step-up and impersonation-guard handlers so custom
+/// <c>IAuthorizationMiddlewareResultHandler</c> implementations can return typed problem details without parsing
+/// localized error strings.
+/// </summary>
+[PublicAPI]
+public sealed class StepUpAuthorizationFailureReason(
+    IAuthorizationHandler handler,
+    string errorCode,
+    string message,
+    FlowEvaluationResult? evaluationResult = null
+) : AuthorizationFailureReason(handler, message)
+{
+    /// <summary>Machine-readable error code (e.g., <c>auth:step_up_required</c>, <c>auth:impersonation_not_allowed</c>).</summary>
+    public string ErrorCode { get; } = Argument.IsNotNullOrWhiteSpace(errorCode);
+
+    /// <summary>Optional flow evaluation details describing the missing assurance level, methods, or freshness.</summary>
+    public FlowEvaluationResult? EvaluationResult { get; } = evaluationResult;
+}
+
 /// <summary>
 /// Evaluates <see cref="StepUpAuthorizationRequirement"/> against the authoritative session's per-factor proof
-/// timestamps (when <see cref="ISessionStore"/> is registered and <c>sid</c> is present) or against the JWT's
-/// <c>amr</c>, <c>acr</c>, and <c>auth_time</c> claims. Fails with <see cref="AuthorizationFailureReason"/> carrying
-/// the localized step-up message.
+/// timestamps (when <see cref="ISessionStore"/> is registered, <c>sid</c> is present, and
+/// <see cref="HeadlessAuthenticationAspNetCoreOptions.StepUpValidationMode"/> allows store reads) or against the JWT's
+/// <c>amr</c>, <c>acr</c>, and <c>auth_time</c> claims. Fails with <see cref="StepUpAuthorizationFailureReason"/>.
 /// </summary>
-internal sealed class StepUpAuthorizationHandler(IServiceProvider serviceProvider, TimeProvider timeProvider)
-    : IAuthorizationHandler
+internal sealed class StepUpAuthorizationHandler(
+    IServiceProvider serviceProvider,
+    TimeProvider timeProvider,
+    IOptionsMonitor<HeadlessAuthenticationAspNetCoreOptions>? optionsMonitor = null,
+    IHttpContextAccessor? httpContextAccessor = null
+) : IAuthorizationHandler
 {
     private readonly IServiceProvider _serviceProvider = Argument.IsNotNull(serviceProvider);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
+    private readonly IOptionsMonitor<HeadlessAuthenticationAspNetCoreOptions>? _optionsMonitor = optionsMonitor;
+    private readonly IHttpContextAccessor? _httpContextAccessor = httpContextAccessor;
 
     public async Task HandleAsync(AuthorizationHandlerContext context)
     {
@@ -43,26 +74,36 @@ internal sealed class StepUpAuthorizationHandler(IServiceProvider serviceProvide
             return;
         }
 
-        var sessionStore = _serviceProvider.GetService<ISessionStore>();
+        var cancellationToken = (context.Resource as HttpContext)?.RequestAborted
+            ?? _httpContextAccessor?.HttpContext?.RequestAborted
+            ?? CancellationToken.None;
+
+        var validationMode = _optionsMonitor?.CurrentValue.StepUpValidationMode
+            ?? StepUpValidationMode.StoreWhenAvailable;
+        var sessionStore =
+            validationMode == StepUpValidationMode.StoreWhenAvailable
+                ? _serviceProvider.GetService<ISessionStore>()
+                : null;
         SessionRecord? session = null;
 
         if (sessionStore is not null && context.User.TryGetSessionId(out var sessionId))
         {
-            var isActive = await sessionStore.IsActiveAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+            session = await sessionStore.GetActiveAsync(sessionId, cancellationToken).ConfigureAwait(false);
 
-            if (!isActive)
+            if (session is null)
             {
-                context.Fail(new AuthorizationFailureReason(this, AuthenticationErrors.SessionInactive().Description));
+                var error = context.User.IsImpersonating()
+                    ? AuthenticationErrors.ImpersonationInactive()
+                    : AuthenticationErrors.SessionInactive();
+                context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Description));
                 return;
             }
-
-            var stored = await sessionStore.GetAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
-            session = stored?.Session;
         }
 
         var evaluator = _serviceProvider.GetService<IAuthenticationFlowEvaluator>();
-        var subjectFromClaims = session is null ? _BuildSubjectFromClaims(context.User, _timeProvider) : null;
+        var subjectFromClaims = session is null ? _BuildSubjectFromClaims(context.User) : null;
         var roles = context.User.FindAll(UserClaimTypes.Roles).Select(static c => c.Value).ToArray();
+        var accountType = session?.AccountType ?? context.User.FindFirst(UserClaimTypes.AccountType)?.Value;
 
         foreach (var requirement in requirements)
         {
@@ -74,10 +115,11 @@ internal sealed class StepUpAuthorizationHandler(IServiceProvider serviceProvide
                             Session = session,
                             Subject = subjectFromClaims,
                             Roles = roles,
+                            AccountType = accountType,
                             Requirement = requirement.Requirement,
-                            TenantId = context.User.FindFirst(UserClaimTypes.TenantId)?.Value,
+                            TenantId = session?.TenantId ?? context.User.FindFirst(UserClaimTypes.TenantId)?.Value,
                         },
-                        CancellationToken.None
+                        cancellationToken
                     )
                     .ConfigureAwait(false)
                 : _EvaluateInline(session, subjectFromClaims, requirement.Requirement, _timeProvider);
@@ -88,12 +130,13 @@ internal sealed class StepUpAuthorizationHandler(IServiceProvider serviceProvide
             }
             else
             {
-                context.Fail(new AuthorizationFailureReason(this, AuthenticationErrors.StepUpRequired().Description));
+                var error = AuthenticationErrors.StepUpRequired();
+                context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Description, decision));
             }
         }
     }
 
-    private static VerifiedSubject _BuildSubjectFromClaims(ClaimsPrincipal principal, TimeProvider timeProvider)
+    private static VerifiedSubject _BuildSubjectFromClaims(ClaimsPrincipal principal)
     {
         var subjectId = principal.FindFirst(JwtClaimTypes.Subject)?.Value
             ?? principal.FindFirst(UserClaimTypes.UserId)?.Value
@@ -102,6 +145,8 @@ internal sealed class StepUpAuthorizationHandler(IServiceProvider serviceProvide
         var acr = principal.FindFirst(JwtClaimTypes.AuthenticationContextClassReference)?.Value;
         var assurance = _ParseAcr(acr);
 
+        // Fail closed on missing or unparseable auth_time: keep DateTimeOffset.MinValue so MaxAge checks never
+        // falsely pass by synthesizing the current wall-clock time.
         var authTimeClaim = principal.FindFirst(JwtClaimTypes.AuthenticationTime)?.Value;
         var provedAt = long.TryParse(authTimeClaim, CultureInfo.InvariantCulture, out var epoch)
             ? DateTimeOffset.FromUnixTimeSeconds(epoch)
@@ -117,7 +162,7 @@ internal sealed class StepUpAuthorizationHandler(IServiceProvider serviceProvide
                 {
                     Method = method,
                     AssuranceLevel = assurance,
-                    ProvedAt = provedAt == DateTimeOffset.MinValue ? timeProvider.GetUtcNow() : provedAt,
+                    ProvedAt = provedAt,
                 }
             );
         }
@@ -129,7 +174,7 @@ internal sealed class StepUpAuthorizationHandler(IServiceProvider serviceProvide
                 {
                     Method = AuthenticationMethodNames.External,
                     AssuranceLevel = assurance,
-                    ProvedAt = provedAt == DateTimeOffset.MinValue ? timeProvider.GetUtcNow() : provedAt,
+                    ProvedAt = provedAt,
                 }
             );
         }
@@ -138,6 +183,8 @@ internal sealed class StepUpAuthorizationHandler(IServiceProvider serviceProvide
         {
             SubjectId = subjectId,
             TenantId = principal.FindFirst(UserClaimTypes.TenantId)?.Value,
+            AccountId = principal.FindFirst(UserClaimTypes.AccountId)?.Value,
+            AccountType = principal.FindFirst(UserClaimTypes.AccountType)?.Value,
             Roles = [.. principal.FindAll(UserClaimTypes.Roles).Select(static c => c.Value)],
             Proofs = proofs,
         };

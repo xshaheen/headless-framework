@@ -6,8 +6,11 @@ namespace Headless.Authentication;
 [PublicAPI]
 public sealed record PasswordCredential
 {
-    /// <summary>User identifier (username, email, or phone depending on the configured user lookup).</summary>
-    public required string Identifier { get; init; }
+    /// <summary>User identifier (username, email, or phone depending on the configured user lookup). Ignored if <see cref="SubjectId"/> is set.</summary>
+    public string? Identifier { get; init; }
+
+    /// <summary>Optional direct subject/user id lookup (useful for step-up re-authentication of a known user).</summary>
+    public string? SubjectId { get; init; }
 
     /// <summary>Plaintext password to verify.</summary>
     public required string Password { get; init; }

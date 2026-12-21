@@ -45,6 +45,16 @@ public static class HeadlessAuthenticationPolicyBuilderExtensions
 
             return builder;
         }
+
+        /// <summary>Adds a <see cref="DisallowImpersonationRequirement"/> rejecting callers with an <c>act</c> claim.</summary>
+        public AuthorizationPolicyBuilder RequireNonImpersonatedSession()
+        {
+            Argument.IsNotNull(builder);
+
+            builder.RequireAuthenticatedUser();
+            builder.AddRequirements(new DisallowImpersonationRequirement());
+            return builder;
+        }
     }
 }
 
@@ -69,6 +79,14 @@ public static class HeadlessAuthenticationEndpointConventionExtensions
                 policy.RequireStepUp(minimumAssurance, maxAge, requireAllMethods, requiredMethods)
             );
         }
+
+        /// <summary>Rejects callers acting through an impersonation session (carrying an RFC 8693 <c>act</c> claim).</summary>
+        public TBuilder RequireNonImpersonatedSession()
+        {
+            Argument.IsNotNull(builder);
+
+            return builder.RequireAuthorization(static policy => policy.RequireNonImpersonatedSession());
+        }
     }
 }
 
@@ -79,10 +97,13 @@ public static class HeadlessAuthenticationEndpointRouteBuilderExtensions
     extension(IEndpointRouteBuilder endpoints)
     {
         /// <summary>
-        /// Maps a public GET JWKS endpoint serving <see cref="IJwksProvider.GetJwksAsync"/> (asymmetric public keys
-        /// only; symmetric secrets are never published).
+        /// Maps a public GET JWKS endpoint serving <see cref="IJwksProvider.GetJwksAsync"/> for the default or named
+        /// JWT <paramref name="realm"/> (asymmetric public keys only; symmetric secrets are never published).
         /// </summary>
-        public IEndpointConventionBuilder MapHeadlessJwks(string pattern = "/.well-known/jwks.json")
+        public IEndpointConventionBuilder MapHeadlessJwks(
+            string pattern = "/.well-known/jwks.json",
+            string? realm = null
+        )
         {
             Argument.IsNotNull(endpoints);
             Argument.IsNotNullOrWhiteSpace(pattern);
@@ -90,9 +111,9 @@ public static class HeadlessAuthenticationEndpointRouteBuilderExtensions
             return endpoints
                 .MapGet(
                     pattern,
-                    static async (IJwksProvider provider, HttpContext context, CancellationToken cancellationToken) =>
+                    async (IJwksProvider provider, HttpContext context, CancellationToken cancellationToken) =>
                     {
-                        var document = await provider.GetJwksAsync(cancellationToken).ConfigureAwait(false);
+                        var document = await provider.GetJwksAsync(realm, cancellationToken).ConfigureAwait(false);
                         context.Response.Headers.CacheControl = "public, max-age=300";
                         return Results.Json(document);
                     }

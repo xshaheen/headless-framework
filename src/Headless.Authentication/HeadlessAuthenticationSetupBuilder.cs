@@ -40,6 +40,12 @@ public sealed class HeadlessAuthenticationSetupBuilder
     internal IConfiguration? FlowPolicyConfiguration { get; private set; }
     internal Action<SignInFlowPolicyOptions>? FlowPolicyConfigurator { get; private set; }
 
+    internal List<(
+        string Realm,
+        IConfiguration? Configuration,
+        Action<JwtTokenOptions>? Configure
+    )> JwtRealms { get; } = [];
+
     internal IList<IAuthenticationProviderOptionsExtension> StorageExtensions { get; } = [];
     internal IList<IAuthenticationProviderOptionsExtension> FeatureExtensions { get; } = [];
 
@@ -139,6 +145,29 @@ public sealed class HeadlessAuthenticationSetupBuilder
         return this;
     }
 
+    /// <summary>
+    /// Registers an isolated named JWT realm (e.g., <c>"admin"</c> alongside the default tenant realm) with its own
+    /// issuer, audiences, signing keys, and JWKS endpoint.
+    /// </summary>
+    public HeadlessAuthenticationSetupBuilder AddJwtRealm(string realm, Action<JwtTokenOptions> configure)
+    {
+        Argument.IsNotNullOrWhiteSpace(realm);
+        Argument.IsNotNull(configure);
+        JwtTokensEnabled = true;
+        JwtRealms.Add((realm, null, configure));
+        return this;
+    }
+
+    /// <summary>Registers an isolated named JWT realm bound from <paramref name="configuration"/>.</summary>
+    public HeadlessAuthenticationSetupBuilder AddJwtRealm(string realm, IConfiguration configuration)
+    {
+        Argument.IsNotNullOrWhiteSpace(realm);
+        Argument.IsNotNull(configuration);
+        JwtTokensEnabled = true;
+        JwtRealms.Add((realm, configuration, null));
+        return this;
+    }
+
     /// <summary>Configures built-in sign-in and step-up flow policy rules.</summary>
     public HeadlessAuthenticationSetupBuilder AddFlowPolicy(Action<SignInFlowPolicyOptions> configure)
     {
@@ -195,6 +224,29 @@ public sealed class HeadlessAuthenticationSetupBuilder
     {
         FlowPolicyEnabled = true;
         Services.TryAddEnumerable(ServiceDescriptor.Scoped<ISignInFlowPolicy, TPolicy>());
+        return this;
+    }
+
+    /// <summary>
+    /// Registers a scoped <see cref="ISessionRefreshValidator"/> evaluated after HMAC verification and before rotation
+    /// commits.
+    /// </summary>
+    public HeadlessAuthenticationSetupBuilder AddRefreshValidator<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TValidator
+    >()
+        where TValidator : class, ISessionRefreshValidator
+    {
+        Services.TryAddEnumerable(ServiceDescriptor.Scoped<ISessionRefreshValidator, TValidator>());
+        return this;
+    }
+
+    /// <summary>Registers a scoped <see cref="ISessionLifecycleHook"/> notified on session transitions.</summary>
+    public HeadlessAuthenticationSetupBuilder AddLifecycleHook<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THook
+    >()
+        where THook : class, ISessionLifecycleHook
+    {
+        Services.TryAddEnumerable(ServiceDescriptor.Scoped<ISessionLifecycleHook, THook>());
         return this;
     }
 

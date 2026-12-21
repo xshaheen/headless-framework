@@ -13,20 +13,27 @@ internal sealed class SessionManager(
     ISessionStore store,
     IAccessTokenIssuer accessTokenIssuer,
     IGuidGenerator guidGenerator,
-    IOptions<SessionOptions> optionsAccessor,
+    TimeProvider timeProvider,
+    IOptionsMonitor<SessionOptions> optionsMonitor,
+    IEnumerable<ISessionRefreshValidator> refreshValidators,
+    IEnumerable<ISessionLifecycleHook> lifecycleHooks,
     ILogger<SessionManager> logger
 ) : ISessionManager
 {
     private readonly ISessionStore _store = Argument.IsNotNull(store);
     private readonly IAccessTokenIssuer _accessTokenIssuer = Argument.IsNotNull(accessTokenIssuer);
     private readonly IGuidGenerator _guidGenerator = Argument.IsNotNull(guidGenerator);
-    private readonly SessionOptions _options = Argument.IsNotNull(optionsAccessor).Value;
+    private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
+    private readonly IOptionsMonitor<SessionOptions> _optionsMonitor = Argument.IsNotNull(optionsMonitor);
+    private readonly IReadOnlyList<ISessionRefreshValidator> _refreshValidators =
+    [
+        .. Argument.IsNotNull(refreshValidators),
+    ];
+    private readonly IReadOnlyList<ISessionLifecycleHook> _lifecycleHooks = [.. Argument.IsNotNull(lifecycleHooks)];
     private readonly ILogger<SessionManager> _logger = Argument.IsNotNull(logger);
-    private readonly SecretKeyRing _keyRing = new(
-        optionsAccessor.Value.ActiveKeyId,
-        optionsAccessor.Value.Pepper,
-        optionsAccessor.Value.PreviousPeppers
-    );
+
+    private static SecretKeyRing _CreateKeyRing(SessionOptions options) =>
+        new(options.ActiveKeyId, options.Pepper, options.PreviousPeppers);
 
     public async Task<SessionIssued> IssueAsync(
         SessionIssueRequest request,
@@ -35,30 +42,52 @@ internal sealed class SessionManager(
     {
         Argument.IsNotNull(request);
         Argument.IsNotNull(request.Subject);
-        Argument.IsNotNullOrWhiteSpace(request.Subject.SubjectId);
-        Argument.IsPortableKey(request.Subject.SubjectId);
-        Argument.IsLessThanOrEqualTo(request.Subject.SubjectId.Length, SessionFieldLimits.SubjectIdMaxLength);
+        _ValidatePortableRequired(
+            request.Subject.SubjectId,
+            SessionFieldLimits.SubjectIdMaxLength,
+            nameof(request.Subject.SubjectId)
+        );
+        _ValidatePortableOptional(
+            request.Subject.TenantId,
+            SessionFieldLimits.TenantIdMaxLength,
+            nameof(request.Subject.TenantId)
+        );
+        _ValidatePortableOptional(
+            request.Subject.AccountId,
+            SessionFieldLimits.AccountIdMaxLength,
+            nameof(request.Subject.AccountId)
+        );
+        _ValidatePortableOptional(
+            request.Subject.AccountType,
+            SessionFieldLimits.AccountTypeMaxLength,
+            nameof(request.Subject.AccountType)
+        );
 
-        if (request.Subject.TenantId is not null)
-        {
-            Argument.IsNotNullOrWhiteSpace(request.Subject.TenantId);
-            Argument.IsPortableKey(request.Subject.TenantId);
-            Argument.IsLessThanOrEqualTo(request.Subject.TenantId.Length, SessionFieldLimits.TenantIdMaxLength);
-        }
+        var options = _optionsMonitor.CurrentValue;
+        var keyRing = _CreateKeyRing(options);
 
-        if (request.Subject.AccountType is not null)
-        {
-            Argument.IsNotNullOrWhiteSpace(request.Subject.AccountType);
-            Argument.IsPortableKey(request.Subject.AccountType);
-            Argument.IsLessThanOrEqualTo(request.Subject.AccountType.Length, SessionFieldLimits.AccountTypeMaxLength);
-        }
-
-        var (idle, absolute) = _options.ResolveLifetimes(
+        var (idle, absolute) = options.ResolveLifetimes(
             request.LifetimeClass,
             request.Subject.AccountType,
             request.CustomIdleLifetime,
             request.CustomAbsoluteLifetime
         );
+
+        if (request.CustomAbsoluteExpiresAt is { } absoluteCap)
+        {
+            var remaining = absoluteCap - _timeProvider.GetUtcNow();
+            Argument.IsPositive(remaining, paramName: nameof(request.CustomAbsoluteExpiresAt));
+
+            if (remaining < absolute)
+            {
+                absolute = remaining;
+            }
+
+            if (idle > absolute)
+            {
+                idle = absolute;
+            }
+        }
 
         idle = SqlPortable.Truncate(idle);
         absolute = SqlPortable.Truncate(absolute);
@@ -73,21 +102,24 @@ internal sealed class SessionManager(
                     SessionId = sessionId,
                     TenantId = request.Subject.TenantId,
                     SubjectId = request.Subject.SubjectId,
+                    AccountId = request.Subject.AccountId,
                     AccountType = request.Subject.AccountType,
                     LifetimeClass = request.LifetimeClass,
+                    AllowRefresh = true,
                     SessionSalt = sessionSalt,
-                    KeyId = _keyRing.ActiveKeyId,
+                    KeyId = keyRing.ActiveKeyId,
                     IdleLifetime = idle,
                     AbsoluteLifetime = absolute,
                     FactorProofs = request.Subject.Proofs,
                     DeviceMetadata = request.DeviceMetadata,
+                    Metadata = request.Metadata,
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
         var refreshToken = RefreshTokenProtector.Protect(
-            _keyRing,
+            keyRing,
             stored.SessionSalt.Span,
             stored.Session.SessionId,
             stored.Session.Generation,
@@ -101,11 +133,18 @@ internal sealed class SessionManager(
                     Session = stored.Session,
                     Subject = request.Subject,
                     IsRefresh = false,
+                    Realm = request.Realm,
+                    AccessTokenLifetime = request.AccessTokenLifetime,
                     AdditionalClaims = request.AdditionalClaims,
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        foreach (var hook in _lifecycleHooks)
+        {
+            await hook.OnIssuedAsync(stored.Session, cancellationToken).ConfigureAwait(false);
+        }
 
         return new SessionIssued
         {
@@ -134,21 +173,71 @@ internal sealed class SessionManager(
             return SessionRefreshResult.Failure(SessionRefreshFailureReason.NotFound);
         }
 
-        if (!RefreshTokenProtector.Verify(_keyRing, existing.SessionSalt.Span, in parsed))
+        var options = _optionsMonitor.CurrentValue;
+        var keyRing = _CreateKeyRing(options);
+
+        if (!RefreshTokenProtector.Verify(keyRing, existing.SessionSalt.Span, in parsed))
         {
             return SessionRefreshResult.Failure(SessionRefreshFailureReason.InvalidToken);
         }
 
+        if (!existing.Session.AllowRefresh)
+        {
+            return SessionRefreshResult.Failure(
+                SessionRefreshFailureReason.RefreshNotAllowed,
+                session: existing.Session
+            );
+        }
+
+        // Run domain eligibility validators AFTER HMAC verification and BEFORE committing generation increment,
+        // so locked/suspended/stamp-mismatched accounts never advance generation or burn the token.
+        if (_refreshValidators.Count > 0 && !existing.Session.IsRevoked)
+        {
+            var validationContext = new SessionRefreshValidationContext
+            {
+                Session = existing.Session,
+                Request = request,
+            };
+
+            foreach (var validator in _refreshValidators)
+            {
+                var decision = await validator
+                    .ValidateAsync(validationContext, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (!decision.Allowed)
+                {
+                    if (decision.RevokeSession)
+                    {
+                        await RevokeAsync(
+                                existing.Session.SessionId,
+                                decision.RevocationReason,
+                                decision.Detail,
+                                revokedBySubjectId: null,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    return SessionRefreshResult.Failure(
+                        SessionRefreshFailureReason.ValidationRejected,
+                        session: existing.Session,
+                        rejectionDetail: decision.Detail
+                    );
+                }
+            }
+        }
+
         // Preserve the lifetime class and account type chosen at sign-in across every rotation.
-        var (idle, _) = _options.ResolveLifetimes(
+        var (idle, _) = options.ResolveLifetimes(
             existing.Session.LifetimeClass,
             existing.Session.AccountType,
-            customIdle: null,
+            customIdle: request.CustomIdleLifetime,
             customAbsolute: null
         );
         idle = SqlPortable.Truncate(idle);
 
-        var graceWindow = SqlPortable.Truncate(_options.GraceWindow);
+        var graceWindow = SqlPortable.Truncate(request.CustomGraceWindow ?? options.GraceWindow);
 
         var rotated = await _store
             .RotateAsync(
@@ -158,8 +247,9 @@ internal sealed class SessionManager(
                     PresentedGeneration = parsed.Generation,
                     IdleLifetime = idle,
                     GraceWindow = graceWindow,
-                    GracePolicy = _options.GracePolicy,
+                    GracePolicy = options.GracePolicy,
                     DeviceMetadata = request.DeviceMetadata,
+                    MetadataUpdates = request.MetadataUpdates,
                 },
                 cancellationToken
             )
@@ -167,16 +257,26 @@ internal sealed class SessionManager(
 
         if (!rotated.Succeeded || rotated.Record is null)
         {
+            var failureSession = rotated.Record?.Session ?? existing.Session;
+
             if (rotated.FailureReason == SessionRefreshFailureReason.TokenReuseDetected)
             {
                 _logger.LogRefreshTokenReuseDetected(parsed.SessionId);
+
+                foreach (var hook in _lifecycleHooks)
+                {
+                    await hook.OnReuseDetectedAsync(failureSession, cancellationToken).ConfigureAwait(false);
+                }
             }
 
-            return SessionRefreshResult.Failure(rotated.FailureReason ?? SessionRefreshFailureReason.InvalidToken);
+            return SessionRefreshResult.Failure(
+                rotated.FailureReason ?? SessionRefreshFailureReason.InvalidToken,
+                session: failureSession
+            );
         }
 
         var refreshToken = RefreshTokenProtector.Protect(
-            _keyRing,
+            keyRing,
             rotated.Record.SessionSalt.Span,
             rotated.Record.Session.SessionId,
             rotated.Record.Session.Generation,
@@ -190,11 +290,19 @@ internal sealed class SessionManager(
                     Session = rotated.Record.Session,
                     Subject = null,
                     IsRefresh = true,
+                    Realm = request.Realm,
+                    AccessTokenLifetime = request.AccessTokenLifetime,
                     AdditionalClaims = request.AdditionalClaims,
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        foreach (var hook in _lifecycleHooks)
+        {
+            await hook.OnRotatedAsync(rotated.Record.Session, rotated.ReusedWithinGrace, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         return SessionRefreshResult.Success(
             rotated.Record.Session,
@@ -222,20 +330,116 @@ internal sealed class SessionManager(
             return null;
         }
 
-        var accessToken = await _accessTokenIssuer
-            .IssueAsync(
-                new AccessTokenIssueRequest
+        AccessTokenIssued? accessToken = null;
+
+        if (request.MintAccessToken)
+        {
+            accessToken = await _accessTokenIssuer
+                .IssueAsync(
+                    new AccessTokenIssueRequest
+                    {
+                        Session = updated,
+                        Subject = null,
+                        IsRefresh = false,
+                        Realm = request.Realm,
+                        AccessTokenLifetime = request.AccessTokenLifetime,
+                        AdditionalClaims = request.AdditionalClaims,
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        return new SessionStepUpResult { Session = updated, AccessToken = accessToken };
+    }
+
+    public Task<SessionRecord?> ReplaceFactorProofsAsync(
+        Guid sessionId,
+        IReadOnlyList<AuthenticationMethodProof> proofs,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotEmpty(sessionId);
+        Argument.IsNotNull(proofs);
+
+        return _store.ReplaceFactorProofsAsync(sessionId, proofs, cancellationToken);
+    }
+
+    public async Task<SessionScopeUpdateResult?> UpdateScopeAsync(
+        SessionScopeUpdateRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(request);
+        Argument.IsNotEmpty(request.SessionId);
+
+        if (request.UpdateTenantId)
+        {
+            _ValidatePortableOptional(request.TenantId, SessionFieldLimits.TenantIdMaxLength, nameof(request.TenantId));
+        }
+
+        if (request.UpdateAccountId)
+        {
+            _ValidatePortableOptional(
+                request.AccountId,
+                SessionFieldLimits.AccountIdMaxLength,
+                nameof(request.AccountId)
+            );
+        }
+
+        if (request.UpdateAccountType)
+        {
+            _ValidatePortableOptional(
+                request.AccountType,
+                SessionFieldLimits.AccountTypeMaxLength,
+                nameof(request.AccountType)
+            );
+        }
+
+        var updated = await _store
+            .UpdateScopeAsync(
+                new SessionStoreScopeUpdate
                 {
-                    Session = updated,
-                    Subject = null,
-                    IsRefresh = false,
-                    AdditionalClaims = request.AdditionalClaims,
+                    SessionId = request.SessionId,
+                    UpdateTenantId = request.UpdateTenantId,
+                    TenantId = request.TenantId,
+                    UpdateAccountId = request.UpdateAccountId,
+                    AccountId = request.AccountId,
+                    UpdateAccountType = request.UpdateAccountType,
+                    AccountType = request.AccountType,
+                    MetadataUpdates = request.MetadataUpdates,
+                    MetadataKeysToRemove = request.MetadataKeysToRemove,
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        return new SessionStepUpResult { Session = updated, AccessToken = accessToken };
+        if (updated is null)
+        {
+            return null;
+        }
+
+        AccessTokenIssued? accessToken = null;
+
+        if (request.MintAccessToken)
+        {
+            accessToken = await _accessTokenIssuer
+                .IssueAsync(
+                    new AccessTokenIssueRequest
+                    {
+                        Session = updated,
+                        Subject = null,
+                        IsRefresh = false,
+                        Realm = request.Realm,
+                        AccessTokenLifetime = request.AccessTokenLifetime,
+                        AdditionalClaims = request.AdditionalClaims,
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        return new SessionScopeUpdateResult { Session = updated, AccessToken = accessToken };
     }
 
     public async Task<SessionRecord?> GetAsync(Guid sessionId, CancellationToken cancellationToken = default)
@@ -246,6 +450,13 @@ internal sealed class SessionManager(
         return record?.Session;
     }
 
+    public Task<SessionRecord?> GetActiveAsync(Guid sessionId, CancellationToken cancellationToken = default)
+    {
+        Argument.IsNotEmpty(sessionId);
+
+        return _store.GetActiveAsync(sessionId, cancellationToken);
+    }
+
     public Task<bool> IsActiveAsync(Guid sessionId, CancellationToken cancellationToken = default)
     {
         Argument.IsNotEmpty(sessionId);
@@ -253,15 +464,30 @@ internal sealed class SessionManager(
         return _store.IsActiveAsync(sessionId, cancellationToken);
     }
 
-    public Task<bool> RevokeAsync(
+    public async Task<bool> RevokeAsync(
         Guid sessionId,
         SessionRevocationReason reason = SessionRevocationReason.UserSignOut,
+        string? revocationDetail = null,
+        string? revokedBySubjectId = null,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotEmpty(sessionId);
+        _ValidateRevocationMetadata(revocationDetail, revokedBySubjectId);
 
-        return _store.RevokeAsync(sessionId, reason, cancellationToken);
+        var revoked = await _store
+            .RevokeAsync(sessionId, reason, revocationDetail, revokedBySubjectId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (revoked)
+        {
+            foreach (var hook in _lifecycleHooks)
+            {
+                await hook.OnRevokedAsync(sessionId, reason, revocationDetail, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return revoked;
     }
 
     public Task<int> RevokeAllForSubjectAsync(
@@ -269,43 +495,101 @@ internal sealed class SessionManager(
         string? tenantId = null,
         SessionRevocationReason reason = SessionRevocationReason.AdminRevoked,
         Guid? exceptSessionId = null,
+        string? accountId = null,
+        string? revocationDetail = null,
+        string? revokedBySubjectId = null,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNullOrWhiteSpace(subjectId);
-        Argument.IsPortableKey(subjectId);
+        _ValidatePortableRequired(subjectId, SessionFieldLimits.SubjectIdMaxLength, nameof(subjectId));
+        _ValidatePortableOptional(tenantId, SessionFieldLimits.TenantIdMaxLength, nameof(tenantId));
+        _ValidatePortableOptional(accountId, SessionFieldLimits.AccountIdMaxLength, nameof(accountId));
+        _ValidateRevocationMetadata(revocationDetail, revokedBySubjectId);
 
-        if (tenantId is not null)
-        {
-            Argument.IsNotNullOrWhiteSpace(tenantId);
-            Argument.IsPortableKey(tenantId);
-        }
-
-        return _store.RevokeAllForSubjectAsync(subjectId, tenantId, reason, exceptSessionId, cancellationToken);
+        return _store.RevokeAllForSubjectAsync(
+            subjectId,
+            tenantId,
+            accountId,
+            reason,
+            revocationDetail,
+            revokedBySubjectId,
+            exceptSessionId,
+            cancellationToken
+        );
     }
 
     public Task<IReadOnlyList<SessionRecord>> ListActiveForSubjectAsync(
         string subjectId,
         string? tenantId = null,
+        string? accountId = null,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNullOrWhiteSpace(subjectId);
-        Argument.IsPortableKey(subjectId);
+        _ValidatePortableRequired(subjectId, SessionFieldLimits.SubjectIdMaxLength, nameof(subjectId));
+        _ValidatePortableOptional(tenantId, SessionFieldLimits.TenantIdMaxLength, nameof(tenantId));
+        _ValidatePortableOptional(accountId, SessionFieldLimits.AccountIdMaxLength, nameof(accountId));
 
-        if (tenantId is not null)
-        {
-            Argument.IsNotNullOrWhiteSpace(tenantId);
-            Argument.IsPortableKey(tenantId);
-        }
+        return _store.ListActiveForSubjectAsync(subjectId, tenantId, accountId, cancellationToken);
+    }
 
-        return _store.ListActiveForSubjectAsync(subjectId, tenantId, cancellationToken);
+    public Task<SessionPage> ListForSubjectAsync(SessionListQuery query, CancellationToken cancellationToken = default)
+    {
+        Argument.IsNotNull(query);
+        _ValidatePortableRequired(query.SubjectId, SessionFieldLimits.SubjectIdMaxLength, nameof(query.SubjectId));
+        _ValidatePortableOptional(query.TenantId, SessionFieldLimits.TenantIdMaxLength, nameof(query.TenantId));
+        _ValidatePortableOptional(query.AccountId, SessionFieldLimits.AccountIdMaxLength, nameof(query.AccountId));
+        Argument.IsPositiveOrZero(query.Offset, paramName: nameof(query.Offset));
+        Argument.IsPositive(query.Limit, paramName: nameof(query.Limit));
+        Argument.IsLessThanOrEqualTo(query.Limit, 500, paramName: nameof(query.Limit));
+
+        return _store.ListForSubjectAsync(query, cancellationToken);
     }
 
     public Task<int> PurgeExpiredAsync(int batchSize = 500, CancellationToken cancellationToken = default)
     {
         Argument.IsPositive(batchSize);
 
-        return _store.PurgeExpiredAsync(SqlPortable.Truncate(_options.RevokedRetention), batchSize, cancellationToken);
+        return _store.PurgeExpiredAsync(
+            SqlPortable.Truncate(_optionsMonitor.CurrentValue.RevokedRetention),
+            batchSize,
+            cancellationToken
+        );
+    }
+
+    private static void _ValidateRevocationMetadata(string? revocationDetail, string? revokedBySubjectId)
+    {
+        if (revocationDetail is not null)
+        {
+            Argument.IsLessThanOrEqualTo(
+                revocationDetail.Length,
+                SessionFieldLimits.RevocationDetailMaxLength,
+                paramName: nameof(revocationDetail)
+            );
+        }
+
+        _ValidatePortableOptional(
+            revokedBySubjectId,
+            SessionFieldLimits.SubjectIdMaxLength,
+            nameof(revokedBySubjectId)
+        );
+    }
+
+    private static void _ValidatePortableRequired(string value, int maxLength, string paramName)
+    {
+        Argument.IsNotNullOrWhiteSpace(value, paramName: paramName);
+        Argument.IsPortableKey(value, paramName: paramName);
+        Argument.IsLessThanOrEqualTo(value.Length, maxLength, paramName: paramName);
+    }
+
+    private static void _ValidatePortableOptional(string? value, int maxLength, string paramName)
+    {
+        if (value is null)
+        {
+            return;
+        }
+
+        Argument.IsNotNullOrWhiteSpace(value, paramName: paramName);
+        Argument.IsPortableKey(value, paramName: paramName);
+        Argument.IsLessThanOrEqualTo(value.Length, maxLength, paramName: paramName);
     }
 }

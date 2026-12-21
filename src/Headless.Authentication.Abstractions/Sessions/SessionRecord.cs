@@ -18,8 +18,14 @@ public sealed record SessionRecord
     /// <summary>Optional account type used for lifetime and policy decisions.</summary>
     public string? AccountType { get; init; }
 
+    /// <summary>Optional account identifier persisted across rotations and emitted as <c>account_id</c>.</summary>
+    public string? AccountId { get; init; }
+
     /// <summary>Lifetime class chosen at creation and preserved across all rotations.</summary>
     public required SessionLifetimeClass LifetimeClass { get; init; }
+
+    /// <summary>Whether refresh tokens for this session may rotate. Defaults to <see langword="true"/> for normal sessions and <see langword="false"/> for impersonation unless opted in.</summary>
+    public bool AllowRefresh { get; init; } = true;
 
     /// <summary>Current monotonic rotation generation (starts at 1).</summary>
     public required long Generation { get; init; }
@@ -42,6 +48,12 @@ public sealed record SessionRecord
     /// <summary>Reason the session was revoked, when <see cref="RevokedAt"/> is non-null.</summary>
     public SessionRevocationReason? RevocationReason { get; init; }
 
+    /// <summary>Optional application-specific revocation code or audit detail.</summary>
+    public string? RevocationDetail { get; init; }
+
+    /// <summary>Optional subject identifier of the actor who revoked the session.</summary>
+    public string? RevokedBySubjectId { get; init; }
+
     /// <summary>Authentication factor proofs and their proof timestamps, carried across rotation for step-up.</summary>
     public required IReadOnlyList<AuthenticationMethodProof> FactorProofs { get; init; }
 
@@ -50,6 +62,9 @@ public sealed record SessionRecord
 
     /// <summary>Optional device metadata captured at sign-in or last refresh.</summary>
     public SessionDeviceMetadata? DeviceMetadata { get; init; }
+
+    /// <summary>Optional application-owned session metadata (e.g., workspace id, security stamp) preserved across rotations.</summary>
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 
     /// <summary>Gets whether the session has been revoked.</summary>
     public bool IsRevoked => RevokedAt is not null;

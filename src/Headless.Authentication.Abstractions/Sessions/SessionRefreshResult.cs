@@ -19,6 +19,9 @@ public sealed record SessionRefreshResult
     public AccessTokenIssued? AccessToken { get; init; }
     public string? RefreshToken { get; init; }
 
+    /// <summary>Optional diagnostic detail supplied by a pre-rotation <see cref="ISessionRefreshValidator"/>.</summary>
+    public string? RejectionDetail { get; init; }
+
     public static SessionRefreshResult Success(
         SessionRecord session,
         AccessTokenIssued accessToken,
@@ -34,6 +37,16 @@ public sealed record SessionRefreshResult
             RefreshToken = refreshToken,
         };
 
-    public static SessionRefreshResult Failure(SessionRefreshFailureReason reason) =>
-        new() { Succeeded = false, FailureReason = reason };
+    public static SessionRefreshResult Failure(
+        SessionRefreshFailureReason reason,
+        SessionRecord? session = null,
+        string? rejectionDetail = null
+    ) =>
+        new()
+        {
+            Succeeded = false,
+            FailureReason = reason,
+            Session = session,
+            RejectionDetail = rejectionDetail,
+        };
 }

@@ -26,6 +26,26 @@ public interface IChallengeService
         string purpose,
         string token,
         string? tenantId = null,
+        string? expectedTarget = null,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Verifies a challenge without consuming it or incrementing its attempt counter (e.g., for invitation preview).
+    /// </summary>
+    Task<ChallengeVerifyResult> PeekAsync(
+        ChallengeVerifyRequest request,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Verifies a self-describing opaque token without consuming it or incrementing its attempt counter.
+    /// </summary>
+    Task<ChallengeVerifyResult> PeekOpaqueTokenAsync(
+        string purpose,
+        string token,
+        string? tenantId = null,
+        string? expectedTarget = null,
         CancellationToken cancellationToken = default
     );
 
@@ -35,7 +55,7 @@ public interface IChallengeService
         CancellationToken cancellationToken = default
     );
 
-    /// <summary>Revokes active unconsumed challenges for the specified purpose and target.</summary>
+    /// <summary>Revokes active challenges for the specified purpose and target (across all tenants when <paramref name="tenantId"/> is null).</summary>
     Task<int> RevokeByTargetAsync(
         string purpose,
         string target,
@@ -43,6 +63,14 @@ public interface IChallengeService
         CancellationToken cancellationToken = default
     );
 
-    /// <summary>Purges expired and consumed challenges in a bounded batch.</summary>
+    /// <summary>Revokes active challenges for the specified purpose and subject (across all tenants when <paramref name="tenantId"/> is null).</summary>
+    Task<int> RevokeBySubjectAsync(
+        string purpose,
+        string subjectId,
+        string? tenantId = null,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>Purges expired, consumed, and revoked challenges past retention in a bounded batch.</summary>
     Task<int> PurgeExpiredAsync(int batchSize = 500, CancellationToken cancellationToken = default);
 }

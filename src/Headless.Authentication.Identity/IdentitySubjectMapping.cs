@@ -35,12 +35,14 @@ public interface IIdentitySubjectMapper<in TUser>
 
 internal sealed class DefaultIdentityUserLookup<TUser>(
     UserManager<TUser> userManager,
-    IOptions<IdentityVerifierOptions> optionsAccessor
+    IOptionsMonitor<IdentityVerifierOptions> optionsMonitor,
+    string? optionsName = null
 ) : IIdentityUserLookup<TUser>
     where TUser : class
 {
     private readonly UserManager<TUser> _userManager = Argument.IsNotNull(userManager);
-    private readonly IdentityVerifierOptions _options = Argument.IsNotNull(optionsAccessor).Value;
+    private readonly IOptionsMonitor<IdentityVerifierOptions> _optionsMonitor = Argument.IsNotNull(optionsMonitor);
+    private readonly string _optionsName = string.IsNullOrWhiteSpace(optionsName) ? Options.DefaultName : optionsName;
 
     public async Task<TUser?> FindByIdentifierAsync(
         string identifier,
@@ -51,8 +53,9 @@ internal sealed class DefaultIdentityUserLookup<TUser>(
         cancellationToken.ThrowIfCancellationRequested();
 
         var user = await _userManager.FindByNameAsync(identifier).ConfigureAwait(false);
+        var options = _optionsMonitor.Get(_optionsName);
 
-        if (user is null && _options.AllowEmailLookup && _userManager.SupportsUserEmail)
+        if (user is null && options.AllowEmailLookup && _userManager.SupportsUserEmail)
         {
             user = await _userManager.FindByEmailAsync(identifier).ConfigureAwait(false);
         }

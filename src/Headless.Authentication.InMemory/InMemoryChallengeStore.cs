@@ -27,7 +27,7 @@ internal sealed class InMemoryChallengeStore(
 
             if (request.InvalidateExistingForTarget)
             {
-                _RevokeByTargetLocked(request.Purpose, request.Target, request.TenantId, now);
+                _InvalidateExactTargetLocked(request.Purpose, request.Target, request.TenantId, now);
             }
 
             _EvictIfAtCapacityLocked(now);
@@ -44,6 +44,7 @@ internal sealed class InMemoryChallengeStore(
                 CreatedAt = now,
                 ExpiresAt = now + request.TimeToLive,
                 ConsumedAt = null,
+                RevokedAt = null,
                 Metadata = request.Metadata is null
                     ? null
                     : new Dictionary<string, string>(request.Metadata, StringComparer.Ordinal),
@@ -68,12 +69,40 @@ internal sealed class InMemoryChallengeStore(
         {
             var now = _timeProvider.GetUtcNow();
             return Task.FromResult(
-                _VerifyAndConsumeLocked(
+                _VerifyCoreLocked(
                     request.ChallengeId,
                     request.Purpose,
                     request.TenantId,
+                    request.ExpectedTarget,
                     request.CandidateHashes,
-                    now
+                    now,
+                    consume: true
+                )
+            );
+        }
+    }
+
+    public Task<ChallengeVerifyResult> PeekAsync(
+        ChallengeStoreVerifyRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+        Argument.IsNotNullOrEmpty(request.CandidateHashes);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            var now = _timeProvider.GetUtcNow();
+            return Task.FromResult(
+                _VerifyCoreLocked(
+                    request.ChallengeId,
+                    request.Purpose,
+                    request.TenantId,
+                    request.ExpectedTarget,
+                    request.CandidateHashes,
+                    now,
+                    consume: false
                 )
             );
         }
@@ -120,12 +149,12 @@ internal sealed class InMemoryChallengeStore(
                     continue;
                 }
 
-                var entryUnconsumed = r.ConsumedAt is null;
-                var selectedUnconsumed = selected.Record.ConsumedAt is null;
+                var entryActive = r.ConsumedAt is null && r.RevokedAt is null;
+                var selectedActive = selected.Record.ConsumedAt is null && selected.Record.RevokedAt is null;
 
-                if (entryUnconsumed != selectedUnconsumed)
+                if (entryActive != selectedActive)
                 {
-                    if (entryUnconsumed)
+                    if (entryActive)
                     {
                         selected = entry;
                     }
@@ -149,7 +178,15 @@ internal sealed class InMemoryChallengeStore(
             }
 
             return Task.FromResult(
-                _VerifyAndConsumeLocked(selected.Record.ChallengeId, purpose, tenantId, candidateHashes, now)
+                _VerifyCoreLocked(
+                    selected.Record.ChallengeId,
+                    purpose,
+                    tenantId,
+                    expectedTarget: null,
+                    candidateHashes,
+                    now,
+                    consume: true
+                )
             );
         }
     }
@@ -175,22 +212,84 @@ internal sealed class InMemoryChallengeStore(
 
         lock (_gate)
         {
-            return Task.FromResult(_RevokeByTargetLocked(purpose, target, tenantId, _timeProvider.GetUtcNow()));
+            var now = _timeProvider.GetUtcNow();
+            var count = 0;
+
+            foreach (var entry in _challenges.Values)
+            {
+                var r = entry.Record;
+
+                if (
+                    r.ConsumedAt is null
+                    && r.RevokedAt is null
+                    && string.Equals(r.Purpose, purpose, StringComparison.Ordinal)
+                    && string.Equals(r.Target, target, StringComparison.Ordinal)
+                    && (tenantId is null || string.Equals(r.TenantId, tenantId, StringComparison.Ordinal))
+                )
+                {
+                    entry.Record = r with { RevokedAt = now };
+                    count++;
+                }
+            }
+
+            return Task.FromResult(count);
         }
     }
 
-    public Task<int> PurgeExpiredAsync(int batchSize, CancellationToken cancellationToken)
+    public Task<int> RevokeBySubjectAsync(
+        string purpose,
+        string subjectId,
+        string? tenantId,
+        CancellationToken cancellationToken
+    )
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         lock (_gate)
         {
             var now = _timeProvider.GetUtcNow();
+            var count = 0;
+
+            foreach (var entry in _challenges.Values)
+            {
+                var r = entry.Record;
+
+                if (
+                    r.ConsumedAt is null
+                    && r.RevokedAt is null
+                    && string.Equals(r.Purpose, purpose, StringComparison.Ordinal)
+                    && string.Equals(r.SubjectId, subjectId, StringComparison.Ordinal)
+                    && (tenantId is null || string.Equals(r.TenantId, tenantId, StringComparison.Ordinal))
+                )
+                {
+                    entry.Record = r with { RevokedAt = now };
+                    count++;
+                }
+            }
+
+            return Task.FromResult(count);
+        }
+    }
+
+    public Task<int> PurgeExpiredAsync(TimeSpan consumedRetention, int batchSize, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            var now = _timeProvider.GetUtcNow();
+            var cutoff = now - consumedRetention;
             var toRemove = new List<Guid>();
 
             foreach (var (id, entry) in _challenges)
             {
-                if (entry.Record.ExpiresAt <= now || entry.Record.ConsumedAt is not null)
+                var r = entry.Record;
+
+                if (
+                    r.ExpiresAt <= cutoff
+                    || (r.ConsumedAt is { } consumedAt && consumedAt <= cutoff)
+                    || (r.RevokedAt is { } revokedAt && revokedAt <= cutoff)
+                )
                 {
                     toRemove.Add(id);
 
@@ -210,12 +309,14 @@ internal sealed class InMemoryChallengeStore(
         }
     }
 
-    private ChallengeVerifyResult _VerifyAndConsumeLocked(
+    private ChallengeVerifyResult _VerifyCoreLocked(
         Guid challengeId,
         string purpose,
         string? tenantId,
+        string? expectedTarget,
         IReadOnlyList<ReadOnlyMemory<byte>> candidateHashes,
-        DateTimeOffset now
+        DateTimeOffset now,
+        bool consume
     )
     {
         if (!_challenges.TryGetValue(challengeId, out var entry))
@@ -233,6 +334,16 @@ internal sealed class InMemoryChallengeStore(
         if (tenantId is not null && !string.Equals(record.TenantId, tenantId, StringComparison.Ordinal))
         {
             return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound);
+        }
+
+        if (expectedTarget is not null && !string.Equals(record.Target, expectedTarget, StringComparison.Ordinal))
+        {
+            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.TargetMismatch);
+        }
+
+        if (record.RevokedAt is not null)
+        {
+            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.Revoked);
         }
 
         if (record.ConsumedAt is not null)
@@ -264,6 +375,16 @@ internal sealed class InMemoryChallengeStore(
             }
         }
 
+        if (!consume)
+        {
+            return matched
+                ? ChallengeVerifyResult.Success(record)
+                : ChallengeVerifyResult.Failure(
+                    ChallengeVerifyFailureReason.InvalidSecret,
+                    remainingAttempts: Math.Max(0, record.MaxAttempts - record.Attempts)
+                );
+        }
+
         var updated = record with { Attempts = record.Attempts + 1, ConsumedAt = matched ? now : null };
         entry.Record = updated;
 
@@ -275,27 +396,23 @@ internal sealed class InMemoryChallengeStore(
             );
     }
 
-    private int _RevokeByTargetLocked(string purpose, string target, string? tenantId, DateTimeOffset now)
+    private void _InvalidateExactTargetLocked(string purpose, string target, string? tenantId, DateTimeOffset now)
     {
-        var count = 0;
-
         foreach (var entry in _challenges.Values)
         {
             var r = entry.Record;
 
             if (
                 r.ConsumedAt is null
+                && r.RevokedAt is null
                 && string.Equals(r.Purpose, purpose, StringComparison.Ordinal)
                 && string.Equals(r.Target, target, StringComparison.Ordinal)
                 && string.Equals(r.TenantId, tenantId, StringComparison.Ordinal)
             )
             {
-                entry.Record = r with { ConsumedAt = now };
-                count++;
+                entry.Record = r with { RevokedAt = now };
             }
         }
-
-        return count;
     }
 
     private void _EvictIfAtCapacityLocked(DateTimeOffset now)
@@ -306,7 +423,11 @@ internal sealed class InMemoryChallengeStore(
         }
 
         var expired = _challenges
-            .Where(kvp => kvp.Value.Record.ExpiresAt <= now || kvp.Value.Record.ConsumedAt is not null)
+            .Where(kvp =>
+                kvp.Value.Record.ExpiresAt <= now
+                || kvp.Value.Record.ConsumedAt is not null
+                || kvp.Value.Record.RevokedAt is not null
+            )
             .Select(static kvp => kvp.Key)
             .ToList();
 

@@ -57,6 +57,17 @@ public sealed class JwtTokenOptions
     /// <summary>Access token lifetime for impersonation sessions. Defaults to 10 minutes.</summary>
     public TimeSpan ImpersonationAccessTokenLifetime { get; set; } = TimeSpan.FromMinutes(10);
 
+    /// <summary>Optional per-account-type access token lifetime overrides keyed by account type.</summary>
+    public Dictionary<string, TimeSpan> AccountTypeAccessTokenLifetimes { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Controls whether the <c>nbf</c> (Not Before) claim is emitted on issued JWTs. When <see langword="null"/>
+    /// (default), <c>nbf</c> is emitted only when <see cref="ClockSkew"/> is greater than <see cref="TimeSpan.Zero"/>
+    /// so zero-skew deployments avoid false rejections across slightly skewed replicas.
+    /// </summary>
+    public bool? EmitNotBefore { get; set; }
+
     /// <summary>Clock skew tolerance used when validating tokens. Defaults to 1 minute.</summary>
     public TimeSpan ClockSkew { get; set; } = TimeSpan.FromMinutes(1);
 
@@ -145,6 +156,13 @@ internal sealed class JwtTokenOptionsValidator : AbstractValidator<JwtTokenOptio
         RuleFor(x => x.ImpersonationAccessTokenLifetime)
             .GreaterThan(TimeSpan.Zero)
             .LessThanOrEqualTo(TimeSpan.FromHours(4));
+        RuleForEach(x => x.AccountTypeAccessTokenLifetimes)
+            .Must(static kvp =>
+                !string.IsNullOrWhiteSpace(kvp.Key) && kvp.Value > TimeSpan.Zero && kvp.Value <= TimeSpan.FromHours(24)
+            )
+            .WithMessage(
+                "Each AccountTypeAccessTokenLifetimes entry must have a non-empty account type and lifetime in (0, 24h]."
+            );
         RuleFor(x => x.ClockSkew).GreaterThanOrEqualTo(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromMinutes(10));
         RuleFor(x => x.SigningKeys)
             .NotEmpty()

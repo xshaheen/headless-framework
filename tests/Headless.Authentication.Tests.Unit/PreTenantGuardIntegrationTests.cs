@@ -114,7 +114,7 @@ public sealed class PreTenantGuardIntegrationTests : TestBase
             ChallengePurpose.Invitation,
             issued.Secret,
             tenantId: null,
-            AbortToken
+            cancellationToken: AbortToken
         );
         verified.Succeeded.Should().BeTrue();
         verified.Challenge!.TenantId.Should().Be("acme");

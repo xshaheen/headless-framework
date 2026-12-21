@@ -32,23 +32,36 @@ Register the family through `services.AddHeadlessAuthentication(auth => ...)`. C
 
 `IChallengeService` manages OTP codes, magic links, invitations, and contact verification codes in one store. Each challenge secret is hashed with `HMAC-SHA256(pepper, "{challengeId:N}|{purpose}|{secret}")`, bound to a `Purpose`, expires on the store clock, and is single-use. Attempt counting and consumption run in one atomic SQL `UPDATE` statement, so concurrent wrong guesses cannot exceed `MaxAttempts` and concurrent valid submissions produce strictly one winner.
 
+- **Non-consuming preview:** `PeekAsync` and `PeekOpaqueTokenAsync` validate a challenge (including optional `ExpectedTarget`) without incrementing `Attempts` or consuming it (e.g., for invitation preview pages).
+- **Revocation vs consumption:** superseded or explicitly revoked challenges (`RevokeByTargetAsync`, `RevokeBySubjectAsync`) stamp `RevokedAt` and return `ChallengeVerifyFailureReason.Revoked`, distinct from `AlreadyConsumed`. Passing `tenantId: null` to `RevokeByTargetAsync` or `RevokeBySubjectAsync` revokes across all tenants.
+- **Target binding:** passing `ExpectedTarget` on verification fails with `ChallengeVerifyFailureReason.TargetMismatch` without mutating attempts or consuming the challenge.
+
 ### Single-row rotating sessions
 
-Each sign-in creates one row in `authentication_sessions` / `AuthenticationSessions` holding a 32-byte `session_salt`, `key_id`, monotonic `generation` (starting at 1), `rotated_at`, `idle_expires_at`, immutable `absolute_expires_at`, `lifetime_class`, `factor_proofs_json`, and optional impersonation binding. Refresh tokens are HMAC-signed counter tokens (`rt1.{sessionId:N}.{generation}.{keyId}.{mac}`), so no per-token child rows grow over time.
+Each sign-in creates one row in `authentication_sessions` / `AuthenticationSessions` holding a 32-byte `session_salt`, `key_id`, monotonic `generation` (starting at 1), `rotated_at`, `idle_expires_at`, immutable `absolute_expires_at`, `lifetime_class`, `allow_refresh`, `account_id`, `factor_proofs_json`, `metadata_json`, revocation audit columns (`revocation_detail`, `revoked_by_subject_id`), and optional impersonation binding. Refresh tokens are HMAC-signed counter tokens (`rt1.{sessionId:N}.{generation}.{keyId}.{mac}`), so no per-token child rows grow over time.
 
-- **CAS rotation:** presenting the current generation increments `generation`, stamps `rotated_at` on the database clock, and slides `idle_expires_at` clamped to `absolute_expires_at`. `LifetimeClass`, `AbsoluteExpiresAt`, and `FactorProofs` always carry across rotation.
+- **CAS rotation:** presenting the current generation increments `generation`, stamps `rotated_at` on the database clock, merges `DeviceMetadata` (including `Properties`) and `MetadataUpdates`, and slides `idle_expires_at` clamped to `absolute_expires_at`. `LifetimeClass`, `AbsoluteExpiresAt`, and `FactorProofs` always carry across rotation.
+- **Pre-rotation validation & lifecycle hooks:** register `ISessionRefreshValidator` (`auth.AddRefreshValidator<T>()`) to run account/lockout/security-stamp checks after HMAC verification and before committing rotation (failing with `SessionRefreshFailureReason.ValidationRejected` without advancing `generation`, with an option to revoke). Register `ISessionLifecycleHook` (`auth.AddLifecycleHook<T>()`) to observe issuance, rotation, reuse revocation, and explicit revocation.
 - **Grace window:** presenting `generation - 1` within `SessionOptions.GraceWindow` follows `SessionOptions.GracePolicy`: `SessionGracePolicy.Reissue` returns the current generation's refresh token and a fresh access JWT without advancing `generation` or extending `rotated_at`; `SessionGracePolicy.Conflict` returns `SessionRefreshFailureReason.ConcurrentRefreshConflict` (map to HTTP 409) without revoking the chain.
-- **Reuse detection:** presenting any older generation, or `generation - 1` outside `GraceWindow`, atomically revokes the entire session chain (and cascades to any impersonation sessions bound to it) and returns `SessionRefreshFailureReason.TokenReuseDetected`.
+- **Reuse detection:** presenting any older generation, or `generation - 1` outside `GraceWindow`, atomically revokes the entire session chain (and cascades `ParentSessionRevoked` to all descendant impersonation sessions up to depth 8), returns `SessionRefreshFailureReason.TokenReuseDetected`, and populates `SessionRefreshResult.Session` for security audit logging.
+- **Scope switching & history:** `UpdateScopeAsync` updates `TenantId`, `AccountId`, `AccountType`, and `Metadata` on an active chain while preserving `AbsoluteExpiresAt` and `FactorProofs`. `ListForSubjectAsync` returns paginated active and ended/revoked sessions (`SessionListQuery`), and `PurgeExpiredAsync` respects `SessionOptions.RevokedRetention` for both expired and revoked rows.
 
 ### Step-up and factor proof timestamps
 
-Each session records `AuthenticationMethodProof { Method, AssuranceLevel, ProvedAt }` per proved factor and carries those timestamps across every refresh rotation. `IAuthenticationFlowEvaluator`, `[RequiresStepUp]`, and `.RequireStepUp(...)` measure `MaxAge` strictly from when the qualifying factor was last proved, never from session creation or last refresh. Calling `ISessionManager.StepUpAsync` merges newly proved factors onto the active session and issues a fresh access JWT without re-exposing the refresh token.
+Each session records `AuthenticationMethodProof { Method, AssuranceLevel, ProvedAt }` per proved factor and carries those timestamps across every refresh rotation. `IAuthenticationFlowEvaluator`, `[RequiresStepUp]`, and `.RequireStepUp(...)` measure `MaxAge` strictly from when the qualifying factor was last proved, never from session creation or last refresh. Calling `ISessionManager.StepUpAsync` merges newly proved factors onto the active session and optionally issues a fresh access JWT (`MintAccessToken = true` by default) without re-exposing the refresh token; `ReplaceFactorProofsAsync` replaces the proof set when factors are downgraded (e.g., MFA disabled).
 
 ### Impersonation and liveness
 
-`IImpersonationManager.StartAsync` creates a `ShortLived` impersonation session bound to the administrator's session chain identifier (`ImpersonatorSessionId`), not to a single refresh generation. Rotating the administrator's own session keeps active impersonations alive; revoking the administrator's chain cascades immediately to all bound impersonations. Issued access tokens carry the standard RFC 8693 `act` claim (nested up to depth 8).
+`IImpersonationManager.StartAsync` returns a typed `ImpersonationStartResult` and creates a `ShortLived` impersonation session bound to the administrator's session chain identifier (`ImpersonatorSessionId`), not to a single refresh generation. By default, impersonation sessions set `AllowRefresh = false` and start with empty `FactorProofs` (`CopyImpersonatorFactorProofs = false`) so impersonation tokens stay short-lived and cannot pass target-user step-up gates unless explicitly opted in. Rotating the administrator's own session keeps active impersonations alive; revoking the administrator's chain (or any ancestor in a multi-hop chain up to depth 8) cascades `ParentSessionRevoked` to every descendant. Issued access tokens carry the standard RFC 8693 `act` claim and support cross-realm issuance via `TargetRealm`.
 
-By default, `AddHeadlessJwtBearer` validates normal access tokens statelessly, automatically calls `ISessionStore.IsActiveAsync` on incoming requests carrying an `act` claim, and provides `HeadlessAuthenticationAspNetCoreOptions.ValidateSessionLivenessOnAllRequests = true` to check `sid` liveness on every request.
+By default, `AddHeadlessJwtBearer` validates normal access tokens statelessly, automatically calls `ISessionStore.IsActiveAsync` on incoming requests carrying an `act` claim, and provides `HeadlessAuthenticationAspNetCoreOptions.ValidateSessionLivenessOnAllRequests = true` to check `sid` liveness on every request. Use `[DisallowImpersonation]` (MVC) or `.RequireNonImpersonatedSession()` (Minimal API) to block impersonated callers on sensitive endpoints.
+
+### Multi-realm JWT and Identity hosts
+
+Hosts that serve distinct trust domains (e.g., tenant users and platform administrators with separate issuers, signing keys, and Identity user types) can register isolated realms side by side:
+
+- Call `auth.AddJwtRealm("admin", j => ...)` alongside `auth.AddJwtTokens(...)`, pass `Realm = "admin"` on `SessionIssueRequest` / `SessionRefreshRequest` / `SessionStepUpRequest` / `ImpersonationStartRequest.TargetRealm`, wire `.AddHeadlessJwtBearer("AdminBearer", realm: "admin")`, and expose `app.MapHeadlessJwks("/admin/.well-known/jwks.json", realm: "admin")`.
+- Call `auth.AddIdentityVerifiers<AdminUser>("admin")` to register keyed `ICredentialVerifier<PasswordCredential>`, `ICredentialVerifier<TotpCredential>`, and `ICredentialVerifier<PasskeyCredential>` resolved via `[FromKeyedServices("admin")]`.
 
 ## Choosing a Provider
 
@@ -130,14 +143,15 @@ builder.Services.AddHeadlessAuthentication(auth =>
 
 ### Configuration
 
-- **`ChallengeOptions`**: `DefaultTimeToLive` (10m), `DefaultMaxAttempts` (5), `DefaultNumericCodeLength` (6), `DefaultOpaqueTokenByteLength` (32), `ActiveKeyId` (`"v1"`), `Pepper` (required, >= 32 chars), `PreviousPeppers`.
+- **`ChallengeOptions`**: `DefaultTimeToLive` (10m), `DefaultMaxAttempts` (5), `DefaultNumericCodeLength` (6), `DefaultOpaqueTokenByteLength` (32), `ConsumedRetention` (0s), `ActiveKeyId` (`"v1"`), `Pepper` (required, >= 32 chars), `PreviousPeppers`.
 - **`SessionOptions`**: `StandardIdleLifetime` (7d), `StandardAbsoluteLifetime` (30d), `PersistentIdleLifetime` (30d), `PersistentAbsoluteLifetime` (90d), `ShortLivedIdleLifetime` (1h), `ShortLivedAbsoluteLifetime` (8h), `DefaultImpersonationLifetime` (1h), `MaxImpersonationLifetime` (4h), `AccountTypeLifetimes`, `GraceWindow` (15s), `GracePolicy` (`Reissue`), `RevokedRetention` (7d), `ActiveKeyId` (`"v1"`), `Pepper` (required, >= 32 chars), `PreviousPeppers`.
-- **`JwtTokenOptions`**: `Issuer` (required), `Audiences` (at least one), `AccessTokenLifetime` (15m), `ImpersonationAccessTokenLifetime` (10m), `ClockSkew` (1m), `SigningKeys` (exactly one active key).
-- **`SignInFlowPolicyOptions`**: `RolesRequiringMfa`, `RoleMfaAssuranceLevel` (`Aal2`), `DefaultStepUpMaxAge`.
+- **`JwtTokenOptions`**: `Issuer` (required), `Audiences` (at least one), `AccessTokenLifetime` (15m), `ImpersonationAccessTokenLifetime` (10m), `AccountTypeAccessTokenLifetimes`, `ClockSkew` (1m), `EmitNotBefore` (`null` emits `nbf` when `ClockSkew > 0`), `SigningKeys` (exactly one active key).
+- **`SignInFlowPolicyOptions`**: `RolesRequiringMfa`, `AccountTypesRequiringMfa`, `RoleMfaAssuranceLevel` (`Aal2`), `DefaultStepUpMaxAge`.
 
 ### Design and runtime behavior
 
-- `IClaimsEnricher` implementations run on both initial issuance and refresh (`ClaimsEnrichmentContext.IsRefresh`). Enrichers cannot overwrite reserved framework claims (`sub`, `sid`, `jti`, `iss`, `aud`, `iat`, `nbf`, `exp`, `act`, `amr`, `acr`, `auth_time`).
+- `IClaimsEnricher` implementations run on initial issuance, refresh (`ClaimsEnrichmentContext.IsRefresh`), step-up, and scope updates. Enrichers cannot overwrite reserved framework claims (`sub`, `sid`, `jti`, `iss`, `aud`, `iat`, `nbf`, `exp`, `act`, `amr`, `acr`, `auth_time`).
+- `JwtAccessTokenIssuer` emits `account_id` (`UserClaimTypes.AccountId`) whenever `SessionRecord.AccountId` or `VerifiedSubject.AccountId` is set, and automatically includes `amr: "mfa"` whenever the session's computed assurance level is `Aal2` or higher.
 - Access token `exp` is clamped so an access token never outlives `SessionRecord.AbsoluteExpiresAt`.
 - `IChallengeService.IssueAsync` and `ISessionManager.IssueAsync` validate key fields with `Argument.IsPortableKey` (rejecting surrounding whitespace, NUL, and unpaired UTF-16 surrogates) before touching any provider.
 
@@ -249,8 +263,9 @@ builder.Services.AddHeadlessAuthentication(auth =>
 
 ### Design and runtime behavior
 
-- Replace `IIdentityUserLookup<TUser>` or `IIdentitySubjectMapper<TUser>` in DI to customize identifier resolution (e.g., phone/national-id lookup) or custom subject fields (`AccountType`, `AccountId`, `TenantId`).
-- Replace `ITotpReplayGuard` with a distributed implementation (such as Redis) when running multiple replicas that accept TOTP codes.
+- `IdentityPasswordCredentialVerifier<TUser>` supports both `Identifier` (trimmed) and direct `SubjectId` lookup (for step-up re-authentication), runs a cached decoy hash verification when a user is missing or has no password, and verifies the password before reporting `LockedOut` or `NotAllowed` so wrong passwords never act as a user-existence or lockout oracle.
+- Replace `IIdentityUserLookup<TUser>` or `IIdentitySubjectMapper<TUser>` in DI to customize identifier resolution (e.g., phone/national-id lookup) or custom subject fields (`AccountType`, `AccountId`, `TenantId`). For multi-user-type hosts, call `AddIdentityVerifiers<TUser>(realm)` to register keyed verifiers under `realm`.
+- When an `IChallengeStore` is registered, Headless automatically wires a durable `IChallengeStore`-backed `ITotpReplayGuard` suitable for multi-replica hosts; otherwise it falls back to a bounded in-memory guard. Register a custom `ITotpReplayGuard` before `AddHeadlessAuthentication` to override it (e.g., with Redis).
 - `IdentityPasskeyCredentialVerifier<TUser>` persists the updated `SignCount` through `UserManager.AddOrUpdatePasskeyAsync` after each verified assertion and maps user-verified device-bound hardware keys to `AssuranceLevel.Aal3` and user-verified synced passkeys to `AssuranceLevel.Aal2`.
 
 ---
@@ -280,6 +295,8 @@ builder.Services.AddHeadlessAuthentication(auth =>
     {
         options.ValidateImpersonationLiveness = true;
         options.ValidateSessionLivenessOnAllRequests = false;
+        options.WriteTokenExpiredHeader = true;
+        options.StepUpValidationMode = StepUpValidationMode.StoreWhenAvailable;
     });
 });
 
@@ -298,7 +315,8 @@ app.MapPost("/admin/payouts", handler)
         AssuranceLevel.Aal2,
         maxAge: TimeSpan.FromMinutes(5),
         requiredMethods: [AuthenticationMethodNames.Totp]
-    );
+    )
+    .RequireNonImpersonatedSession();
 ```
 
 On MVC controllers or actions:
@@ -310,7 +328,10 @@ On MVC controllers or actions:
     MaxAgeSeconds = 300,
     RequiredMethods = [AuthenticationMethodNames.Totp]
 )]
+[DisallowImpersonation]
 public IActionResult CreatePayout() => Ok();
 ```
+
+Step-up and impersonation-guard failures attach a typed `StepUpAuthorizationFailureReason` carrying `ErrorCode` (`auth:step_up_required`, `auth:impersonation_not_allowed`, `auth:session_inactive`, `auth:impersonation_inactive`) and optional `EvaluationResult` so custom `IAuthorizationMiddlewareResultHandler` implementations can emit structured problem details. In stateless claim mode (`StepUpValidationMode.StatelessClaimsOnly` or without `ISessionStore`), a missing or unparseable `auth_time` claim fails closed against any `MaxAge` check.
 
 **Verify:** send an AAL1 access token to a `[RequiresStepUp]` MVC action and a `.RequireStepUp(...)` Minimal API endpoint and confirm both return 403; after `ISessionManager.StepUpAsync` with TOTP, confirm both return 200; start an impersonation session, stop it via `IImpersonationManager.StopAsync`, and confirm the impersonation token immediately returns 401.

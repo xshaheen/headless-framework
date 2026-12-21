@@ -71,19 +71,38 @@ public static class SetupAuthentication
 
             if (setup.JwtTokensEnabled)
             {
-                services.AddOptions<JwtTokenOptions, JwtTokenOptionsValidator>();
-
-                if (setup.JwtConfiguration is not null)
+                if (
+                    setup.JwtConfiguration is not null
+                    || setup.JwtConfigurator is not null
+                    || setup.JwtRealms.Count == 0
+                )
                 {
-                    services.Configure<JwtTokenOptions, JwtTokenOptionsValidator>(setup.JwtConfiguration);
+                    services.AddOptions<JwtTokenOptions, JwtTokenOptionsValidator>();
+
+                    if (setup.JwtConfiguration is not null)
+                    {
+                        services.Configure<JwtTokenOptions, JwtTokenOptionsValidator>(setup.JwtConfiguration);
+                    }
+
+                    if (setup.JwtConfigurator is not null)
+                    {
+                        services.Configure(setup.JwtConfigurator);
+                    }
                 }
 
-                if (setup.JwtConfigurator is not null)
+                foreach (var (realm, realmConfig, realmConfigure) in setup.JwtRealms)
                 {
-                    services.Configure(setup.JwtConfigurator);
+                    if (realmConfig is not null)
+                    {
+                        services.Configure<JwtTokenOptions, JwtTokenOptionsValidator>(realmConfig, name: realm);
+                    }
+                    else if (realmConfigure is not null)
+                    {
+                        services.Configure<JwtTokenOptions, JwtTokenOptionsValidator>(realmConfigure, name: realm);
+                    }
                 }
 
-                services.TryAddSingleton<JwtSigningKeySet>();
+                services.TryAddSingleton<JwtSigningKeyRegistry>();
                 services.TryAddScoped<IAccessTokenIssuer, JwtAccessTokenIssuer>();
                 services.TryAddSingleton<IJwksProvider, DefaultJwksProvider>();
             }

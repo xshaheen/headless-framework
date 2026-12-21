@@ -126,7 +126,15 @@ public sealed class IdentityVerifiersTests : TestBase
         ok.Subject.TenantId.Should().Be("tenant-1");
         ok.Subject.AssuranceLevel.Should().Be(AssuranceLevel.Aal1);
 
-        // Two wrong passwords lock out the account.
+        // Valid login via direct SubjectId lookup (step-up re-auth) works too.
+        var byId = await pwdVerifier.VerifyAsync(
+            new PasswordCredential { SubjectId = user.Id.ToString(), Password = "Password123" },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        byId.Succeeded.Should().BeTrue();
+
+        // Two wrong passwords lock out the account internally, but ALWAYS return InvalidCredentials (no lockout oracle!).
         var bad1 = await pwdVerifier.VerifyAsync(
             new PasswordCredential { Identifier = "alice", Password = "wrong" },
             CredentialVerificationContext.Empty,
@@ -139,7 +147,16 @@ public sealed class IdentityVerifiersTests : TestBase
             CredentialVerificationContext.Empty,
             AbortToken
         );
-        bad2.FailureReason.Should().Be(CredentialVerificationFailureReason.LockedOut);
+        bad2.FailureReason.Should().Be(CredentialVerificationFailureReason.InvalidCredentials);
+
+        // Once locked out, presenting the CORRECT password reveals LockedOut with RetryAfter.
+        var lockedWithCorrectPwd = await pwdVerifier.VerifyAsync(
+            new PasswordCredential { Identifier = "alice", Password = "Password123" },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        lockedWithCorrectPwd.FailureReason.Should().Be(CredentialVerificationFailureReason.LockedOut);
+        lockedWithCorrectPwd.RetryAfter.Should().NotBeNull();
 
         // Unlock and test TOTP + replay guard.
         await userManager.SetLockoutEndDateAsync(user, null);
@@ -266,5 +283,87 @@ public sealed class IdentityVerifiersTests : TestBase
         var persisted = await userManager.GetPasskeyAsync(targetUser, credId);
         persisted.Should().NotBeNull();
         persisted!.SignCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_auto_wire_durable_challenge_store_totp_replay_guard_and_keyed_realm_verifiers()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddDbContext<TestIdentityDbContext>(o => o.UseSqlite(connection));
+        services
+            .AddIdentityCore<TestIdentityUser>(o =>
+            {
+                o.Password.RequireNonAlphanumeric = false;
+                o.Password.RequireUppercase = false;
+            })
+            .AddRoles<TestIdentityRole>()
+            .AddEntityFrameworkStores<TestIdentityDbContext>()
+            .AddTokenProvider<TestAuthenticatorTokenProvider>(TokenOptions.DefaultAuthenticatorProvider);
+
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddIdentityVerifiers<TestIdentityUser>("admin", o => o.TotpReplayWindow = TimeSpan.FromSeconds(60));
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        sp.GetRequiredService<ITotpReplayGuard>().GetType().Name.Should().Be("ChallengeStoreTotpReplayGuard");
+
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestIdentityDbContext>();
+        await db.Database.EnsureCreatedAsync(AbortToken);
+
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<TestIdentityUser>>();
+        var adminUser = new TestIdentityUser { Id = Guid.NewGuid(), UserName = "realm-admin" };
+        (await userManager.CreateAsync(adminUser, "Password123")).Succeeded.Should().BeTrue();
+
+        var keyedPwd = scope.ServiceProvider.GetRequiredKeyedService<ICredentialVerifier<PasswordCredential>>("admin");
+        var keyedTotp = scope.ServiceProvider.GetRequiredKeyedService<ICredentialVerifier<TotpCredential>>("admin");
+
+        (
+            await keyedPwd.VerifyAsync(
+                new PasswordCredential { Identifier = "  realm-admin  ", Password = "Password123" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+
+        // First TOTP succeeds, second within 60s fails via ChallengeStoreTotpReplayGuard, after 61s succeeds again!
+        (
+            await keyedTotp.VerifyAsync(
+                new TotpCredential { SubjectId = adminUser.Id.ToString(), Code = "654321" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+
+        var replayed = await keyedTotp.VerifyAsync(
+            new TotpCredential { SubjectId = adminUser.Id.ToString(), Code = "654321" },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        replayed.FailureReason.Should().Be(CredentialVerificationFailureReason.ReplayDetected);
+
+        clock.Advance(TimeSpan.FromSeconds(61));
+        (
+            await keyedTotp.VerifyAsync(
+                new TotpCredential { SubjectId = adminUser.Id.ToString(), Code = "654321" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
     }
 }

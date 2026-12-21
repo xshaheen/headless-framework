@@ -51,7 +51,7 @@ public sealed class JwtAndJwksTests : TestBase
 
         await using var sp = services.BuildServiceProvider();
         var jwksProvider = sp.GetRequiredService<IJwksProvider>();
-        var jwks = await jwksProvider.GetJwksAsync(AbortToken);
+        var jwks = await jwksProvider.GetJwksAsync(cancellationToken: AbortToken);
 
         // Symmetric keys must NEVER appear in JWKS; only public RSA and EC keys are exported.
         jwks.Keys.Should().HaveCount(2);
@@ -170,7 +170,7 @@ public sealed class JwtAndJwksTests : TestBase
         var current = root;
         for (var i = 1; i <= SessionFieldLimits.MaxActorChainDepth; i++)
         {
-            current = await impersonation.StartAsync(
+            var hop = await impersonation.StartAsync(
                 new ImpersonationStartRequest
                 {
                     ImpersonatorSessionId = current.Session.SessionId,
@@ -184,6 +184,8 @@ public sealed class JwtAndJwksTests : TestBase
                 },
                 AbortToken
             );
+            hop.Succeeded.Should().BeTrue();
+            current = hop.Session!;
         }
 
         // Depth 8 succeeded and emitted a nested RFC 8693 act claim in the JWT.
@@ -193,18 +195,130 @@ public sealed class JwtAndJwksTests : TestBase
         using var doc = JsonDocument.Parse(actJson);
         doc.RootElement.GetProperty("sub").GetString().Should().Be("actor-7");
 
-        // Hop 9 must be rejected.
-        var hop9 = () =>
-            impersonation.StartAsync(
-                new ImpersonationStartRequest
+        // Hop 9 must return typed MaxDepthExceeded failure without throwing.
+        var hop9 = await impersonation.StartAsync(
+            new ImpersonationStartRequest
+            {
+                ImpersonatorSessionId = current.Session.SessionId,
+                TargetSubject = new VerifiedSubject { SubjectId = "actor-9", Proofs = [] },
+                Reason = "Too deep",
+            },
+            AbortToken
+        );
+        hop9.Succeeded.Should().BeFalse();
+        hop9.FailureReason.Should().Be(ImpersonationStartFailureReason.MaxActorChainDepthExceeded);
+    }
+
+    [Fact]
+    public async Task should_support_multiple_isolated_jwt_realms_account_id_claim_auto_mfa_amr_and_nbf_toggle()
+    {
+        using var tenantRsa = RSA.Create(2048);
+        using var adminRsa = RSA.Create(2048);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddSessions(s => s.Pepper = "multi-realm-session-pepper-at-least-32-chars-001");
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://tenant.example.test";
+                j.Audiences = ["tenant-api"];
+                j.AccessTokenLifetime = TimeSpan.FromMinutes(15);
+                j.AddRsaPemKey("tenant-k1", tenantRsa.ExportPkcs8PrivateKeyPem(), "RS256", isActive: true);
+            });
+            auth.AddJwtRealm("admin", j =>
+            {
+                j.Issuer = "https://admin.example.test";
+                j.Audiences = ["admin-api"];
+                j.AccessTokenLifetime = TimeSpan.FromMinutes(10);
+                j.AccountTypeAccessTokenLifetimes["superadmin"] = TimeSpan.FromMinutes(5);
+                j.EmitNotBefore = false;
+                j.AddRsaPemKey("admin-k1", adminRsa.ExportPkcs8PrivateKeyPem(), "RS256", isActive: true);
+            });
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var jwksProvider = sp.GetRequiredService<IJwksProvider>();
+        (await jwksProvider.GetJwksAsync(realm: null, AbortToken))
+            .Keys.Should()
+            .ContainSingle(k => k.KeyId == "tenant-k1");
+        (await jwksProvider.GetJwksAsync(realm: "admin", AbortToken))
+            .Keys.Should()
+            .ContainSingle(k => k.KeyId == "admin-k1");
+
+        await using var scope = sp.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var impersonation = scope.ServiceProvider.GetRequiredService<IImpersonationManager>();
+
+        var adminIssued = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Realm = "admin",
+                Subject = new VerifiedSubject
                 {
-                    ImpersonatorSessionId = current.Session.SessionId,
-                    TargetSubject = new VerifiedSubject { SubjectId = "actor-9", Proofs = [] },
-                    Reason = "Too deep",
+                    SubjectId = "admin-42",
+                    AccountId = "acc-admin-42",
+                    AccountType = "superadmin",
+                    Proofs =
+                    [
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Password,
+                            AssuranceLevel = AssuranceLevel.Aal1,
+                            ProvedAt = clock.GetUtcNow(),
+                        },
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Sms,
+                            AssuranceLevel = AssuranceLevel.Aal1,
+                            ProvedAt = clock.GetUtcNow(),
+                        },
+                    ],
                 },
-                AbortToken
-            );
-        await hop9.Should().ThrowAsync<InvalidOperationException>();
+            },
+            AbortToken
+        );
+
+        // Per-account-type access token lifetime (5m) and admin realm key/issuer applied.
+        adminIssued.AccessToken.KeyId.Should().Be("admin-k1");
+        adminIssued.AccessToken.ExpiresAt.Should().Be(clock.GetUtcNow().AddMinutes(5));
+
+        var adminJwt = new JsonWebTokenHandler().ReadJsonWebToken(adminIssued.AccessToken.Token);
+        adminJwt.Issuer.Should().Be("https://admin.example.test");
+        adminJwt.GetClaim(UserClaimTypes.AccountId).Value.Should().Be("acc-admin-42");
+        adminJwt
+            .Claims.Where(static c =>
+                string.Equals(c.Type, JwtClaimTypes.AuthenticationMethod, StringComparison.Ordinal)
+            )
+            .Select(static c => c.Value)
+            .Should()
+            .Contain(AuthenticationMethodNames.MultiFactor);
+        adminJwt.TryGetClaim(JwtClaimTypes.NotBefore, out _).Should().BeFalse();
+
+        // Cross-realm impersonation: admin session impersonates a tenant user in the default realm!
+        var imp = await impersonation.StartAsync(
+            new ImpersonationStartRequest
+            {
+                ImpersonatorSessionId = adminIssued.Session.SessionId,
+                TargetSubject = new VerifiedSubject
+                {
+                    SubjectId = "tenant-user-7",
+                    TenantId = "acme",
+                    Proofs = [],
+                },
+                Reason = "Cross-realm support",
+                TargetRealm = null,
+            },
+            AbortToken
+        );
+        imp.Succeeded.Should().BeTrue();
+        imp.Session!.AccessToken.KeyId.Should().Be("tenant-k1");
+        var impJwt = new JsonWebTokenHandler().ReadJsonWebToken(imp.Session.AccessToken.Token);
+        impJwt.Issuer.Should().Be("https://tenant.example.test");
     }
 
     private sealed class SpoofingTestClaimsEnricher : IClaimsEnricher

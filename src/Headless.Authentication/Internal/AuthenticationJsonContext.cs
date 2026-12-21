@@ -185,4 +185,78 @@ internal static class AuthenticationJsonSerializer
 
         return [.. merged.Values];
     }
+
+    public static SessionDeviceMetadata? MergeDeviceMetadata(
+        SessionDeviceMetadata? existing,
+        SessionDeviceMetadata? incoming
+    )
+    {
+        if (incoming is null)
+        {
+            return existing;
+        }
+
+        if (existing is null)
+        {
+            return incoming;
+        }
+
+        IReadOnlyDictionary<string, string>? mergedProperties = existing.Properties;
+
+        if (incoming.Properties is { Count: > 0 })
+        {
+            var dict = existing.Properties is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(existing.Properties, StringComparer.Ordinal);
+
+            foreach (var (key, value) in incoming.Properties)
+            {
+                dict[key] = value;
+            }
+
+            mergedProperties = dict;
+        }
+
+        return new SessionDeviceMetadata
+        {
+            IpAddress = incoming.IpAddress ?? existing.IpAddress,
+            UserAgent = incoming.UserAgent ?? existing.UserAgent,
+            DeviceName = incoming.DeviceName ?? existing.DeviceName,
+            Properties = mergedProperties,
+        };
+    }
+
+    public static IReadOnlyDictionary<string, string>? MergeMetadata(
+        IReadOnlyDictionary<string, string>? existing,
+        IReadOnlyDictionary<string, string>? updates,
+        IReadOnlyList<string>? keysToRemove = null
+    )
+    {
+        if ((updates is null || updates.Count == 0) && (keysToRemove is null || keysToRemove.Count == 0))
+        {
+            return existing;
+        }
+
+        var dict = existing is null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(existing, StringComparer.Ordinal);
+
+        if (updates is not null)
+        {
+            foreach (var (key, value) in updates)
+            {
+                dict[key] = value;
+            }
+        }
+
+        if (keysToRemove is not null)
+        {
+            foreach (var key in keysToRemove)
+            {
+                dict.Remove(key);
+            }
+        }
+
+        return dict.Count == 0 ? null : dict;
+    }
 }

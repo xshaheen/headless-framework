@@ -29,6 +29,7 @@ public sealed record ChallengeStoreVerifyRequest
     public required string Purpose { get; init; }
     public required IReadOnlyList<ReadOnlyMemory<byte>> CandidateHashes { get; init; }
     public string? TenantId { get; init; }
+    public string? ExpectedTarget { get; init; }
 }
 
 /// <summary>
@@ -63,12 +64,35 @@ public interface IChallengeStore
         CancellationToken cancellationToken
     );
 
+    /// <summary>
+    /// Verifies a challenge's HMAC digest, purpose, tenant, expected target, expiry, and remaining attempts without
+    /// incrementing the attempt counter or consuming the challenge.
+    /// </summary>
+    Task<ChallengeVerifyResult> PeekAsync(ChallengeStoreVerifyRequest request, CancellationToken cancellationToken);
+
     /// <summary>Reads a challenge by identifier without requiring an ambient tenant.</summary>
     Task<ChallengeRecord?> GetAsync(Guid challengeId, CancellationToken cancellationToken);
 
-    /// <summary>Revokes all unconsumed challenges matching the purpose, target, and optional tenant.</summary>
+    /// <summary>
+    /// Revokes all active (unconsumed and unrevoked) challenges matching the purpose, target, and optional tenant.
+    /// When <paramref name="tenantId"/> is <see langword="null"/>, matches across all tenants.
+    /// </summary>
     Task<int> RevokeByTargetAsync(string purpose, string target, string? tenantId, CancellationToken cancellationToken);
 
-    /// <summary>Deletes expired or consumed challenges in a bounded batch using the store clock.</summary>
-    Task<int> PurgeExpiredAsync(int batchSize, CancellationToken cancellationToken);
+    /// <summary>
+    /// Revokes all active (unconsumed and unrevoked) challenges matching the purpose, subject, and optional tenant.
+    /// When <paramref name="tenantId"/> is <see langword="null"/>, matches across all tenants.
+    /// </summary>
+    Task<int> RevokeBySubjectAsync(
+        string purpose,
+        string subjectId,
+        string? tenantId,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Deletes expired, consumed, or revoked challenges past <paramref name="consumedRetention"/> in a bounded batch
+    /// using the store clock.
+    /// </summary>
+    Task<int> PurgeExpiredAsync(TimeSpan consumedRetention, int batchSize, CancellationToken cancellationToken);
 }

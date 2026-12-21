@@ -6,6 +6,9 @@ namespace Headless.Authentication;
 [PublicAPI]
 public interface IJwksProvider
 {
-    /// <summary>Returns the current JWKS document containing only public keys (symmetric keys are never exported).</summary>
-    Task<JwksDocument> GetJwksAsync(CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Returns the current JWKS document for the specified <paramref name="realm"/> (or the default realm when
+    /// <see langword="null"/>), containing only public asymmetric keys.
+    /// </summary>
+    Task<JwksDocument> GetJwksAsync(string? realm = null, CancellationToken cancellationToken = default);
 }

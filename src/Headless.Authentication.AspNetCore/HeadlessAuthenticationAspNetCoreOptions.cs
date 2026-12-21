@@ -5,7 +5,24 @@ using Headless.Security;
 
 namespace Headless.Authentication.AspNetCore;
 
-#pragma warning disable MA0048 // Validator lives alongside its options class by repository convention.
+#pragma warning disable MA0048 // Validator and enum live alongside options by repository convention.
+
+/// <summary>Controls how <see cref="StepUpAuthorizationHandler"/> sources factor proofs.</summary>
+[PublicAPI]
+public enum StepUpValidationMode
+{
+    /// <summary>
+    /// Reads authoritative per-factor proof timestamps from <see cref="ISessionStore"/> when registered and a
+    /// <c>sid</c> claim is present, falling back to token claims otherwise.
+    /// </summary>
+    StoreWhenAvailable = 0,
+
+    /// <summary>
+    /// Evaluates step-up requirements solely from JWT claims (<c>amr</c>, <c>acr</c>, <c>auth_time</c>) without
+    /// querying <see cref="ISessionStore"/>.
+    /// </summary>
+    StatelessClaimsOnly = 1,
+}
 
 /// <summary>
 /// Configures ASP.NET Core JWT bearer validation and session/impersonation liveness behavior.
@@ -13,8 +30,11 @@ namespace Headless.Authentication.AspNetCore;
 [PublicAPI]
 public sealed class HeadlessAuthenticationAspNetCoreOptions
 {
-    /// <summary>Authentication scheme configured for Headless JWT bearer tokens. Defaults to <c>"Bearer"</c>.</summary>
+    /// <summary>Default authentication scheme configured for Headless JWT bearer tokens. Defaults to <c>"Bearer"</c>.</summary>
     public string AuthenticationScheme { get; set; } = AuthenticationConstants.Schemas.Bearer;
+
+    /// <summary>Optional default JWT realm name registered via <c>AddJwtRealm</c>. <see langword="null"/> uses the default realm.</summary>
+    public string? Realm { get; set; }
 
     /// <summary>
     /// When <see langword="true"/>, automatically checks <see cref="ISessionStore.IsActiveAsync"/> on incoming
@@ -28,6 +48,33 @@ public sealed class HeadlessAuthenticationAspNetCoreOptions
     /// <see langword="false"/> (stateless JWT validation for normal tokens).
     /// </summary>
     public bool ValidateSessionLivenessOnAllRequests { get; set; }
+
+    /// <summary>
+    /// When <see langword="true"/>, appends a <c>Token-Expired: true</c> response header whenever JWT bearer
+    /// authentication fails with <c>SecurityTokenExpiredException</c>. Defaults to <see langword="false"/>.
+    /// </summary>
+    public bool WriteTokenExpiredHeader { get; set; }
+
+    /// <summary>
+    /// Controls whether step-up authorization queries <see cref="ISessionStore"/> or evaluates token claims only.
+    /// Defaults to <see cref="StepUpValidationMode.StoreWhenAvailable"/>.
+    /// </summary>
+    public StepUpValidationMode StepUpValidationMode { get; set; } = StepUpValidationMode.StoreWhenAvailable;
+
+    /// <summary>Claim type mapped to <c>ClaimsIdentity.Name</c>. Defaults to <see cref="UserClaimTypes.Name"/>.</summary>
+    public string NameClaimType { get; set; } = UserClaimTypes.Name;
+
+    internal HeadlessAuthenticationAspNetCoreOptions Clone() =>
+        new()
+        {
+            AuthenticationScheme = AuthenticationScheme,
+            Realm = Realm,
+            ValidateImpersonationLiveness = ValidateImpersonationLiveness,
+            ValidateSessionLivenessOnAllRequests = ValidateSessionLivenessOnAllRequests,
+            WriteTokenExpiredHeader = WriteTokenExpiredHeader,
+            StepUpValidationMode = StepUpValidationMode,
+            NameClaimType = NameClaimType,
+        };
 }
 
 internal sealed class HeadlessAuthenticationAspNetCoreOptionsValidator
@@ -36,5 +83,6 @@ internal sealed class HeadlessAuthenticationAspNetCoreOptionsValidator
     public HeadlessAuthenticationAspNetCoreOptionsValidator()
     {
         RuleFor(x => x.AuthenticationScheme).NotEmpty().Must(static s => !string.IsNullOrWhiteSpace(s));
+        RuleFor(x => x.NameClaimType).NotEmpty().Must(static s => !string.IsNullOrWhiteSpace(s));
     }
 }

@@ -24,12 +24,16 @@ internal static class PostgreSqlAuthenticationSchemaContribution
 
         var challengesPk = dialect.Quote("pk_" + options.ChallengesTableName);
         var challengesTargetIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_purpose_target");
+        var challengesSubjectIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_purpose_subject");
         var challengesExpiresIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_expires_at");
 
         var sessionsPk = dialect.Quote("pk_" + options.SessionsTableName);
         var sessionsSubjectIdx = dialect.Quote("ix_" + options.SessionsTableName + "_subject_id");
+        var sessionsAccountIdx = dialect.Quote("ix_" + options.SessionsTableName + "_subject_account");
         var sessionsImpersonatorIdx = dialect.Quote("ix_" + options.SessionsTableName + "_impersonator");
         var sessionsAbsoluteIdx = dialect.Quote("ix_" + options.SessionsTableName + "_absolute_expires_at");
+        var sessionsIdleIdx = dialect.Quote("ix_" + options.SessionsTableName + "_idle_expires_at");
+        var sessionsRevokedIdx = dialect.Quote("ix_" + options.SessionsTableName + "_revoked_at");
 
         var sql = $"""
             CREATE TABLE IF NOT EXISTS {challengesTable} (
@@ -45,12 +49,17 @@ internal static class PostgreSqlAuthenticationSchemaContribution
                 {c.CreatedAt} timestamptz NOT NULL,
                 {c.ExpiresAt} timestamptz NOT NULL,
                 {c.ConsumedAt} timestamptz NULL,
+                {c.RevokedAt} timestamptz NULL,
                 {c.MetadataJson} jsonb NULL,
                 CONSTRAINT {challengesPk} PRIMARY KEY ({c.ChallengeId})
             );
 
             CREATE INDEX IF NOT EXISTS {challengesTargetIdx}
                 ON {challengesTable} ({c.Purpose}, {c.Target}, {c.CreatedAt} DESC);
+
+            CREATE INDEX IF NOT EXISTS {challengesSubjectIdx}
+                ON {challengesTable} ({c.Purpose}, {c.SubjectId})
+                WHERE {c.SubjectId} IS NOT NULL;
 
             CREATE INDEX IF NOT EXISTS {challengesExpiresIdx}
                 ON {challengesTable} ({c.ExpiresAt});
@@ -59,8 +68,10 @@ internal static class PostgreSqlAuthenticationSchemaContribution
                 {s.SessionId} uuid NOT NULL,
                 {s.TenantId} varchar({SessionFieldLimits.TenantIdMaxLength}) COLLATE "C" NULL,
                 {s.SubjectId} varchar({SessionFieldLimits.SubjectIdMaxLength}) COLLATE "C" NOT NULL,
+                {s.AccountId} varchar({SessionFieldLimits.AccountIdMaxLength}) COLLATE "C" NULL,
                 {s.AccountType} varchar({SessionFieldLimits.AccountTypeMaxLength}) COLLATE "C" NULL,
                 {s.LifetimeClass} smallint NOT NULL,
+                {s.AllowRefresh} boolean NOT NULL DEFAULT TRUE,
                 {s.SessionSalt} bytea NOT NULL,
                 {s.KeyId} varchar({SessionFieldLimits.KeyIdMaxLength}) COLLATE "C" NOT NULL,
                 {s.Generation} bigint NOT NULL,
@@ -70,17 +81,24 @@ internal static class PostgreSqlAuthenticationSchemaContribution
                 {s.AbsoluteExpiresAt} timestamptz NOT NULL,
                 {s.RevokedAt} timestamptz NULL,
                 {s.RevocationReason} smallint NULL,
+                {s.RevocationDetail} varchar({SessionFieldLimits.RevocationDetailMaxLength}) NULL,
+                {s.RevokedBySubjectId} varchar({SessionFieldLimits.SubjectIdMaxLength}) COLLATE "C" NULL,
                 {s.FactorProofsJson} jsonb NOT NULL,
                 {s.ImpersonatorSessionId} uuid NULL,
                 {s.ImpersonatorSubjectId} varchar({SessionFieldLimits.SubjectIdMaxLength}) COLLATE "C" NULL,
                 {s.ImpersonationReason} varchar({SessionFieldLimits.ImpersonationReasonMaxLength}) NULL,
                 {s.ActorChainJson} jsonb NULL,
                 {s.DeviceMetadataJson} jsonb NULL,
+                {s.MetadataJson} jsonb NULL,
                 CONSTRAINT {sessionsPk} PRIMARY KEY ({s.SessionId})
             );
 
             CREATE INDEX IF NOT EXISTS {sessionsSubjectIdx}
                 ON {sessionsTable} ({s.SubjectId}, {s.CreatedAt} DESC);
+
+            CREATE INDEX IF NOT EXISTS {sessionsAccountIdx}
+                ON {sessionsTable} ({s.SubjectId}, {s.AccountId}, {s.CreatedAt} DESC)
+                WHERE {s.AccountId} IS NOT NULL;
 
             CREATE INDEX IF NOT EXISTS {sessionsImpersonatorIdx}
                 ON {sessionsTable} ({s.ImpersonatorSessionId})
@@ -88,6 +106,13 @@ internal static class PostgreSqlAuthenticationSchemaContribution
 
             CREATE INDEX IF NOT EXISTS {sessionsAbsoluteIdx}
                 ON {sessionsTable} ({s.AbsoluteExpiresAt});
+
+            CREATE INDEX IF NOT EXISTS {sessionsIdleIdx}
+                ON {sessionsTable} ({s.IdleExpiresAt});
+
+            CREATE INDEX IF NOT EXISTS {sessionsRevokedIdx}
+                ON {sessionsTable} ({s.RevokedAt})
+                WHERE {s.RevokedAt} IS NOT NULL;
             """;
 
         return new SchemaContribution(

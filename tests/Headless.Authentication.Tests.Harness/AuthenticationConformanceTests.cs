@@ -24,6 +24,7 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
     protected async Task<TestHostScope> CreateHostAsync(
         Action<SessionOptions>? configureSessions = null,
         Action<ChallengeOptions>? configureChallenges = null,
+        Action<HeadlessAuthenticationSetupBuilder>? configureExtra = null,
         FakeTimeProvider? clock = null
     )
     {
@@ -67,6 +68,7 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
                 j.AccessTokenLifetime = TimeSpan.FromMinutes(15);
                 j.AddSymmetricKey("k1", _JwtSecret);
             });
+            configureExtra?.Invoke(auth);
         });
 
         var provider = services.BuildServiceProvider();
@@ -294,7 +296,7 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
             AbortToken
         );
 
-        // First challenge was invalidated by issuing the second.
+        // First challenge was invalidated (revoked) by issuing the second.
         var firstVerify = await challenges.VerifyAsync(
             new ChallengeVerifyRequest
             {
@@ -305,7 +307,7 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
             AbortToken
         );
         firstVerify.Succeeded.Should().BeFalse();
-        firstVerify.FailureReason.Should().Be(ChallengeVerifyFailureReason.AlreadyConsumed);
+        firstVerify.FailureReason.Should().Be(ChallengeVerifyFailureReason.Revoked);
 
         // VerifyByTarget without specifying tenant discovers and consumes the latest active challenge.
         var byTarget = await challenges.VerifyByTargetAsync(
@@ -693,16 +695,19 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
             AbortToken
         );
 
-        var impIssued = await impersonation.StartAsync(
+        var impStart = await impersonation.StartAsync(
             new ImpersonationStartRequest
             {
                 ImpersonatorSessionId = adminIssued.Session.SessionId,
                 TargetSubject = _MakeSubject("customer-42", "t1", host.TimeProvider.GetUtcNow()),
                 Reason = "Support ticket #100",
+                AllowRefresh = true,
             },
             AbortToken
         );
 
+        impStart.Succeeded.Should().BeTrue();
+        var impIssued = impStart.Session!;
         impIssued.Session.Impersonation.Should().NotBeNull();
         impIssued.Session.Impersonation!.ImpersonatorSessionId.Should().Be(adminIssued.Session.SessionId);
         impIssued.Session.Impersonation.ActorChain.SubjectId.Should().Be("admin-1");
@@ -729,7 +734,13 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
         impRot2.Succeeded.Should().BeTrue();
 
         // Revoking the admin's session chain immediately ends the impersonation session.
-        (await sessions.RevokeAsync(adminIssued.Session.SessionId, SessionRevocationReason.UserSignOut, AbortToken))
+        (
+            await sessions.RevokeAsync(
+                adminIssued.Session.SessionId,
+                SessionRevocationReason.UserSignOut,
+                cancellationToken: AbortToken
+            )
+        )
             .Should()
             .BeTrue();
 
@@ -764,7 +775,7 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
             AbortToken
         );
 
-        var active = await sessions.ListActiveForSubjectAsync("multi-user", "t1", AbortToken);
+        var active = await sessions.ListActiveForSubjectAsync("multi-user", "t1", cancellationToken: AbortToken);
         active.Should().HaveCount(2);
 
         var revokedCount = await sessions.RevokeAllForSubjectAsync(
@@ -772,7 +783,7 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
             "t1",
             SessionRevocationReason.AdminRevoked,
             exceptSessionId: s1.Session.SessionId,
-            AbortToken
+            cancellationToken: AbortToken
         );
         revokedCount.Should().Be(1);
         (await sessions.IsActiveAsync(s1.Session.SessionId, AbortToken)).Should().BeTrue();
@@ -804,6 +815,572 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
                 AbortToken
             );
         await nulChar.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task should_peek_challenges_check_expected_target_revoke_across_tenants_and_by_subject_and_respect_consumed_retention()
+    {
+        await using var host = await CreateHostAsync(configureChallenges: c =>
+        {
+            c.ConsumedRetention = TimeSpan.FromMinutes(10);
+        });
+        var challenges = host.Services.GetRequiredService<IChallengeService>();
+
+        var invite = await challenges.IssueAsync(
+            new ChallengeIssueRequest
+            {
+                Purpose = ChallengePurpose.Invitation,
+                Target = "invitee@acme.test",
+                TenantId = "tenant-a",
+                SubjectId = "sub-inv",
+                SecretKind = ChallengeSecretKind.OpaqueToken,
+                MaxAttempts = 2,
+                Metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["role"] = "member" },
+            },
+            AbortToken
+        );
+
+        // Peek succeeds without consuming or incrementing attempts.
+        var peek1 = await challenges.PeekOpaqueTokenAsync(
+            ChallengePurpose.Invitation,
+            invite.Secret,
+            expectedTarget: "invitee@acme.test",
+            cancellationToken: AbortToken
+        );
+        peek1.Succeeded.Should().BeTrue();
+        peek1.Challenge!.Attempts.Should().Be(0);
+        peek1.Challenge.ConsumedAt.Should().BeNull();
+        peek1.Challenge.Metadata.Should().ContainKey("role").WhoseValue.Should().Be("member");
+
+        // Wrong ExpectedTarget fails with TargetMismatch and does NOT consume or increment attempts!
+        var wrongTarget = await challenges.VerifyOpaqueTokenAsync(
+            ChallengePurpose.Invitation,
+            invite.Secret,
+            expectedTarget: "other@acme.test",
+            cancellationToken: AbortToken
+        );
+        wrongTarget.Succeeded.Should().BeFalse();
+        wrongTarget.FailureReason.Should().Be(ChallengeVerifyFailureReason.TargetMismatch);
+
+        // Real verification with matching ExpectedTarget succeeds.
+        var consumed = await challenges.VerifyOpaqueTokenAsync(
+            ChallengePurpose.Invitation,
+            invite.Secret,
+            expectedTarget: "invitee@acme.test",
+            cancellationToken: AbortToken
+        );
+        consumed.Succeeded.Should().BeTrue();
+        consumed.Challenge!.Attempts.Should().Be(1);
+
+        // RevokeByTargetAsync with tenantId = null revokes across ALL tenants!
+        var t1 = await challenges.IssueAsync(
+            new ChallengeIssueRequest
+            {
+                Purpose = ChallengePurpose.PasswordReset,
+                Target = "shared@example.test",
+                TenantId = "tenant-1",
+                InvalidateExistingForTarget = false,
+            },
+            AbortToken
+        );
+        var t2 = await challenges.IssueAsync(
+            new ChallengeIssueRequest
+            {
+                Purpose = ChallengePurpose.PasswordReset,
+                Target = "shared@example.test",
+                TenantId = "tenant-2",
+                InvalidateExistingForTarget = false,
+            },
+            AbortToken
+        );
+
+        var revokedTarget = await challenges.RevokeByTargetAsync(
+            ChallengePurpose.PasswordReset,
+            "shared@example.test",
+            tenantId: null,
+            cancellationToken: AbortToken
+        );
+        revokedTarget.Should().Be(2);
+
+        var verifyRevoked = await challenges.VerifyAsync(
+            new ChallengeVerifyRequest
+            {
+                ChallengeId = t1.ChallengeId,
+                Purpose = ChallengePurpose.PasswordReset,
+                Secret = t1.Secret,
+            },
+            AbortToken
+        );
+        verifyRevoked.FailureReason.Should().Be(ChallengeVerifyFailureReason.Revoked);
+
+        // RevokeBySubjectAsync revokes active challenges for that subject.
+        var bySub = await challenges.IssueAsync(
+            new ChallengeIssueRequest
+            {
+                Purpose = ChallengePurpose.EmailVerification,
+                Target = "subj@example.test",
+                SubjectId = "subject-42",
+                TenantId = "tenant-1",
+            },
+            AbortToken
+        );
+        (
+            await challenges.RevokeBySubjectAsync(
+                ChallengePurpose.EmailVerification,
+                "subject-42",
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
+        var afterSubRevoke = await challenges.PeekAsync(
+            new ChallengeVerifyRequest
+            {
+                ChallengeId = bySub.ChallengeId,
+                Purpose = ChallengePurpose.EmailVerification,
+                Secret = bySub.Secret,
+            },
+            AbortToken
+        );
+        afterSubRevoke.FailureReason.Should().Be(ChallengeVerifyFailureReason.Revoked);
+
+        // ConsumedRetention retains recently consumed/revoked rows until retention elapses.
+        (await challenges.PurgeExpiredAsync(100, AbortToken)).Should().Be(0);
+
+        await host.AdvanceAsync(TimeSpan.FromMinutes(15), AbortToken);
+        (await challenges.PurgeExpiredAsync(100, AbortToken)).Should().BeGreaterThanOrEqualTo(4);
+        _ = t2;
+    }
+
+    [Fact]
+    public async Task should_enforce_multi_hop_impersonation_ancestors_default_non_refreshable_and_empty_factor_proofs()
+    {
+        await using var host = await CreateHostAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var impersonation = scope.ServiceProvider.GetRequiredService<IImpersonationManager>();
+
+        var now = host.TimeProvider.GetUtcNow();
+        var admin = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = new VerifiedSubject
+                {
+                    SubjectId = "root-admin",
+                    TenantId = "t1",
+                    Proofs =
+                    [
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Password,
+                            AssuranceLevel = AssuranceLevel.Aal1,
+                            ProvedAt = now,
+                        },
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Totp,
+                            AssuranceLevel = AssuranceLevel.Aal2,
+                            ProvedAt = now,
+                        },
+                    ],
+                },
+            },
+            AbortToken
+        );
+
+        // Default impersonation: AllowRefresh = false and FactorProofs = empty (even though admin has AAL2!).
+        var defaultImp = await impersonation.StartAsync(
+            new ImpersonationStartRequest
+            {
+                ImpersonatorSessionId = admin.Session.SessionId,
+                TargetSubject = _MakeSubject("hop-1", "t1", now),
+                Reason = "Tier-1 support",
+            },
+            AbortToken
+        );
+        defaultImp.Succeeded.Should().BeTrue();
+        defaultImp.Session!.Session.AllowRefresh.Should().BeFalse();
+        defaultImp.Session.Session.FactorProofs.Should().BeEmpty();
+        defaultImp.Session.Session.AssuranceLevel.Should().Be(AssuranceLevel.None);
+
+        var refreshDisallowed = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = defaultImp.Session.RefreshToken },
+            AbortToken
+        );
+        refreshDisallowed.Succeeded.Should().BeFalse();
+        refreshDisallowed.FailureReason.Should().Be(SessionRefreshFailureReason.RefreshNotAllowed);
+        (await sessions.IsActiveAsync(defaultImp.Session.Session.SessionId, AbortToken)).Should().BeTrue();
+
+        // StopAsync with wrong impersonatorSubjectId returns false; matching succeeds.
+        (
+            await impersonation.StopAsync(
+                defaultImp.Session.Session.SessionId,
+                impersonatorSubjectId: "wrong-admin",
+                AbortToken
+            )
+        )
+            .Should()
+            .BeFalse();
+        (
+            await impersonation.StopAsync(
+                defaultImp.Session.Session.SessionId,
+                impersonatorSubjectId: "root-admin",
+                AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        // Multi-hop chain: root-admin -> hop1 -> hop2 -> hop3 (with CopyImpersonatorFactorProofs = true on hop1).
+        var hop1 = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = admin.Session.SessionId,
+                    TargetSubject = _MakeSubject("hop-1", "t1", now),
+                    Reason = "Hop 1",
+                    AllowRefresh = true,
+                    CopyImpersonatorFactorProofs = true,
+                },
+                AbortToken
+            )
+        ).Session!;
+        hop1.Session.AssuranceLevel.Should().Be(AssuranceLevel.Aal2);
+
+        var hop2 = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = hop1.Session.SessionId,
+                    TargetSubject = _MakeSubject("hop-2", "t1", now),
+                    Reason = "Hop 2",
+                    AllowRefresh = true,
+                },
+                AbortToken
+            )
+        ).Session!;
+
+        var hop3 = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = hop2.Session.SessionId,
+                    TargetSubject = _MakeSubject("hop-3", "t1", now),
+                    Reason = "Hop 3",
+                    AllowRefresh = true,
+                },
+                AbortToken
+            )
+        ).Session!;
+
+        // Single-query GetActiveAsync verifies the full ancestor chain.
+        (await sessions.GetActiveAsync(hop3.Session.SessionId, AbortToken)).Should().NotBeNull();
+
+        // Revoking root-admin cascades ParentSessionRevoked through hop1, hop2, AND hop3!
+        (
+            await sessions.RevokeAsync(
+                admin.Session.SessionId,
+                SessionRevocationReason.AdminRevoked,
+                revocationDetail: "Compromised workstation",
+                revokedBySubjectId: "sec-ops",
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        (await sessions.IsActiveAsync(hop3.Session.SessionId, AbortToken)).Should().BeFalse();
+        (await sessions.GetActiveAsync(hop3.Session.SessionId, AbortToken)).Should().BeNull();
+
+        var rootRow = await sessions.GetAsync(admin.Session.SessionId, AbortToken);
+        rootRow!.RevocationReason.Should().Be(SessionRevocationReason.AdminRevoked);
+        rootRow.RevocationDetail.Should().Be("Compromised workstation");
+        rootRow.RevokedBySubjectId.Should().Be("sec-ops");
+
+        var hop3Row = await sessions.GetAsync(hop3.Session.SessionId, AbortToken);
+        hop3Row!.RevocationReason.Should().Be(SessionRevocationReason.ParentSessionRevoked);
+        hop3Row.RevokedBySubjectId.Should().Be("sec-ops");
+    }
+
+    [Fact]
+    public async Task should_update_session_scope_replace_factor_proofs_merge_device_metadata_and_paginate_session_history()
+    {
+        await using var host = await CreateHostAsync(configureSessions: s =>
+        {
+            s.RevokedRetention = TimeSpan.FromMinutes(15);
+        });
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+
+        var now = host.TimeProvider.GetUtcNow();
+        var issued = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = new VerifiedSubject
+                {
+                    SubjectId = "scope-user",
+                    TenantId = "tenant-old",
+                    AccountId = "acct-1",
+                    AccountType = "member",
+                    Proofs =
+                    [
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Password,
+                            AssuranceLevel = AssuranceLevel.Aal1,
+                            ProvedAt = now,
+                        },
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Totp,
+                            AssuranceLevel = AssuranceLevel.Aal2,
+                            ProvedAt = now,
+                        },
+                    ],
+                },
+                DeviceMetadata = new SessionDeviceMetadata
+                {
+                    IpAddress = "10.0.0.1",
+                    DeviceName = "MacBook",
+                    Properties = new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["os"] = "macOS",
+                        ["app"] = "web",
+                    },
+                },
+                Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["security_stamp"] = "v1",
+                    ["temp_flag"] = "1",
+                },
+            },
+            AbortToken
+        );
+
+        issued.Session.AccountId.Should().Be("acct-1");
+        issued.Session.Metadata.Should().ContainKey("security_stamp").WhoseValue.Should().Be("v1");
+
+        // Switch tenant/account scope and update/remove metadata while preserving AbsoluteExpiresAt and FactorProofs.
+        var switched = await sessions.UpdateScopeAsync(
+            new SessionScopeUpdateRequest
+            {
+                SessionId = issued.Session.SessionId,
+                UpdateTenantId = true,
+                TenantId = "tenant-new",
+                UpdateAccountId = true,
+                AccountId = "acct-2",
+                MetadataUpdates = new Dictionary<string, string>(StringComparer.Ordinal) { ["workspace"] = "hq" },
+                MetadataKeysToRemove = ["temp_flag"],
+                MintAccessToken = true,
+            },
+            AbortToken
+        );
+        switched.Should().NotBeNull();
+        switched!.Session.TenantId.Should().Be("tenant-new");
+        switched.Session.AccountId.Should().Be("acct-2");
+        switched.Session.AbsoluteExpiresAt.Should().Be(issued.Session.AbsoluteExpiresAt);
+        switched.Session.AssuranceLevel.Should().Be(AssuranceLevel.Aal2);
+        switched.Session.Metadata.Should().ContainKey("workspace").WhoseValue.Should().Be("hq");
+        switched.Session.Metadata.Should().ContainKey("security_stamp");
+        switched.Session.Metadata.Should().NotContainKey("temp_flag");
+        switched.AccessToken.Should().NotBeNull();
+
+        // ReplaceFactorProofsAsync removes MFA proof when 2FA is disabled.
+        var downgraded = await sessions.ReplaceFactorProofsAsync(
+            issued.Session.SessionId,
+            [
+                new AuthenticationMethodProof
+                {
+                    Method = AuthenticationMethodNames.Password,
+                    AssuranceLevel = AssuranceLevel.Aal1,
+                    ProvedAt = now,
+                },
+            ],
+            AbortToken
+        );
+        downgraded.Should().NotBeNull();
+        downgraded!.AssuranceLevel.Should().Be(AssuranceLevel.Aal1);
+        downgraded.GetFactorProvedAt(AuthenticationMethodNames.Totp).Should().BeNull();
+
+        // Refresh merges DeviceMetadata.Properties instead of wiping existing ones.
+        var refreshed = await sessions.RefreshAsync(
+            new SessionRefreshRequest
+            {
+                RefreshToken = issued.RefreshToken,
+                DeviceMetadata = new SessionDeviceMetadata
+                {
+                    IpAddress = "10.0.0.2",
+                    Properties = new Dictionary<string, string>(StringComparer.Ordinal) { ["geo"] = "EG" },
+                },
+            },
+            AbortToken
+        );
+        refreshed.Succeeded.Should().BeTrue();
+        refreshed.Session!.DeviceMetadata!.IpAddress.Should().Be("10.0.0.2");
+        refreshed.Session.DeviceMetadata.DeviceName.Should().Be("MacBook");
+        refreshed.Session.DeviceMetadata.Properties.Should().ContainKey("os").WhoseValue.Should().Be("macOS");
+        refreshed.Session.DeviceMetadata.Properties.Should().ContainKey("geo").WhoseValue.Should().Be("EG");
+
+        // Second session under another accountId, revoked for history pagination test.
+        var otherAcct = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = new VerifiedSubject
+                {
+                    SubjectId = "scope-user",
+                    TenantId = "tenant-new",
+                    AccountId = "acct-other",
+                    Proofs =
+                    [
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Password,
+                            AssuranceLevel = AssuranceLevel.Aal1,
+                            ProvedAt = now,
+                        },
+                    ],
+                },
+            },
+            AbortToken
+        );
+        await sessions.RevokeAsync(
+            otherAcct.Session.SessionId,
+            SessionRevocationReason.UserSignOut,
+            cancellationToken: AbortToken
+        );
+
+        var filteredActive = await sessions.ListActiveForSubjectAsync(
+            "scope-user",
+            tenantId: "tenant-new",
+            accountId: "acct-2",
+            cancellationToken: AbortToken
+        );
+        filteredActive.Should().ContainSingle(s => s.SessionId == issued.Session.SessionId);
+
+        var historyPage = await sessions.ListForSubjectAsync(
+            new SessionListQuery
+            {
+                SubjectId = "scope-user",
+                IncludeEnded = true,
+                Offset = 0,
+                Limit = 1,
+            },
+            AbortToken
+        );
+        historyPage.TotalCount.Should().Be(2);
+        historyPage.Items.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_run_refresh_validators_lifecycle_hooks_and_populate_session_on_reuse_failure()
+    {
+        await using var host = await CreateHostAsync(
+            configureSessions: s =>
+            {
+                s.GraceWindow = TimeSpan.FromSeconds(5);
+                s.GracePolicy = SessionGracePolicy.Conflict;
+            },
+            configureExtra: auth =>
+            {
+                auth.AddRefreshValidator<ToggleRefreshValidator>();
+                auth.AddLifecycleHook<RecordingLifecycleHook>();
+            }
+        );
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var registeredValidator = (ToggleRefreshValidator)
+            scope.ServiceProvider.GetServices<ISessionRefreshValidator>().Single();
+        var registeredHook = (RecordingLifecycleHook)
+            scope.ServiceProvider.GetServices<ISessionLifecycleHook>().Single();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+
+        var issued = await sessions.IssueAsync(
+            new SessionIssueRequest { Subject = _MakeSubject("hook-user", "t1", host.TimeProvider.GetUtcNow()) },
+            AbortToken
+        );
+        registeredHook.IssuedIds.Should().Contain(issued.Session.SessionId);
+
+        // Validator rejects without advancing generation or revoking.
+        registeredValidator.NextResult = SessionRefreshValidationResult.Reject("Account temporarily suspended");
+        var rejected = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+            AbortToken
+        );
+        rejected.Succeeded.Should().BeFalse();
+        rejected.FailureReason.Should().Be(SessionRefreshFailureReason.ValidationRejected);
+        rejected.RejectionDetail.Should().Be("Account temporarily suspended");
+        rejected.Session.Should().NotBeNull();
+        rejected.Session!.Generation.Should().Be(1);
+
+        // Once validator allows again, gen-1 token still works cleanly!
+        registeredValidator.NextResult = SessionRefreshValidationResult.Allow();
+        var rot2 = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+            AbortToken
+        );
+        rot2.Succeeded.Should().BeTrue();
+        rot2.Session!.Generation.Should().Be(2);
+        registeredHook.RotatedIds.Should().Contain(issued.Session.SessionId);
+
+        // Advance past grace window and replay gen-1 -> TokenReuseDetected populates Session & fires OnReuseDetectedAsync.
+        await host.AdvanceAsync(TimeSpan.FromSeconds(10), AbortToken);
+        var reuse = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+            AbortToken
+        );
+        reuse.Succeeded.Should().BeFalse();
+        reuse.FailureReason.Should().Be(SessionRefreshFailureReason.TokenReuseDetected);
+        reuse.Session.Should().NotBeNull();
+        reuse.Session!.SessionId.Should().Be(issued.Session.SessionId);
+        reuse.Session.SubjectId.Should().Be("hook-user");
+        registeredHook.ReuseDetectedIds.Should().Contain(issued.Session.SessionId);
+    }
+
+    private sealed class ToggleRefreshValidator : ISessionRefreshValidator
+    {
+        public SessionRefreshValidationResult NextResult { get; set; } = SessionRefreshValidationResult.Allow();
+
+        public Task<SessionRefreshValidationResult> ValidateAsync(
+            SessionRefreshValidationContext context,
+            CancellationToken cancellationToken
+        ) => Task.FromResult(NextResult);
+    }
+
+    private sealed class RecordingLifecycleHook : ISessionLifecycleHook
+    {
+        public List<Guid> IssuedIds { get; } = [];
+        public List<Guid> RotatedIds { get; } = [];
+        public List<Guid> ReuseDetectedIds { get; } = [];
+        public List<Guid> RevokedIds { get; } = [];
+
+        public Task OnIssuedAsync(SessionRecord session, CancellationToken cancellationToken)
+        {
+            IssuedIds.Add(session.SessionId);
+            return Task.CompletedTask;
+        }
+
+        public Task OnRotatedAsync(SessionRecord session, bool reusedWithinGrace, CancellationToken cancellationToken)
+        {
+            RotatedIds.Add(session.SessionId);
+            return Task.CompletedTask;
+        }
+
+        public Task OnReuseDetectedAsync(SessionRecord session, CancellationToken cancellationToken)
+        {
+            ReuseDetectedIds.Add(session.SessionId);
+            return Task.CompletedTask;
+        }
+
+        public Task OnRevokedAsync(
+            Guid sessionId,
+            SessionRevocationReason reason,
+            string? detail,
+            CancellationToken cancellationToken
+        )
+        {
+            RevokedIds.Add(sessionId);
+            return Task.CompletedTask;
+        }
     }
 
     private static VerifiedSubject _MakeSubject(string subjectId, string? tenantId, DateTimeOffset provedAt) =>

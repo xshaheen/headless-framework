@@ -13,7 +13,10 @@ public sealed class SignInFlowPolicyOptions
     /// <summary>Role names whose bearers must achieve at least <see cref="RoleMfaAssuranceLevel"/>.</summary>
     public HashSet<string> RolesRequiringMfa { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Assurance level demanded for roles in <see cref="RolesRequiringMfa"/>. Defaults to <see cref="AssuranceLevel.Aal2"/>.</summary>
+    /// <summary>Account types whose bearers must achieve at least <see cref="RoleMfaAssuranceLevel"/>.</summary>
+    public HashSet<string> AccountTypesRequiringMfa { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Assurance level demanded for roles or account types requiring MFA. Defaults to <see cref="AssuranceLevel.Aal2"/>.</summary>
     public AssuranceLevel RoleMfaAssuranceLevel { get; set; } = AssuranceLevel.Aal2;
 
     /// <summary>Optional default recency window applied when a step-up check omits <see cref="StepUpRequirement.MaxAge"/>.</summary>

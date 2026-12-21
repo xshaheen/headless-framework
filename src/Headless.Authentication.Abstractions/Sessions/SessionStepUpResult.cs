@@ -7,5 +7,5 @@ namespace Headless.Authentication;
 public sealed record SessionStepUpResult
 {
     public required SessionRecord Session { get; init; }
-    public required AccessTokenIssued AccessToken { get; init; }
+    public AccessTokenIssued? AccessToken { get; init; }
 }

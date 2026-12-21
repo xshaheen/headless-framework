@@ -23,4 +23,10 @@ public enum ChallengeVerifyFailureReason
 
     /// <summary>The supplied secret did not match the stored digest; the attempt counter was incremented.</summary>
     InvalidSecret = 5,
+
+    /// <summary>The challenge was explicitly revoked or superseded before consumption.</summary>
+    Revoked = 6,
+
+    /// <summary>The challenge's stored target did not match the caller's expected target; the challenge was not consumed.</summary>
+    TargetMismatch = 7,
 }

@@ -35,4 +35,10 @@ public enum SessionRefreshFailureReason
 
     /// <summary>This impersonation session's bound administrator session chain is no longer active.</summary>
     ParentSessionInactive = 8,
+
+    /// <summary>A registered <see cref="ISessionRefreshValidator"/> rejected the session before rotation.</summary>
+    ValidationRejected = 9,
+
+    /// <summary>This session does not permit refresh-token rotation (e.g., a non-refreshable impersonation session).</summary>
+    RefreshNotAllowed = 10,
 }

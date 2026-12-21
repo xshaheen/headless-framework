@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Buffers.Text;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Headless.Checks;
@@ -9,18 +10,65 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace Headless.Authentication;
 
+#pragma warning disable MA0048 // Topic file: JwtSigningKeyRegistry manages named JwtSigningKeySet instances.
+
 /// <summary>
-/// Materializes and owns the disposable cryptographic keys built from <see cref="JwtTokenOptions.SigningKeys"/> so
-/// <see cref="JwtAccessTokenIssuer"/>, <see cref="DefaultJwksProvider"/>, and ASP.NET Core JWT Bearer validation
-/// share one validated key set.
+/// Manages materialized <see cref="JwtSigningKeySet"/> instances for the default realm and any named realms registered
+/// via <c>AddJwtRealm</c>, reacting to <see cref="IOptionsMonitor{JwtTokenOptions}"/> updates.
+/// </summary>
+internal sealed class JwtSigningKeyRegistry : IDisposable
+{
+    private readonly IOptionsMonitor<JwtTokenOptions> _optionsMonitor;
+    private readonly ConcurrentDictionary<string, JwtSigningKeySet> _sets = new(StringComparer.Ordinal);
+    private readonly IDisposable? _changeSubscription;
+
+    public JwtSigningKeyRegistry(IOptionsMonitor<JwtTokenOptions> optionsMonitor)
+    {
+        _optionsMonitor = Argument.IsNotNull(optionsMonitor);
+        _changeSubscription = _optionsMonitor.OnChange(
+            (_, name) =>
+            {
+                var key = name ?? Options.DefaultName;
+
+                if (_sets.TryRemove(key, out var removed))
+                {
+                    removed.Dispose();
+                }
+            }
+        );
+    }
+
+    public (JwtTokenOptions Options, JwtSigningKeySet KeySet) GetRealm(string? realm)
+    {
+        var key = string.IsNullOrWhiteSpace(realm) ? Options.DefaultName : realm;
+        var options = _optionsMonitor.Get(key);
+        var set = _sets.GetOrAdd(key, static (_, opts) => new JwtSigningKeySet(opts), options);
+        return (options, set);
+    }
+
+    public void Dispose()
+    {
+        _changeSubscription?.Dispose();
+
+        foreach (var set in _sets.Values)
+        {
+            set.Dispose();
+        }
+
+        _sets.Clear();
+    }
+}
+
+/// <summary>
+/// Materializes and owns the disposable cryptographic keys built from <see cref="JwtTokenOptions.SigningKeys"/>.
 /// </summary>
 internal sealed class JwtSigningKeySet : IDisposable
 {
     private readonly List<IDisposable> _disposables = [];
 
-    public JwtSigningKeySet(IOptions<JwtTokenOptions> optionsAccessor)
+    public JwtSigningKeySet(JwtTokenOptions options)
     {
-        var options = Argument.IsNotNull(optionsAccessor).Value;
+        Argument.IsNotNull(options);
         var validationKeys = new List<SecurityKey>(options.SigningKeys.Count);
         var jwkKeys = new List<JwkKey>();
         SigningCredentials? active = null;

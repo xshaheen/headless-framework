@@ -196,4 +196,66 @@ public sealed class FlowPolicyAndVerifiersTests : TestBase
         );
         staleDecision.Decision.Should().Be(FlowDecision.RequiresStepUp);
     }
+
+    [Fact]
+    public async Task should_enforce_mfa_for_configured_account_types()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddFlowPolicy(f => f.AccountTypesRequiringMfa = ["staff"]);
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var evaluator = sp.GetRequiredService<IAuthenticationFlowEvaluator>();
+
+        var staffAal1 = await evaluator.EvaluateAsync(
+            new FlowEvaluationContext
+            {
+                AccountType = "staff",
+                Subject = new VerifiedSubject
+                {
+                    SubjectId = "staff-1",
+                    AccountType = "staff",
+                    Proofs =
+                    [
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Password,
+                            AssuranceLevel = AssuranceLevel.Aal1,
+                            ProvedAt = clock.GetUtcNow(),
+                        },
+                    ],
+                },
+            },
+            AbortToken
+        );
+        staffAal1.Decision.Should().Be(FlowDecision.RequiresMfa);
+
+        var customerAal1 = await evaluator.EvaluateAsync(
+            new FlowEvaluationContext
+            {
+                AccountType = "customer",
+                Subject = new VerifiedSubject
+                {
+                    SubjectId = "cust-1",
+                    AccountType = "customer",
+                    Proofs =
+                    [
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Password,
+                            AssuranceLevel = AssuranceLevel.Aal1,
+                            ProvedAt = clock.GetUtcNow(),
+                        },
+                    ],
+                },
+            },
+            AbortToken
+        );
+        customerAal1.IsAllowed.Should().BeTrue();
+    }
 }

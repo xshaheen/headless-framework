@@ -11,8 +11,10 @@ public sealed record SessionStoreCreateRequest
     public required Guid SessionId { get; init; }
     public string? TenantId { get; init; }
     public required string SubjectId { get; init; }
+    public string? AccountId { get; init; }
     public string? AccountType { get; init; }
     public required SessionLifetimeClass LifetimeClass { get; init; }
+    public bool AllowRefresh { get; init; } = true;
     public required ReadOnlyMemory<byte> SessionSalt { get; init; }
     public required string KeyId { get; init; }
     public required TimeSpan IdleLifetime { get; init; }
@@ -20,6 +22,7 @@ public sealed record SessionStoreCreateRequest
     public required IReadOnlyList<AuthenticationMethodProof> FactorProofs { get; init; }
     public SessionImpersonation? Impersonation { get; init; }
     public SessionDeviceMetadata? DeviceMetadata { get; init; }
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 }
 
 /// <summary>Store-level CAS rotation payload evaluated on the store clock.</summary>
@@ -32,6 +35,7 @@ public sealed record SessionStoreRotateRequest
     public required TimeSpan GraceWindow { get; init; }
     public required SessionGracePolicy GracePolicy { get; init; }
     public SessionDeviceMetadata? DeviceMetadata { get; init; }
+    public IReadOnlyDictionary<string, string>? MetadataUpdates { get; init; }
 }
 
 /// <summary>Outcome of a store-level CAS rotation.</summary>
@@ -41,12 +45,33 @@ public sealed record SessionStoreRotateResult
     public required bool Succeeded { get; init; }
     public SessionRefreshFailureReason? FailureReason { get; init; }
     public bool ReusedWithinGrace { get; init; }
+
+    /// <summary>
+    /// The updated session record on success, or the last known session record on failure (e.g., reuse detection or
+    /// expiry) when the row existed, enabling security audit logging.
+    /// </summary>
     public SessionStoreRecord? Record { get; init; }
+}
+
+/// <summary>Store-level payload for updating scope or metadata on an active session chain.</summary>
+[PublicAPI]
+public sealed record SessionStoreScopeUpdate
+{
+    public required Guid SessionId { get; init; }
+    public bool UpdateTenantId { get; init; }
+    public string? TenantId { get; init; }
+    public bool UpdateAccountId { get; init; }
+    public string? AccountId { get; init; }
+    public bool UpdateAccountType { get; init; }
+    public string? AccountType { get; init; }
+    public IReadOnlyDictionary<string, string>? MetadataUpdates { get; init; }
+    public IReadOnlyList<string>? MetadataKeysToRemove { get; init; }
 }
 
 /// <summary>
 /// Provider contract for durable single-row session chains. Implementations perform CAS generation rotation,
-/// database-clock expiry and grace-window checks, and reuse revocation atomically.
+/// database-clock expiry and grace-window checks, multi-hop impersonation ancestor liveness, and reuse revocation
+/// atomically.
 /// </summary>
 [PublicAPI]
 public interface ISessionStore
@@ -58,15 +83,21 @@ public interface ISessionStore
     Task<SessionStoreRecord?> GetAsync(Guid sessionId, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Reads an active session in a single store round-trip, verifying liveness on the store clock for both the
+    /// session and its entire impersonation ancestor chain. Returns <see langword="null"/> if absent or inactive.
+    /// </summary>
+    Task<SessionRecord?> GetActiveAsync(Guid sessionId, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Atomically rotates the session generation on CAS match, applies the grace policy for a generation-1 replay
-    /// within the grace window, or revokes the entire chain on reuse outside the grace window, all judged on the store
-    /// clock.
+    /// within the grace window, or revokes the entire chain (and bound descendants) on reuse outside the grace window,
+    /// all judged on the store clock.
     /// </summary>
     Task<SessionStoreRotateResult> RotateAsync(SessionStoreRotateRequest request, CancellationToken cancellationToken);
 
     /// <summary>
     /// Checks whether a session is currently active (not revoked and within idle and absolute deadlines on the store
-    /// clock). For an impersonation session, also requires its bound parent administrator chain to be active.
+    /// clock). For an impersonation session, also requires every ancestor administrator chain to be active.
     /// </summary>
     Task<bool> IsActiveAsync(Guid sessionId, CancellationToken cancellationToken);
 
@@ -78,29 +109,59 @@ public interface ISessionStore
     );
 
     /// <summary>
-    /// Revokes a session chain and cascades revocation to any active impersonation sessions bound to it.
+    /// Replaces the entire factor-proof set on an active session row (e.g., removing MFA proof when 2FA is disabled).
     /// </summary>
-    Task<bool> RevokeAsync(Guid sessionId, SessionRevocationReason reason, CancellationToken cancellationToken);
+    Task<SessionRecord?> ReplaceFactorProofsAsync(
+        Guid sessionId,
+        IReadOnlyList<AuthenticationMethodProof> proofs,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>Updates tenant/account scope and/or metadata on an active session chain.</summary>
+    Task<SessionRecord?> UpdateScopeAsync(SessionStoreScopeUpdate update, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Revokes all active sessions for a subject (and optional tenant), optionally preserving one session identifier,
-    /// and cascades revocation to bound impersonation sessions.
+    /// Revokes a session chain and cascades revocation (<see cref="SessionRevocationReason.ParentSessionRevoked"/>) to
+    /// all active descendant impersonation sessions bound to it.
+    /// </summary>
+    Task<bool> RevokeAsync(
+        Guid sessionId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Revokes all active sessions for a subject (and optional tenant / account id), optionally preserving one session
+    /// identifier, and cascades revocation with <see cref="SessionRevocationReason.ParentSessionRevoked"/> to bound
+    /// descendant impersonation sessions.
     /// </summary>
     Task<int> RevokeAllForSubjectAsync(
         string subjectId,
         string? tenantId,
+        string? accountId,
         SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
         Guid? exceptSessionId,
         CancellationToken cancellationToken
     );
 
-    /// <summary>Lists active sessions for a subject (and optional tenant), newest first.</summary>
+    /// <summary>Lists active sessions for a subject (and optional tenant / account id), newest first.</summary>
     Task<IReadOnlyList<SessionRecord>> ListActiveForSubjectAsync(
         string subjectId,
         string? tenantId,
+        string? accountId,
         CancellationToken cancellationToken
     );
 
-    /// <summary>Deletes expired or revoked sessions past retention in a bounded batch using the store clock.</summary>
-    Task<int> PurgeExpiredAsync(TimeSpan revokedRetention, int batchSize, CancellationToken cancellationToken);
+    /// <summary>Lists paginated sessions (active and optionally ended/revoked) for a subject, newest first.</summary>
+    Task<SessionPage> ListForSubjectAsync(SessionListQuery query, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Deletes sessions that expired or were revoked past <paramref name="retention"/> in a bounded batch using the
+    /// store clock.
+    /// </summary>
+    Task<int> PurgeExpiredAsync(TimeSpan retention, int batchSize, CancellationToken cancellationToken);
 }

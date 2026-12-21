@@ -74,6 +74,12 @@ public static class SetupAuthenticationAspNetCore
 
             services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizationHandler, StepUpAuthorizationHandler>());
             services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IAuthorizationHandler, DisallowImpersonationAuthorizationHandler>()
+            );
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IConfigureOptions<JwtBearerOptions>, ConfigureHeadlessJwtBearerOptions>()
+            );
+            services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<
                     IPostConfigureOptions<JwtBearerOptions>,
                     ConfigureHeadlessJwtBearerOptions
@@ -90,19 +96,25 @@ public static class SetupAuthenticationJwtBearer
     extension(AuthenticationBuilder builder)
     {
         /// <summary>
-        /// Adds ASP.NET Core's JWT bearer handler wired to Headless's <see cref="JwtTokenOptions"/>, signing keys,
-        /// automatic <c>act</c> impersonation liveness checks, and opt-in <c>sid</c> liveness checks.
+        /// Adds ASP.NET Core's JWT bearer handler wired to Headless's <see cref="JwtTokenOptions"/> (default or named
+        /// <paramref name="realm"/>), signing keys, automatic <c>act</c> impersonation liveness checks, and opt-in
+        /// <c>sid</c> liveness checks. Can be called multiple times for distinct authentication schemes and realms.
         /// </summary>
         public AuthenticationBuilder AddHeadlessJwtBearer(
             string authenticationScheme = AuthenticationConstants.Schemas.Bearer,
-            Action<JwtBearerOptions>? configureOptions = null
+            Action<JwtBearerOptions>? configureOptions = null,
+            string? realm = null,
+            Action<HeadlessAuthenticationAspNetCoreOptions>? configureAspNetCore = null
         )
         {
             Argument.IsNotNull(builder);
             Argument.IsNotNullOrWhiteSpace(authenticationScheme);
 
-            builder.Services.Configure<HeadlessAuthenticationAspNetCoreOptions>(o =>
-                o.AuthenticationScheme = authenticationScheme
+            builder.Services.AddSingleton(
+                new HeadlessJwtBearerSchemeRegistration(authenticationScheme, realm, configureAspNetCore)
+            );
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IConfigureOptions<JwtBearerOptions>, ConfigureHeadlessJwtBearerOptions>()
             );
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<

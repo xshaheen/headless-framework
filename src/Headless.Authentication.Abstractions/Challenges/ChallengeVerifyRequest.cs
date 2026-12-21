@@ -20,4 +20,11 @@ public sealed record ChallengeVerifyRequest
     /// challenge's stored <see cref="ChallengeRecord.TenantId"/> on success.
     /// </summary>
     public string? TenantId { get; init; }
+
+    /// <summary>
+    /// Optional expected target checked before incrementing attempts or consuming the challenge. When supplied and it
+    /// does not match <see cref="ChallengeRecord.Target"/>, verification returns
+    /// <see cref="ChallengeVerifyFailureReason.TargetMismatch"/> without mutating the challenge.
+    /// </summary>
+    public string? ExpectedTarget { get; init; }
 }

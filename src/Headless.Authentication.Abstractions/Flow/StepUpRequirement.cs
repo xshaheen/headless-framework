@@ -48,6 +48,7 @@ public sealed record FlowEvaluationContext
     public VerifiedSubject? Subject { get; init; }
     public SessionRecord? Session { get; init; }
     public IReadOnlyList<string> Roles { get; init; } = [];
+    public string? AccountType { get; init; }
     public StepUpRequirement? Requirement { get; init; }
     public string? TenantId { get; init; }
 }

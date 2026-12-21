@@ -2,21 +2,17 @@
 
 using System.Collections.Frozen;
 using System.Security.Claims;
-using System.Text.Json;
-using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Security;
-using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Headless.Authentication;
 
 internal sealed class JwtAccessTokenIssuer(
-    JwtSigningKeySet keySet,
+    JwtSigningKeyRegistry keyRegistry,
     IGuidGenerator guidGenerator,
     TimeProvider timeProvider,
-    IOptions<JwtTokenOptions> optionsAccessor,
     IEnumerable<IClaimsEnricher> enrichers
 ) : IAccessTokenIssuer
 {
@@ -38,10 +34,9 @@ internal sealed class JwtAccessTokenIssuer(
         StringComparer.Ordinal
     );
 
-    private readonly JwtSigningKeySet _keySet = Argument.IsNotNull(keySet);
+    private readonly JwtSigningKeyRegistry _keyRegistry = Argument.IsNotNull(keyRegistry);
     private readonly IGuidGenerator _guidGenerator = Argument.IsNotNull(guidGenerator);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
-    private readonly JwtTokenOptions _options = Argument.IsNotNull(optionsAccessor).Value;
     private readonly IReadOnlyList<IClaimsEnricher> _enrichers = [.. Argument.IsNotNull(enrichers)];
     private readonly JsonWebTokenHandler _tokenHandler = new() { SetDefaultTimesOnTokenCreation = false };
 
@@ -53,11 +48,11 @@ internal sealed class JwtAccessTokenIssuer(
         Argument.IsNotNull(request);
         Argument.IsNotNull(request.Session);
 
+        var (options, keySet) = _keyRegistry.GetRealm(request.Realm);
         var session = request.Session;
         var now = _timeProvider.GetUtcNow();
-        var lifetime = session.Impersonation is not null
-            ? _options.ImpersonationAccessTokenLifetime
-            : _options.AccessTokenLifetime;
+
+        var lifetime = _ResolveLifetime(options, session, request.AccessTokenLifetime);
         var expiresAt = now + lifetime;
 
         // Clamp access token expiry so it never outlives the session's absolute deadline.
@@ -72,7 +67,6 @@ internal sealed class JwtAccessTokenIssuer(
         }
 
         var tokenId = _guidGenerator.Create().ToString("N");
-
         var customClaims = new List<Claim>();
 
         if (request.Subject is { } subject)
@@ -158,24 +152,41 @@ internal sealed class JwtAccessTokenIssuer(
             claims[UserClaimTypes.TenantId] = session.TenantId;
         }
 
+        var accountId = session.AccountId ?? request.Subject?.AccountId;
+
+        if (!string.IsNullOrWhiteSpace(accountId))
+        {
+            claims[UserClaimTypes.AccountId] = accountId;
+        }
+
         if (!string.IsNullOrWhiteSpace(session.AccountType))
         {
             claims[UserClaimTypes.AccountType] = session.AccountType;
         }
 
-        if (_options.Audiences.Count == 1)
+        if (options.Audiences.Count == 1)
         {
-            claims[JwtClaimTypes.Audience] = _options.Audiences[0];
+            claims[JwtClaimTypes.Audience] = options.Audiences[0];
         }
-        else if (_options.Audiences.Count > 1)
+        else if (options.Audiences.Count > 1)
         {
-            claims[JwtClaimTypes.Audience] = _options.Audiences.ToArray();
+            claims[JwtClaimTypes.Audience] = options.Audiences.ToArray();
         }
 
         if (session.FactorProofs.Count > 0)
         {
-            var methods = session.FactorProofs.Select(static p => p.Method).Distinct(StringComparer.Ordinal).ToArray();
-            claims[JwtClaimTypes.AuthenticationMethod] = methods;
+            var methods = session.FactorProofs.Select(static p => p.Method).Distinct(StringComparer.Ordinal).ToList();
+
+            // Automatically include RFC 8176 "mfa" whenever combined proofs achieve AAL2+.
+            if (
+                session.AssuranceLevel >= AssuranceLevel.Aal2
+                && !methods.Contains(AuthenticationMethodNames.MultiFactor, StringComparer.Ordinal)
+            )
+            {
+                methods.Add(AuthenticationMethodNames.MultiFactor);
+            }
+
+            claims[JwtClaimTypes.AuthenticationMethod] = methods.ToArray();
 
             if (session.LatestAuthenticationAt is { } authTime)
             {
@@ -188,14 +199,16 @@ internal sealed class JwtAccessTokenIssuer(
             claims[JwtClaimTypes.Actor] = _BuildActorDictionary(impersonation.ActorChain);
         }
 
+        var emitNotBefore = options.EmitNotBefore ?? (options.ClockSkew > TimeSpan.Zero);
+
         var descriptor = new SecurityTokenDescriptor
         {
-            Issuer = _options.Issuer,
+            Issuer = options.Issuer,
             IssuedAt = now.UtcDateTime,
-            NotBefore = now.UtcDateTime,
+            NotBefore = emitNotBefore ? now.UtcDateTime : null,
             Expires = expiresAt.UtcDateTime,
             Claims = claims,
-            SigningCredentials = _keySet.ActiveSigningCredentials,
+            SigningCredentials = keySet.ActiveSigningCredentials,
         };
 
         var token = _tokenHandler.CreateToken(descriptor);
@@ -206,8 +219,32 @@ internal sealed class JwtAccessTokenIssuer(
             TokenId = tokenId,
             IssuedAt = now,
             ExpiresAt = expiresAt,
-            KeyId = _keySet.ActiveKeyId,
+            KeyId = keySet.ActiveKeyId,
         };
+    }
+
+    private static TimeSpan _ResolveLifetime(JwtTokenOptions options, SessionRecord session, TimeSpan? requestOverride)
+    {
+        if (requestOverride is { } custom)
+        {
+            Argument.IsPositive(custom, paramName: nameof(AccessTokenIssueRequest.AccessTokenLifetime));
+            return custom;
+        }
+
+        if (session.Impersonation is not null)
+        {
+            return options.ImpersonationAccessTokenLifetime;
+        }
+
+        if (
+            !string.IsNullOrWhiteSpace(session.AccountType)
+            && options.AccountTypeAccessTokenLifetimes.TryGetValue(session.AccountType, out var accountTypeLifetime)
+        )
+        {
+            return accountTypeLifetime;
+        }
+
+        return options.AccessTokenLifetime;
     }
 
     private static string _FormatAcr(AssuranceLevel level) =>

@@ -60,7 +60,8 @@ public sealed class SqlServerAuthenticationFixture
 
         var shiftChallenges =
             $"UPDATE {challenges} SET CreatedAt = {shiftExpr("CreatedAt")}, ExpiresAt = {shiftExpr("ExpiresAt")}, "
-            + $"ConsumedAt = CASE WHEN ConsumedAt IS NOT NULL THEN {shiftExpr("ConsumedAt")} ELSE NULL END;";
+            + $"ConsumedAt = CASE WHEN ConsumedAt IS NOT NULL THEN {shiftExpr("ConsumedAt")} ELSE NULL END, "
+            + $"RevokedAt = CASE WHEN RevokedAt IS NOT NULL THEN {shiftExpr("RevokedAt")} ELSE NULL END;";
         await using (var cmd = new SqlCommand(shiftChallenges, conn))
         {
             dialect.AddDuration(cmd, "Shift", by);

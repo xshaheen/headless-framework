@@ -36,6 +36,9 @@ public sealed record ChallengeRecord
     /// <summary>Store-clock instant at which the challenge was consumed, or <see langword="null"/> if still unconsumed.</summary>
     public DateTimeOffset? ConsumedAt { get; init; }
 
+    /// <summary>Store-clock instant at which the challenge was revoked or superseded, or <see langword="null"/> if not revoked.</summary>
+    public DateTimeOffset? RevokedAt { get; init; }
+
     /// <summary>Optional application metadata stored with the challenge.</summary>
     public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 }

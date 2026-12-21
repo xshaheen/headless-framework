@@ -15,7 +15,8 @@ internal sealed class IdentityTotpCredentialVerifier<TUser>(
     IIdentitySubjectMapper<TUser> subjectMapper,
     ITotpReplayGuard replayGuard,
     TimeProvider timeProvider,
-    IOptions<IdentityVerifierOptions> optionsAccessor
+    IOptionsMonitor<IdentityVerifierOptions> optionsMonitor,
+    string? optionsName = null
 ) : ICredentialVerifier<TotpCredential>
     where TUser : class
 {
@@ -23,7 +24,8 @@ internal sealed class IdentityTotpCredentialVerifier<TUser>(
     private readonly IIdentitySubjectMapper<TUser> _subjectMapper = Argument.IsNotNull(subjectMapper);
     private readonly ITotpReplayGuard _replayGuard = Argument.IsNotNull(replayGuard);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
-    private readonly IdentityVerifierOptions _options = Argument.IsNotNull(optionsAccessor).Value;
+    private readonly IOptionsMonitor<IdentityVerifierOptions> _optionsMonitor = Argument.IsNotNull(optionsMonitor);
+    private readonly string _optionsName = string.IsNullOrWhiteSpace(optionsName) ? Options.DefaultName : optionsName;
 
     public async Task<CredentialVerificationResult> VerifyAsync(
         TotpCredential credential,
@@ -78,10 +80,16 @@ internal sealed class IdentityTotpCredentialVerifier<TUser>(
             return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials);
         }
 
-        if (_options.EnableTotpReplayProtection)
+        var options = _optionsMonitor.Get(_optionsName);
+
+        if (options.EnableTotpReplayProtection)
         {
+            var replaySubject = string.IsNullOrEmpty(_optionsName)
+                ? credential.SubjectId
+                : $"{_optionsName}:{credential.SubjectId}";
+
             var acquired = await _replayGuard
-                .TryAcquireAsync(credential.SubjectId, normalizedCode, _options.TotpReplayWindow, cancellationToken)
+                .TryAcquireAsync(replaySubject, normalizedCode, options.TotpReplayWindow, cancellationToken)
                 .ConfigureAwait(false);
 
             if (!acquired)

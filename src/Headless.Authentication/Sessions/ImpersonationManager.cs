@@ -13,22 +13,20 @@ internal sealed class ImpersonationManager(
     ISessionStore store,
     IAccessTokenIssuer accessTokenIssuer,
     IGuidGenerator guidGenerator,
-    IOptions<SessionOptions> optionsAccessor,
+    IOptionsMonitor<SessionOptions> optionsMonitor,
     ILogger<ImpersonationManager> logger
 ) : IImpersonationManager
 {
     private readonly ISessionStore _store = Argument.IsNotNull(store);
     private readonly IAccessTokenIssuer _accessTokenIssuer = Argument.IsNotNull(accessTokenIssuer);
     private readonly IGuidGenerator _guidGenerator = Argument.IsNotNull(guidGenerator);
-    private readonly SessionOptions _options = Argument.IsNotNull(optionsAccessor).Value;
+    private readonly IOptionsMonitor<SessionOptions> _optionsMonitor = Argument.IsNotNull(optionsMonitor);
     private readonly ILogger<ImpersonationManager> _logger = Argument.IsNotNull(logger);
-    private readonly SecretKeyRing _keyRing = new(
-        optionsAccessor.Value.ActiveKeyId,
-        optionsAccessor.Value.Pepper,
-        optionsAccessor.Value.PreviousPeppers
-    );
 
-    public async Task<SessionIssued> StartAsync(
+    private static SecretKeyRing _CreateKeyRing(SessionOptions options) =>
+        new(options.ActiveKeyId, options.Pepper, options.PreviousPeppers);
+
+    public async Task<ImpersonationStartResult> StartAsync(
         ImpersonationStartRequest request,
         CancellationToken cancellationToken = default
     )
@@ -38,26 +36,19 @@ internal sealed class ImpersonationManager(
         Argument.IsNotNull(request.TargetSubject);
         Argument.IsNotNullOrWhiteSpace(request.TargetSubject.SubjectId);
         Argument.IsPortableKey(request.TargetSubject.SubjectId);
+        Argument.IsLessThanOrEqualTo(request.TargetSubject.SubjectId.Length, SessionFieldLimits.SubjectIdMaxLength);
         Argument.IsNotNullOrWhiteSpace(request.Reason);
         Argument.IsLessThanOrEqualTo(request.Reason.Length, SessionFieldLimits.ImpersonationReasonMaxLength);
 
-        var parentActive = await _store
-            .IsActiveAsync(request.ImpersonatorSessionId, cancellationToken)
+        // Single query verifies the administrator session AND its entire ancestor chain are active.
+        var parent = await _store
+            .GetActiveAsync(request.ImpersonatorSessionId, cancellationToken)
             .ConfigureAwait(false);
 
-        if (!parentActive)
+        if (parent is null)
         {
-            throw new InvalidOperationException(
-                "Cannot start impersonation because the impersonator session is not active."
-            );
+            return ImpersonationStartResult.Failure(ImpersonationStartFailureReason.ImpersonatorSessionInactive);
         }
-
-        var parentRecord = await _store.GetAsync(request.ImpersonatorSessionId, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException(
-                "Cannot start impersonation because the impersonator session was not found."
-            );
-
-        var parent = parentRecord.Session;
 
         // Bind to the administrator's session chain id (not any single generation), preserving any nested actor chain.
         var actorChain = new ActorClaim
@@ -70,17 +61,18 @@ internal sealed class ImpersonationManager(
 
         if (actorChain.Depth > SessionFieldLimits.MaxActorChainDepth)
         {
-            throw new InvalidOperationException(
-                $"Impersonation actor chain depth cannot exceed {SessionFieldLimits.MaxActorChainDepth}."
-            );
+            return ImpersonationStartResult.Failure(ImpersonationStartFailureReason.MaxActorChainDepthExceeded);
         }
 
-        var duration = request.Duration ?? _options.DefaultImpersonationLifetime;
+        var options = _optionsMonitor.CurrentValue;
+        var keyRing = _CreateKeyRing(options);
+
+        var duration = request.Duration ?? options.DefaultImpersonationLifetime;
         Argument.IsPositive(duration, paramName: nameof(request.Duration));
 
-        if (duration > _options.MaxImpersonationLifetime)
+        if (duration > options.MaxImpersonationLifetime)
         {
-            duration = _options.MaxImpersonationLifetime;
+            duration = options.MaxImpersonationLifetime;
         }
 
         duration = SqlPortable.Truncate(duration);
@@ -93,6 +85,12 @@ internal sealed class ImpersonationManager(
             ActorChain = actorChain,
         };
 
+        // Do NOT inherit administrator FactorProofs by default so impersonation tokens cannot satisfy step-up gates
+        // meant for the target user unless explicitly requested.
+        IReadOnlyList<AuthenticationMethodProof> factorProofs = request.CopyImpersonatorFactorProofs
+            ? parent.FactorProofs
+            : [];
+
         var sessionId = _guidGenerator.Create();
         var sessionSalt = RandomNumberGenerator.GetBytes(32);
 
@@ -103,22 +101,25 @@ internal sealed class ImpersonationManager(
                     SessionId = sessionId,
                     TenantId = request.TargetSubject.TenantId,
                     SubjectId = request.TargetSubject.SubjectId,
+                    AccountId = request.TargetSubject.AccountId,
                     AccountType = request.TargetSubject.AccountType,
                     LifetimeClass = SessionLifetimeClass.ShortLived,
+                    AllowRefresh = request.AllowRefresh,
                     SessionSalt = sessionSalt,
-                    KeyId = _keyRing.ActiveKeyId,
+                    KeyId = keyRing.ActiveKeyId,
                     IdleLifetime = duration,
                     AbsoluteLifetime = duration,
-                    FactorProofs = parent.FactorProofs,
+                    FactorProofs = factorProofs,
                     Impersonation = impersonation,
                     DeviceMetadata = request.DeviceMetadata ?? parent.DeviceMetadata,
+                    Metadata = request.Metadata,
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
         var refreshToken = RefreshTokenProtector.Protect(
-            _keyRing,
+            keyRing,
             stored.SessionSalt.Span,
             stored.Session.SessionId,
             stored.Session.Generation,
@@ -132,6 +133,8 @@ internal sealed class ImpersonationManager(
                     Session = stored.Session,
                     Subject = request.TargetSubject,
                     IsRefresh = false,
+                    Realm = request.TargetRealm,
+                    AccessTokenLifetime = request.AccessTokenLifetime,
                     AdditionalClaims = request.AdditionalClaims,
                 },
                 cancellationToken
@@ -140,20 +143,49 @@ internal sealed class ImpersonationManager(
 
         _logger.LogImpersonationStarted(stored.Session.SessionId, parent.SessionId);
 
-        return new SessionIssued
-        {
-            Session = stored.Session,
-            AccessToken = accessToken,
-            RefreshToken = refreshToken,
-        };
+        return ImpersonationStartResult.Success(
+            new SessionIssued
+            {
+                Session = stored.Session,
+                AccessToken = accessToken,
+                RefreshToken = refreshToken,
+            }
+        );
     }
 
-    public async Task<bool> StopAsync(Guid impersonationSessionId, CancellationToken cancellationToken = default)
+    public async Task<bool> StopAsync(
+        Guid impersonationSessionId,
+        string? impersonatorSubjectId = null,
+        CancellationToken cancellationToken = default
+    )
     {
         Argument.IsNotEmpty(impersonationSessionId);
 
+        if (!string.IsNullOrWhiteSpace(impersonatorSubjectId))
+        {
+            var existing = await _store.GetAsync(impersonationSessionId, cancellationToken).ConfigureAwait(false);
+
+            if (
+                existing?.Session.Impersonation is null
+                || !string.Equals(
+                    existing.Session.Impersonation.ImpersonatorSubjectId,
+                    impersonatorSubjectId,
+                    StringComparison.Ordinal
+                )
+            )
+            {
+                return false;
+            }
+        }
+
         var revoked = await _store
-            .RevokeAsync(impersonationSessionId, SessionRevocationReason.ImpersonationEnded, cancellationToken)
+            .RevokeAsync(
+                impersonationSessionId,
+                SessionRevocationReason.ImpersonationEnded,
+                revocationDetail: null,
+                revokedBySubjectId: impersonatorSubjectId,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         if (revoked)

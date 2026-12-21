@@ -20,6 +20,7 @@ internal sealed class ChallengeColumns(ISqlDialect dialect)
     public string CreatedAt { get; } = dialect.Quote(dialect.Name("CreatedAt"));
     public string ExpiresAt { get; } = dialect.Quote(dialect.Name("ExpiresAt"));
     public string ConsumedAt { get; } = dialect.Quote(dialect.Name("ConsumedAt"));
+    public string RevokedAt { get; } = dialect.Quote(dialect.Name("RevokedAt"));
     public string MetadataJson { get; } = dialect.Quote(dialect.Name("MetadataJson"));
 }
 
@@ -28,8 +29,10 @@ internal sealed class SessionColumns(ISqlDialect dialect)
     public string SessionId { get; } = dialect.Quote(dialect.Name("SessionId"));
     public string TenantId { get; } = dialect.Quote(dialect.Name("TenantId"));
     public string SubjectId { get; } = dialect.Quote(dialect.Name("SubjectId"));
+    public string AccountId { get; } = dialect.Quote(dialect.Name("AccountId"));
     public string AccountType { get; } = dialect.Quote(dialect.Name("AccountType"));
     public string LifetimeClass { get; } = dialect.Quote(dialect.Name("LifetimeClass"));
+    public string AllowRefresh { get; } = dialect.Quote(dialect.Name("AllowRefresh"));
     public string SessionSalt { get; } = dialect.Quote(dialect.Name("SessionSalt"));
     public string KeyId { get; } = dialect.Quote(dialect.Name("KeyId"));
     public string Generation { get; } = dialect.Quote(dialect.Name("Generation"));
@@ -39,10 +42,13 @@ internal sealed class SessionColumns(ISqlDialect dialect)
     public string AbsoluteExpiresAt { get; } = dialect.Quote(dialect.Name("AbsoluteExpiresAt"));
     public string RevokedAt { get; } = dialect.Quote(dialect.Name("RevokedAt"));
     public string RevocationReason { get; } = dialect.Quote(dialect.Name("RevocationReason"));
+    public string RevocationDetail { get; } = dialect.Quote(dialect.Name("RevocationDetail"));
+    public string RevokedBySubjectId { get; } = dialect.Quote(dialect.Name("RevokedBySubjectId"));
     public string FactorProofsJson { get; } = dialect.Quote(dialect.Name("FactorProofsJson"));
     public string ImpersonatorSessionId { get; } = dialect.Quote(dialect.Name("ImpersonatorSessionId"));
     public string ImpersonatorSubjectId { get; } = dialect.Quote(dialect.Name("ImpersonatorSubjectId"));
     public string ImpersonationReason { get; } = dialect.Quote(dialect.Name("ImpersonationReason"));
     public string ActorChainJson { get; } = dialect.Quote(dialect.Name("ActorChainJson"));
     public string DeviceMetadataJson { get; } = dialect.Quote(dialect.Name("DeviceMetadataJson"));
+    public string MetadataJson { get; } = dialect.Quote(dialect.Name("MetadataJson"));
 }

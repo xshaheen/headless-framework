@@ -58,7 +58,9 @@ public sealed class PostgreSqlAuthenticationFixture
         await conn.OpenAsync(cancellationToken);
 
         var shiftChallenges =
-            $"UPDATE {challenges} SET created_at = created_at - @Shift, expires_at = expires_at - @Shift, consumed_at = CASE WHEN consumed_at IS NOT NULL THEN consumed_at - @Shift ELSE NULL END;";
+            $"UPDATE {challenges} SET created_at = created_at - @Shift, expires_at = expires_at - @Shift, "
+            + "consumed_at = CASE WHEN consumed_at IS NOT NULL THEN consumed_at - @Shift ELSE NULL END, "
+            + "revoked_at = CASE WHEN revoked_at IS NOT NULL THEN revoked_at - @Shift ELSE NULL END;";
         await using (var cmd = new NpgsqlCommand(shiftChallenges, conn))
         {
             cmd.Parameters.AddWithValue("Shift", by);
