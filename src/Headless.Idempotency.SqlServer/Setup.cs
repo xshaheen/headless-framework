@@ -23,19 +23,49 @@ public static class SetupIdempotencySqlServer
     extension(HeadlessIdempotencySetupBuilder setup)
     {
         /// <summary>
-        /// Configures SQL Server storage with the connection registered by <c>AddSqlServerSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures SQL Server storage by binding <see cref="SqlServerIdempotencyOptions"/> from the canonical
+        /// <see cref="SqlServerIdempotencyOptions.SectionPath"/> (<c>Headless:Idempotency:SqlServer</c>) section when
+        /// present, and falling back to the connection registered by <c>AddSqlServerSql</c> when no connection string
+        /// is configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddSqlServerSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddSqlServerSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessIdempotencySetupBuilder UseSqlServer()
         {
-            return setup.UseSqlServer(
-                (options, services) => options.ConnectionString = services.GetSqlServerConnectionString()
+            setup.RegisterExtension(
+                new Extension(
+                    _Provider,
+                    static (options, services) =>
+                    {
+                        var section = services
+                            .GetService<IConfiguration>()
+                            ?.GetSection(SqlServerIdempotencyOptions.SectionPath);
+                        var hasSection = section is not null && section.Exists();
+                        if (hasSection)
+                        {
+                            section!.Bind(options);
+                        }
+
+                        if (string.IsNullOrWhiteSpace(options.ConnectionString))
+                        {
+                            if (services.GetService<ISqlConnectionFactory>() is SqlServerConnectionFactory factory)
+                            {
+                                options.ConnectionString = factory.GetConnectionString();
+                            }
+                            else if (!hasSection)
+                            {
+                                options.ConnectionString = services.GetSqlServerConnectionString();
+                            }
+                        }
+                    },
+                    SqlServerIdempotencyOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>

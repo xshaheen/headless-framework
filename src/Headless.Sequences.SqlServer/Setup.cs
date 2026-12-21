@@ -19,19 +19,48 @@ public static class SetupSequencesSqlServer
     extension(HeadlessSequencesSetupBuilder setup)
     {
         /// <summary>
-        /// Configures SQL Server storage with the connection registered by <c>AddSqlServerSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures SQL Server storage by binding <see cref="SqlServerSequencesOptions"/> from the canonical
+        /// <see cref="SqlServerSequencesOptions.SectionPath"/> (<c>Headless:Sequences:SqlServer</c>) section when
+        /// present, and falling back to the connection registered by <c>AddSqlServerSql</c> when no connection string
+        /// is configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddSqlServerSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddSqlServerSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessSequencesSetupBuilder UseSqlServer()
         {
-            return setup.UseSqlServer(
-                (options, services) => options.ConnectionString = services.GetSqlServerConnectionString()
+            setup.RegisterExtension(
+                new SqlServerSequencesOptionsExtension(
+                    static (options, services) =>
+                    {
+                        var section = services
+                            .GetService<IConfiguration>()
+                            ?.GetSection(SqlServerSequencesOptions.SectionPath);
+                        var hasSection = section is not null && section.Exists();
+                        if (hasSection)
+                        {
+                            section!.Bind(options);
+                        }
+
+                        if (string.IsNullOrWhiteSpace(options.ConnectionString))
+                        {
+                            if (services.GetService<ISqlConnectionFactory>() is SqlServerConnectionFactory factory)
+                            {
+                                options.ConnectionString = factory.GetConnectionString();
+                            }
+                            else if (!hasSection)
+                            {
+                                options.ConnectionString = services.GetSqlServerConnectionString();
+                            }
+                        }
+                    },
+                    SqlServerSequencesOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>Stores counters in SQL Server, in the database named by <paramref name="connectionString" />.</summary>
@@ -112,6 +141,7 @@ public static class SetupSequencesSqlServer
         private readonly IConfiguration? _configuration;
         private readonly Action<SqlServerSequencesOptions>? _configure;
         private readonly Action<SqlServerSequencesOptions, IServiceProvider>? _configureWithServices;
+        private readonly string? _sectionPath;
 
         public SqlServerSequencesOptionsExtension(IConfiguration configuration)
         {
@@ -123,9 +153,13 @@ public static class SetupSequencesSqlServer
             _configure = configure;
         }
 
-        public SqlServerSequencesOptionsExtension(Action<SqlServerSequencesOptions, IServiceProvider> configure)
+        public SqlServerSequencesOptionsExtension(
+            Action<SqlServerSequencesOptions, IServiceProvider> configure,
+            string? sectionPath = null
+        )
         {
             _configureWithServices = configure;
+            _sectionPath = sectionPath;
         }
 
         public void AddServices(IServiceCollection services)
@@ -143,6 +177,11 @@ public static class SetupSequencesSqlServer
                 services.Configure<SqlServerSequencesOptions, SqlServerSequencesOptionsValidator>(
                     _configureWithServices
                 );
+
+                if (_sectionPath is not null)
+                {
+                    services.TrackOptionsConfigurationSection<SqlServerSequencesOptions>(_sectionPath);
+                }
             }
 
             // The contribution factory reads options at first resolution, so configured names reach the steps.

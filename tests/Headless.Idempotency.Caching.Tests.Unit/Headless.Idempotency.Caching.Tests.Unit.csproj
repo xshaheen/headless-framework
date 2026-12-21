@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
@@ -11,5 +12,8 @@
     <ProjectReference Include="..\..\src\Headless.Idempotency.Caching\Headless.Idempotency.Caching.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
     <ProjectReference Include="..\Headless.Idempotency.Tests.Harness\Headless.Idempotency.Tests.Harness.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\src\Headless.Idempotency.Caching\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
   </ItemGroup>
 </Project>

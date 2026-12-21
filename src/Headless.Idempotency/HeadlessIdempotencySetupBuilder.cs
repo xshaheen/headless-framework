@@ -27,6 +27,33 @@ public sealed class HeadlessIdempotencySetupBuilder
     internal IList<IIdempotencyProviderOptionsExtension> Extensions { get; } = [];
 
     /// <summary>
+    /// Binds <see cref="IdempotentOperationsOptions" /> from the canonical
+    /// <see cref="IdempotentOperationsOptions.SectionPath" /> (<c>Headless:Idempotency</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessIdempotencySetupBuilder ConfigureOptions()
+    {
+        Services.AddOptions<IdempotentOperationsOptions>().BindSection(IdempotentOperationsOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <see cref="IdempotentOperationsOptions" /> from <paramref name="configuration" />.
+    /// </summary>
+    /// <param name="configuration">The configuration section to bind from.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration" /> is <see langword="null" />.</exception>
+    public HeadlessIdempotencySetupBuilder ConfigureOptions(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        Services.BindOptions<IdempotentOperationsOptions>(configuration);
+
+        return this;
+    }
+
+    /// <summary>
     /// Configures <see cref="IdempotentOperationsOptions" />. Repeated calls run in call order against the same
     /// instance, so a later call overrides an earlier one.
     /// </summary>
@@ -60,6 +87,19 @@ public sealed class HeadlessIdempotencySetupBuilder
         // No validator here: the selected provider attaches the one that knows its dialect, so the same schema
         // string is checked against PostgreSQL or SQL Server identifier rules, never both.
         Services.Configure(configure);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <see cref="IdempotencyStorageOptions" /> from the canonical
+    /// <see cref="IdempotencyStorageOptions.SectionPath" /> (<c>Headless:Idempotency:Storage</c>) configuration
+    /// section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessIdempotencySetupBuilder ConfigureStorage()
+    {
+        Services.AddOptions<IdempotencyStorageOptions>().BindSection(IdempotencyStorageOptions.SectionPath);
 
         return this;
     }

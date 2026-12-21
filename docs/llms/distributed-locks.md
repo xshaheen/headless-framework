@@ -494,7 +494,7 @@ services.AddHeadlessDistributedLocks(setup =>
 });
 ```
 
-`setup.ConfigureStorage(configuration)` binds the same options; pass the `Headless:DistributedLocks:Storage` section to bind `Headless:DistributedLocks:Storage:Schema`. The provider validates the schema at startup against its own identifier rules, so a name valid on one engine can fail on the other. Redis and InMemory ignore it.
+`setup.ConfigureOptions()` binds `DistributedLockOptions` from `Headless:DistributedLocks` (`DistributedLockOptions.SectionPath`), and `setup.ConfigureStorage()` binds `DistributedLocksStorageOptions` from `Headless:DistributedLocks:Storage` (`DistributedLocksStorageOptions.SectionPath`). `setup.ConfigureStorage(configuration)` binds a custom section. The provider validates the schema at startup against its own identifier rules, so a name valid on one engine can fail on the other. Redis and InMemory ignore it. `Headless.DistributedLocks` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 Override expiration, acquire timeout, monitoring, and dispose behavior per call with `DistributedLockAcquireOptions`:
 
@@ -913,7 +913,7 @@ options.EnablePushWakeup = true;
 options.KeepAlive = TimeSpan.FromSeconds(30); // applied only to a provider-built DataSource (explicit ConnectionString)
 ```
 
-`CommandTimeout` defaults to 30 seconds. The provider never registers its data source as the container's `NpgsqlDataSource`, so an application or EF `UseNpgsql()` that resolves that service gets its own. To share the application's pool explicitly, pass it as `DataSource`.
+`CommandTimeout` defaults to 30 seconds. Parameterless `setup.UsePostgreSql()` binds `Headless:DistributedLocks:PostgreSql` (`PostgreSqlDistributedLockOptions.SectionPath`) when present and falls back to the registered `NpgsqlDataSource` or `AddPostgreSqlSql` connection when neither `ConnectionString` nor `DataSource` is set there. `Headless.DistributedLocks.PostgreSql` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. The provider never registers its data source as the container's `NpgsqlDataSource`, so an application or EF `UseNpgsql()` that resolves that service gets its own. To share the application's pool explicitly, pass it as `DataSource`.
 
 Set the fence sequence's schema on the feature with `setup.ConfigureStorage(storage => storage.Schema = "app_locks")` (default `"headless"`). The sequence is `headless_distributed_locks_fence`, a schema step (`DistributedLocks/1`) that `resources provision` creates in that schema, creating the schema when absent. The provider names it schema-qualified, so `search_path` does not matter, and validates the schema against PostgreSQL's unquoted-identifier rules at startup.
 
@@ -1054,7 +1054,7 @@ options.ConnectionProbeInterval = TimeSpan.FromSeconds(30); // how soon a monito
 options.EnableFencing = true;
 ```
 
-Set the fence sequence's schema on the feature with `setup.ConfigureStorage(storage => storage.Schema = "app_locks")`. The default is `"headless"`, not `dbo`, and `resources provision` creates the schema when absent. The provider validates it against SQL Server's regular-identifier rules at startup. The sequence is `DistributedLocksFence_{KeyPrefix}`, with every run of characters outside `A-Za-z0-9_` in the prefix collapsed to `_` and the name truncated to 128 characters, so the default prefix `distributed-lock:` gives `DistributedLocksFence_distributed_lock`. Replicas that share a key prefix share a fence.
+Set the fence sequence's schema on the feature with `setup.ConfigureStorage(storage => storage.Schema = "app_locks")` (or parameterless `setup.ConfigureStorage()`). Parameterless `setup.UseSqlServer()` binds `Headless:DistributedLocks:SqlServer` (`SqlServerDistributedLockOptions.SectionPath`) when present and falls back to the shared `AddSqlServerSql` connection when `ConnectionString` is not set there. `Headless.DistributedLocks.SqlServer` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. The default is `"headless"`, not `dbo`, and `resources provision` creates the schema when absent. The provider validates it against SQL Server's regular-identifier rules at startup. The sequence is `DistributedLocksFence_{KeyPrefix}`, with every run of characters outside `A-Za-z0-9_` in the prefix collapsed to `_` and the name truncated to 128 characters, so the default prefix `distributed-lock:` gives `DistributedLocksFence_distributed_lock`. Replicas that share a key prefix share a fence.
 
 ### Runtime behavior
 

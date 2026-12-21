@@ -239,8 +239,10 @@ Applications reach it through a provider package, as shown in [Orientation](#ori
 
 | Builder member | Effect |
 | --- | --- |
-| `ConfigureOptions(Action<IdempotentOperationsOptions>)` | Sets `DefaultRetention` (24 hours), `DefaultLeaseDuration` (2 minutes), `MinimumLeaseDuration` (1 second), `MaximumLeaseDuration` (1 day), `PurgeInterval` (1 hour; `null` disables the purge), `PurgeBatchSize` (1000). Every lease duration is checked against the bounds and then truncated to whole microseconds, as is every retention |
-| `ConfigureStorage(Action<IdempotencyStorageOptions>)` / `ConfigureStorage(IConfiguration)` | Sets `Schema` (default `"headless"`, the schema every Headless feature shares), the schema the record table and its generation sequence live in (`idempotency_records` and `idempotency_record_generations` on PostgreSQL, `IdempotencyRecords` and `IdempotencyRecordGenerations` on SQL Server) |
+| `ConfigureOptions()` / `ConfigureOptions(IConfiguration)` / `ConfigureOptions(Action<IdempotentOperationsOptions>)` | Binds `Headless:Idempotency` (`IdempotentOperationsOptions.SectionPath`), a custom section, or configures in code: sets `DefaultRetention` (24 hours), `DefaultLeaseDuration` (2 minutes), `MinimumLeaseDuration` (1 second), `MaximumLeaseDuration` (1 day), `PurgeInterval` (1 hour; `null` disables the purge), `PurgeBatchSize` (1000). Every lease duration is checked against the bounds and then truncated to whole microseconds, as is every retention |
+| `ConfigureStorage()` / `ConfigureStorage(IConfiguration)` / `ConfigureStorage(Action<IdempotencyStorageOptions>)` | Binds `Headless:Idempotency:Storage` (`IdempotencyStorageOptions.SectionPath`), a custom section, or configures in code: sets `Schema` (default `"headless"`, the schema every Headless feature shares), the schema the record table and its generation sequence live in (`idempotency_records` and `idempotency_record_generations` on PostgreSQL, `IdempotencyRecords` and `IdempotencyRecordGenerations` on SQL Server) |
+
+`Headless.Idempotency` and its provider/adapter packages (`Caching`, `Dashboard`, `PostgreSql`, `ResponseReplay`, `SqlServer`, `Sqlite`) ship generated `ConfigurationSchema.json` files for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). Parameterless `UsePostgreSql()`, `UseSqlServer()`, and `UseSqlite()` bind `Headless:Idempotency:{Provider}` (`*IdempotencyOptions.SectionPath`) when present and fall back to the shared `Add*Sql` connection when `ConnectionString` is not set there.
 
 ### Design and runtime behavior
 
@@ -338,7 +340,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(options => options.C
 builder.Services.AddHeadlessIdempotency(setup => setup.UseCache());
 ```
 
-`UseCache()` needs a caching provider registered through `AddHeadlessCaching`. It also has `UseCache(Action<CacheIdempotencyOptions>)`, `UseCache(Action<CacheIdempotencyOptions, IServiceProvider>)`, and `UseCache(IConfiguration)`. It registers `TimeProvider.System` and the unit-of-work factory when the host has not. `ConfigureStorage` has no effect on it.
+`UseCache()` binds `Headless:Idempotency:Caching` (`CacheIdempotencyOptions.SectionPath`) when `IConfiguration` is registered (using defaults otherwise) and needs a caching provider registered through `AddHeadlessCaching`. It also has `UseCache(Action<CacheIdempotencyOptions>)`, `UseCache(Action<CacheIdempotencyOptions, IServiceProvider>)`, and `UseCache(IConfiguration)`. It registers `TimeProvider.System` and the unit-of-work factory when the host has not. `ConfigureStorage` has no effect on it.
 
 **Verify:** host startup fails without a caching registration. Resolving `IIdempotentOperations` throws `InvalidOperationException` when the selected cache is a hybrid. No probe reaches Redis at startup; the first call fails when it is unreachable.
 
@@ -606,6 +608,8 @@ app.MapPost("/disbursements", async (HttpContext http, IUnitOfWorkFactory factor
 
 ### Configuration
 
+Parameterless `AddHeadlessHttpIdempotency()` binds `HttpIdempotencyOptions` from `Headless:Idempotency:ResponseReplay` (`HttpIdempotencyOptions.SectionPath`), with `ConfigurationSchema.json` shipped for `appsettings.json` completion (the four delegate hooks `ShouldCacheResponse`, `ShouldApply`, `KeyDeriver`, and `RequestFingerprint` are code-only and excluded from the JSON schema).
+
 | Property | Default | Purpose |
 |----------|---------|---------|
 | `Retention` | 24 hours | How long a completed response replays, and how long a released key's record is kept, in the durable store. |
@@ -666,7 +670,7 @@ app.UseAuthorization();
 app.MapHeadlessDashboard();
 ```
 
-**Verify:** start the host. Without `AddHeadlessIdempotency(...)` it fails to start naming that call. With it, the Platform tab shows Idempotency, and a signed-in viewer's `GET /headless/api/idempotency/store` answers `200` with the provider and its defaults.
+**Verify:** start the host. Without `AddHeadlessIdempotency(...)` it fails to start naming that call. Parameterless `AddIdempotency()` binds `Headless:Idempotency:Dashboard` (`IdempotencyDashboardOptions.SectionPath`) when `IConfiguration` is registered (inheriting the shell's policies when absent). With it, the Platform tab shows Idempotency, and a signed-in viewer's `GET /headless/api/idempotency/store` answers `200` with the provider and its defaults.
 
 ### Runtime behavior
 

@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "DistributedLocks": {
+          "type": "object",
+          "description": "Shared guardrail and timing options for distributed locks.",
+          "properties": {
+            "AutoExtensionCadenceFraction": {
+              "type": "number",
+              "description": "Fraction of the lease TTL used as the polling cadence when auto-extending leases.",
+              "default": 0.3333333333333333
+            },
+            "DisposeTimeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Upper bound on how long DisposeAsync on a disposable lock waits for the release pipeline to drain when the storage backend is unreachable.",
+              "default": "00:00:10"
+            },
+            "KeyPrefix": {
+              "type": "string",
+              "description": "Resource lock key prefix.",
+              "default": "distributed-lock:"
+            },
+            "MaxConcurrentWaitingResources": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "description": "Maximum concurrent waiting resources (unique keys). Default: 10,000.",
+              "default": 10000
+            },
+            "MaxResourceNameLength": {
+              "type": "integer",
+              "description": "Maximum length of resource name. Default: 1024.",
+              "default": 1024
+            },
+            "MaxWaitersPerResource": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "description": "Maximum concurrent waiters per resource. Default: 1,000.",
+              "default": 1000
+            },
+            "PollingCadenceFraction": {
+              "type": "number",
+              "description": "Fraction of the lease TTL used as the polling cadence when validating without renewal.",
+              "default": 0.5
+            },
+            "Storage": {
+              "type": "object",
+              "description": "Storage-layer naming shared by every relational distributed-lock provider. The feature owns this setting so the fencing sequence lands in the same schema whichever database backs it; a provider package contributes only the dialect rules used to validate it. Providers that create no schema-bound object (Redis, in-memory) ignore it.",
+              "properties": {
+                "Schema": {
+                  "type": "string",
+                  "description": "Gets or sets the database schema that holds the fencing sequence the relational providers use to stamp each exclusive acquisition with a strictly-increasing token. Must be a valid identifier for the selected provider; validated on startup. Default: HeadlessStorageDefaults.Schema (\"headless\"), the schema every Headless feature shares.",
+                  "default": "headless"
+                }
+              },
+              "additionalProperties": false
+            },
+            "WriterWaitingMarkerTtl": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "TTL applied to the reader-writer writer-waiting marker planted by a queued writer (reader-writer locks only).",
+              "default": "00:00:30"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

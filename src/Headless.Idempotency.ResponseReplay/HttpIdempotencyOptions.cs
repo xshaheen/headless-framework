@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Context;
 using Headless.Http;
 using Microsoft.AspNetCore.Http;
@@ -14,8 +15,18 @@ namespace Headless.Idempotency;
 /// overridden per endpoint via <c>WithIdempotency()</c>.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(
+    SectionPath,
+    ExclusionPaths = [nameof(ShouldCacheResponse), nameof(ShouldApply), nameof(KeyDeriver), nameof(RequestFingerprint)]
+)]
 public sealed class HttpIdempotencyOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for HTTP idempotency response-replay options
+    /// (<c>Headless:Idempotency:ResponseReplay</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Idempotency:ResponseReplay";
+
     /// <summary>
     /// How long a completed response replays, and how long a released key's record is kept, in the durable store.
     /// Defaults to 24 hours.

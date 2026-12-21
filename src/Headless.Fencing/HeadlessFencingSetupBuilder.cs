@@ -27,6 +27,33 @@ public sealed class HeadlessFencingSetupBuilder
     internal IList<IFencingProviderOptionsExtension> Extensions { get; } = [];
 
     /// <summary>
+    /// Binds <see cref="FencingOptions" /> from the canonical <see cref="FencingOptions.SectionPath" />
+    /// (<c>Headless:Fencing</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessFencingSetupBuilder ConfigureOptions()
+    {
+        Services.AddOptions<FencingOptions>().BindSection(FencingOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <see cref="FencingOptions" /> from <paramref name="configuration" />.
+    /// </summary>
+    /// <param name="configuration">The configuration section to bind from.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration" /> is <see langword="null" />.</exception>
+    public HeadlessFencingSetupBuilder ConfigureOptions(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        Services.BindOptions<FencingOptions>(configuration);
+
+        return this;
+    }
+
+    /// <summary>
     /// Configures <see cref="FencingOptions" />. Repeated calls run in call order against the same instance, so a
     /// later call overrides an earlier one.
     /// </summary>
@@ -60,6 +87,18 @@ public sealed class HeadlessFencingSetupBuilder
         // No validator here: the selected provider attaches the one that knows its dialect, so the same schema
         // string is checked against PostgreSQL or SQL Server identifier rules, never both.
         Services.Configure(configure);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <see cref="FencingStorageOptions" /> from the canonical <see cref="FencingStorageOptions.SectionPath" />
+    /// (<c>Headless:Fencing:Storage</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessFencingSetupBuilder ConfigureStorage()
+    {
+        Services.AddOptions<FencingStorageOptions>().BindSection(FencingStorageOptions.SectionPath);
 
         return this;
     }

@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Idempotency": {
+          "type": "object",
+          "properties": {
+            "Dashboard": {
+              "type": "object",
+              "description": "Settings of the Idempotency dashboard module: the view and operate policies every module carries.",
+              "properties": {
+                "OperatePolicy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the host authorization policy a user must pass to run this module's commands and other state-changing requests. When null or empty, ViewPolicy applies when it is set, else the shell's operate policy."
+                },
+                "ViewPolicy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the host authorization policy a user must pass to see this module and read from it. When null or empty, the shell's view policy applies."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

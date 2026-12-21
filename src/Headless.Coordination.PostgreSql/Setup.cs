@@ -5,6 +5,7 @@ using Headless.Coordination.PostgreSql;
 using Headless.Sql;
 using Headless.Sql.PostgreSql;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Extension = Headless.Coordination.RelationalCoordinationProviderExtension<
     Headless.Coordination.PostgreSql.PostgreSqlCoordinationOptions,
     Headless.Coordination.PostgreSql.PostgreSqlCoordinationOptionsValidator,
@@ -23,19 +24,49 @@ public static class SetupCoordinationPostgreSql
     extension(HeadlessCoordinationSetupBuilder setup)
     {
         /// <summary>
-        /// Configures PostgreSQL storage with the connection registered by <c>AddPostgreSqlSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures PostgreSQL storage by binding <see cref="PostgreSqlCoordinationOptions"/> from the canonical
+        /// <see cref="PostgreSqlCoordinationOptions.SectionPath"/> (<c>Headless:Coordination:PostgreSql</c>) section
+        /// when present, and falling back to the connection registered by <c>AddPostgreSqlSql</c> when no connection
+        /// string is configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddPostgreSqlSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddPostgreSqlSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessCoordinationSetupBuilder UsePostgreSql()
         {
-            return setup.UsePostgreSql(
-                (options, services) => options.ConnectionString = services.GetPostgreSqlConnectionString()
+            setup.RegisterExtension(
+                new Extension(
+                    _Provider,
+                    static (options, services) =>
+                    {
+                        var section = services
+                            .GetService<IConfiguration>()
+                            ?.GetSection(PostgreSqlCoordinationOptions.SectionPath);
+                        var hasSection = section is not null && section.Exists();
+                        if (hasSection)
+                        {
+                            section!.Bind(options);
+                        }
+
+                        if (options.DataSource is null && string.IsNullOrWhiteSpace(options.ConnectionString))
+                        {
+                            if (services.GetService<ISqlConnectionFactory>() is NpgsqlConnectionFactory factory)
+                            {
+                                options.ConnectionString = factory.GetConnectionString();
+                            }
+                            else if (!hasSection)
+                            {
+                                options.ConnectionString = services.GetPostgreSqlConnectionString();
+                            }
+                        }
+                    },
+                    PostgreSqlCoordinationOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>

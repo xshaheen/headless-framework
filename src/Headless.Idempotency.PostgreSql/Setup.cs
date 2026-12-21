@@ -23,19 +23,49 @@ public static class SetupIdempotencyPostgreSql
     extension(HeadlessIdempotencySetupBuilder setup)
     {
         /// <summary>
-        /// Configures PostgreSQL storage with the connection registered by <c>AddPostgreSqlSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures PostgreSQL storage by binding <see cref="PostgreSqlIdempotencyOptions"/> from the canonical
+        /// <see cref="PostgreSqlIdempotencyOptions.SectionPath"/> (<c>Headless:Idempotency:PostgreSql</c>) section when
+        /// present, and falling back to the connection registered by <c>AddPostgreSqlSql</c> when no connection string
+        /// is configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddPostgreSqlSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddPostgreSqlSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessIdempotencySetupBuilder UsePostgreSql()
         {
-            return setup.UsePostgreSql(
-                (options, services) => options.ConnectionString = services.GetPostgreSqlConnectionString()
+            setup.RegisterExtension(
+                new Extension(
+                    _Provider,
+                    static (options, services) =>
+                    {
+                        var section = services
+                            .GetService<IConfiguration>()
+                            ?.GetSection(PostgreSqlIdempotencyOptions.SectionPath);
+                        var hasSection = section is not null && section.Exists();
+                        if (hasSection)
+                        {
+                            section!.Bind(options);
+                        }
+
+                        if (string.IsNullOrWhiteSpace(options.ConnectionString))
+                        {
+                            if (services.GetService<ISqlConnectionFactory>() is NpgsqlConnectionFactory factory)
+                            {
+                                options.ConnectionString = factory.GetConnectionString();
+                            }
+                            else if (!hasSection)
+                            {
+                                options.ConnectionString = services.GetPostgreSqlConnectionString();
+                            }
+                        }
+                    },
+                    PostgreSqlIdempotencyOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>

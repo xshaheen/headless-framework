@@ -40,6 +40,18 @@ public sealed class HeadlessCoordinationSetupBuilder
         return this;
     }
 
+    /// <summary>
+    /// Binds <see cref="CoordinationOptions"/> from the canonical <see cref="CoordinationOptions.SectionPath"/>
+    /// (<c>Headless:Coordination</c>) configuration section.
+    /// </summary>
+    /// <returns>The same builder for chaining.</returns>
+    public HeadlessCoordinationSetupBuilder Configure()
+    {
+        Services.Configure<CoordinationOptions, CoordinationOptionsValidator>(CoordinationOptions.SectionPath);
+
+        return this;
+    }
+
     /// <summary>Binds <see cref="CoordinationOptions"/> from the supplied <see cref="IConfiguration"/> section.</summary>
     /// <param name="configuration">The configuration section to bind from.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="configuration"/> is <see langword="null"/>.</exception>
@@ -89,6 +101,19 @@ public sealed class HeadlessCoordinationSetupBuilder
         // No validator here: the selected provider attaches the one that knows its dialect, so the same
         // schema string is checked against PostgreSQL or SQL Server identifier rules, never both.
         Services.Configure(configure);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <see cref="CoordinationStorageOptions"/> from the canonical
+    /// <see cref="CoordinationStorageOptions.SectionPath"/> (<c>Headless:Coordination:Storage</c>) configuration
+    /// section.
+    /// </summary>
+    /// <returns>The same builder for chaining.</returns>
+    public HeadlessCoordinationSetupBuilder ConfigureStorage()
+    {
+        Services.AddOptions<CoordinationStorageOptions>().BindSection(CoordinationStorageOptions.SectionPath);
 
         return this;
     }
