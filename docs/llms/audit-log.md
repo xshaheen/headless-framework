@@ -31,7 +31,7 @@ Inject `IAuditLog<TContext>`, `IAuditLogWriter<TContext>`, and `IReadAuditLog<TC
 - Properties of an EF complex type (`ComplexProperty(...)`, nested ones included) are recorded on the owning entity's row under a dotted path, such as `Shipping.City` or `Shipping.Geo.Latitude`. Configure them with `ExcludeFromAudit()` and `IsAuditSensitive(...)` on the `ComplexTypePropertyBuilder`, or on the `ComplexPropertyBuilder` for the whole complex property (`customer.ComplexProperty(c => c.Contact).ExcludeFromAudit()`). Any excluded ancestor excludes a member. The nearest sensitive marking, from the member outward, sets its strategy. `DefaultExcludedProperties` and `PropertyFilter` see the dotted path. Complex collections are not captured.
 - Register once: `services.AddHeadlessAuditLog(setup => setup.Use...)` with exactly one `Use...` call. Put audit behavior in `setup.ConfigureOptions(...)` and table shape in `setup.ConfigureStorage(...)`.
 - With EF storage, call the registration for the database the context runs on: `UsePostgreSqlEntityFramework<TContext>()`, `UseSqlServerEntityFramework<TContext>()`, or `UseEntityFramework<TContext>()` for any other database. Startup refuses a mismatch and names the right one. Also register the context, register a singleton `IDbContextFactory<TContext>` (`AddDbContextFactory`, `AddPooledDbContextFactory`, `AddHeadlessDbContext`, or `AddHeadlessDbContextPool`; all default to singleton), and call `modelBuilder.ConfigureHeadlessAuditLog(this)` in `OnModelCreating`. Startup fails when the call is missing, and refuses a scoped or transient factory with `InvalidServiceLifetimeException`. When additional `DbContext` types share the same audit table, register each with `setup.AddAuditContext<TOtherContext>()` alongside the primary `Use*EntityFramework<TPrimary>()` call and map `AuditLogEntry` with `ExcludeFromMigrations()` in the additional context.
-- With raw storage, call `setup.UsePostgreSql(connectionString)` or `setup.UseSqlServer(connectionString)`, or the parameterless overload to reuse the connection from `AddPostgreSqlSql` or `AddSqlServerSql`. Run `resources provision` to create the table. A host start only verifies it.
+- With raw storage, call `setup.UsePostgreSql()` or `setup.UseSqlServer()` to bind `Headless:AuditLog:Storage:PostgreSql` / `Headless:AuditLog:Storage:SqlServer` when present and fall back to the connection from `AddPostgreSqlSql` or `AddSqlServerSql`, or pass a connection string, `IConfiguration`, or delegate. Run `resources provision` to create the table. A host start only verifies it.
 - Raw storage stores rows only. Automatic capture and the fluent policy need EF Core. Without EF Core, log explicit events.
 - Use `IAuditLog<TContext>` for an explicit event that must commit or roll back with the caller's changes. Never insert `AuditLogEntry` rows yourself. In an application with several contexts, pick the logger by `TContext`.
 - Use `IAuditLogWriter<TContext>` for an event that must persist even though no `SaveChanges` follows, such as a denied request. It commits at once. On EF storage it needs `IDbContextFactory<TContext>`.
@@ -470,7 +470,7 @@ The registration, the options, and the storage options.
 ### API and behavior
 
 - `AddHeadlessAuditLog(setup => setup.Use...)` (namespace `Headless.AuditLog`) is the only entry point. It requires exactly one storage registration.
-- The setup builder exposes `ConfigureOptions(...)` for `AuditLogOptions` and `ConfigureStorage(...)` for `AuditLogStorageOptions`. `ConfigureStorage` also accepts the `Headless:AuditLog:Storage` configuration section.
+- The setup builder exposes `ConfigureOptions(...)` for `AuditLogOptions` (parameterless `ConfigureOptions()` binds `Headless:AuditLog`, plus `IConfiguration` and delegate overloads) and `ConfigureStorage(...)` for `AuditLogStorageOptions` (parameterless `ConfigureStorage()` binds `Headless:AuditLog:Storage`, plus `IConfiguration` and `Action<AuditLogStorageOptions>` overloads).
 - `AuditLogJson.SerializerOptions` is the fixed format of the JSON columns. Use it only to reproduce stored text.
 - `AuditLogDiagnostics.MeterName` names the meter of the committed-row counter, and `metrics.AddAuditLogInstrumentation()` subscribes to it. See [Metrics](#metrics).
 
@@ -773,7 +773,7 @@ Raw PostgreSQL audit storage over Npgsql, with no EF Core dependency.
 
 ### API and behavior
 
-- `UsePostgreSql` has the overloads `(string connectionString)`, `(IConfiguration)`, `(Action<PostgreSqlAuditLogOptions>)`, and `(Action<PostgreSqlAuditLogOptions, IServiceProvider>)`, plus a parameterless `UsePostgreSql()` that reads the connection registered by `AddPostgreSqlSql`.
+- `UsePostgreSql` has the overloads `(string connectionString)`, `(IConfiguration)`, `(Action<PostgreSqlAuditLogOptions>)`, and `(Action<PostgreSqlAuditLogOptions, IServiceProvider>)`, plus a parameterless `UsePostgreSql()` that binds `Headless:AuditLog:Storage:PostgreSql` when present and falls back to the connection registered by `AddPostgreSqlSql`.
 - Automatic entries join the saving context's Npgsql transaction. `IAuditLog<TContext>` joins the transaction of the scope's `TContext`. Otherwise `MissingTransactionStrategy` applies. See [Transaction enrollment on raw storage](#transaction-enrollment-on-raw-storage).
 - `IAuditLogWriter<TContext>` always commits on its own connection.
 - The table is `audit_log_entries` (unless `TableName` is set), with snake_case columns, key `pk_{table}`, and indexes `ix_{table}_tenant_time`, `ix_{table}_tenant_action_time`, `ix_{table}_tenant_entity_time`, `ix_{table}_tenant_actor_time`, `ix_{table}_tenant_account_time`, and `ix_{table}_correlation`, each ending in `(created_at, id)`.
@@ -811,7 +811,9 @@ setup.UsePostgreSql(options =>
     options.CommandTimeout = TimeSpan.FromSeconds(60);
 });
 
-setup.UsePostgreSql(builder.Configuration.GetSection("Headless:AuditLog:PostgreSql"));
+setup.UsePostgreSql(); // binds Headless:AuditLog:Storage:PostgreSql when present, falling back to AddPostgreSqlSql
+
+setup.UsePostgreSql(builder.Configuration.GetSection("Headless:AuditLog:Storage:PostgreSql"));
 
 setup.UsePostgreSql((options, sp) =>
     options.ConnectionString = sp.GetRequiredService<IConfiguration>().GetConnectionString("AuditLog")!);
@@ -845,7 +847,7 @@ Raw SQL Server audit storage over `Microsoft.Data.SqlClient`, with no EF Core de
 
 ### API and behavior
 
-- `UseSqlServer` has the overloads `(string connectionString)`, `(IConfiguration)`, `(Action<SqlServerAuditLogOptions>)`, and `(Action<SqlServerAuditLogOptions, IServiceProvider>)`, plus a parameterless `UseSqlServer()` that reads the connection registered by `AddSqlServerSql`.
+- `UseSqlServer` has the overloads `(string connectionString)`, `(IConfiguration)`, `(Action<SqlServerAuditLogOptions>)`, and `(Action<SqlServerAuditLogOptions, IServiceProvider>)`, plus a parameterless `UseSqlServer()` that binds `Headless:AuditLog:Storage:SqlServer` when present and falls back to the connection registered by `AddSqlServerSql`.
 - Automatic entries join the saving context's `SqlTransaction`. `IAuditLog<TContext>` joins the transaction of the scope's `TContext`. Otherwise `MissingTransactionStrategy` applies. See [Transaction enrollment on raw storage](#transaction-enrollment-on-raw-storage).
 - `IAuditLogWriter<TContext>` always commits on its own connection.
 - The table is `AuditLogEntries` (unless `TableName` is set), with PascalCase columns, key `PK_{table}`, and indexes `IX_{table}_TenantTime`, `IX_{table}_TenantActionTime`, `IX_{table}_TenantEntityTime`, `IX_{table}_TenantActorTime`, `IX_{table}_TenantAccountTime`, and `IX_{table}_Correlation`, each ending in `(CreatedAt, Id)`.
@@ -883,7 +885,9 @@ setup.UseSqlServer(options =>
     options.CommandTimeout = TimeSpan.FromSeconds(60);
 });
 
-setup.UseSqlServer(builder.Configuration.GetSection("Headless:AuditLog:SqlServer"));
+setup.UseSqlServer(); // binds Headless:AuditLog:Storage:SqlServer when present, falling back to AddSqlServerSql
+
+setup.UseSqlServer(builder.Configuration.GetSection("Headless:AuditLog:Storage:SqlServer"));
 
 setup.UseSqlServer((options, sp) =>
     options.ConnectionString = sp.GetRequiredService<IConfiguration>().GetConnectionString("AuditLog")!);

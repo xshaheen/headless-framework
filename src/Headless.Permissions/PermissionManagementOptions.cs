@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Permissions;
 
@@ -9,8 +10,12 @@ namespace Headless.Permissions;
 /// database, whether the dynamic store is active, distributed-lock keys/timeouts, and cache expiry durations.
 /// Validated at startup via <c>PermissionManagementOptionsValidator</c>.
 /// </summary>
+[ConfigurationSchema(SectionPath)]
 public sealed class PermissionManagementOptions
 {
+    /// <summary>The canonical configuration section path for permission management options (<c>Headless:Permissions</c>).</summary>
+    public const string SectionPath = "Headless:Permissions";
+
     /// <summary>
     /// When <see langword="true"/> (the default), the <c>PermissionDefinitions</c> seeder persists the static
     /// permission definitions to the database via <see cref="IDynamicPermissionDefinitionStore.SaveAsync"/> so other

@@ -1,13 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Hashing;
 
 /// <summary>PBKDF2-SHA256 cost parameters, configured through <c>UsePbkdf2Sha256</c>.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class Pbkdf2Sha256HashOptions
 {
+    /// <summary>The canonical configuration section path for PBKDF2-SHA256 options (<c>Headless:SecretHasher:Pbkdf2Sha256</c>).</summary>
+    public const string SectionPath = "Headless:SecretHasher:Pbkdf2Sha256";
+
     /// <summary>
     /// Gets or sets the iteration count. Must be between <see cref="SecretHashLimits.MinPbkdf2Iterations" /> and
     /// <see cref="SecretHashLimits.MaxPbkdf2Iterations" />. Defaults to 600,000 (OWASP).

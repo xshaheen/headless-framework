@@ -500,7 +500,7 @@ builder.Services.AddHeadlessPermissions(setup =>
 
 #### PermissionsStorageOptions
 
-Configure schema and table names with `setup.ConfigureStorage(...)`, or bind the `Headless:Permissions:Storage` section with its `IConfiguration` overload:
+Configure schema and table names with `setup.ConfigureStorage()` (binding `Headless:Permissions:Storage`), `setup.ConfigureStorage(...)`, or its `IConfiguration` overload. Bind `PermissionManagementOptions` from `Headless:Permissions` with `setup.ConfigureManagement()` or `setup.ConfigureManagement(IConfiguration)`:
 
 ```csharp
 builder.Services.AddHeadlessPermissions(setup =>
@@ -672,7 +672,7 @@ builder.Services.AddHeadlessPermissions(setup =>
 });
 ```
 
-`UsePostgreSql` takes a connection string, an `IConfiguration` section, an `Action<PostgreSqlPermissionsOptions>`, an `Action<PostgreSqlPermissionsOptions, IServiceProvider>`, or nothing. With no argument it uses the connection from `AddPostgreSqlSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
+`UsePostgreSql` takes a connection string, an `IConfiguration` section, an `Action<PostgreSqlPermissionsOptions>`, an `Action<PostgreSqlPermissionsOptions, IServiceProvider>`, or nothing. With no argument it binds `Headless:Permissions:Storage:PostgreSql` when present and falls back to the connection from `AddPostgreSqlSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
 
 Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies the steps `Permissions/1` (tables) and `Permissions/2` (indexes) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
 
@@ -727,7 +727,7 @@ builder.Services.AddHeadlessPermissions(setup =>
 });
 ```
 
-`UseSqlServer` takes a connection string, an `IConfiguration` section, an `Action<SqlServerPermissionsOptions>`, an `Action<SqlServerPermissionsOptions, IServiceProvider>`, or nothing. With no argument it uses the connection from `AddSqlServerSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
+`UseSqlServer` takes a connection string, an `IConfiguration` section, an `Action<SqlServerPermissionsOptions>`, an `Action<SqlServerPermissionsOptions, IServiceProvider>`, or nothing. With no argument it binds `Headless:Permissions:Storage:SqlServer` when present and falls back to the connection from `AddSqlServerSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
 
 Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies one step, `Permissions/1`, with the tables, indexes, and table types, through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies it and fails, naming `resources provision`, when it is missing.
 

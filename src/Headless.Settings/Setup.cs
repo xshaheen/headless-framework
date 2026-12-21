@@ -230,8 +230,6 @@ public static class SetupSettings
             static name => new SettingsStorageProviderRegistration(name)
         );
 
-        serviceCollection.Configure<SettingsStorageOptions>(options => setup.StorageOptions.CopyTo(options));
-
         foreach (var extension in setup.Extensions)
         {
             extension.AddServices(serviceCollection);

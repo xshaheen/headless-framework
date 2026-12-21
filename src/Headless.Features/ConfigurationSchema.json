@@ -1,0 +1,175 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Features": {
+          "type": "object",
+          "description": "Configuration options for the feature management system.",
+          "properties": {
+            "ApplicationSaveLockAcquireTimeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Maximum time to wait when acquiring the per-application save lock. Default: 5 minutes.",
+              "default": "00:05:00"
+            },
+            "ApplicationSaveLockExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "How long the per-application save lock may be held before it expires. Default: 10 minutes.",
+              "default": "00:10:00"
+            },
+            "CommonFeaturesUpdatedStampCacheExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "How long the shared \"features updated\" stamp is retained in the distributed cache. Default: 30 days.",
+              "default": "30.00:00:00"
+            },
+            "CommonFeaturesUpdatedStampCacheKey": {
+              "type": "string",
+              "description": "Distributed cache key for the shared stamp that signals all instances to refresh their in-process caches. Default: features:updated_local_stamp.",
+              "default": "features:updated_local_stamp"
+            },
+            "CrossApplicationsCommonLockAcquireTimeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Maximum time to wait when acquiring the cross-application common lock. Default: 5 minutes.",
+              "default": "00:05:00"
+            },
+            "CrossApplicationsCommonLockExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "How long the cross-application common lock may be held before it expires. Default: 10 minutes.",
+              "default": "00:10:00"
+            },
+            "CrossApplicationsCommonLockKey": {
+              "type": "string",
+              "description": "Distributed lock resource key used to coordinate feature definition updates across all application instances. Default: features:common_update_lock.",
+              "default": "features:common_update_lock"
+            },
+            "DynamicDefinitionsMemoryCacheExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "How long dynamic feature definitions are held in the in-process memory cache before the distributed cache stamp is re-checked. Default: 30 seconds.",
+              "default": "00:00:30"
+            },
+            "FeatureValueCacheName": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional named cache instance or store role-key used for feature-value caching. When null or empty, the default registered ICache is used."
+            },
+            "FeaturesHashCacheExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "How long the per-application feature hash is cached in the distributed cache. Default: 30 days.",
+              "default": "30.00:00:00"
+            },
+            "IsDynamicFeatureStoreEnabled": {
+              "type": "boolean",
+              "description": "When true, the dynamic store is consulted for feature definitions in addition to the static store, enabling runtime changes to feature definitions persisted in the database. Default: false.",
+              "default": false
+            },
+            "SaveStaticFeaturesToDatabase": {
+              "type": "boolean",
+              "description": "When true, the FeatureDefinitions seeder persists static feature definitions to the database so they are available to all application instances via the dynamic store. Default: true.",
+              "default": true
+            },
+            "Storage": {
+              "type": "object",
+              "description": "Storage-layer configuration shared across all feature-management database providers.",
+              "properties": {
+                "FeatureDefinitionsDefaultValueMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's DefaultValue column. Default: FeatureDefinitionRecordConstants.DefaultValueMaxLength (256).",
+                  "default": 256
+                },
+                "FeatureDefinitionsDescriptionMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's Description column. Default: FeatureDefinitionRecordConstants.DescriptionMaxLength (256).",
+                  "default": 256
+                },
+                "FeatureDefinitionsDisplayNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's DisplayName column. Default: FeatureDefinitionRecordConstants.DisplayNameMaxLength (256).",
+                  "default": 256
+                },
+                "FeatureDefinitionsNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's Name and ParentName columns. Default: FeatureDefinitionRecordConstants.NameMaxLength (128).",
+                  "default": 128
+                },
+                "FeatureDefinitionsProvidersMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's Providers column, the comma-joined provider names. Default: FeatureDefinitionRecordConstants.ProvidersMaxLength (256).",
+                  "default": 256
+                },
+                "FeatureDefinitionsTableName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the name of the table that stores feature definitions. Default: null, which uses the database's conventional name: feature_definitions on PostgreSQL, FeatureDefinitions elsewhere. A configured name is used verbatim."
+                },
+                "FeatureGroupDefinitionsDisplayNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the group definitions table's DisplayName column. Default: FeatureGroupDefinitionRecordConstants.DisplayNameMaxLength (256).",
+                  "default": 256
+                },
+                "FeatureGroupDefinitionsNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of a group name: the group definitions table's Name column and the definitions table's GroupName column. Default: FeatureGroupDefinitionRecordConstants.NameMaxLength (128).",
+                  "default": 128
+                },
+                "FeatureGroupDefinitionsTableName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the name of the table that stores feature group definitions. Default: null, which uses the database's conventional name: feature_group_definitions on PostgreSQL, FeatureGroupDefinitions elsewhere. A configured name is used verbatim."
+                },
+                "FeatureValuesNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the values table's Name column. Default: FeatureValueRecordConstants.NameMaxLength (128).",
+                  "default": 128
+                },
+                "FeatureValuesProviderKeyMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the values table's ProviderKey column, the scope a value applies to. Default: FeatureValueRecordConstants.ProviderKeyMaxLength (64).",
+                  "default": 64
+                },
+                "FeatureValuesProviderNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the values table's ProviderName column. Default: FeatureValueRecordConstants.ProviderNameMaxLength (64).",
+                  "default": 64
+                },
+                "FeatureValuesTableName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the name of the table that stores per-provider feature values. Default: null, which uses the database's conventional name: feature_values on PostgreSQL, FeatureValues elsewhere. A configured name is used verbatim, and the table's key and index names derive from it."
+                },
+                "FeatureValuesValueMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the values table's Value column. Default: FeatureValueRecordConstants.ValueMaxLength (128).",
+                  "default": 128
+                },
+                "Schema": {
+                  "type": "string",
+                  "description": "Gets or sets the database schema that contains the features tables. Default: HeadlessStorageDefaults.Schema (\"headless\"), the schema every Headless feature shares.",
+                  "default": "headless"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

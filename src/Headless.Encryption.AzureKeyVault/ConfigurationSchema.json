@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Encryption": {
+          "type": "object",
+          "properties": {
+            "AzureKeyVault": {
+              "type": "object",
+              "description": "Chooses the Key Vault RSA key that wraps data keys.",
+              "properties": {
+                "KeyName": {
+                  "type": "string",
+                  "description": "Gets or sets the name of an RSA key (2048 or 3072 bits) in the vault the registered KeyClient reaches, with the wrapKey and unwrapKey operations. New data keys are wrapped with the key's current version; keys wrapped earlier are unwrapped with the exact version that wrapped them. Required.",
+                  "default": ""
+                }
+              },
+              "additionalProperties": false
+            },
+            "AzureKeyVaultAes": {
+              "type": "object",
+              "description": "Chooses the AES key, in a Key Vault Premium vault or a Managed HSM, that wraps data keys.",
+              "properties": {
+                "KeyName": {
+                  "type": "string",
+                  "description": "Gets or sets the name of an AES-256 key (oct-HSM) in the vault or Managed HSM the registered KeyClient reaches, with the wrapKey and unwrapKey operations. New data keys are wrapped with the key's current version; keys wrapped earlier are unwrapped with the exact version that wrapped them. Required.",
+                  "default": ""
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}
