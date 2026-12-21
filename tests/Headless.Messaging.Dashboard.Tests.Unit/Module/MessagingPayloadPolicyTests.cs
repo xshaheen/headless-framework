@@ -63,6 +63,47 @@ public sealed class MessagingPayloadPolicyTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_expose_unvalidated_culture_header_text_when_withholding_payloads()
+    {
+        // given: an inbound message carries arbitrary invalid text in culture headers
+        await using var app = await _StartAsync(payloadPolicy: "MessagingOperators");
+        const string arbitraryText = "example-private-header-data";
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageId] = Guid.NewGuid().ToString("N"),
+            [Headers.MessageName] = "orders.placed",
+            [Headers.CorrelationId] = _CorrelationId,
+            [Headers.Culture] = arbitraryText,
+            [Headers.UICulture] = "und",
+        };
+        var stored = await app
+            .Services.GetRequiredService<IDataStorage>()
+            .StoreMessageAsync(
+                "orders.placed",
+                new Message(headers, new { Order = _Secret }),
+                cancellationToken: AbortToken
+            );
+        using var client = MessagingCommandHost.Client(app);
+        var viewer = await MessagingCommandHost.SignInAsync(client, "viewer", AbortToken);
+        var ops = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        var withheld = await _DetailAsync(client, stored, viewer);
+        var full = await _DetailAsync(client, stored, ops);
+
+        // then: invalid values are omitted from top-level culture metadata and never leaked to withheld viewers
+        withheld.GetProperty("payloadWithheld").GetBoolean().Should().BeTrue();
+        withheld.TryGetProperty("culture", out _).Should().BeFalse();
+        withheld.TryGetProperty("uiCulture", out _).Should().BeFalse();
+        withheld.GetRawText().Should().NotContain(arbitraryText);
+
+        // then: authorized payload readers still see the raw stored header inside headers, not as validated culture
+        full.TryGetProperty("culture", out _).Should().BeFalse();
+        full.TryGetProperty("uiCulture", out _).Should().BeFalse();
+        full.GetProperty("headers").GetProperty(Headers.Culture).GetString().Should().Be(arbitraryText);
+    }
+
+    [Fact]
     public async Task should_serve_payloads_to_every_viewer_when_no_payload_policy_is_set()
     {
         // given: no payload policy, so the view policy decides

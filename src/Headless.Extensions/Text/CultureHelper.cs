@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Frozen;
 using Headless.Checks;
 
 namespace Headless;
@@ -78,7 +79,10 @@ public static class CultureHelper
         var targetCulture = culture ?? CultureInfo.CurrentCulture;
         var targetUICulture = uiCulture ?? CultureInfo.CurrentUICulture;
 
-        if (CultureInfo.CurrentCulture.Equals(targetCulture) && CultureInfo.CurrentUICulture.Equals(targetUICulture))
+        if (
+            ReferenceEquals(CultureInfo.CurrentCulture, targetCulture)
+            && ReferenceEquals(CultureInfo.CurrentUICulture, targetUICulture)
+        )
         {
             return null;
         }
@@ -196,10 +200,92 @@ public static class CultureHelper
         return name.Length > 0 && name.Length <= maxLength ? name : null;
     }
 
+    // Precomputed bounded lookup of supported non-invariant runtime cultures so untrusted inputs (such as wire
+    // headers) never trigger CultureInfo.GetCultureInfo's unbounded process-wide cache or fail on valid ICU regions
+    // (such as ar-001 or en-AE) that carry UserCustomCulture on some platforms.
+    private static readonly FrozenDictionary<string, CultureInfo> _SupportedCultures = _BuildSupportedCultures();
+
+    private static FrozenDictionary<string, CultureInfo> _BuildSupportedCultures()
+    {
+        var cultures = new Dictionary<string, CultureInfo>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var enumerated in CultureInfo.GetCultures(CultureTypes.AllCultures))
+        {
+            if (string.IsNullOrEmpty(enumerated.Name))
+            {
+                continue;
+            }
+
+            var canonical = CultureInfo.GetCultureInfo(enumerated.Name);
+            if (!string.IsNullOrEmpty(canonical.Name))
+            {
+                cultures.TryAdd(canonical.Name, canonical);
+            }
+        }
+
+        if (cultures.Count == 0)
+        {
+            return cultures.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+        }
+
+        // Known legacy .NET / BCP-47 aliases and pseudo-locales that CultureInfo.GetCultures(AllCultures) does not
+        // always enumerate under the alias name.
+        ReadOnlySpan<string> knownAliases =
+        [
+            "zh-CHS",
+            "zh-CHT",
+            "no",
+            "iw",
+            "in",
+            "ji",
+            "tl",
+            "sh",
+            "sr-SP-Cyrl",
+            "sr-SP-Latn",
+            "qps-ploc",
+            "qps-ploca",
+            "qps-plocm",
+        ];
+
+        foreach (var alias in knownAliases)
+        {
+            if (cultures.ContainsKey(alias))
+            {
+                continue;
+            }
+
+            try
+            {
+                var resolved = CultureInfo.GetCultureInfo(alias);
+                if (string.IsNullOrEmpty(resolved.Name))
+                {
+                    continue;
+                }
+
+                if (
+                    cultures.ContainsKey(resolved.Name)
+                    || (
+                        alias.StartsWith("qps-", StringComparison.OrdinalIgnoreCase)
+                        && !resolved.CultureTypes.HasFlag(CultureTypes.UserCustomCulture)
+                    )
+                )
+                {
+                    cultures[alias] = resolved;
+                }
+            }
+            catch (CultureNotFoundException)
+            {
+                // Alias unsupported on this platform/ICU build; skip.
+            }
+        }
+
+        return cultures.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+    }
+
     /// <summary>Determines whether <paramref name="cultureCode"/> names a culture supported by the runtime.</summary>
     /// <param name="cultureCode">The culture code to validate (for example <c>"en-US"</c>).</param>
     /// <returns>
-    /// <see langword="true"/> if <paramref name="cultureCode"/> is non-blank and resolves to a known culture; otherwise <see langword="false"/>.
+    /// <see langword="true"/> if <paramref name="cultureCode"/> is non-blank and resolves to a known non-invariant culture; otherwise <see langword="false"/>.
     /// </returns>
     public static bool IsValidCultureCode(string? cultureCode)
     {
@@ -207,55 +293,23 @@ public static class CultureHelper
     }
 
     /// <summary>
-    /// Resolves <paramref name="cultureCode"/> to a read-only <see cref="CultureInfo"/> supported by the runtime.
-    /// Rejects blank values, surrounding white space, control characters, and unknown tags that ICU would synthesize
-    /// as <see cref="CultureTypes.UserCustomCulture"/>.
+    /// Resolves <paramref name="cultureCode"/> to a read-only <see cref="CultureInfo"/> supported by the runtime
+    /// using a bounded lookup of enumerated runtime cultures, legacy aliases, and pseudo-locales. Rejects blank values,
+    /// surrounding white space, invariant aliases (such as <c>"und"</c>), and unknown tags without populating the
+    /// runtime's global culture cache.
     /// </summary>
     /// <param name="cultureCode">The culture code to resolve (for example <c>"en-US"</c> or <c>"ar-EG"</c>).</param>
     /// <param name="culture">When this method returns <see langword="true"/>, the resolved read-only culture.</param>
-    /// <returns><see langword="true"/> when <paramref name="cultureCode"/> resolves to a known culture; otherwise <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> when <paramref name="cultureCode"/> resolves to a known non-invariant culture; otherwise <see langword="false"/>.</returns>
     public static bool TryGetCultureInfo(string? cultureCode, [NotNullWhen(true)] out CultureInfo? culture)
     {
-        if (
-            string.IsNullOrWhiteSpace(cultureCode)
-            || char.IsWhiteSpace(cultureCode[0])
-            || char.IsWhiteSpace(cultureCode[^1])
-        )
+        if (string.IsNullOrWhiteSpace(cultureCode))
         {
             culture = null;
             return false;
         }
 
-        foreach (var ch in cultureCode.AsSpan())
-        {
-            if (char.IsControl(ch))
-            {
-                culture = null;
-                return false;
-            }
-        }
-
-        try
-        {
-            var resolved = CultureInfo.GetCultureInfo(cultureCode);
-
-            // On ICU runtimes GetCultureInfo does not throw for well-formed-but-unknown tags (e.g. "xx-XX");
-            // it synthesizes a placeholder culture flagged UserCustomCulture. Real cultures (including genuine
-            // pseudo-locales such as "qps-ploc") never carry that flag, so treat synthesized ones as invalid.
-            if (resolved.CultureTypes.HasFlag(CultureTypes.UserCustomCulture))
-            {
-                culture = null;
-                return false;
-            }
-
-            culture = resolved;
-            return true;
-        }
-        catch (CultureNotFoundException)
-        {
-            culture = null;
-            return false;
-        }
+        return _SupportedCultures.TryGetValue(cultureCode, out culture);
     }
 
     /// <summary>

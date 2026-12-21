@@ -298,6 +298,11 @@ public sealed class ForwardingRelayTests : TestBase
                 $"{{\"row\":{_RowJson("node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f")},\"headers\":{{\"{Headers.Culture}\":\"de-DE\",\"{Headers.UICulture}\":\"en-US\"}},\"content\":\"x\"}}"
             )
         );
+        var invalidCulture = NodeRelayFilter.WithholdPayload(
+            Encoding.UTF8.GetBytes(
+                $"{{\"row\":{_RowJson("node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f")},\"headers\":{{\"{Headers.Culture}\":\"example-private-header-data\",\"{Headers.UICulture}\":\"und\"}},\"content\":\"x\",\"culture\":\"example-private-header-data\",\"uiCulture\":\"und\"}}"
+            )
+        );
         var headerless = NodeRelayFilter.WithholdPayload(
             Encoding.UTF8.GetBytes(
                 $"{{\"row\":{_RowJson("node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f")},\"content\":\"x\"}}"
@@ -317,6 +322,10 @@ public sealed class ForwardingRelayTests : TestBase
         older.RootElement.GetProperty("culture").GetString().Should().Be("de-DE");
         older.RootElement.GetProperty("uiCulture").GetString().Should().Be("en-US");
         older.RootElement.GetProperty("headers").EnumerateObject().Should().BeEmpty();
+        using var rejected = JsonDocument.Parse(invalidCulture!);
+        rejected.RootElement.TryGetProperty("culture", out _).Should().BeFalse();
+        rejected.RootElement.TryGetProperty("uiCulture", out _).Should().BeFalse();
+        rejected.RootElement.GetRawText().Should().NotContain("example-private-header-data");
         using var withoutHeaders = JsonDocument.Parse(headerless!);
         withoutHeaders.RootElement.GetProperty("payloadWithheld").GetBoolean().Should().BeTrue();
         withoutHeaders.RootElement.TryGetProperty("culture", out _).Should().BeFalse();

@@ -11,6 +11,9 @@ public sealed class CultureHelperTests
     [InlineData("en")]
     [InlineData("ar")]
     [InlineData("ar-SA")]
+    [InlineData("ar-001")]
+    [InlineData("en-AE")]
+    [InlineData("en-001")]
     [InlineData("fr-FR")]
     public void should_accept_known_cultures_when_is_valid_culture_code(string code)
     {
@@ -23,6 +26,7 @@ public sealed class CultureHelperTests
     [InlineData("zz")]
     [InlineData("klingon")]
     [InlineData("en-ZZ")]
+    [InlineData("und")]
     public void should_reject_synthesized_cultures_when_is_valid_culture_code(string code)
     {
         // given - on ICU runtimes GetCultureInfo does not throw for well-formed-but-unknown tags; it
@@ -130,6 +134,65 @@ public sealed class CultureHelperTests
                 .BeFalse();
             bad3.Should().Be("xx-ZZ");
             isUi3.Should().BeTrue();
+        }
+    }
+
+    [Fact]
+    public void should_round_trip_regional_icu_cultures_and_reject_und_in_try_resolve_tags()
+    {
+        // Explicit ar-001 and en-AE are accepted and normalized.
+        CultureHelper
+            .TryResolveTags("ar-001", "en-AE", captureAmbient: false, 128, out var c1, out var u1, out _, out _)
+            .Should()
+            .BeTrue();
+        c1.Should().Be("ar-001");
+        u1.Should().Be("en-AE");
+
+        // Ambient ar-001 / en-AE capture and re-resolve cleanly.
+        using (CultureHelper.Use("ar-001", "en-AE"))
+        {
+            CultureHelper
+                .TryResolveTags(null, null, captureAmbient: true, 128, out var c2, out var u2, out _, out _)
+                .Should()
+                .BeTrue();
+            c2.Should().Be("ar-001");
+            u2.Should().Be("en-AE");
+        }
+
+        // Invariant alias "und" is rejected in both slots.
+        CultureHelper
+            .TryResolveTags("und", null, captureAmbient: false, 128, out _, out _, out var badCulture, out var isUi1)
+            .Should()
+            .BeFalse();
+        badCulture.Should().Be("und");
+        isUi1.Should().BeFalse();
+
+        CultureHelper
+            .TryResolveTags("en-US", "und", captureAmbient: false, 128, out _, out _, out var badUi, out var isUi2)
+            .Should()
+            .BeFalse();
+        badUi.Should().Be("und");
+        isUi2.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_apply_use_overrides_when_active_culture_has_custom_formatting_with_same_name()
+    {
+        var customFrench = (CultureInfo)CultureInfo.GetCultureInfo("fr-FR").Clone();
+        customFrench.NumberFormat.NumberDecimalSeparator = "!";
+        var standardFrench = CultureInfo.GetCultureInfo("fr-FR");
+
+        using (CultureHelper.Use(customFrench, customFrench))
+        {
+            1.2m.ToString(CultureInfo.CurrentCulture).Should().Be("1!2");
+
+            using (var scope = CultureHelper.UseOverrides(standardFrench, uiCulture: null))
+            {
+                scope.Should().NotBeNull();
+                1.2m.ToString(CultureInfo.CurrentCulture).Should().Be("1,2");
+            }
+
+            1.2m.ToString(CultureInfo.CurrentCulture).Should().Be("1!2");
         }
     }
 }

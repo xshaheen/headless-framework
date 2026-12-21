@@ -42,8 +42,26 @@ public sealed class LocalizedTextContextExtensionsTests
         text.Pick(invariant, defaultCulture: null, fallbackToAny: false).Should().BeNull();
     }
 
-    private sealed class FixedCurrentLocale(string language, string locale, CultureInfo? culture = null)
-        : ICurrentLocale
+    [Fact]
+    public void should_use_locale_culture_rather_than_ui_culture_when_cultures_are_split()
+    {
+        var text = LocalizedText.Create(("fr", "Café"), ("ar", "قهوة"), ("en", "Coffee"));
+        ICurrentLocale locale = new FixedCurrentLocale(
+            "fr",
+            "fr-FR",
+            CultureInfo.GetCultureInfo("fr-FR"),
+            CultureInfo.GetCultureInfo("ar-EG")
+        );
+
+        text.Pick(locale, defaultCulture: "en").Should().Be("Café");
+    }
+
+    private sealed class FixedCurrentLocale(
+        string language,
+        string locale,
+        CultureInfo? culture = null,
+        CultureInfo? uiCulture = null
+    ) : ICurrentLocale
     {
         public string Language { get; } = language;
 
@@ -51,6 +69,6 @@ public sealed class LocalizedTextContextExtensionsTests
 
         public CultureInfo LocaleCulture { get; } = culture ?? CultureInfo.GetCultureInfo(locale);
 
-        public CultureInfo UICulture => LocaleCulture;
+        public CultureInfo UICulture { get; } = uiCulture ?? culture ?? CultureInfo.GetCultureInfo(locale);
     }
 }

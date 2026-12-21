@@ -687,6 +687,9 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             OnNodeDeath = source.OnNodeDeath,
         };
 
+        // Preserve the source row's exact stored culture pair (including null or single-slot values) so duplicating
+        // from the dashboard never re-stamps the operator's ambient culture while still running tenancy and validation.
+        using var preserveCulture = JobCultureValidation.PreserveStoredCultureScope();
         var created = await _services
             .GetRequiredService<ITimeJobManager<TTimeJob>>()
             .AddAsync(copy, cancellationToken)

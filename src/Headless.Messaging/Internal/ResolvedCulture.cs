@@ -9,9 +9,9 @@ namespace Headless.Messaging.Internal;
 /// </summary>
 internal readonly record struct ResolvedCulture(CultureInfo? Culture, CultureInfo? UICulture)
 {
-    public string? CultureName => Culture?.Name;
+    public string? CultureName => Culture is { Name.Length: > 0 } c ? c.Name : null;
 
-    public string? UICultureName => UICulture?.Name;
+    public string? UICultureName => UICulture is { Name.Length: > 0 } c ? c.Name : null;
 
-    public bool HasCulture => Culture is not null || UICulture is not null;
+    public bool HasCulture => CultureName is not null || UICultureName is not null;
 }
