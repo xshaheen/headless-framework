@@ -21,6 +21,8 @@ export interface CronJob {
   reading?: string
   /** The zone the expression fires in; empty means the scheduler's zone. */
   timeZoneId: string
+  culture?: string
+  uiCulture?: string
   isPaused: boolean
   definedInCode: boolean
   onOverlap: 'Allow' | 'Skip'

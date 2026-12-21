@@ -16,6 +16,7 @@ public sealed class ContextDefaultsTests
         sut.Language.Should().Be("en");
         sut.Locale.Should().Be("en-US");
         sut.LocaleCulture.Name.Should().BeOneOf("en-US", CultureInfo.InvariantCulture.Name);
+        sut.UICulture.Should().BeSameAs(sut.LocaleCulture);
     }
 
     [Fact]
@@ -23,7 +24,9 @@ public sealed class ContextDefaultsTests
     {
         // given
         var previous = CultureInfo.CurrentCulture;
+        var previousUi = CultureInfo.CurrentUICulture;
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+        CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("ar-EG");
 
         try
         {
@@ -32,12 +35,14 @@ public sealed class ContextDefaultsTests
 
             // then
             sut.LocaleCulture.Should().BeSameAs(CultureInfo.CurrentCulture);
+            sut.UICulture.Should().BeSameAs(CultureInfo.CurrentUICulture);
             sut.Locale.Should().Be("fr-FR");
             sut.Language.Should().Be("fr");
         }
         finally
         {
             CultureInfo.CurrentCulture = previous;
+            CultureInfo.CurrentUICulture = previousUi;
         }
     }
 

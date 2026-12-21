@@ -49,6 +49,15 @@ public sealed record RequestOptions
     /// </summary>
     public string? TenantId { get; init; }
 
+    /// <summary>
+    /// Gets the explicit formatting culture tag for the request, such as <c>"en-US"</c>. When set with
+    /// <see cref="UICulture"/> omitted, both formatting and UI culture use this value.
+    /// </summary>
+    public string? Culture { get; init; }
+
+    /// <summary>Gets the explicit UI culture tag for the request, such as <c>"ar-EG"</c>.</summary>
+    public string? UICulture { get; init; }
+
     /// <summary>Gets the explicit correlation identifier override for the request message.</summary>
     public string? CorrelationId { get; init; }
 

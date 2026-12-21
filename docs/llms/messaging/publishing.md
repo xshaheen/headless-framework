@@ -168,7 +168,7 @@ public sealed class OrderEvents(IBus bus)
 }
 ```
 
-- `PublishOptionsBuilder` and `QueueOptionsBuilder` (namespace `Headless.Messaging`) offer `WithHeader`, `WithHeaders`, `WithCorrelationId`, `WithCausationId`, `WithMessageId`, `WithTenantId`, `WithDelay`, `WithScheduledAt`, `WithDeliverWithin`, and `Build`. Set `DeliveryMode` and other advanced values on the record, or with `builder.Build() with { ... }`.
+- `PublishOptionsBuilder` and `QueueOptionsBuilder` (namespace `Headless.Messaging`) offer `WithHeader`, `WithHeaders`, `WithCorrelationId`, `WithCausationId`, `WithMessageId`, `WithTenantId`, `WithCulture`, `WithDelay`, `WithScheduledAt`, `WithDeliverWithin`, and `Build`. Set `DeliveryMode` and other advanced values on the record, or with `builder.Build() with { ... }`.
 - A callback runs synchronously, exactly once, on a fresh builder. Async-void callbacks are unsupported. A throwing callback submits nothing.
 - A builder supports sequential reuse, not concurrent mutation. Header input is copied on each call and on each `Build()`. Keys are ordinal and the last write wins.
 - `Build()` leaves `DeliveryMode` `null`, so the publish inherits the policy. It does not validate; the publisher validates headers, tenancy, and positive delays (zero is invalid).
@@ -203,8 +203,8 @@ Every message carries framework headers: message id, message name, contract vers
 
 ### Reserved and custom headers
 
-- **Reserved names are rejected** in custom publish headers, `RequestOptions.Headers`, and provider contributions: `MessageId`, `ContractVersion`, `CorrelationId`, `CausationId`, `CorrelationSequence`, `CallbackName`, `MessageName`, `Type`, `SentTime`, `DelayTime`, `DeliverBy` (`headless-deliver-by`), `Intent`, `RequestId` (`headless-request-id`), `ReplyTo` (`headless-reply-to`), `RequestDeadline` (`headless-request-deadline`), `InReplyTo` (`headless-in-reply-to`), `ReplyStatus` (`headless-reply-status`), and `TransportAddress` (`headless-transport-address`), as named on the `Headers` class.
-- **Never write `Headers.TenantId` directly.** Set `MessageOptions.TenantId` or use ambient tenancy; see [Strict Publish Tenancy](#strict-publish-tenancy).
+- **Reserved names are rejected** in custom publish headers, `RequestOptions.Headers`, and provider contributions: `MessageId`, `ContractVersion`, `CorrelationId`, `CausationId`, `CorrelationSequence`, `CallbackName`, `MessageName`, `Type`, `SentTime`, `DelayTime`, `DeliverBy` (`headless-deliver-by`), `Intent`, `RequestId` (`headless-request-id`), `ReplyTo` (`headless-reply-to`), `RequestDeadline` (`headless-request-deadline`), `InReplyTo` (`headless-in-reply-to`), `ReplyStatus` (`headless-reply-status`), `TransportAddress` (`headless-transport-address`), `Culture` (`headless-culture`), and `UICulture` (`headless-ui-culture`), as named on the `Headers` class.
+- **Never write `Headers.TenantId`, `Headers.Culture`, or `Headers.UICulture` directly.** Set `MessageOptions.TenantId`, `Culture`, or `UICulture` (or `.WithCulture(...)`), or rely on ambient propagation; see [Strict Publish Tenancy](#strict-publish-tenancy) and [Culture propagation](#culture-propagation).
 - **A header name** must be 1 to 255 printable ASCII characters (`!` through `~`) other than `:`, which every transport can carry. Any other name throws `InvalidOperationException` at the publish call, so an outbox row never fails on every retry later.
 - **Header values** reject control characters before publish, including explicit `MessageId`, `CorrelationId`, `CallbackName`, and `TenantId`.
 - **`PublishOptions.MessageName`** follows the same validator as registered message names.
@@ -229,7 +229,16 @@ The payload follows System.Text.Json's polymorphic rules, whichever contract you
 
 An explicit or selector correlation id, or an explicit causation id, longer than 200 characters (`CausalScope.IdMaxLength`) throws `ArgumentOutOfRangeException` at publish.
 
-`MessageOptions.SuppressAmbientBusinessContext = true` turns off the ambient correlation, causation, and tenant defaults, the running job's included, so a forwarder can replay a captured snapshot. Explicit options and the contract's selector still apply, and trace propagation is unchanged.
+`MessageOptions.SuppressAmbientBusinessContext = true` turns off the ambient correlation, causation, tenant, and culture defaults, the running job's included, so a forwarder can replay a captured snapshot. Explicit options and the contract's selector still apply, and trace propagation is unchanged.
+
+### Culture propagation
+
+By default (`MessagingOptions.PropagateCulture = true`), every publish stamps the ambient `CultureInfo.CurrentCulture` and `CultureInfo.CurrentUICulture` into the reserved `headless-culture` (`Headers.Culture`) and `headless-ui-culture` (`Headers.UICulture`) headers, and every consumer, request-reply responder, callback, retry, and `OnTerminal` handler runs inside a `CultureHelper.Use(...)` scope restored from those headers.
+
+- **Explicit overrides.** Set `Culture` and `UICulture` on `PublishOptions`, `QueueOptions`, `OutboxOptions`, or `RequestOptions`, or call `.WithCulture(culture, uiCulture)` on `PublishOptionsBuilder` or `QueueOptionsBuilder`. Setting `Culture` alone (`UICulture` omitted) applies that culture to both formatting and UI culture. Setting `UICulture` alone keeps the ambient formatting culture when propagation is enabled. Explicit values still apply when `PropagateCulture` is `false`.
+- **When ambient capture is skipped.** System messages (`IsSystemMessage = true`), `SuppressAmbientBusinessContext = true`, `PropagateCulture = false`, and `CultureInfo.InvariantCulture` (empty name) do not stamp ambient culture headers.
+- **Validation.** Explicit culture tags are validated strictly at publish with `CultureHelper.TryGetCultureInfo` (recognized BCP-47 tags up to `MessageOptions.CultureMaxLength`, 128 characters); invalid tags throw `ArgumentException`. On consume, invalid wire header values log a warning (EventId 4160) and leave the host default culture untouched.
+- **Batch consumers.** Batches stay grouped by `(consumer, message type, tenant)` and are not split by culture. Read `Culture` and `UICulture` on each member `ConsumeContext` and wrap per-item work with `CultureHelper.Use(...)` when needed.
 
 ### Transport address
 

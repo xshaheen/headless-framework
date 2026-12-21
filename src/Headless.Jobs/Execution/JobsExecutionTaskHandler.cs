@@ -435,6 +435,8 @@ internal sealed class JobsExecutionTaskHandler
             CorrelationId = context.CorrelationId,
             CausationId = context.CausationId,
             TenantId = context.TenantId,
+            Culture = context.Culture,
+            UICulture = context.UICulture,
             Id = context.JobId,
             Type = context.Type,
             IsDue = isDue,
@@ -954,8 +956,9 @@ internal sealed class JobsExecutionTaskHandler
                     );
                     await stopRenewalAsync().ConfigureAwait(false);
 
-                    // #278: run the exhausted callback under the job's tenant scope.
+                    // #278: run the exhausted callback under the job's tenant and culture scope.
                     using (_EnterTenantScope(context))
+                    using (_EnterCultureScope(context))
                     {
                         await _InvokeOnExhaustedAsync(context, exhaustedByRecovery, cancellationToken)
                             .ConfigureAwait(false);
@@ -1104,6 +1107,7 @@ internal sealed class JobsExecutionTaskHandler
                                     // metadata. Preserve tenant restoration even though this compatibility path cannot use
                                     // execute middleware.
                                     using (_EnterTenantScope(context))
+                                    using (_EnterCultureScope(context))
                                     {
                                         await context
                                             .CachedDelegate(scope.ServiceProvider, jobFunctionContext, attemptToken)
@@ -1170,8 +1174,9 @@ internal sealed class JobsExecutionTaskHandler
                             plannedRetryDelay = retryDelay;
                             _metrics.RetryStarted(JobsMetrics.RetryKindInProcess);
 
-                            // #278: observe under the job's tenant so a tenant-aware handler is not system-scoped.
+                            // #278: observe under the job's tenant and culture so handlers see the job's context.
                             using (_EnterTenantScope(context))
+                            using (_EnterCultureScope(context))
                             {
                                 await _ObserveJobExceptionAsync(exception, context, retryToken).ConfigureAwait(false);
                             }
@@ -1242,8 +1247,9 @@ internal sealed class JobsExecutionTaskHandler
                     }
 
                     // The consumer hears about the cancellation only once it is the stored outcome, so a slow or
-                    // throwing handler can neither delay nor replace it. #278: under the job's tenant scope.
+                    // throwing handler can neither delay nor replace it. #278: under the job's tenant and culture scope.
                     using (_EnterTenantScope(context))
+                    using (_EnterCultureScope(context))
                     {
                         await _ObserveJobCancellationAsync(ex, context).ConfigureAwait(false);
                     }
@@ -1443,6 +1449,7 @@ internal sealed class JobsExecutionTaskHandler
                     // replace it. #278: each runs under the job's tenant scope, so tenant-aware alerting or
                     // compensation is not system-scoped.
                     using (_EnterTenantScope(context))
+                    using (_EnterCultureScope(context))
                     {
                         await _ObserveJobExceptionAsync(lastException, context, cancellationToken)
                             .ConfigureAwait(false);
@@ -1452,6 +1459,7 @@ internal sealed class JobsExecutionTaskHandler
                     // rule matched, or cancellation the executor does not own ended the run, so a consumer alerting on
                     // OnExhausted never misses a terminal failure.
                     using (_EnterTenantScope(context))
+                    using (_EnterCultureScope(context))
                     {
                         await _InvokeOnExhaustedAsync(context, lastException, cancellationToken).ConfigureAwait(false);
                     }
@@ -1541,8 +1549,9 @@ internal sealed class JobsExecutionTaskHandler
         context.RetryCount = deferral.RetryCount;
         _logger.LogJobRetryRescheduled(context.JobId, context.FunctionName, deferral.RetryCount, deferral.Delay);
 
-        // #278: observe under the job's tenant so a tenant-aware handler is not system-scoped.
+        // #278: observe under the job's tenant and culture so handlers see the job's context.
         using (_EnterTenantScope(context))
+        using (_EnterCultureScope(context))
         {
             await _ObserveJobExceptionAsync(deferral.Exception, context, cancellationToken).ConfigureAwait(false);
         }
@@ -1844,6 +1853,10 @@ internal sealed class JobsExecutionTaskHandler
 
         return _currentTenant.Change(context.TenantId);
     }
+
+    [MustDisposeResource]
+    private IDisposable? _EnterCultureScope(JobExecutionState context) =>
+        JobCultureValidation.EnterCultureScope(context.Culture, context.UICulture, _logger);
 
     private ValueTask _ObserveJobExceptionAsync(
         Exception exception,

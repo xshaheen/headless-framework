@@ -141,6 +141,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 ContractVersion = JobContract.InitialVersion,
                 WorkflowId = workflowId,
                 TenantId = root.TenantId,
+                Culture = root.Culture,
+                UICulture = root.UICulture,
                 CorrelationId = root.CorrelationId,
                 TraceParent = traceParent,
                 ParentId = null,

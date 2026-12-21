@@ -508,6 +508,8 @@ public sealed class JobSchedulerTests : TestBase
                 nameof(JobOptions.RetryIntervals),
                 nameof(JobOptions.OnNodeDeath),
                 nameof(JobOptions.TenantId),
+                nameof(JobOptions.Culture),
+                nameof(JobOptions.UICulture),
                 nameof(JobOptions.IsSystemJob),
                 nameof(JobOptions.IdempotencyKey),
                 nameof(JobOptions.IdempotencyTtl)
@@ -520,6 +522,8 @@ public sealed class JobSchedulerTests : TestBase
                 nameof(RecurringJobOptions.CorrelationId),
                 nameof(RecurringJobOptions.CausationId),
                 nameof(RecurringJobOptions.TimeZoneId),
+                nameof(RecurringJobOptions.Culture),
+                nameof(RecurringJobOptions.UICulture),
                 nameof(RecurringJobOptions.Description),
                 nameof(RecurringJobOptions.Retries),
                 nameof(RecurringJobOptions.RetryIntervals),

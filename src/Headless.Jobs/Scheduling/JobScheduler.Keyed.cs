@@ -170,6 +170,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
             RetryIntervals = options?.RetryIntervals,
             OnNodeDeath = options?.OnNodeDeath ?? NodeDeathPolicy.Retry,
             TenantId = options?.TenantId,
+            Culture = options?.Culture,
+            UICulture = options?.UICulture,
             IsSystemJob = options?.IsSystemJob ?? false,
         };
         return _timeJobManager.ScheduleKeyedAsync(key, entity, expectedGeneration, cancellationToken);

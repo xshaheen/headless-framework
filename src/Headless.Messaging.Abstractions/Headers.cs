@@ -95,6 +95,30 @@ public static class Headers
     public const string TenantId = "headless-tenant-id";
 
     /// <summary>
+    /// Formatting culture tag (<see cref="System.Globalization.CultureInfo.CurrentCulture"/>) carried with the message,
+    /// populated from <see cref="MessageOptions.Culture"/> or captured from the ambient culture at publish time, and
+    /// restored around consumers and exposed on <c>ConsumeContext.Culture</c>.
+    /// </summary>
+    /// <remarks>
+    /// This header is framework-owned and cannot be set through raw custom headers; use
+    /// <see cref="MessageOptions.Culture"/> or <c>WithCulture(...)</c>.
+    /// <para>Value: "headless-culture".</para>
+    /// </remarks>
+    public const string Culture = "headless-culture";
+
+    /// <summary>
+    /// UI culture tag (<see cref="System.Globalization.CultureInfo.CurrentUICulture"/>) carried with the message,
+    /// populated from <see cref="MessageOptions.UICulture"/> or captured from the ambient UI culture at publish time,
+    /// and restored around consumers and exposed on <c>ConsumeContext.UICulture</c>.
+    /// </summary>
+    /// <remarks>
+    /// This header is framework-owned and cannot be set through raw custom headers; use
+    /// <see cref="MessageOptions.UICulture"/> or <c>WithCulture(...)</c>.
+    /// <para>Value: "headless-ui-culture".</para>
+    /// </remarks>
+    public const string UICulture = "headless-ui-culture";
+
+    /// <summary>
     /// The native address the delivery arrived on, such as the NATS subject or the Kafka topic. The consumer client
     /// sets it on receipt and overwrites any value that came over the wire, so a producer cannot choose it.
     /// </summary>

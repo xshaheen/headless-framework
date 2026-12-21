@@ -1529,4 +1529,22 @@ describe('jobs create form', () => {
     expect(await within(form).findByText('Retry intervals must be whole seconds, such as 30, 60, 300.')).toBeTruthy()
     expect(view.requests.some((request) => request.path === 'jobs/time-jobs')).toBe(false)
   })
+
+  it('shows culture and UI culture in the run inspector when stored, and omits them when absent', async () => {
+    const localized = run('Succeeded', { function: 'a.localized', culture: 'fr-FR', uiCulture: 'ar-EG' })
+    const plain = run('Succeeded', { function: 'a.plain' })
+    const actor = user()
+
+    list({ runs: [localized, plain] })
+
+    await actor.click(await screen.findByRole('row', { name: /a\.localized/ }))
+    await actor.click(within(panel(localized.id)).getByRole('tab', { name: 'Overview' }))
+    expect(field(panel(localized.id), 'Culture')).toBe('fr-FR')
+    expect(field(panel(localized.id), 'UI culture')).toBe('ar-EG')
+
+    await actor.click(screen.getByRole('row', { name: /a\.plain/ }))
+    await actor.click(within(panel(plain.id)).getByRole('tab', { name: 'Overview' }))
+    expect(within(panel(plain.id)).queryByText('Culture', { selector: 'dt' })).toBeNull()
+    expect(within(panel(plain.id)).queryByText('UI culture', { selector: 'dt' })).toBeNull()
+  })
 })

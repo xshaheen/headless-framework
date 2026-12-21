@@ -2574,11 +2574,15 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 // Re-decided on the locked row: a concurrent seed may already have restored it.
                                 var wasRetired = JobsSeedId.IsRetiredMarkerOf(cron.InitIdentifier, entry.Marker);
                                 var payloadDiffers = JobsSeedDrift.PayloadDiffers(cron, entry);
+                                var requiresReset =
+                                    JobsSeedDrift.ScheduleDiffers(cron, entry) || payloadDiffers || wasRetired;
 
-                                if (JobsSeedDrift.ScheduleDiffers(cron, entry) || payloadDiffers || wasRetired)
+                                if (requiresReset)
                                 {
                                     cron.Expression = entry.Expression;
                                     cron.TimeZoneId = entry.TimeZoneId;
+                                    cron.Culture = entry.Culture;
+                                    cron.UICulture = entry.UICulture;
 
                                     if (wasRetired)
                                     {
@@ -2613,6 +2617,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     cron.FingerprintRetryAfterUtc = null;
                                     changedDefinitionIds.Add(cron.Id);
                                 }
+                                else if (JobsSeedDrift.CultureDiffers(cron, entry))
+                                {
+                                    // Culture-only drift updates the definition in place without bumping
+                                    // ScheduleRevision or resetting the schedule position, matching runtime edits.
+                                    cron.Culture = entry.Culture;
+                                    cron.UICulture = entry.UICulture;
+                                    cron.UpdatedAt = now;
+                                }
                             }
                         }
                         else
@@ -2628,6 +2640,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 ContractVersion = entry.ContractVersion,
                                 Expression = entry.Expression,
                                 TimeZoneId = entry.TimeZoneId,
+                                Culture = entry.Culture,
+                                UICulture = entry.UICulture,
                                 InitIdentifier = entry.Marker,
                                 CreatedAt = now,
                                 UpdatedAt = now,

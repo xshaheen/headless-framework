@@ -196,6 +196,16 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
         <GridField label="Description">{cronJob.description || 'None'}</GridField>
         <GridField label="Overlap">{cronJob.onOverlap === 'Skip' ? 'Skip while running' : 'Allow'}</GridField>
         <GridField label="Retries">{format.number(cronJob.retries)}</GridField>
+        {cronJob.culture ? (
+          <GridField label="Culture">
+            <Mono>{cronJob.culture}</Mono>
+          </GridField>
+        ) : null}
+        {cronJob.uiCulture ? (
+          <GridField label="UI culture">
+            <Mono>{cronJob.uiCulture}</Mono>
+          </GridField>
+        ) : null}
       </FieldGrid>
       <FieldGrid label="Schedule" columns={2}>
         {locked ? (

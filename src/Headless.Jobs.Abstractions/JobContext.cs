@@ -56,6 +56,8 @@ public class JobContext
         CorrelationId = other.CorrelationId;
         CausationId = other.CausationId;
         TenantId = other.TenantId;
+        Culture = other.Culture;
+        UICulture = other.UICulture;
         ProgressSink = other.ProgressSink;
         JoinPolicy = other.JoinPolicy;
     }
@@ -75,6 +77,12 @@ public class JobContext
 
     /// <summary>Persisted tenant restored around this execution; null denotes system scope.</summary>
     public string? TenantId { get; internal set; }
+
+    /// <summary>Persisted formatting culture tag restored around this execution, or <see langword="null"/> when none was recorded.</summary>
+    public string? Culture { get; internal set; }
+
+    /// <summary>Persisted UI culture tag restored around this execution, or <see langword="null"/> when none was recorded.</summary>
+    public string? UICulture { get; internal set; }
 
     /// <summary>Unique identifier of the job row (time job or cron occurrence) being executed.</summary>
     public Guid Id { get; internal set; }
