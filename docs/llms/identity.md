@@ -15,7 +15,7 @@ Register it with `services.AddHeadlessDbContext<TDbContext, TUser, TRole, TKey, 
 
 Use this package only when the application uses the Headless save pipeline. An Identity-only project uses `Microsoft.AspNetCore.Identity.EntityFrameworkCore` directly.
 
-For Basic and API-key authentication, see the [Headless.Api.Identity setup](api.md#headlessapiidentity). For sign-in challenges, credential verifiers (password, replay-guarded TOTP, .NET 10 passkeys), rotating sessions, JWT/JWKS issuance, OpenIddict / external OIDC integration recipes, impersonation, and step-up gates, see [Authentication](authentication.md#where-headless-fits-with-oauth-20-and-oidc).
+For Basic and API-key authentication, see the [Headless.Api.Identity setup](api.md#headlessapiidentity). For sign-in challenges, encrypted TOTP & recovery codes, credential verifiers, rotating sessions, JWT/JWKS issuance, refresh-token cookies, same-origin CSRF, impersonation, and step-up gates, see [Authentication](authentication.md#where-headless-fits-with-aspnet-core-identity). Use ASP.NET Core Identity strictly as the user directory (users, password hashes, lockout, external logins, .NET 10 passkeys) and let `Headless.Authentication.*` own sign-in flows, challenges, TOTP, and sessions.
 
 ## Invalidate cached credentials
 
@@ -44,6 +44,7 @@ Enable credential caching only when the same scheme and credential resolve to th
 - Choose pooled or per-scope as in [ORM registration modes](orm.md#registration-modes-and-scope-binding): pooled for high throughput, per-scope when the context constructor or the options callback needs scoped services.
 - Never register the context with `AddDbContext<TDbContext>()`. It skips the Headless services, request-scope binding, DI-registered interceptors, and `IDbContextFactory<TDbContext>`.
 - Register Identity managers and stores with `services.AddIdentityCore<TUser>().AddRoles<TRole>().AddEntityFrameworkStores<TDbContext>()`. `AddHeadlessDbContext` registers the context only.
+- When building sign-in on top of `Headless.Authentication.*`, do not use `SignInManager` cookie sign-in, `PhoneNumberTokenProvider`, `AuthenticatorTokenProvider`, or `AspNetUserTokens` for sessions, OTPs, or TOTP; bridge Identity only via `AddIdentityVerifiers<TUser>()` and use `IChallengeService`, `ITotpService` (`AddTotp()`), and `ISessionManager` instead. See [Where Headless fits with ASP.NET Core Identity](authentication.md#where-headless-fits-with-aspnet-core-identity).
 - Derive from the form with explicit `TUserPasskey` for passkey-aware stores. The shorter form fixes `TUserPasskey = IdentityUserPasskey<TKey>`.
 - Give your context one constructor that takes `DbContextOptions<TDbContext>` and passes it to `base(options)`. A pooled context declares exactly one public constructor (its options plus, optionally, singleton services) and keeps no per-request state in its own fields.
 - Override the abstract `DefaultSchema`. Return `null` for the database default schema, or a name such as `"identity"` to put every Identity table in that schema.

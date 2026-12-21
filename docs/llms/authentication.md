@@ -13,6 +13,17 @@ packages: Authentication.Abstractions, Authentication, Authentication.InMemory, 
 
 Instead, Headless owns the security invariants of sign-in, challenges, sessions, and first-party JWTs behind opt-in capabilities registered through `services.AddHeadlessAuthentication(auth => ...)`:
 
+### Where Headless fits with ASP.NET Core Identity
+
+Core `Headless.Authentication.*` (`Abstractions`, core, `InMemory`, `PostgreSql`, `SqlServer`, `AspNetCore`) has **no** dependency on ASP.NET Core Identity and works with any user store.
+
+When a host uses ASP.NET Core Identity (`AddIdentityCore<TUser>()` and optionally `Headless.Identity.Storage.EntityFramework`), **use both with a strict boundary** rather than extending Identity or replacing it:
+
+| Responsibility | Owner |
+| --- | --- |
+| User aggregate in app `DbContext`, password hashing/rehash, password validators, lockout counters, external login links (`AspNetUserLogins`), .NET 10 WebAuthn passkeys | **ASP.NET Core Identity** (`AddIdentityCore<TUser>()`, bridged via `AddIdentityVerifiers<TUser>()`) |
+| OTP / magic-link / invitation / contact challenges, encrypted TOTP & recovery codes, rotating sessions, JWT/JWKS, impersonation, step-up gates, refresh cookies, same-origin CSRF | **`Headless.Authentication.*`** (`AddChallenges`, `AddTotp`, `AddSessions`, `AddJwtTokens`, `AddAspNetCore`, `AddRefreshTokenCookie`, `AddSameOriginGuard`) |
+
 ### Where Headless fits with OAuth 2.0 and OIDC
 
 | Scenario | Headless owns | Other owner |
@@ -24,6 +35,7 @@ Instead, Headless owns the security invariants of sign-in, challenges, sessions,
 
 ## Agent Rules
 
+- When pairing ASP.NET Core Identity with `Headless.Authentication.*`, keep Identity strictly as the user/password/lockout/passkey directory (`AddIdentityCore<TUser>()` + `AddIdentityVerifiers<TUser>()`). Do not use `SignInManager` cookie sign-in, `PhoneNumberTokenProvider`, `AuthenticatorTokenProvider`, or `AspNetUserTokens` for sessions, OTPs, or TOTP — use `IChallengeService`, `ITotpService` (`AddTotp()`), and `ISessionManager` instead.
 - Feed every credential verifier (`ICredentialVerifier<TCredential>`) through `IAuthenticationFlowEvaluator.EvaluateAsync` and then the single `ISessionManager.IssueAsync` path on self-issuing hosts. `ISessionManager` does not run flow policy automatically, and verifiers must never mint sessions or tokens directly.
 - Never enable `AddSessions` on an OpenIddict or Duende host. Call `IChallengeService` and `ICredentialVerifier<T>` from your custom grant or interactive login handler instead so refresh rotation is never duplicated.
 - Do not compare challenge or session expiry against the host clock in application code. Relational stores evaluate expiry, idle deadlines, absolute deadlines (including `CustomAbsoluteExpiresAt`), and grace windows on the database clock.

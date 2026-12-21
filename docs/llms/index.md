@@ -39,9 +39,9 @@ Package READMEs only route to these guides; they are not API reference.
 | Task | Read |
 | --- | --- |
 | Bootstrap an ASP.NET Core host; Problem Details; validation; Minimal API or MVC; ASP.NET Core Identity helpers, Basic/API-key auth, or User-Agent parsing | [API & Web](api.md) |
-| Sign-in infrastructure: hashed purpose-bound challenges (OTP, magic links, invitations), credential verifiers (OTP, magic link, Identity password/TOTP/passkey), rotating sessions, JWT/JWKS issuance, RFC 8693 impersonation, flow policy, and MVC/Minimal API step-up gates | [Authentication](authentication.md) |
+| Sign-in infrastructure (Identity-independent): hashed purpose-bound challenges (OTP, magic links, invitations), encrypted TOTP & single-use recovery codes, credential verifiers (OTP, magic link, TOTP, recovery code, optional Identity password/passkey), rotating sessions, JWT/JWKS issuance, RFC 8693 impersonation, flow policy, refresh-token cookies, query-string JWT transport, and MVC/Minimal API step-up and same-origin CSRF gates | [Authentication](authentication.md) |
 | Generate OpenAPI or expose Scalar UI | [OpenAPI](openapi.md) |
-| Use ASP.NET Core Identity with the Headless EF pipeline | [Identity](identity.md) |
+| Use ASP.NET Core Identity as the user/password/lockout/passkey directory with the Headless EF pipeline | [Identity](identity.md) |
 | Resolve tenants from claims, host, route, or catalog; enforce tenant reads/writes | [Multi-tenancy](multi-tenancy.md) |
 | Define and evaluate runtime permissions; integrate with ASP.NET Core authorization | [Permissions](permissions.md) |
 | Serve the operations dashboard shell, write a dashboard module, add built-in modules (Jobs, Messaging, Cluster, Leases, Rate limits, Idempotency, Sequences, Dev inbox), or protect a dashboard a host writes | [Dashboards](dashboards.md) |
