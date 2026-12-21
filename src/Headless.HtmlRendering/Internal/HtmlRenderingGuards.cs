@@ -112,13 +112,52 @@ internal static class HtmlRenderingGuards
         throw new ArgumentException($"Parameter '{paramName}' must be 'left', 'center', or 'right'.", paramName);
     }
 
-    public static string ValidateHref(string href, string paramName)
+    public static string ValidateVerticalAlign(string? align, string paramName)
     {
-        Argument.IsNotNullOrWhiteSpace(href, paramName);
+        if (string.IsNullOrWhiteSpace(align))
+        {
+            return "top";
+        }
 
-        var trimmed = href.Trim();
+        var trimmed = align.Trim();
 
-        foreach (var ch in trimmed)
+        if (string.Equals(trimmed, "top", StringComparison.OrdinalIgnoreCase))
+        {
+            return "top";
+        }
+
+        if (string.Equals(trimmed, "middle", StringComparison.OrdinalIgnoreCase))
+        {
+            return "middle";
+        }
+
+        if (string.Equals(trimmed, "bottom", StringComparison.OrdinalIgnoreCase))
+        {
+            return "bottom";
+        }
+
+        throw new ArgumentException($"Parameter '{paramName}' must be 'top', 'middle', or 'bottom'.", paramName);
+    }
+
+    public static int ValidateHeadingLevel(int level, string paramName)
+    {
+        if (level is < 1 or > 4)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName,
+                level,
+                $"Parameter '{paramName}' must be between 1 and 4."
+            );
+        }
+
+        return level;
+    }
+
+    public static string ValidateImageSrc(string src, string paramName)
+    {
+        Argument.IsNotNullOrWhiteSpace(src, paramName);
+
+        foreach (var ch in src)
         {
             if (ch is < (char)0x20 or (char)0x7F)
             {
@@ -128,6 +167,51 @@ internal static class HtmlRenderingGuards
                 );
             }
         }
+
+        var trimmed = src.Trim();
+
+        if (
+            trimmed.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)
+            && !trimmed.StartsWith("data:image/svg", StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            return trimmed;
+        }
+
+        if (
+            Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+            && (
+                string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(uri.Scheme, "cid", StringComparison.OrdinalIgnoreCase)
+            )
+        )
+        {
+            return trimmed;
+        }
+
+        throw new ArgumentException(
+            $"Parameter '{paramName}' must be a valid 'https', 'http', or 'cid' URI, or a non-SVG 'data:image/' URI.",
+            paramName
+        );
+    }
+
+    public static string ValidateHref(string href, string paramName)
+    {
+        Argument.IsNotNullOrWhiteSpace(href, paramName);
+
+        foreach (var ch in href)
+        {
+            if (ch is < (char)0x20 or (char)0x7F)
+            {
+                throw new ArgumentException(
+                    $"Parameter '{paramName}' must not contain ASCII control characters.",
+                    paramName
+                );
+            }
+        }
+
+        var trimmed = href.Trim();
 
         if (trimmed.StartsWith('#'))
         {

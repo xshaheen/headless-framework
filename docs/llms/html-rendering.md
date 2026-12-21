@@ -9,13 +9,13 @@ packages: HtmlRendering.Abstractions, HtmlRendering, HtmlRendering.Testing
 
 ## Orientation
 
-Install `Headless.HtmlRendering.Abstractions` in projects that only inject `IHtmlRenderer` or author custom templates on `HtmlTemplateBase<TModel>` / `HtmlComponentBase` without the built-in layouts. Install `Headless.HtmlRendering` at the composition root and in template libraries that use the built-in print or email layouts (`PrintDocumentLayout`, `EmailDocumentLayout`, `HtmlDocumentLayout`, `Ltr`, `EmailButton`, `EmailDivider`). Install `Headless.HtmlRendering.Testing` in unit and snapshot test projects.
+Install `Headless.HtmlRendering.Abstractions` in projects that only inject `IHtmlRenderer`, derive plain-text email bodies (`HtmlPlainText`, `RenderEmailAsync`), or author custom templates on `HtmlTemplateBase<TModel>` / `HtmlComponentBase` without the built-in layouts. Install `Headless.HtmlRendering` at the composition root and in template libraries that use the built-in print or email layouts (`PrintDocumentLayout`, `EmailDocumentLayout`, `HtmlDocumentLayout`, `Ltr`, `EmailButton`, `EmailDivider`, `EmailSection`, `EmailRow`, `EmailColumn`, `EmailHeading`, `EmailText`, `EmailLink`, `EmailImage`, `EmailKeyValueList`, `EmailKeyValueRow`, `EmailCodeBlock`). Install `Headless.HtmlRendering.Testing` in unit and snapshot test projects.
 
 | Need | Package | Entry point |
 | --- | --- | --- |
-| Template contracts and `IHtmlRenderer` | `Headless.HtmlRendering.Abstractions` | `IHtmlRenderer`, `IHtmlTemplate<TModel>`, `HtmlTemplateBase<TModel>`, `HtmlComponentBase`, `HtmlRenderOptions`, `HtmlRenderContext` |
-| Razor renderer, DI setup, RTL print & email layouts | `Headless.HtmlRendering` | `AddHeadlessHtmlRendering(...)`, `HtmlRenderingOptions`, `HtmlDocumentLayout`, `PrintDocumentLayout`, `EmailDocumentLayout`, `Ltr`, `EmailButton`, `EmailDivider` |
-| Standalone unit and snapshot tests | `Headless.HtmlRendering.Testing` | `HtmlTestRenderer`, `HtmlSnapshotNormalizer` |
+| Template contracts, `IHtmlRenderer`, and plain-text derivation | `Headless.HtmlRendering.Abstractions` | `IHtmlRenderer`, `IHtmlTemplate<TModel>`, `HtmlTemplateBase<TModel>`, `HtmlComponentBase`, `HtmlRenderOptions`, `HtmlRenderContext`, `HtmlPlainText`, `HtmlPlainTextOptions`, `RenderedEmail` |
+| Razor renderer, DI setup, RTL print & email layouts and primitives | `Headless.HtmlRendering` | `AddHeadlessHtmlRendering(...)`, `HtmlRenderingOptions`, `HtmlDocumentLayout`, `PrintDocumentLayout`, `EmailDocumentLayout`, `Ltr`, `EmailSection`, `EmailRow`, `EmailColumn`, `EmailHeading`, `EmailText`, `EmailLink`, `EmailImage`, `EmailKeyValueList`, `EmailKeyValueRow`, `EmailCodeBlock`, `EmailButton`, `EmailDivider` |
+| Standalone unit, snapshot, and email compatibility tests | `Headless.HtmlRendering.Testing` | `HtmlTestRenderer`, `HtmlSnapshotNormalizer`, `EmailCompatibilityValidator`, `EmailCompatibilityOptions`, `EmailCompatibilityReport`, `EmailCompatibilityException` |
 
 Use `Headless.NET.Sdk.Razor` for projects that contain `.razor` templates. Short localized text (email subjects, SMS, push notifications) stays in `Headless.Generator.Resources` catalogs ([Utilities](utilities.md#headlessgeneratorresources)).
 
@@ -33,8 +33,9 @@ builder.Services.AddHeadlessHtmlRendering();
 - Do not inject `Microsoft.AspNetCore.Components.Web.HtmlRenderer` directly or register it as a singleton. `HtmlRenderer` retains every rendered component until disposed and serializes calls through a single dispatcher; `IHtmlRenderer` opens and disposes an `AsyncServiceScope` and `HtmlRenderer` per render.
 - Do not override `HtmlRenderingOptions.HtmlEncoder` with `HtmlEncoder.Default` when rendering Arabic or other non-ASCII scripts unless you specifically want numeric `&#x...;` entities. The default encoder uses `UnicodeRanges.All`, which outputs clean UTF-8 while still HTML-encoding `<`, `>`, `&`, `"`, and `'`.
 - Wrap LTR tokens inside Arabic RTL prose (invoice numbers, phone numbers, negative amounts, dates, URLs) in `<Ltr>` for print documents or `<Ltr EmailSafe="true">` for emails so bidirectional reordering does not flip punctuation or signs.
-- Keep `PrintDocumentLayout` CSS parameters (`CustomCss`, `CustomPageSize`, `Margin`, `FontFamily`) and `EmailLayoutTheme` tokens strictly to trusted developer-authored values; never pass untrusted user input into CSS parameters or `MarkupString`. Built-in guards reject `</style` breakouts, CSS declaration injection characters (`;`, `{`, `}`, `(`, `)`, `url(`, `expression(`), invalid `Dir`/`Align` values, non-positive pixel widths/sizes, and unsafe `EmailButton.Href` schemes (allowing only `http`, `https`, `mailto`, `tel`, and `#` fragments).
-- Keep `Headless.HtmlRendering` decoupled from `Headless.Emails`: render the HTML body with `IHtmlRenderer`, render `Subject` and plain-text `MessageText` from `Headless.Generator.Resources`, and pass both to `SendSingleEmailRequest`.
+- Keep `PrintDocumentLayout` CSS parameters (`CustomCss`, `CustomPageSize`, `Margin`, `FontFamily`) and `EmailLayoutTheme` tokens strictly to trusted developer-authored values; never pass untrusted user input into CSS parameters or `MarkupString`. Built-in guards reject `</style` breakouts, CSS declaration injection characters (`;`, `{`, `}`, `(`, `)`, `url(`, `expression(`), invalid `Dir`/`Align`/`VerticalAlign` values, non-positive pixel widths/sizes, unsafe `Href` schemes (`EmailButton`, `EmailLink`: only `http`, `https`, `mailto`, `tel`, and `#` fragments), and unsafe `EmailImage.Src` schemes (only `https`, `http`, `cid`, and non-SVG `data:image/` URIs).
+- Keep `Headless.HtmlRendering` decoupled from `Headless.Emails`: render the HTML and plain-text bodies together with `renderer.RenderEmailAsync<TTemplate, TModel>(...)` (or derive plain text separately via `HtmlPlainText.Convert(html)`), render `Subject` from `Headless.Generator.Resources`, and pass them to `SendSingleEmailRequest`.
+- Mark decorative or email-only HTML blocks that should not appear in plain-text fallbacks with `data-skip-in-text="true"`. `EmailDocumentLayout`'s hidden `Preheader` emits this attribute automatically.
 
 ---
 
@@ -55,14 +56,14 @@ Every rendered component receives an immutable cascaded `HtmlRenderContext` (`Cu
 
 ### Composing with `Headless.Emails`
 
-`Headless.HtmlRendering` has no dependency on `Headless.Emails`. Render the HTML body in the recipient's culture, build the subject and plain-text fallback from your resource catalog in the same culture, and send through `IEmailSender` ([Email](emails.md)):
+`Headless.HtmlRendering` has no dependency on `Headless.Emails`. Render both the HTML body and its derived plain-text fallback in one call via `RenderEmailAsync` in the recipient's culture, build `Subject` from your resource catalog in the same culture, and send through `IEmailSender` ([Email](emails.md)):
 
 ```csharp no-compile
 var culture = CultureInfo.GetCultureInfo(recipient.Locale);
-var html = await htmlRenderer.RenderAsync<WelcomeEmail, WelcomeEmailModel>(
+var email = await htmlRenderer.RenderEmailAsync<WelcomeEmail, WelcomeEmailModel>(
     model,
     HtmlRenderOptions.ForCulture(culture),
-    cancellationToken
+    cancellationToken: cancellationToken
 );
 
 var response = await emailSender.SendAsync(
@@ -71,8 +72,8 @@ var response = await emailSender.SendAsync(
         From = "noreply@example.com",
         Destination = new EmailRequestDestination { ToAddresses = [recipient.Email] },
         Subject = AccountText.WelcomeSubject(uiCulture: culture),
-        MessageHtml = html,
-        MessageText = AccountText.WelcomePlainBody(model.RecipientName, uiCulture: culture),
+        MessageHtml = email.Html,
+        MessageText = email.PlainText,
     },
     cancellationToken
 );
@@ -123,7 +124,8 @@ var html = await htmlRenderer.RenderAsync<InvoiceDocument, InvoiceModel>(
 ### Design and runtime behavior
 
 - `IHtmlRenderer` exposes one core method (`RenderAsync<TComponent>(IReadOnlyDictionary<string, object?>? parameters, HtmlRenderOptions? options, CancellationToken cancellationToken)`).
-- `HtmlRendererExtensions` adds app-facing overloads: parameterless `RenderAsync<TComponent>(options?, ct?)`, typed `RenderAsync<TComponent, TModel>(model, options?, ct?)`, and dictionary overloads with defaulted options or token.
+- `HtmlRendererExtensions` adds app-facing `RenderAsync` and `RenderEmailAsync` overloads (parameterless, typed `IHtmlTemplate<TModel>`, and dictionary parameters). `RenderEmailAsync` returns `RenderedEmail` (`Html` and `PlainText`).
+- `HtmlPlainText.Convert(html, options?)` derives clean `text/plain` content using a zero-dependency, pure-managed HTML walker: it strips `<head>`, `<style>`, `<script>`, `<title>`, `<svg>`, HTML/MSO comments, `[data-skip-in-text="true"]`, and hidden preheaders (`display:none` / `mso-hide:all`); formats links as `Label (url)` while omitting redundant URLs and `#` fragments; preserves headings, paragraphs, lists (`ul`/`ol`), blockquotes, `<pre>` blocks, and RTL/LTR Unicode text; and separates table cells without gluing text together.
 - `HtmlRenderOptions.ForCulture(string, string?)` and `ForCulture(CultureInfo, CultureInfo?)` construct culture options without manual `CultureInfo.GetCultureInfo` boilerplate.
 
 ---
@@ -195,8 +197,18 @@ Author a printable document template with the built-in `PrintDocumentLayout` and
 | --- | --- | --- |
 | `HtmlDocumentLayout` | Minimal RTL/LTR HTML5 shell (`lang`, `dir`, charset, viewport). Omits `lang` for invariant culture. | `Title`, `Lang`, `Dir`, `HeadContent`, `ChildContent` |
 | `PrintDocumentLayout` | Printable HTML5 document with `@page` sizing, repeating `<thead>`/`<tfoot>`, `break-inside: avoid` on rows and `.avoid-break`, `.page-break`, `.no-print`, and logical CSS alignment. | `Title`, `PageSize` (`A4`, `Letter`, `Legal`, `Thermal80mm`), `CustomPageSize`, `Orientation` (`Portrait`, `Landscape`), `Margin` (`"12mm"`), `FontFamily`, `CustomCss`, `Header`, `ChildContent`, `Footer`, `HeadContent` |
-| `EmailDocumentLayout` | Email-client-safe table layout with inline styles, Outlook MSO fixed-width wrapper, hidden preheader, and explicit `dir` + physical `align`/`text-align` for RTL and LTR. | `Title`, `Preheader`, `Theme` (`EmailLayoutTheme`), `Header`, `ChildContent`, `Footer`, `HeadContent` |
+| `EmailDocumentLayout` | Email-client-safe table layout with inline styles, Outlook MSO fixed-width wrapper, hidden preheader (`data-skip-in-text="true"`), and explicit `dir` + physical `align`/`text-align` for RTL and LTR. | `Title`, `Preheader`, `Theme` (`EmailLayoutTheme`), `Lang`, `Dir`, `Header`, `ChildContent`, `Footer`, `HeadContent` |
 | `Ltr` | Isolates LTR tokens (codes, phones, negative amounts, dates) inside RTL text. | `Text`, `ChildContent`, `EmailSafe` (`false` emits `<bdi dir="ltr">`, `true` emits inline-styled `<span dir="ltr">`) |
+| `EmailSection` | Presentation table container with outer background/border/margin on `<table>` and inner padding/alignment on `<td>` for Outlook compatibility. | `ChildContent`, `BackgroundColor`, `BorderColor`, `BorderRadiusPx`, `PaddingPx`, `VerticalMarginPx`, `Align`, `Dir` |
+| `EmailRow` | Horizontal presentation table row hosting `EmailColumn` cells. | `ChildContent`, `VerticalMarginPx`, `Dir` |
+| `EmailColumn` | Table cell inside `EmailRow` with RTL/LTR physical alignment and vertical alignment. | `ChildContent`, `Width`, `Align`, `VerticalAlign` (`top`/`middle`/`bottom`), `PaddingPx`, `Dir` |
+| `EmailHeading` | Semantic heading (`<h1>`–`<h4>`) with inline typography and cascaded `EmailLayoutTheme` colors/font stack. | `Level` (`1`–`4`), `Text`, `ChildContent`, `Color`, `FontSizePx`, `MarginTopPx`, `MarginBottomPx`, `Align`, `Dir` |
+| `EmailText` | Styled email paragraph (`<p>`) with cascaded `EmailLayoutTheme` primary or muted text color. | `Text`, `ChildContent`, `Muted`, `Color`, `FontSizePx`, `MarginTopPx`, `MarginBottomPx`, `Align`, `Dir` |
+| `EmailLink` | Inline hyperlink with validated `Href` scheme and cascaded `EmailLayoutTheme.AccentColor`. | `Href` (`http`, `https`, `mailto`, `tel`, or `#` fragment), `Text`, `ChildContent`, `Color`, `Underline` |
+| `EmailImage` | Outlook-safe image with required `Alt` (empty `""` allowed for decorative images) and validated `Src`. | `Src` (`https`, `http`, `cid`, or non-SVG `data:image/`), `Alt`, `WidthPx`, `HeightPx`, `BorderRadiusPx`, `Align` |
+| `EmailKeyValueList` | Bordered presentation table container for structured transactional summaries (compose with `EmailKeyValueRow`). | `ChildContent`, `BackgroundColor`, `BorderColor`, `BorderRadiusPx`, `VerticalMarginPx`, `Dir` |
+| `EmailKeyValueRow` | Label/value summary row inside `EmailKeyValueList` with automatic RTL/LTR start/end alignment. | `Label`, `Value`, `ChildContent`, `Emphasize`, `ShowDivider`, `ValueLtr`, `LabelWidth`, `Dir` |
+| `EmailCodeBlock` | Monospace OTP / verification code callout that always isolates the code payload as `dir="ltr"`. | `Code`, `ChildContent`, `Label`, `LetterSpacingPx`, `FontSizePx`, `BackgroundColor`, `BorderColor`, `TextColor`, `BorderRadiusPx`, `VerticalMarginPx`, `Align`, `Dir` |
 | `EmailButton` | Bulletproof inline-styled CTA link button in a presentation table cell. Inherits default `BackgroundColor` from `EmailLayoutTheme.AccentColor`. | `Href` (`http`, `https`, `mailto`, `tel`, or `#` fragment), `Text`, `ChildContent`, `BackgroundColor`, `TextColor`, `BorderRadiusPx`, `FontSizePx`, `VerticalMarginPx`, `Align` (`left`/`center`/`right`; defaults to `right` in RTL, `left` in LTR) |
 | `EmailDivider` | Email-safe inline horizontal divider row. Inherits default `Color` from `EmailLayoutTheme.BorderColor`. | `Color`, `VerticalMarginPx` |
 
@@ -211,7 +223,7 @@ Author a printable document template with the built-in `PrintDocumentLayout` and
 
 ## Headless.HtmlRendering.Testing
 
-Standalone test renderer and HTML normalizer for unit and snapshot tests with zero test-framework coupling.
+Standalone test renderer, HTML normalizer, and offline email compatibility validator for unit and snapshot tests with zero test-framework coupling.
 
 ### Setup
 
@@ -235,13 +247,28 @@ public sealed class InvoiceTemplateTests : Headless.Testing.Tests.TestBase
 
         await Verify(html, extension: "html");
     }
+
+    [Fact]
+    public async Task should_pass_email_client_compatibility_checks()
+    {
+        await using var renderer = new HtmlTestRenderer();
+
+        var email = await renderer.RenderEmailAsync<ReceiptEmail, ReceiptModel>(
+            receipt,
+            HtmlRenderOptions.ForCulture("en-US", uiCulture: "ar-EG"),
+            cancellationToken: AbortToken
+        );
+
+        EmailCompatibilityValidator.AssertCompatible(email.Html, failOnWarnings: true);
+    }
 }
 ```
 
-**Verify:** run the test under `dotnet test` and confirm the rendered HTML snapshot matches cleanly across Linux, macOS, and Windows line endings.
+**Verify:** run the test under `dotnet test` and confirm the rendered HTML snapshot matches cleanly across Linux, macOS, and Windows line endings and `EmailCompatibilityValidator.AssertCompatible(...)` passes with zero errors and warnings.
 
 ### Design and runtime behavior
 
 - `HtmlTestRenderer` implements `IHtmlRenderer`, builds an isolated `ServiceProvider` with `AddHeadlessHtmlRendering()` and `NullLoggerFactory.Instance`, and accepts optional `configureServices` (for `@inject` stubs) and `configureOptions` delegates.
 - `RenderSnapshotAsync` renders the component and passes the output through `HtmlSnapshotNormalizer.Normalize`, which normalizes CRLF/CR to LF, trims trailing spaces per line, and collapses extra blank lines.
+- `EmailCompatibilityValidator.Validate(html, options?)` returns an `EmailCompatibilityReport` (`HtmlByteCount`, `Issues`, `Errors`, `Warnings`, `IsCompatible`, `HasWarnings`, `AssertCompatible(failOnWarnings)`), and `EmailCompatibilityValidator.AssertCompatible(html, options?, failOnWarnings?)` validates and throws `EmailCompatibilityException` on failure. Rules cover Gmail's 102 KB clip limit (`EMAIL001`/`EMAIL002`), unsupported elements (`EMAIL003`), inline `<svg>` (`EMAIL004`), unsafe URLs (`EMAIL005`), insecure `http://` URLs (`EMAIL006`), missing `<img alt>` (`EMAIL007`), `data:`/`.svg` images (`EMAIL008`), unsupported layout CSS (`display: flex/grid`, `position: fixed/sticky/absolute/relative`, `EMAIL009`), CSS custom properties (`--*` / `var(...)`, `EMAIL010`), Outlook-dropped color functions (`hsl`/`hsla`/`oklch`/`oklab`, `EMAIL011`), missing `<html>` `dir`/`lang` (`EMAIL012`/`EMAIL013`), and external `<link rel="stylesheet">` (`EMAIL014`). Individual rule codes can be suppressed per test via `EmailCompatibilityOptions.IgnoredCodes`.
 - Dispose `HtmlTestRenderer` (`await using`) after the test to release its service provider.

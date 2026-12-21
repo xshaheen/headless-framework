@@ -1,0 +1,201 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.HtmlRendering;
+using Headless.HtmlRendering.Testing;
+using Headless.Testing.Tests;
+using Tests.Templates;
+
+namespace Tests;
+
+public sealed class EmailCompatibilityValidatorTests : TestBase
+{
+    [Fact]
+    public async Task should_pass_with_zero_errors_and_zero_warnings_for_built_in_email_document_layout()
+    {
+        await using var renderer = new HtmlTestRenderer();
+
+        var html = await renderer.RenderAsync<WelcomeEmailTemplate, WelcomeEmailModel>(
+            new WelcomeEmailModel
+            {
+                Title = "Welcome",
+                Preheader = "Your account is ready",
+                RecipientName = "Mona",
+                AccountCode = "ACC-001",
+                Balance = 100m,
+                ActionUrl = "https://example.com/activate",
+                ActionText = "Activate",
+            },
+            HtmlRenderOptions.ForCulture("en-US"),
+            AbortToken
+        );
+
+        var report = EmailCompatibilityValidator.AssertCompatible(html, failOnWarnings: true);
+
+        report.IsCompatible.Should().BeTrue();
+        report.HasWarnings.Should().BeFalse();
+        report.HtmlByteCount.Should().BePositive();
+    }
+
+    [Fact]
+    public void should_flag_gmail_102kb_clip_limit_error_and_approaching_limit_warning()
+    {
+        var oversized =
+            $"<!DOCTYPE html><html lang=\"ar\" dir=\"rtl\"><body><p>{new string('أ', 55_000)}</p></body></html>";
+        var errorReport = EmailCompatibilityValidator.Validate(oversized);
+
+        errorReport.IsCompatible.Should().BeFalse();
+        errorReport.Errors.Should().ContainSingle(issue => issue.Code == "EMAIL001");
+
+        var approaching =
+            $"<!DOCTYPE html><html lang=\"en\" dir=\"ltr\"><body><p>{new string('a', 95_000)}</p></body></html>";
+        var warnReport = EmailCompatibilityValidator.Validate(approaching);
+
+        warnReport.IsCompatible.Should().BeTrue();
+        warnReport.Warnings.Should().ContainSingle(issue => issue.Code == "EMAIL002");
+    }
+
+    [Fact]
+    public void should_flag_unsupported_elements_svg_and_external_stylesheets()
+    {
+        const string html = """
+            <!DOCTYPE html>
+            <html lang="en" dir="ltr">
+            <head>
+                <link rel="stylesheet" href="https://example.com/mail.css" />
+            </head>
+            <body>
+                <script>alert(1)</script>
+                <iframe src="https://example.com"></iframe>
+                <form action="https://example.com"></form>
+                <svg width="16" height="16"><circle cx="8" cy="8" r="8" /></svg>
+            </body>
+            </html>
+            """;
+
+        var report = EmailCompatibilityValidator.Validate(html);
+
+        report
+            .Errors.Where(issue => string.Equals(issue.Code, "EMAIL003", StringComparison.Ordinal))
+            .Should()
+            .HaveCount(3);
+        report.Errors.Should().ContainSingle(issue => issue.Code == "EMAIL004");
+        report.Warnings.Should().ContainSingle(issue => issue.Code == "EMAIL014");
+    }
+
+    [Fact]
+    public void should_flag_unsupported_css_and_ignore_valid_vendor_prefixes_and_comments()
+    {
+        const string html = """
+            <!DOCTYPE html>
+            <html lang="en" dir="ltr">
+            <head>
+                <style>
+                    /* display: flex; --ignored: 1; hsl(0, 0%, 0%) */
+                    body { -webkit-text-size-adjust: 100%; background-position: center; }
+                    @media (max-width: 600px) {
+                        .card {
+                            display: flex;
+                            position: sticky;
+                            --brand: #2563eb;
+                            color: var(--brand);
+                            background-color: hsl(217, 91%, 60%);
+                        }
+                    }
+                </style>
+            </head>
+            <body>
+                <div style="display: grid; position: fixed; color: oklch(60% 0.15 250);">Box</div>
+            </body>
+            </html>
+            """;
+
+        var report = EmailCompatibilityValidator.Validate(html);
+
+        report
+            .Errors.Where(issue => string.Equals(issue.Code, "EMAIL009", StringComparison.Ordinal))
+            .Should()
+            .HaveCount(4);
+        report
+            .Errors.Where(issue => string.Equals(issue.Code, "EMAIL010", StringComparison.Ordinal))
+            .Should()
+            .HaveCount(2);
+        report
+            .Warnings.Where(issue => string.Equals(issue.Code, "EMAIL011", StringComparison.Ordinal))
+            .Should()
+            .HaveCount(2);
+    }
+
+    [Fact]
+    public void should_flag_missing_alt_unsafe_urls_insecure_http_and_svg_or_data_images()
+    {
+        const string html = """
+            <!DOCTYPE html>
+            <html lang="en" dir="ltr">
+            <body>
+                <a href="javascript:alert(1)">Bad link</a>
+                <a href="http://example.com/insecure">HTTP link</a>
+                <img src="https://example.com/no-alt.png" />
+                <img src="https://example.com/icon.svg" alt="Icon" />
+                <img src="data:image/png;base64,AAAA" alt="Inline" />
+                <img src="https://example.com/decorative.png" alt="" />
+                <img src="cid:logo-1" alt="Embedded logo" />
+            </body>
+            </html>
+            """;
+
+        var report = EmailCompatibilityValidator.Validate(html);
+
+        report.Errors.Should().ContainSingle(issue => issue.Code == "EMAIL005");
+        report.Errors.Should().ContainSingle(issue => issue.Code == "EMAIL007");
+        report.Warnings.Should().ContainSingle(issue => issue.Code == "EMAIL006");
+        report
+            .Warnings.Where(issue => string.Equals(issue.Code, "EMAIL008", StringComparison.Ordinal))
+            .Should()
+            .HaveCount(2);
+
+        var allowHttpReport = EmailCompatibilityValidator.Validate(
+            html,
+            new EmailCompatibilityOptions { AllowHttpUrls = true }
+        );
+        allowHttpReport.Warnings.Should().NotContain(issue => issue.Code == "EMAIL006");
+    }
+
+    [Fact]
+    public void should_warn_when_full_html_document_omits_dir_or_lang_and_respect_ignored_codes()
+    {
+        const string html = "<html><body><p>Hello</p></body></html>";
+
+        var report = EmailCompatibilityValidator.Validate(html);
+        report.IsCompatible.Should().BeTrue();
+        report.Warnings.Should().Contain(issue => issue.Code == "EMAIL012");
+        report.Warnings.Should().Contain(issue => issue.Code == "EMAIL013");
+
+        var filtered = EmailCompatibilityValidator.Validate(
+            html,
+            new EmailCompatibilityOptions
+            {
+                IgnoredCodes = new HashSet<string>(["EMAIL012", "EMAIL013"], StringComparer.Ordinal),
+            }
+        );
+        filtered.HasWarnings.Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_throw_email_compatibility_exception_with_report_details_on_assert_compatible()
+    {
+        const string html = "<html><body><div style=\"display:flex\">Hi</div></body></html>";
+
+        var report = EmailCompatibilityValidator.Validate(html);
+        var act = () => report.AssertCompatible();
+
+        var exception = act.Should().Throw<EmailCompatibilityException>().Which;
+        exception.Report.Should().BeSameAs(report);
+        exception.Message.Should().Contain("EMAIL009").And.Contain("display: flex");
+
+        var warningsOnly = EmailCompatibilityValidator.Validate("<html><body><p>Hello</p></body></html>");
+        warningsOnly.AssertCompatible(failOnWarnings: false);
+
+        var failOnWarningsAct = () => warningsOnly.AssertCompatible(failOnWarnings: true);
+        failOnWarningsAct.Should().Throw<EmailCompatibilityException>().WithMessage("*EMAIL012*");
+    }
+}

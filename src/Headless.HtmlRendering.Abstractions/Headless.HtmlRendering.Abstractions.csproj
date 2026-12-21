@@ -5,6 +5,10 @@
     <RootNamespace>Headless.HtmlRendering</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.HtmlRendering.Testing" />
+    <InternalsVisibleTo Include="Headless.HtmlRendering.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Components" />
   </ItemGroup>
   <ItemGroup>
