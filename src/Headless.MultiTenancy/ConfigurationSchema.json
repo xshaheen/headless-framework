@@ -107,7 +107,8 @@
                     ],
                     "description": "The tenant's display name, or null when not set."
                   }
-                }
+                },
+                "additionalProperties": false
               },
               "description": "The seeded tenants. Identifiers are normalized (trimmed, lowercased) by the store at startup; two seeds whose identifiers normalize to the same value fail startup."
             }

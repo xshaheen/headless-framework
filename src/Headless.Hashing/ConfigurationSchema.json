@@ -35,7 +35,8 @@
                   "description": "Gets or sets what happens when the measured cost is out of range. Defaults to SecretHasherCostCheckMode.Warn.",
                   "default": "Warn"
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "MaxSecretLength": {
               "type": "integer",

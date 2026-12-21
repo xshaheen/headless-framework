@@ -7,11 +7,13 @@
       "properties": {
         "AllowCookieFallback": {
           "type": "boolean",
-          "description": "Gets or sets whether to read the token from the CF_Authorization cookie when the request has no Cf-Access-Jwt-Assertion header. Defaults to false: Cloudflare's edge always sends the header, so only a request that bypassed the edge needs the cookie."
+          "description": "Gets or sets whether to read the token from the CF_Authorization cookie when the request has no Cf-Access-Jwt-Assertion header. Defaults to false: Cloudflare's edge always sends the header, so only a request that bypassed the edge needs the cookie.",
+          "default": false
         },
         "AllowServiceTokens": {
           "type": "boolean",
-          "description": "Gets or sets whether a service token (a machine credential whose token has an empty sub and a common_name) authenticates. Defaults to false, so a policy written for people never admits a machine by accident. A service token authenticates with CloudflareAccessDefaults.IdentityTypeClaimType set to CloudflareAccessDefaults.ServiceTokenIdentityType."
+          "description": "Gets or sets whether a service token (a machine credential whose token has an empty sub and a common_name) authenticates. Defaults to false, so a policy written for people never admits a machine by accident. A service token authenticates with CloudflareAccessDefaults.IdentityTypeClaimType set to CloudflareAccessDefaults.ServiceTokenIdentityType.",
+          "default": false
         },
         "AllowedAudiences": {
           "type": "array",
@@ -30,7 +32,8 @@
         "ClockSkew": {
           "type": "string",
           "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-          "description": "Gets or sets how far the token's expiry may lag behind this host's clock. Defaults to CloudflareAccessOptions.DefaultClockSkew; at most 15 minutes."
+          "description": "Gets or sets how far the token's expiry may lag behind this host's clock. Defaults to CloudflareAccessOptions.DefaultClockSkew; at most 15 minutes.",
+          "default": "00:02:00"
         },
         "ForwardAuthenticate": {
           "type": [
@@ -77,16 +80,19 @@
         "JwksAutomaticRefreshInterval": {
           "type": "string",
           "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-          "description": "Gets or sets how long the scheme uses the signing keys it fetched before it fetches them again. A token signed with a key the scheme has not seen fetches them at once, so this only bounds how long a removed key is still trusted. Defaults to CloudflareAccessOptions.DefaultJwksAutomaticRefreshInterval; between 5 minutes and 30 days."
+          "description": "Gets or sets how long the scheme uses the signing keys it fetched before it fetches them again. A token signed with a key the scheme has not seen fetches them at once, so this only bounds how long a removed key is still trusted. Defaults to CloudflareAccessOptions.DefaultJwksAutomaticRefreshInterval; between 5 minutes and 30 days.",
+          "default": "12:00:00"
         },
         "JwksRefreshCooldown": {
           "type": "string",
           "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-          "description": "Gets or sets the shortest time between two fetches of the signing keys, successful or not, so a burst of tokens with unknown keys sends one request to Cloudflare, not one each. Defaults to CloudflareAccessOptions.DefaultJwksRefreshCooldown; between 1 second and 1 hour, and at most JwksAutomaticRefreshInterval."
+          "description": "Gets or sets the shortest time between two fetches of the signing keys, successful or not, so a burst of tokens with unknown keys sends one request to Cloudflare, not one each. Defaults to CloudflareAccessOptions.DefaultJwksRefreshCooldown; between 1 second and 1 hour, and at most JwksAutomaticRefreshInterval.",
+          "default": "00:00:30"
         },
         "MaxTokenLength": {
           "type": "integer",
-          "description": "Gets or sets the longest token, in characters, the scheme reads. A longer one fails before it is parsed. Defaults to CloudflareAccessOptions.DefaultMaxTokenLength; at most 262,144."
+          "description": "Gets or sets the longest token, in characters, the scheme reads. A longer one fails before it is parsed. Defaults to CloudflareAccessOptions.DefaultMaxTokenLength; at most 262,144.",
+          "default": 16384
         },
         "MetadataAddress": {
           "type": [
@@ -97,15 +103,18 @@
         },
         "NameClaimType": {
           "type": "string",
-          "description": "Gets or sets the claim type the identity's name is written as and read from: the user's email, or their sub when the token has no email, or the service token's common_name. Defaults to ClaimTypes.Name."
+          "description": "Gets or sets the claim type the identity's name is written as and read from: the user's email, or their sub when the token has no email, or the service token's common_name. Defaults to ClaimTypes.Name.",
+          "default": "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name"
         },
         "RoleClaimType": {
           "type": "string",
-          "description": "Gets or sets the claim type IsInRole reads. Access tokens carry no roles, so an application that maps roles adds them under this type, for example in an IClaimsTransformation. Defaults to ClaimTypes.Role."
+          "description": "Gets or sets the claim type IsInRole reads. Access tokens carry no roles, so an application that maps roles adds them under this type, for example in an IClaimsTransformation. Defaults to ClaimTypes.Role.",
+          "default": "http://schemas.microsoft.com/ws/2008/06/identity/claims/role"
         },
         "TeamDomain": {
           "type": "string",
-          "description": "Gets or sets the team domain of the Cloudflare Zero Trust organization, a lower-case host name such as myteam.cloudflareaccess.com, without a scheme, port, or path. Tokens must be issued by https://{TeamDomain}. Required."
+          "description": "Gets or sets the team domain of the Cloudflare Zero Trust organization, a lower-case host name such as myteam.cloudflareaccess.com, without a scheme, port, or path. Tokens must be issued by https://{TeamDomain}. Required.",
+          "default": ""
         }
       },
       "additionalProperties": false
@@ -125,11 +134,13 @@
               "properties": {
                 "AllowCookieFallback": {
                   "type": "boolean",
-                  "description": "Gets or sets whether to read the token from the CF_Authorization cookie when the request has no Cf-Access-Jwt-Assertion header. Defaults to false: Cloudflare's edge always sends the header, so only a request that bypassed the edge needs the cookie."
+                  "description": "Gets or sets whether to read the token from the CF_Authorization cookie when the request has no Cf-Access-Jwt-Assertion header. Defaults to false: Cloudflare's edge always sends the header, so only a request that bypassed the edge needs the cookie.",
+                  "default": false
                 },
                 "AllowServiceTokens": {
                   "type": "boolean",
-                  "description": "Gets or sets whether a service token (a machine credential whose token has an empty sub and a common_name) authenticates. Defaults to false, so a policy written for people never admits a machine by accident. A service token authenticates with CloudflareAccessDefaults.IdentityTypeClaimType set to CloudflareAccessDefaults.ServiceTokenIdentityType."
+                  "description": "Gets or sets whether a service token (a machine credential whose token has an empty sub and a common_name) authenticates. Defaults to false, so a policy written for people never admits a machine by accident. A service token authenticates with CloudflareAccessDefaults.IdentityTypeClaimType set to CloudflareAccessDefaults.ServiceTokenIdentityType.",
+                  "default": false
                 },
                 "AllowedAudiences": {
                   "type": "array",
@@ -148,7 +159,8 @@
                 "ClockSkew": {
                   "type": "string",
                   "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                  "description": "Gets or sets how far the token's expiry may lag behind this host's clock. Defaults to CloudflareAccessOptions.DefaultClockSkew; at most 15 minutes."
+                  "description": "Gets or sets how far the token's expiry may lag behind this host's clock. Defaults to CloudflareAccessOptions.DefaultClockSkew; at most 15 minutes.",
+                  "default": "00:02:00"
                 },
                 "ForwardAuthenticate": {
                   "type": [
@@ -195,16 +207,19 @@
                 "JwksAutomaticRefreshInterval": {
                   "type": "string",
                   "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                  "description": "Gets or sets how long the scheme uses the signing keys it fetched before it fetches them again. A token signed with a key the scheme has not seen fetches them at once, so this only bounds how long a removed key is still trusted. Defaults to CloudflareAccessOptions.DefaultJwksAutomaticRefreshInterval; between 5 minutes and 30 days."
+                  "description": "Gets or sets how long the scheme uses the signing keys it fetched before it fetches them again. A token signed with a key the scheme has not seen fetches them at once, so this only bounds how long a removed key is still trusted. Defaults to CloudflareAccessOptions.DefaultJwksAutomaticRefreshInterval; between 5 minutes and 30 days.",
+                  "default": "12:00:00"
                 },
                 "JwksRefreshCooldown": {
                   "type": "string",
                   "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                  "description": "Gets or sets the shortest time between two fetches of the signing keys, successful or not, so a burst of tokens with unknown keys sends one request to Cloudflare, not one each. Defaults to CloudflareAccessOptions.DefaultJwksRefreshCooldown; between 1 second and 1 hour, and at most JwksAutomaticRefreshInterval."
+                  "description": "Gets or sets the shortest time between two fetches of the signing keys, successful or not, so a burst of tokens with unknown keys sends one request to Cloudflare, not one each. Defaults to CloudflareAccessOptions.DefaultJwksRefreshCooldown; between 1 second and 1 hour, and at most JwksAutomaticRefreshInterval.",
+                  "default": "00:00:30"
                 },
                 "MaxTokenLength": {
                   "type": "integer",
-                  "description": "Gets or sets the longest token, in characters, the scheme reads. A longer one fails before it is parsed. Defaults to CloudflareAccessOptions.DefaultMaxTokenLength; at most 262,144."
+                  "description": "Gets or sets the longest token, in characters, the scheme reads. A longer one fails before it is parsed. Defaults to CloudflareAccessOptions.DefaultMaxTokenLength; at most 262,144.",
+                  "default": 16384
                 },
                 "MetadataAddress": {
                   "type": [
@@ -215,15 +230,18 @@
                 },
                 "NameClaimType": {
                   "type": "string",
-                  "description": "Gets or sets the claim type the identity's name is written as and read from: the user's email, or their sub when the token has no email, or the service token's common_name. Defaults to ClaimTypes.Name."
+                  "description": "Gets or sets the claim type the identity's name is written as and read from: the user's email, or their sub when the token has no email, or the service token's common_name. Defaults to ClaimTypes.Name.",
+                  "default": "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name"
                 },
                 "RoleClaimType": {
                   "type": "string",
-                  "description": "Gets or sets the claim type IsInRole reads. Access tokens carry no roles, so an application that maps roles adds them under this type, for example in an IClaimsTransformation. Defaults to ClaimTypes.Role."
+                  "description": "Gets or sets the claim type IsInRole reads. Access tokens carry no roles, so an application that maps roles adds them under this type, for example in an IClaimsTransformation. Defaults to ClaimTypes.Role.",
+                  "default": "http://schemas.microsoft.com/ws/2008/06/identity/claims/role"
                 },
                 "TeamDomain": {
                   "type": "string",
-                  "description": "Gets or sets the team domain of the Cloudflare Zero Trust organization, a lower-case host name such as myteam.cloudflareaccess.com, without a scheme, port, or path. Tokens must be issued by https://{TeamDomain}. Required."
+                  "description": "Gets or sets the team domain of the Cloudflare Zero Trust organization, a lower-case host name such as myteam.cloudflareaccess.com, without a scheme, port, or path. Tokens must be issued by https://{TeamDomain}. Required.",
+                  "default": ""
                 }
               },
               "additionalProperties": {

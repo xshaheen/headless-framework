@@ -24,7 +24,8 @@
               "description": "Maximum delay before any retry. Longer backoff delays are capped at this value, and a failure whose Retry-After exceeds it is not retried.",
               "default": "00:05:00"
             }
-          }
+          },
+          "additionalProperties": false
         },
         "TreatSenderIdMismatchAsUnregistered": {
           "type": "boolean",
@@ -66,7 +67,8 @@
                       "description": "Maximum delay before any retry. Longer backoff delays are capped at this value, and a failure whose Retry-After exceeds it is not retried.",
                       "default": "00:05:00"
                     }
-                  }
+                  },
+                  "additionalProperties": false
                 },
                 "TreatSenderIdMismatchAsUnregistered": {
                   "type": "boolean",

@@ -132,7 +132,8 @@
               "description": "Gets a value indicating whether the factory for this entry is additionally guarded by a distributed lock so that, across nodes sharing the same store, only one node runs the factory for the key while the others coordinate through the lock and re-check the shared store (multi-node stampede protection). Off by default and adds zero cost when disabled. Opt-in per entry; requires a registered ICacheFactoryLockProvider. Enabling it without one fails the factory-backed read with an InvalidOperationException naming the adapter package (Headless.Caching.DistributedLocks) rather than silently degrading to single-node behavior.",
               "default": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "EvictionSampleSize": {
           "type": "integer",
@@ -330,7 +331,8 @@
                       "description": "Gets a value indicating whether the factory for this entry is additionally guarded by a distributed lock so that, across nodes sharing the same store, only one node runs the factory for the key while the others coordinate through the lock and re-check the shared store (multi-node stampede protection). Off by default and adds zero cost when disabled. Opt-in per entry; requires a registered ICacheFactoryLockProvider. Enabling it without one fails the factory-backed read with an InvalidOperationException naming the adapter package (Headless.Caching.DistributedLocks) rather than silently degrading to single-node behavior.",
                       "default": false
                     }
-                  }
+                  },
+                  "additionalProperties": false
                 },
                 "EvictionSampleSize": {
                   "type": "integer",
