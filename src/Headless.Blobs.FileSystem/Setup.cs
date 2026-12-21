@@ -17,6 +17,24 @@ public static class SetupFileSystemBlob
 {
     extension(HeadlessBlobsSetupBuilder setup)
     {
+        /// <summary>
+        /// Uses the file system as the default (unkeyed) <see cref="IBlobStorage"/>, binding
+        /// <see cref="FileSystemBlobStorageOptions"/> from the <see cref="FileSystemBlobStorageOptions.SectionPath"/>
+        /// (<c>Headless:Blobs:FileSystem</c>) configuration section.
+        /// </summary>
+        public HeadlessBlobsSetupBuilder UseFileSystem()
+        {
+            setup.RegisterDefaultProvider(services =>
+            {
+                services.Configure<FileSystemBlobStorageOptions, FileSystemBlobStorageOptionsValidator>(
+                    FileSystemBlobStorageOptions.SectionPath
+                );
+                _AddBlobsDefaultCore(services);
+            });
+
+            return setup;
+        }
+
         /// <summary>Uses the file system as the default (unkeyed) <see cref="IBlobStorage"/>.</summary>
         public HeadlessBlobsSetupBuilder UseFileSystem(Action<FileSystemBlobStorageOptions> setupAction)
         {
@@ -137,6 +155,28 @@ public static class SetupFileSystemBlobNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses the file system for this named instance, binding <see cref="FileSystemBlobStorageOptions"/> from the
+        /// <c>Headless:Blobs:FileSystem:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        public HeadlessBlobInstanceBuilder UseFileSystem()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(FileSystemBlobStorageOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<FileSystemBlobStorageOptions, FileSystemBlobStorageOptionsValidator>(
+                    sectionPath,
+                    name
+                );
+                SetupFileSystemBlob.AddBlobsNamedCore(services, name);
+            });
+
+            return instance;
+        }
+
         /// <summary>Uses the file system for this named instance, resolvable as a keyed <see cref="IBlobStorage"/> or through <see cref="IBlobStorageProvider"/>.</summary>
         public HeadlessBlobInstanceBuilder UseFileSystem(Action<FileSystemBlobStorageOptions> setupAction)
         {

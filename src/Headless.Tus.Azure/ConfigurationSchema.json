@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Tus": {
+          "type": "object",
+          "properties": {
+            "Azure": {
+              "type": "object",
+              "description": "Configuration for the TUS Azure Blob Storage store.",
+              "properties": {
+                "BlobDefaultChunkSize": {
+                  "type": "integer",
+                  "description": "Default block size in bytes used for medium-sized uploads when chunk splitting is enabled.",
+                  "default": 4194304
+                },
+                "BlobMaxChunkSize": {
+                  "type": "integer",
+                  "description": "Maximum size in bytes of a single Azure block blob block used when chunk splitting is enabled.",
+                  "default": 16777216
+                },
+                "BlobPrefix": {
+                  "type": "string",
+                  "description": "A prefix prepended to every blob name within the container, acting as a virtual folder path.",
+                  "default": "uploads/"
+                },
+                "ContainerName": {
+                  "type": "string",
+                  "description": "The name of the Azure Blob Storage container to use for storing uploads.",
+                  "default": "tus-uploads"
+                },
+                "ContainerPublicAccessType": {
+                  "type": "string",
+                  "enum": [
+                    "None",
+                    "BlobContainer",
+                    "Blob"
+                  ],
+                  "description": "Public access level applied when resources provision creates the container.",
+                  "default": "None"
+                },
+                "DeletePartialFilesOnConcat": {
+                  "type": "boolean",
+                  "description": "When true, the partial uploads that formed a final concatenated upload are deleted after the final blob is committed.",
+                  "default": false
+                },
+                "EnableChunkSplitting": {
+                  "type": "boolean",
+                  "description": "When true, incoming PATCH data is split into chunks no larger than BlobMaxChunkSize before being staged as Azure block blob blocks.",
+                  "default": true
+                },
+                "MaxNoSplitBufferSize": {
+                  "type": "integer",
+                  "description": "Maximum number of bytes buffered in memory for a single PATCH body when EnableChunkSplitting is false.",
+                  "default": 268435456
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

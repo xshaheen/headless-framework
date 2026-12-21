@@ -718,7 +718,7 @@ Bootstrap scopes, collections, and indexes with `ICouchbaseManager` from a deplo
 
 - Implement and register `ICouchbaseClusterOptionsProvider` to supply cluster options (connection string, credentials) per cluster key.
 - Implement and register `ICouchbaseTransactionConfigProvider` to supply transaction configuration per cluster key.
-- Tune the manager's retry policy with `CouchbaseManagerOptions` through the `AddHeadlessCouchbase(IConfiguration)`, `AddHeadlessCouchbase(Action<CouchbaseManagerOptions>)`, or `AddHeadlessCouchbase(Action<CouchbaseManagerOptions, IServiceProvider>)` overload:
+- Tune the manager's retry policy with `CouchbaseManagerOptions` under the canonical `Headless:Couchbase` section (`CouchbaseManagerOptions.SectionPath`, bound automatically by parameterless `AddHeadlessCouchbase()` when `IConfiguration` is registered) or through the `AddHeadlessCouchbase(IConfiguration)`, `AddHeadlessCouchbase(Action<CouchbaseManagerOptions>)`, or `AddHeadlessCouchbase(Action<CouchbaseManagerOptions, IServiceProvider>)` overload. `Headless.Couchbase` ships a generated `ConfigurationSchema.json` for IDE completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion):
 
 | Option | Default | Validation |
 | --- | --- | --- |

@@ -258,7 +258,7 @@ public sealed class ReportService(ICache cache, IReportRepository repository)
 
 ### Configuration
 
-`UseDistributedFactoryLock` has three shapes: parameterless, `Action<CacheFactoryLockOptions>`, and `Action<CacheFactoryLockOptions, IServiceProvider>`.
+`UseDistributedFactoryLock` has four shapes: parameterless (binds `Headless:Caching:DistributedLocks` via `CacheFactoryLockOptions.SectionPath` when `IConfiguration` is registered), `IConfiguration`, `Action<CacheFactoryLockOptions>`, and `Action<CacheFactoryLockOptions, IServiceProvider>`. Ships a generated `ConfigurationSchema.json` for IDE completion.
 
 | Option | Default | Description |
 | --- | --- | --- |

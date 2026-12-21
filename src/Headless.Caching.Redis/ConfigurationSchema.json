@@ -1,0 +1,368 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Caching.RedisCacheOptions": {
+      "type": "object",
+      "description": "Configuration options for RedisCache.",
+      "properties": {
+        "CacheName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The registered cache-instance name surfaced on the headless.cache.name telemetry dimension. Set at registration for named instances; null for the unkeyed default (which reports as \"default\"). Instrumentation metadata only: it does not affect cache behavior."
+        },
+        "DefaultEntryOptions": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Default CacheEntryOptions for entries created through the option-less GetOrAddAsync extension overloads. Exposed by the cache instance as DefaultEntryOptions. When null (the default) those overloads throw InvalidOperationException: set this explicitly at registration to opt in.",
+          "properties": {
+            "BackgroundFactoryCeiling": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets the runaway guard for a detached background factory after a soft timeout. Defaults to Timeout.InfiniteTimeSpan (no ceiling): a detached factory runs to completion, matching the behavior of comparable caches. Provide a finite, positive value to bound how long a detached factory may hold the per-key lock; when the ceiling fires, the coordinator cancels the internal token, releases the lock, and makes a best-effort restamp of the stale reserve. Must be finite when IsFailSafeEnabled is set together with a finite FactorySoftTimeout: that is the only combination that detaches the factory, so an infinite ceiling would let a hung factory hold the per-key lock indefinitely. Validation rejects that combination.",
+              "default": "-00:00:00.0010000"
+            },
+            "Duration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets the cache entry duration. A positive value sets the entry's lifetime. A non-positive value (zero or negative, for example a BCL absolute expiration already in the past) is treated as \"expire immediately\": the write becomes an immediate eviction across every provider rather than throwing.",
+              "default": "00:00:00"
+            },
+            "EagerRefreshThreshold": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Gets the optional eager-refresh point as a fraction of Duration, exclusive between 0 and 1. When set, a fresh GetOrAddAsync hit past createdAt + Duration × threshold returns the cached value immediately and starts a non-blocking background refresh, deduplicated per key. Eager refresh and sliding expiration are not supported together and are rejected by the factory coordinator."
+            },
+            "FactoryHardTimeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets the absolute factory timeout. When this timeout fires, the coordinator cancels the factory and either serves a stale value or throws CacheFactoryTimeoutException.",
+              "default": "-00:00:00.0010000"
+            },
+            "FactorySoftTimeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets how long a factory-backed read waits before returning a stale value and letting the factory continue in the background. Applies only when fail-safe is enabled and a stale reserve exists.",
+              "default": "-00:00:00.0010000"
+            },
+            "FailSafeMaxDuration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets the maximum duration from entry creation for which a stale value can be served when fail-safe activates. The coordinator applies max(Duration, FailSafeMaxDuration) so physical retention never ends before logical freshness.",
+              "default": "1.00:00:00"
+            },
+            "FailSafeThrottleDuration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets the throttle window applied after fail-safe activates. The coordinator restamps the stale reserve with a fresh logical lifetime of this duration, clamped to the entry's remaining physical lifetime (the earlier of now + FailSafeThrottleDuration and the physical expiry), so the throttle never extends physical retention. Within that window reads are served the last-known-good value as fresh, so the failing factory is not re-invoked until the window lapses.",
+              "default": "00:00:30"
+            },
+            "IsFailSafeEnabled": {
+              "type": "boolean",
+              "description": "Gets a value indicating whether factory-backed cache operations can serve the physically retained stale value when the factory fails.",
+              "default": false
+            },
+            "JitterMaxDuration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets the maximum random duration added to Duration on each write to desynchronize the expiry of entries created together (anti-stampede): without it, a batch of entries written in the same burst all expire at the same instant and trigger a synchronized factory stampede on the next read wave. The actual offset is sampled uniformly in [0, JitterMaxDuration) per write and is applied to the entry's logical, physical, and eager spans alike, so it never breaks the physical >= logical invariant the engine relies on. Defaults to TimeSpan.Zero (no jitter). Must be zero or positive.",
+              "default": "00:00:00"
+            },
+            "LockTimeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets how long a factory-backed read waits to acquire the per-key factory lock when no stale reserve is available to serve. Defaults to Timeout.InfiniteTimeSpan (wait until the in-flight factory releases the lock, matching the behavior of comparable caches). Provide a finite, positive value so a caller that cannot acquire the lock in time degrades to a miss (NoValue) instead of blocking, bounding tail latency when an in-flight factory is slow and no fail-safe reserve exists. When a stale reserve does exist and FactorySoftTimeout is finite, that soft timeout governs the wait instead and the caller is served the stale value on elapse.",
+              "default": "-00:00:00.0010000"
+            },
+            "SkipCacheRead": {
+              "type": "boolean",
+              "description": "Gets a value indicating whether GetOrAddAsync must force-refresh: bypass the cached read on both tiers and always run the factory, then store the result subject to SkipMemoryCacheWrite and SkipDistributedCacheWrite. Hybrid-relevant: single-tier providers (the in-memory cache has only L1, Redis only L2) ignore it. Because no cached entry is read, no stale fail-safe reserve is loaded: a factory failure has nothing to fall back to and propagates even when IsFailSafeEnabled is set. Defaults to false.",
+              "default": false
+            },
+            "SkipDistributedCacheRead": {
+              "type": "boolean",
+              "description": "Gets a value indicating whether the L2 (distributed) tier must not be read on a factory-backed GetOrAddAsync, so the read is served from the L1 (memory) tier when present and otherwise falls through to the factory without an L2 round-trip. This is the granular, per-tier counterpart to SkipCacheRead (which skips both reads) and mirrors FusionCache's SkipDistributedCacheRead. Hybrid-relevant: single-tier providers (the in-memory cache has only L1, Redis only L2) ignore it because there is only one tier, so nothing is skipped. A value or reserve found in L1 is still honored (including for fail-safe). Setting this together with SkipMemoryCacheRead reads neither tier and is equivalent to SkipCacheRead. Defaults to false.",
+              "default": false
+            },
+            "SkipDistributedCacheWrite": {
+              "type": "boolean",
+              "description": "Gets a value indicating whether the value must not be written to the L2 (distributed) tier. Hybrid-relevant: single-tier providers (the in-memory cache has only L1, Redis only L2) ignore it. When set on a factory-backed read, the freshly produced value is written to L1 only; the L2 mirror and its peer invalidation publish are skipped (useful for a node-local value that should not be shared). Defaults to false.",
+              "default": false
+            },
+            "SkipMemoryCacheRead": {
+              "type": "boolean",
+              "description": "Gets a value indicating whether the L1 (memory) tier must not be read on a factory-backed GetOrAddAsync, so the read is served from (or refreshed against) the L2 (distributed) tier instead. This is the granular, per-tier counterpart to SkipCacheRead (which skips both reads) and mirrors FusionCache's SkipMemoryCacheRead. Hybrid-relevant: single-tier providers (the in-memory cache has only L1, Redis only L2) ignore it because there is only one tier, so nothing is skipped. Unlike SkipCacheRead, a value read from L2 is still honored, so an existing L2 reserve remains available for fail-safe. Setting this together with SkipDistributedCacheRead reads neither tier and is equivalent to SkipCacheRead. Defaults to false.",
+              "default": false
+            },
+            "SkipMemoryCacheWrite": {
+              "type": "boolean",
+              "description": "Gets a value indicating whether the value must not be written to the L1 (memory) tier. Hybrid-relevant: single-tier providers (the in-memory cache has only L1, Redis only L2) ignore it. When set on a factory-backed read, the freshly produced value is fanned to L2 only; L1 stays untouched (useful for a large value that should not occupy process memory). Defaults to false.",
+              "default": false
+            },
+            "SlidingExpiration": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets the optional idle window for sliding expiration. When set, value-returning reads push the logical expiration to the earlier of now + SlidingExpiration and createdAt + Duration; values greater than or equal to Duration therefore behave like a fixed duration. Sliding expiration and fail-safe are not supported together in this version and are rejected by the factory coordinator."
+            },
+            "Tags": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              },
+              "description": "Gets the optional invalidation tags persisted with the entry. Tagged entries can later be removed in one call with RemoveByTagAsync. When set on a factory-backed read, call-provided tags win over the tags carried by an existing entry; when null, an existing entry's tags are carried forward unchanged. Each tag must be non-empty, and both the tag count and each tag's UTF-8 byte length must fit in an unsigned 16-bit value (provider envelope limits); violations are rejected with an ArgumentException before anything is written."
+            },
+            "UseDistributedFactoryLock": {
+              "type": "boolean",
+              "description": "Gets a value indicating whether the factory for this entry is additionally guarded by a distributed lock so that, across nodes sharing the same store, only one node runs the factory for the key while the others coordinate through the lock and re-check the shared store (multi-node stampede protection). Off by default and adds zero cost when disabled. Opt-in per entry; requires a registered ICacheFactoryLockProvider. Enabling it without one fails the factory-backed read with an InvalidOperationException naming the adapter package (Headless.Caching.DistributedLocks) rather than silently degrading to single-node behavior.",
+              "default": false
+            }
+          }
+        },
+        "KeyPrefix": {
+          "type": "string",
+          "description": "Gets or sets the string prepended to every cache key before it is sent to the backing store, providing a simple namespace to isolate this instance's keys from other consumers of the same store. Defaults to an empty string (no prefix).",
+          "default": ""
+        },
+        "ReadMode": {
+          "type": "string",
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "None",
+                "FireAndForget",
+                "PreferMaster",
+                "DemandMaster",
+                "PreferReplica",
+                "DemandReplica",
+                "NoRedirect",
+                "NoScriptCache",
+                "CommandRetryAlways",
+                "CommandRetryConnection",
+                "CommandRetryReadOnly",
+                "CommandRetryWriteChecked",
+                "CommandRetryWriteLastWins",
+                "CommandRetryWriteAccumulating",
+                "CommandRetryServerAdmin",
+                "CommandRetryNever"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^(None|FireAndForget|PreferMaster|DemandMaster|PreferReplica|DemandReplica|NoRedirect|NoScriptCache|CommandRetryAlways|CommandRetryConnection|CommandRetryReadOnly|CommandRetryWriteChecked|CommandRetryWriteLastWins|CommandRetryWriteAccumulating|CommandRetryServerAdmin|CommandRetryNever)(,\\s*(None|FireAndForget|PreferMaster|DemandMaster|PreferReplica|DemandReplica|NoRedirect|NoScriptCache|CommandRetryAlways|CommandRetryConnection|CommandRetryReadOnly|CommandRetryWriteChecked|CommandRetryWriteLastWins|CommandRetryWriteAccumulating|CommandRetryServerAdmin|CommandRetryNever))*$"
+            }
+          ],
+          "description": "Gets or sets the StackExchange.Redis command flags applied to all read operations (for example CommandFlags.PreferReplica to route reads to replicas). Defaults to CommandFlags.None (primary node reads).",
+          "default": "None"
+        },
+        "TagMarkerRefreshWindow": {
+          "type": "string",
+          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "description": "How long a Family-2 tag/clear invalidation marker fetched from Redis is reused from the process-local marker cache before it is re-fetched on the next read that needs it.",
+          "default": "00:00:02"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Caching": {
+          "type": "object",
+          "properties": {
+            "Redis": {
+              "type": "object",
+              "description": "Configuration options for RedisCache.",
+              "properties": {
+                "CacheName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The registered cache-instance name surfaced on the headless.cache.name telemetry dimension. Set at registration for named instances; null for the unkeyed default (which reports as \"default\"). Instrumentation metadata only: it does not affect cache behavior."
+                },
+                "DefaultEntryOptions": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "Default CacheEntryOptions for entries created through the option-less GetOrAddAsync extension overloads. Exposed by the cache instance as DefaultEntryOptions. When null (the default) those overloads throw InvalidOperationException: set this explicitly at registration to opt in.",
+                  "properties": {
+                    "BackgroundFactoryCeiling": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets the runaway guard for a detached background factory after a soft timeout. Defaults to Timeout.InfiniteTimeSpan (no ceiling): a detached factory runs to completion, matching the behavior of comparable caches. Provide a finite, positive value to bound how long a detached factory may hold the per-key lock; when the ceiling fires, the coordinator cancels the internal token, releases the lock, and makes a best-effort restamp of the stale reserve. Must be finite when IsFailSafeEnabled is set together with a finite FactorySoftTimeout: that is the only combination that detaches the factory, so an infinite ceiling would let a hung factory hold the per-key lock indefinitely. Validation rejects that combination.",
+                      "default": "-00:00:00.0010000"
+                    },
+                    "Duration": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets the cache entry duration. A positive value sets the entry's lifetime. A non-positive value (zero or negative, for example a BCL absolute expiration already in the past) is treated as \"expire immediately\": the write becomes an immediate eviction across every provider rather than throwing.",
+                      "default": "00:00:00"
+                    },
+                    "EagerRefreshThreshold": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "Gets the optional eager-refresh point as a fraction of Duration, exclusive between 0 and 1. When set, a fresh GetOrAddAsync hit past createdAt + Duration × threshold returns the cached value immediately and starts a non-blocking background refresh, deduplicated per key. Eager refresh and sliding expiration are not supported together and are rejected by the factory coordinator."
+                    },
+                    "FactoryHardTimeout": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets the absolute factory timeout. When this timeout fires, the coordinator cancels the factory and either serves a stale value or throws CacheFactoryTimeoutException.",
+                      "default": "-00:00:00.0010000"
+                    },
+                    "FactorySoftTimeout": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets how long a factory-backed read waits before returning a stale value and letting the factory continue in the background. Applies only when fail-safe is enabled and a stale reserve exists.",
+                      "default": "-00:00:00.0010000"
+                    },
+                    "FailSafeMaxDuration": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets the maximum duration from entry creation for which a stale value can be served when fail-safe activates. The coordinator applies max(Duration, FailSafeMaxDuration) so physical retention never ends before logical freshness.",
+                      "default": "1.00:00:00"
+                    },
+                    "FailSafeThrottleDuration": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets the throttle window applied after fail-safe activates. The coordinator restamps the stale reserve with a fresh logical lifetime of this duration, clamped to the entry's remaining physical lifetime (the earlier of now + FailSafeThrottleDuration and the physical expiry), so the throttle never extends physical retention. Within that window reads are served the last-known-good value as fresh, so the failing factory is not re-invoked until the window lapses.",
+                      "default": "00:00:30"
+                    },
+                    "IsFailSafeEnabled": {
+                      "type": "boolean",
+                      "description": "Gets a value indicating whether factory-backed cache operations can serve the physically retained stale value when the factory fails.",
+                      "default": false
+                    },
+                    "JitterMaxDuration": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets the maximum random duration added to Duration on each write to desynchronize the expiry of entries created together (anti-stampede): without it, a batch of entries written in the same burst all expire at the same instant and trigger a synchronized factory stampede on the next read wave. The actual offset is sampled uniformly in [0, JitterMaxDuration) per write and is applied to the entry's logical, physical, and eager spans alike, so it never breaks the physical >= logical invariant the engine relies on. Defaults to TimeSpan.Zero (no jitter). Must be zero or positive.",
+                      "default": "00:00:00"
+                    },
+                    "LockTimeout": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets how long a factory-backed read waits to acquire the per-key factory lock when no stale reserve is available to serve. Defaults to Timeout.InfiniteTimeSpan (wait until the in-flight factory releases the lock, matching the behavior of comparable caches). Provide a finite, positive value so a caller that cannot acquire the lock in time degrades to a miss (NoValue) instead of blocking, bounding tail latency when an in-flight factory is slow and no fail-safe reserve exists. When a stale reserve does exist and FactorySoftTimeout is finite, that soft timeout governs the wait instead and the caller is served the stale value on elapse.",
+                      "default": "-00:00:00.0010000"
+                    },
+                    "SkipCacheRead": {
+                      "type": "boolean",
+                      "description": "Gets a value indicating whether GetOrAddAsync must force-refresh: bypass the cached read on both tiers and always run the factory, then store the result subject to SkipMemoryCacheWrite and SkipDistributedCacheWrite. Hybrid-relevant: single-tier providers (the in-memory cache has only L1, Redis only L2) ignore it. Because no cached entry is read, no stale fail-safe reserve is loaded: a factory failure has nothing to fall back to and propagates even when IsFailSafeEnabled is set. Defaults to false.",
+                      "default": false
+                    },
+                    "SkipDistributedCacheRead": {
+                      "type": "boolean",
+                      "description": "Gets a value indicating whether the L2 (distributed) tier must not be read on a factory-backed GetOrAddAsync, so the read is served from the L1 (memory) tier when present and otherwise falls through to the factory without an L2 round-trip. This is the granular, per-tier counterpart to SkipCacheRead (which skips both reads) and mirrors FusionCache's SkipDistributedCacheRead. Hybrid-relevant: single-tier providers (the in-memory cache has only L1, Redis only L2) ignore it because there is only one tier, so nothing is skipped. A value or reserve found in L1 is still honored (including for fail-safe). Setting this together with SkipMemoryCacheRead reads neither tier and is equivalent to SkipCacheRead. Defaults to false.",
+                      "default": false
+                    },
+                    "SkipDistributedCacheWrite": {
+                      "type": "boolean",
+                      "description": "Gets a value indicating whether the value must not be written to the L2 (distributed) tier. Hybrid-relevant: single-tier providers (the in-memory cache has only L1, Redis only L2) ignore it. When set on a factory-backed read, the freshly produced value is written to L1 only; the L2 mirror and its peer invalidation publish are skipped (useful for a node-local value that should not be shared). Defaults to false.",
+                      "default": false
+                    },
+                    "SkipMemoryCacheRead": {
+                      "type": "boolean",
+                      "description": "Gets a value indicating whether the L1 (memory) tier must not be read on a factory-backed GetOrAddAsync, so the read is served from (or refreshed against) the L2 (distributed) tier instead. This is the granular, per-tier counterpart to SkipCacheRead (which skips both reads) and mirrors FusionCache's SkipMemoryCacheRead. Hybrid-relevant: single-tier providers (the in-memory cache has only L1, Redis only L2) ignore it because there is only one tier, so nothing is skipped. Unlike SkipCacheRead, a value read from L2 is still honored, so an existing L2 reserve remains available for fail-safe. Setting this together with SkipDistributedCacheRead reads neither tier and is equivalent to SkipCacheRead. Defaults to false.",
+                      "default": false
+                    },
+                    "SkipMemoryCacheWrite": {
+                      "type": "boolean",
+                      "description": "Gets a value indicating whether the value must not be written to the L1 (memory) tier. Hybrid-relevant: single-tier providers (the in-memory cache has only L1, Redis only L2) ignore it. When set on a factory-backed read, the freshly produced value is fanned to L2 only; L1 stays untouched (useful for a large value that should not occupy process memory). Defaults to false.",
+                      "default": false
+                    },
+                    "SlidingExpiration": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets the optional idle window for sliding expiration. When set, value-returning reads push the logical expiration to the earlier of now + SlidingExpiration and createdAt + Duration; values greater than or equal to Duration therefore behave like a fixed duration. Sliding expiration and fail-safe are not supported together in this version and are rejected by the factory coordinator."
+                    },
+                    "Tags": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Gets the optional invalidation tags persisted with the entry. Tagged entries can later be removed in one call with RemoveByTagAsync. When set on a factory-backed read, call-provided tags win over the tags carried by an existing entry; when null, an existing entry's tags are carried forward unchanged. Each tag must be non-empty, and both the tag count and each tag's UTF-8 byte length must fit in an unsigned 16-bit value (provider envelope limits); violations are rejected with an ArgumentException before anything is written."
+                    },
+                    "UseDistributedFactoryLock": {
+                      "type": "boolean",
+                      "description": "Gets a value indicating whether the factory for this entry is additionally guarded by a distributed lock so that, across nodes sharing the same store, only one node runs the factory for the key while the others coordinate through the lock and re-check the shared store (multi-node stampede protection). Off by default and adds zero cost when disabled. Opt-in per entry; requires a registered ICacheFactoryLockProvider. Enabling it without one fails the factory-backed read with an InvalidOperationException naming the adapter package (Headless.Caching.DistributedLocks) rather than silently degrading to single-node behavior.",
+                      "default": false
+                    }
+                  }
+                },
+                "KeyPrefix": {
+                  "type": "string",
+                  "description": "Gets or sets the string prepended to every cache key before it is sent to the backing store, providing a simple namespace to isolate this instance's keys from other consumers of the same store. Defaults to an empty string (no prefix).",
+                  "default": ""
+                },
+                "ReadMode": {
+                  "type": "string",
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "None",
+                        "FireAndForget",
+                        "PreferMaster",
+                        "DemandMaster",
+                        "PreferReplica",
+                        "DemandReplica",
+                        "NoRedirect",
+                        "NoScriptCache",
+                        "CommandRetryAlways",
+                        "CommandRetryConnection",
+                        "CommandRetryReadOnly",
+                        "CommandRetryWriteChecked",
+                        "CommandRetryWriteLastWins",
+                        "CommandRetryWriteAccumulating",
+                        "CommandRetryServerAdmin",
+                        "CommandRetryNever"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^(None|FireAndForget|PreferMaster|DemandMaster|PreferReplica|DemandReplica|NoRedirect|NoScriptCache|CommandRetryAlways|CommandRetryConnection|CommandRetryReadOnly|CommandRetryWriteChecked|CommandRetryWriteLastWins|CommandRetryWriteAccumulating|CommandRetryServerAdmin|CommandRetryNever)(,\\s*(None|FireAndForget|PreferMaster|DemandMaster|PreferReplica|DemandReplica|NoRedirect|NoScriptCache|CommandRetryAlways|CommandRetryConnection|CommandRetryReadOnly|CommandRetryWriteChecked|CommandRetryWriteLastWins|CommandRetryWriteAccumulating|CommandRetryServerAdmin|CommandRetryNever))*$"
+                    }
+                  ],
+                  "description": "Gets or sets the StackExchange.Redis command flags applied to all read operations (for example CommandFlags.PreferReplica to route reads to replicas). Defaults to CommandFlags.None (primary node reads).",
+                  "default": "None"
+                },
+                "TagMarkerRefreshWindow": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long a Family-2 tag/clear invalidation marker fetched from Redis is reused from the process-local marker cache before it is re-fetched on the next read that needs it.",
+                  "default": "00:00:02"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Caching.RedisCacheOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

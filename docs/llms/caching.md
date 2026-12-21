@@ -64,7 +64,7 @@ Install `Headless.Caching.Abstractions` and one provider package. Register every
 | Named | `AddNamed(name, i => i.Use{InMemory,Redis,Hybrid}(...))` | Any number, each with a unique, non-reserved name and exactly one provider. Each has its own options; a Redis instance can have its own multiplexer. |
 | Cross-cutting | `UseDistributedFactoryLock`, `UseBclCache`, `UseOutputCache`, `Use*Backplane` | Optional. |
 
-- `UseInMemory`, `UseRedis`, and `UseHybrid` each take `Action<TOptions>`, `Action<TOptions, IServiceProvider>`, or `IConfiguration`. `UseInMemory` and `UseHybrid` also take no arguments. A named instance binds its options per name, the `IConfiguration` shape included.
+- `UseInMemory`, `UseRedis`, and `UseHybrid` (plus `AddMemoryTier`, `AddRedisTier`, and `UseDistributedFactoryLock`) each have a parameterless overload that binds their canonical `Headless:Caching:{Provider}` section (and `Headless:Caching:{Provider}:{name}` for named instances, without inheriting default values), alongside `Action<TOptions>`, `Action<TOptions, IServiceProvider>`, and `IConfiguration` overloads. Each provider ships a generated `ConfigurationSchema.json` for IDE completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 - Resolve a named instance with `ICacheProvider.GetCache(name)`, or `GetCacheOrNull(name)`, or as a keyed `ICache`. `ICacheProvider.RegisteredNames` lists the `AddNamed` names only, so validate an outside name against it before you resolve.
 - The tiers stay reachable by role through `ICacheProvider` under `CacheConstants.MemoryCacheProvider`, `CacheConstants.RemoteCacheProvider`, and `CacheConstants.HybridCacheProvider`.
 

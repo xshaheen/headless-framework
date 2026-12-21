@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Tus.Internal;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -194,8 +195,15 @@ internal sealed partial class TusExpiredUploadsCleanupService(
 /// Options for the job that removes expired incomplete uploads and finished uploads past their retention deadline.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class TusExpiredUploadsCleanupOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for TUS expired-uploads cleanup options
+    /// (<c>Headless:Tus:ExpiredUploadsCleanup</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Tus:ExpiredUploadsCleanup";
+
     /// <summary>Whether this host runs the cleanup job.</summary>
     /// <remarks>
     /// Defaults to <see langword="true"/>. Turn it off on hosts that should not sweep the store, for example

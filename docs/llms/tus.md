@@ -316,6 +316,8 @@ public sealed class VideoProcessor(ITusUploads uploads, ICurrentTenant currentTe
 
 ### Configuration
 
+`Headless.Tus` ships a generated `ConfigurationSchema.json` for `Headless:Tus:Endpoints` (`TusUploadEndpointOptions.SectionPath`; named endpoints bind `Headless:Tus:Endpoints:{name}` via `AddUploadEndpoint(name)`) and `Headless:Tus:ExpiredUploadsCleanup` (`TusExpiredUploadsCleanupOptions.SectionPath`, bound via parameterless `ConfigureExpiredUploadsCleanup()`); see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
+
 `TusUploadEndpointOptions`, one instance per endpoint, validated at startup:
 
 | Option | Default | Notes |
@@ -334,7 +336,7 @@ public sealed class VideoProcessor(ITusUploads uploads, ICurrentTenant currentTe
 
 No list may hold a blank entry. The options are read on every request and are not stored with an upload, so a change also applies to uploads in progress. `FinishedUploadRetention` is the exception: it is read when an upload finishes, and the deadline is stored with that upload.
 
-`TusExpiredUploadsCleanupOptions`, set through `tus.ConfigureExpiredUploadsCleanup(options => ...)`:
+`TusExpiredUploadsCleanupOptions`, set through `tus.ConfigureExpiredUploadsCleanup()` (binds `Headless:Tus:ExpiredUploadsCleanup`), `tus.ConfigureExpiredUploadsCleanup(IConfiguration)`, or `tus.ConfigureExpiredUploadsCleanup(options => ...)`:
 
 | Option | Default | Notes |
 | --- | --- | --- |
@@ -351,7 +353,7 @@ No list may hold a blank entry. The options are read on every request and are no
 
 #### Upload endpoints
 
-- **Declare.** `tus.AddUploadEndpoint(options => ...)` declares the default endpoint, `tus.AddUploadEndpoint("videos", options => ...)` a named one. Each takes an `IConfiguration` section, an `Action<TusUploadEndpointOptions>`, or an `Action<TusUploadEndpointOptions, IServiceProvider>`. Names compare by ordinal. Declaring one twice throws `InvalidOperationException`.
+- **Declare.** `tus.AddUploadEndpoint()` declares the default endpoint (binding `Headless:Tus:Endpoints`), and `tus.AddUploadEndpoint("videos")` declares a named one (binding `Headless:Tus:Endpoints:videos` without inheriting defaults). Each also takes an `IConfiguration` section, an `Action<TusUploadEndpointOptions>`, or an `Action<TusUploadEndpointOptions, IServiceProvider>`. Names compare by ordinal. Declaring one twice throws `InvalidOperationException`.
 - **Shape.** The returned builder takes `OwnedBy(...)`, synchronous or `ValueTask`-returning, `ValidateWith<TValidator>()`, `AuthorizeWith<TAuthorizer>()`, `ObserveWith<TObserver>()`, and `OnFinishWith<THandler>()` any number of times, and `AllowTenantless()`. A validator or authorizer resolves from the request's services, so it may depend on scoped services. An observer or a finish handler resolves from a scope created for each call ([Removal observers](#removal-observers), [Finish handlers](#finish-handlers)). An unregistered validator, authorizer, observer, or finish handler type is registered as scoped.
 - **Map.** `app.MapHeadlessTus("/files")` maps the default endpoint, `app.MapHeadlessTus("/videos", "videos")` a named one. An upload's URL is the pattern plus its file id. The pattern may hold other route parameters, such as `{workspaceId}`, but not one named `TusFileId`. The call returns `IEndpointConventionBuilder` for `RequireAuthorization(...)` and `RequireCors(...)`. A declared endpoint serves nothing until it is mapped.
 - **Mapping fails fast.** `MapHeadlessTus` throws `InvalidOperationException` when `AddHeadlessTus` was not called, the endpoint was not declared, the endpoint has no `OwnedBy` and no `ICurrentUser` is registered, or the endpoint sets `FinishedUploadRetention` on a store that does not implement `ITusUploadLifecycleStore`.
@@ -775,7 +777,7 @@ app.Run();
 
 Create the container as a deploy step: `dotnet MyApp.dll resources provision -k AzureBlob`. The kind's constant is `SetupTusAzure.ContainerResourceKind`.
 
-`UseAzure` takes an `IConfiguration` section, an `Action<TusAzureStoreOptions>`, or an `Action<TusAzureStoreOptions, IServiceProvider>`. It needs a `BlobServiceClient` in DI, uses an `ITusAzureBlobHttpHeadersProvider` or `ITusFileIdProvider` the application registered, adds `IHttpContextAccessor`, and registers the `AzureBlob` provisioner named after `ContainerName`.
+`UseAzure` has a parameterless overload that binds `Headless:Tus:Azure` (`TusAzureStoreOptions.SectionPath`), plus `IConfiguration`, `Action<TusAzureStoreOptions>`, and `Action<TusAzureStoreOptions, IServiceProvider>` overloads. `Headless.Tus.Azure` ships a generated `ConfigurationSchema.json` for IDE completion. It needs a `BlobServiceClient` in DI, uses an `ITusAzureBlobHttpHeadersProvider` or `ITusFileIdProvider` the application registered, adds `IHttpContextAccessor`, and registers the `AzureBlob` provisioner named after `ContainerName`.
 
 A store you construct yourself goes through `UseStore`, with no provisioner and no per-tenant layout. Pass it `httpContextAccessor` to read each blob once per tus request:
 
@@ -929,7 +931,7 @@ app.Run();
 }
 ```
 
-`UseCloudflareR2` takes an `IConfiguration` section, an `Action<TusCloudflareR2StoreOptions>`, or an `Action<TusCloudflareR2StoreOptions, IServiceProvider>`. It leaves `IAmazonS3` unregistered in DI so hosts using AWS S3 elsewhere do not collide, honors an application-registered `ITusS3ObjectHeadersProvider` or `ITusFileIdProvider`, adds `IHttpContextAccessor`, and registers the `S3Bucket` provisioner named after `Bucket`.
+`UseCloudflareR2` has a parameterless overload that binds `Headless:Tus:CloudflareR2` (`TusCloudflareR2StoreOptions.SectionPath`), plus `IConfiguration`, `Action<TusCloudflareR2StoreOptions>`, and `Action<TusCloudflareR2StoreOptions, IServiceProvider>` overloads. `Headless.Tus.CloudflareR2` ships a generated `ConfigurationSchema.json` for IDE completion. It leaves `IAmazonS3` unregistered in DI so hosts using AWS S3 elsewhere do not collide, honors an application-registered `ITusS3ObjectHeadersProvider` or `ITusFileIdProvider`, adds `IHttpContextAccessor`, and registers the `S3Bucket` provisioner named after `Bucket`.
 
 **Verify:** Create the R2 bucket out of band first (Cloudflare dashboard, Wrangler, or Terraform). `dotnet MyApp.dll resources provision -k S3Bucket` and `resources verify -k S3Bucket` both verify bucket reachability via `ListObjectsV2(MaxKeys = 1)` without calling `PutBucket`, and `resources delete -k S3Bucket` purges store objects without calling `DeleteBucket`. Until the bucket exists, a started host's readiness endpoint reports the `warmup` check `Unhealthy` naming it. Invalid `TusCloudflareR2StoreOptions` fail host start with `OptionsValidationException`.
 
@@ -983,7 +985,7 @@ builder.Services.AddHeadlessTus(tus =>
 
 Create the bucket as a deploy step: `dotnet MyApp.dll resources provision -k S3Bucket`. The kind's constant is `SetupTusS3.BucketResourceKind`.
 
-`UseS3` takes an `IConfiguration` section, an `Action<TusS3StoreOptions>`, or an `Action<TusS3StoreOptions, IServiceProvider>`. It resolves `IAmazonS3` from DI and does not configure it, uses an `ITusS3ObjectHeadersProvider` or `ITusFileIdProvider` the application registered, adds `IHttpContextAccessor`, and registers the `S3Bucket` provisioner named after `Bucket`. A store you construct, `new TusS3Store(s3, options, objectHeadersProvider, fileIdProvider, loggerFactory, timeProvider, httpContextAccessor)`, goes through `UseStore` with no provisioner and no per-tenant layout. Every parameter after `options` is optional, and invalid options throw `ValidationException`.
+`UseS3` has a parameterless overload that binds `Headless:Tus:S3` (`TusS3StoreOptions.SectionPath`), plus `IConfiguration`, `Action<TusS3StoreOptions>`, and `Action<TusS3StoreOptions, IServiceProvider>` overloads. `Headless.Tus.S3` ships a generated `ConfigurationSchema.json` for IDE completion. It resolves `IAmazonS3` from DI and does not configure it, uses an `ITusS3ObjectHeadersProvider` or `ITusFileIdProvider` the application registered, adds `IHttpContextAccessor`, and registers the `S3Bucket` provisioner named after `Bucket`. A store you construct, `new TusS3Store(s3, options, objectHeadersProvider, fileIdProvider, loggerFactory, timeProvider, httpContextAccessor)`, goes through `UseStore` with no provisioner and no per-tenant layout. Every parameter after `options` is optional, and invalid options throw `ValidationException`.
 
 **Verify:** For S3 / S3-compatible servers, `dotnet MyApp.dll resources provision -k S3Bucket` creates the bucket and reports `Ok`, and `resources verify -k S3Bucket` exits `0`. For `Provider = TusS3Provider.R2`, create the bucket out of band first (Cloudflare dashboard, Wrangler, or Terraform); `resources provision -k S3Bucket` and `resources verify -k S3Bucket` both verify bucket reachability via `ListObjectsV2(MaxKeys = 1)` without calling `PutBucket`, and `resources delete -k S3Bucket` purges store objects without calling `DeleteBucket`. Until the bucket exists, a started host's readiness endpoint reports the `warmup` check `Unhealthy` naming it. Invalid `TusS3StoreOptions` fail host start with `OptionsValidationException`.
 
@@ -1132,7 +1134,7 @@ app.Run();
 
 Create the folder as a deploy step: `dotnet MyApp.dll resources provision -k TusDirectory`. The kind's constant is `SetupTusFileSystem.DirectoryResourceKind`. A development or test host can call `services.AddDeployStepsOnStartup()` instead.
 
-`UseFileSystem` takes an `IConfiguration` section, an `Action<TusFileSystemStoreOptions>`, or an `Action<TusFileSystemStoreOptions, IServiceProvider>`. It uses an `ITusFileIdProvider` or `ITusFileLockProvider` the application registered (`UseDistributedLocks` registers the second), adds `IHttpContextAccessor`, and registers the `TusDirectory` provisioner named after `BaseDirectoryPath`. A store you construct, `new TusFileSystemStore(options, fileIdProvider, fileLockProvider, loggerFactory, timeProvider, httpContextAccessor)`, goes through `UseStore` with no provisioner and no per-tenant folders. Every parameter after `options` is optional, and invalid options throw `ValidationException`.
+`UseFileSystem` has a parameterless overload that binds `Headless:Tus:FileSystem` (`TusFileSystemStoreOptions.SectionPath`), plus `IConfiguration`, `Action<TusFileSystemStoreOptions>`, and `Action<TusFileSystemStoreOptions, IServiceProvider>` overloads. `Headless.Tus.FileSystem` ships a generated `ConfigurationSchema.json` for IDE completion. It uses an `ITusFileIdProvider` or `ITusFileLockProvider` the application registered (`UseDistributedLocks` registers the second), adds `IHttpContextAccessor`, and registers the `TusDirectory` provisioner named after `BaseDirectoryPath`. A store you construct, `new TusFileSystemStore(options, fileIdProvider, fileLockProvider, loggerFactory, timeProvider, httpContextAccessor)`, goes through `UseStore` with no provisioner and no per-tenant folders. Every parameter after `options` is optional, and invalid options throw `ValidationException`.
 
 **Verify:** `dotnet MyApp.dll resources provision -k TusDirectory` reports `Ok`, and `resources verify -k TusDirectory` exits `0`. Until the folder exists and the host can write to it, a started host's readiness endpoint reports the `warmup` check `Unhealthy` naming the folder. Invalid `TusFileSystemStoreOptions` fail the host start with `OptionsValidationException`.
 

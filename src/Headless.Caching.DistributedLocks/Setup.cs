@@ -4,6 +4,7 @@ using Headless.Checks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Caching;
 
@@ -20,7 +21,11 @@ public static class SetupCachingDistributedLocks
         /// Requires a distributed lock provider to be registered (for example via the
         /// <c>Headless.DistributedLocks.*</c> setup builders).
         /// </summary>
-        /// <param name="setupAction">Optional configuration for <see cref="CacheFactoryLockOptions"/>.</param>
+        /// <param name="setupAction">
+        /// Optional configuration for <see cref="CacheFactoryLockOptions"/>. When <see langword="null"/>, options are
+        /// bound from the <see cref="CacheFactoryLockOptions.SectionPath"/> (<c>Headless:Caching:DistributedLocks</c>)
+        /// configuration section when <see cref="IConfiguration"/> is registered in DI.
+        /// </param>
         /// <returns>The setup builder for chaining.</returns>
         public HeadlessCachingSetupBuilder UseDistributedFactoryLock(
             Action<CacheFactoryLockOptions>? setupAction = null
@@ -30,7 +35,15 @@ public static class SetupCachingDistributedLocks
             {
                 if (setupAction is null)
                 {
-                    services.AddOptions<CacheFactoryLockOptions, CacheFactoryLockOptionsValidator>();
+                    services
+                        .AddOptions<CacheFactoryLockOptions, CacheFactoryLockOptionsValidator>()
+                        .Configure<IServiceProvider>(
+                            static (options, sp) =>
+                                sp.GetService<IConfiguration>()
+                                    ?.GetSection(CacheFactoryLockOptions.SectionPath)
+                                    .Bind(options)
+                        )
+                        .TrackConfigurationSection(CacheFactoryLockOptions.SectionPath);
                 }
                 else
                 {

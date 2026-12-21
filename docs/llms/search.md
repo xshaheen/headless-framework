@@ -177,6 +177,8 @@ Deploy the function with `dotnet MyApp.dll resources provision` (or `deploy`). A
 
 ### Configuration
 
+Canonical section `Headless:Search:PostgreSql` (`PostgreSqlSearchOptions.SectionPath`). Parameterless `UsePostgreSql()` binds this section when `IConfiguration` is registered and falls back to the shared connection from `AddPostgreSqlSql(...)` when `ConnectionString` is unset. Ships a generated `ConfigurationSchema.json` for IDE completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
+
 | Option | Default | Notes |
 | --- | --- | --- |
 | `ConnectionString` | required | The database that receives the function. |

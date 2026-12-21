@@ -1,13 +1,21 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Caching;
 
 /// <summary>Options for the distributed factory-lock adapter bridging caching to <c>IDistributedLock</c>.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class CacheFactoryLockOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for distributed cache factory-lock options
+    /// (<c>Headless:Caching:DistributedLocks</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Caching:DistributedLocks";
+
     /// <summary>
     /// The prefix prepended to the cache key to form the distributed lock resource name. Defaults to
     /// <c>"cache:factory:"</c>; override it to namespace the cache locks away from other lock consumers

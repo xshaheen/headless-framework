@@ -48,7 +48,11 @@ public static class SetupHybridCache
         /// Uses the hybrid cache as the default (unkeyed) <see cref="ICache"/>, composing the local and
         /// remote tiers registered in the same setup (see the class-level remarks for the full recipe).
         /// </summary>
-        /// <param name="setupAction">Optional configuration for <see cref="HybridCacheOptions"/>.</param>
+        /// <param name="setupAction">
+        /// Optional configuration for <see cref="HybridCacheOptions"/>. When <see langword="null"/>, options are
+        /// bound from the <see cref="HybridCacheOptions.SectionPath"/> (<c>Headless:Caching:Hybrid</c>)
+        /// configuration section when <see cref="IConfiguration"/> is registered in DI.
+        /// </param>
         /// <returns>The setup builder for chaining.</returns>
         public HeadlessCachingSetupBuilder UseHybrid(Action<HybridCacheOptions>? setupAction = null)
         {
@@ -56,7 +60,15 @@ public static class SetupHybridCache
             {
                 if (setupAction is null)
                 {
-                    services.AddOptions<HybridCacheOptions, HybridCacheOptionsValidator>();
+                    services
+                        .AddOptions<HybridCacheOptions, HybridCacheOptionsValidator>()
+                        .Configure<IServiceProvider>(
+                            static (options, sp) =>
+                                sp.GetService<IConfiguration>()
+                                    ?.GetSection(HybridCacheOptions.SectionPath)
+                                    .Bind(options)
+                        )
+                        .TrackConfigurationSection(HybridCacheOptions.SectionPath);
                 }
                 else
                 {
@@ -280,6 +292,34 @@ public static class SetupHybridCacheNamed
 {
     extension(HeadlessCacheInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses the hybrid cache for this named instance, binding <see cref="HybridCacheOptions"/> from the
+        /// <c>Headless:Caching:Hybrid:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder for chaining.</returns>
+        public HeadlessCacheInstanceBuilder UseHybrid()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(HybridCacheOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<HybridCacheOptions, HybridCacheOptionsValidator>(sectionPath, name);
+                services.Configure<HybridCacheOptions>(name, options =>
+                {
+                    options.CacheName = name;
+
+                    // Framework-owned routing identity: applied after section binding (registered above), so a
+                    // user attempt to override CacheName in configuration never wins the routing decision.
+                    options.InvalidationRoutingName = name;
+                });
+                SetupHybridCache.AddNamedCacheCore(services, name);
+            });
+
+            return instance;
+        }
+
         /// <summary>
         /// Uses the hybrid cache for this named instance, resolvable as a keyed <see cref="ICache"/> service
         /// or through <see cref="ICacheProvider"/>. Tiers are resolved per

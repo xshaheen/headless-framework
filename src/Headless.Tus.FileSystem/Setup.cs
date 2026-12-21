@@ -26,6 +26,27 @@ public static class SetupTusFileSystem
     extension(HeadlessTusSetupBuilder setup)
     {
         /// <summary>
+        /// Uses <see cref="TusFileSystemStore"/> as the host's tus store, binding
+        /// <see cref="TusFileSystemStoreOptions"/> from the
+        /// <see cref="TusFileSystemStoreOptions.SectionPath"/> (<c>Headless:Tus:FileSystem</c>) configuration
+        /// section and validating it at startup.
+        /// </summary>
+        /// <returns>The builder for chaining.</returns>
+        /// <remarks><inheritdoc cref="UseFileSystem(HeadlessTusSetupBuilder, IConfiguration)" path="/remarks"/></remarks>
+        public HeadlessTusSetupBuilder UseFileSystem()
+        {
+            setup.RegisterStore<TusFileSystemStore>(static services =>
+            {
+                services.Configure<TusFileSystemStoreOptions, TusFileSystemStoreOptionsValidator>(
+                    TusFileSystemStoreOptions.SectionPath
+                );
+                _AddStoreCore(services);
+            });
+
+            return setup;
+        }
+
+        /// <summary>
         /// Uses <see cref="TusFileSystemStore"/> as the host's tus store, with options bound from
         /// <paramref name="configuration"/> and validated at startup.
         /// </summary>
