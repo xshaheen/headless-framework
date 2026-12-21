@@ -310,7 +310,7 @@ public sealed class JobRequeueTests : TestBase
     }
 
     [Fact]
-    public async Task occurrence_whose_definition_is_missing_is_not_found_and_unchanged()
+    public async Task occurrence_whose_definition_was_removed_is_cascaded_and_requeue_is_not_found()
     {
         var (store, _) = _Create();
         var definition = _Definition(CronOverlapPolicy.Skip);
@@ -323,10 +323,7 @@ public sealed class JobRequeueTests : TestBase
             .Should()
             .Be(JobRequeueOutcome.NotFound);
 
-        (await store.GetAllCronJobOccurrencesAsync(x => x.Id == occurrence.Id, AbortToken))
-            .Single()
-            .Status.Should()
-            .Be(JobStatus.Failed);
+        (await store.GetAllCronJobOccurrencesAsync(x => x.Id == occurrence.Id, AbortToken)).Should().BeEmpty();
     }
 
     [Fact]

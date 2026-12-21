@@ -15,12 +15,18 @@ public static class SetupConsulDiscovery
     extension(HeadlessDashboardSetupBuilder dashboard)
     {
         /// <summary>
-        /// Enables Consul-based node discovery for the Headless dashboard using default options.
+        /// Enables Consul-based node discovery for the Headless dashboard, binding <see cref="ConsulDiscoveryOptions"/>
+        /// from the <see cref="ConsulDiscoveryOptions.SectionPath"/> (<c>Headless:Dashboard:Consul</c>) configuration
+        /// section when <see cref="IConfiguration"/> is registered, or using defaults.
         /// </summary>
         /// <returns>The same builder for chaining.</returns>
         public HeadlessDashboardSetupBuilder UseConsulDiscovery()
         {
-            return dashboard.UseConsulDiscovery(static _ => { });
+            dashboard
+                .Services.AddOptions<ConsulDiscoveryOptions>()
+                .BindOptionalSection(ConsulDiscoveryOptions.SectionPath);
+
+            return _AddConsulDiscovery(dashboard);
         }
 
         /// <summary>

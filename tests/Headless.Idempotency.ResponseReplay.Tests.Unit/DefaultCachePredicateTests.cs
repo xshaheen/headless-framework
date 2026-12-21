@@ -25,6 +25,56 @@ public sealed class DefaultCachePredicateTests
         DefaultCachePredicate.Instance(_Context(status)).Should().BeTrue();
     }
 
+    // ── Cache-Control no-store / private and Set-Cookie: never cached ─────
+
+    [Theory]
+    [InlineData(200, "no-store")]
+    [InlineData(201, "private")]
+    [InlineData(200, "NO-STORE")]
+    [InlineData(200, "public, max-age=60, no-store")]
+    [InlineData(200, "private=\"X-Internal\"")]
+    [InlineData(422, "no-store")]
+    public void should_return_false_when_cache_control_forbids_storing(int status, string cacheControl)
+    {
+        var ctx = _Context(status);
+        ctx.Response.Headers.CacheControl = cacheControl;
+
+        DefaultCachePredicate.Instance(ctx).Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_return_false_when_one_of_several_cache_control_values_forbids_storing()
+    {
+        var ctx = _Context(200);
+        ctx.Response.Headers.Append("Cache-Control", "max-age=60");
+        ctx.Response.Headers.Append("Cache-Control", "no-store");
+
+        DefaultCachePredicate.Instance(ctx).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(200)]
+    [InlineData(409)]
+    public void should_return_false_when_response_sets_a_cookie(int status)
+    {
+        var ctx = _Context(status);
+        ctx.Response.Cookies.Append("refresh", "r1");
+
+        DefaultCachePredicate.Instance(ctx).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("no-cache")]
+    [InlineData("public, max-age=60")]
+    [InlineData("must-revalidate")]
+    public void should_return_true_for_2xx_when_cache_control_allows_storing(string cacheControl)
+    {
+        var ctx = _Context(200);
+        ctx.Response.Headers.CacheControl = cacheControl;
+
+        DefaultCachePredicate.Instance(ctx).Should().BeTrue();
+    }
+
     // ── 4xx cacheable: 400, 405, 409, 410, 411, 412, 413, 414, 415, 416, 422, 451 ──
 
     [Theory]

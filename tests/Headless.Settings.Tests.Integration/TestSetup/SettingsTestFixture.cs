@@ -2,13 +2,11 @@
 
 using Headless.Encryption;
 using Headless.Hosting;
+using Headless.Testing.Database;
 using Headless.Testing.Testcontainers;
-using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
-using Respawn;
-using Respawn.Graph;
 using StackExchange.Redis;
 using Testcontainers.Redis;
 
@@ -24,7 +22,7 @@ public sealed class SettingsTestFixture : ICollectionFixture<SettingsTestFixture
 
     private NpgsqlConnection SqlConnection { get; set; } = null!;
 
-    private Respawner Respawner { get; set; } = null!;
+    private DatabaseReset DatabaseReset { get; set; } = null!;
 
     public string RedisConnectionString { get; private set; } = null!;
 
@@ -59,14 +57,7 @@ public sealed class SettingsTestFixture : ICollectionFixture<SettingsTestFixture
         await SqlConnection.OpenAsync();
         await _RunMigrationAsync();
         await _ProvisionEncryptionAsync();
-        Respawner = await Respawner.CreateAsync(
-            SqlConnection,
-            new RespawnerOptions
-            {
-                TablesToIgnore = [new Table(HistoryRepository.DefaultTableName)],
-                DbAdapter = DbAdapter.Postgres,
-            }
-        );
+        DatabaseReset = await DatabaseReset.CreateAsync(SqlConnection);
     }
 
     private async Task _InitializeRedisAsync()
@@ -77,7 +68,7 @@ public sealed class SettingsTestFixture : ICollectionFixture<SettingsTestFixture
 
     public async Task ResetAsync()
     {
-        await Task.WhenAll(Respawner.ResetAsync(SqlConnection), _redisContainer.FlushAllAsync())
+        await Task.WhenAll(DatabaseReset.ResetAsync(SqlConnection), _redisContainer.FlushAllAsync())
             .WithAggregatedExceptions();
     }
 

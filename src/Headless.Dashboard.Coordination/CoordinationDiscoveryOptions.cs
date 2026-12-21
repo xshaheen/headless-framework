@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Dashboard.Coordination;
 
@@ -10,8 +11,12 @@ namespace Headless.Dashboard.Coordination;
 /// used to discover peer nodes.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class CoordinationDiscoveryOptions
 {
+    /// <summary>The canonical configuration section path for Coordination discovery options (<c>Headless:Dashboard:Coordination</c>).</summary>
+    public const string SectionPath = "Headless:Dashboard:Coordination";
+
     /// <summary>Default key in <c>NodeDescriptor.Endpoints</c> used to publish and read dashboard addresses.</summary>
     public const string DefaultEndpointKey = "headless.dashboard";
 

@@ -44,6 +44,8 @@ A feature that registers its own health checks, such as Jobs or Messaging, adds 
 | `ViewPolicy`, `OperatePolicy` | the shell's | As for every module. |
 | `ChangePageSize` | 200 | The most node changes one live read returns, 1 to 1000. |
 
+`AddCluster()` binds `Headless:Cluster:Dashboard` (`ClusterDashboardOptions.SectionPath`) when `IConfiguration` is registered, or uses defaults. `Headless.Cluster.Dashboard` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion).
+
 `AddCluster(Action<ClusterDashboardOptions>)`, `AddCluster(Action<ClusterDashboardOptions, IServiceProvider>)`, and `AddCluster(IConfiguration)` configure them.
 
 ## Object kinds and topics

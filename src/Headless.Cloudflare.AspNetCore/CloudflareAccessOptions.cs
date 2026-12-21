@@ -4,6 +4,7 @@ using System.Net;
 using System.Security.Claims;
 using System.Text.RegularExpressions;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Microsoft.AspNetCore.Authentication;
 
 namespace Headless.Cloudflare;
@@ -18,8 +19,16 @@ namespace Headless.Cloudflare;
 /// <see cref="AllowedAudiences"/>, has not expired, and is an application token (<c>type</c> is <c>app</c>).
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class CloudflareAccessOptions : AuthenticationSchemeOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Cloudflare Access authentication options
+    /// (<c>Headless:Cloudflare:Access</c>). Default scheme registrations bind this section; named scheme registrations
+    /// bind <c>Headless:Cloudflare:Access:{authenticationScheme}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Cloudflare:Access";
+
     /// <summary>The default <see cref="MaxTokenLength"/>: 16,384 characters.</summary>
     public const int DefaultMaxTokenLength = 16 * 1024;
 

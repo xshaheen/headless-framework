@@ -23,7 +23,8 @@ public sealed class SqlServerDialectConformanceTests(SqlServerTestFixture fixtur
                 [Flag] bit NULL,
                 [Id] uniqueidentifier NULL,
                 [Stamp] datetimeoffset(7) NULL,
-                [Owner] nvarchar(64) NULL
+                [Owner] nvarchar(64) NULL,
+                [Payload] nvarchar(max) NULL
             );
             """;
     }

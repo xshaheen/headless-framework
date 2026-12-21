@@ -3,27 +3,17 @@
 using System.Globalization;
 using System.Text;
 using BenchmarkDotNet.Attributes;
-using Headless.Testing.AspNetCore;
+using Headless.Testing.Database;
 using Npgsql;
-using Respawn;
 using Testcontainers.PostgreSql;
 
 namespace Headless.Testing.Benchmarks;
-
-public enum ResetAdapter
-{
-    /// <summary>Respawn's own PostgreSQL adapter: one truncate of every table.</summary>
-    Postgres,
-
-    /// <summary><see cref="HeadlessDbAdapter.PostgresDirtyTables"/>: a truncate of the tables holding rows.</summary>
-    PostgresDirtyTables,
-}
 
 /// <summary>
 /// One <see cref="DatabaseReset.ResetAsync"/> on a 150-table schema shaped like an application's: every table has a
 /// primary key, a secondary index, and a text column that can spill to TOAST, and the last 100 tables each reference an
 /// earlier one. Before each reset the iteration setup writes one row into <see cref="DirtyTables"/> tables, as a test
-/// would; 3 is a typical integration test, 150 the worst case for the dirty-tables adapter.
+/// would; 3 is a typical integration test, 150 the worst case for dirty-table strategies.
 /// </summary>
 #pragma warning disable CA1001 // BenchmarkDotNet owns the lifecycle: GlobalCleanup disposes the connection and the token source.
 [InvocationCount(1, 1)] // Each reset needs the rows its iteration setup wrote, under every job, --job included.
@@ -41,12 +31,14 @@ public class DatabaseResetBenchmarks
     private DatabaseReset _reset = null!;
     private string _writeSql = null!;
 
-    // DatabaseReset falls back to the xUnit test's token when given one that cannot cancel; outside a test run there
-    // is none, so the benchmark passes a live token of its own.
     private readonly CancellationTokenSource _cancellation = new();
 
-    [Params(ResetAdapter.Postgres, ResetAdapter.PostgresDirtyTables)]
-    public ResetAdapter Adapter { get; set; }
+    [Params(
+        PostgreSqlResetStrategy.ReplicaDelete,
+        PostgreSqlResetStrategy.DirtyTruncate,
+        PostgreSqlResetStrategy.OrderedDelete
+    )]
+    public PostgreSqlResetStrategy Strategy { get; set; }
 
     [Params(0, 3, 30, 150)]
     public int DirtyTables { get; set; }
@@ -73,11 +65,7 @@ public class DatabaseResetBenchmarks
 
         _reset = await DatabaseReset.CreateAsync(
             _connection,
-            new DatabaseResetOptions
-            {
-                DbAdapter =
-                    Adapter == ResetAdapter.Postgres ? DbAdapter.Postgres : HeadlessDbAdapter.PostgresDirtyTables,
-            },
+            new DatabaseResetOptions { PostgreSqlStrategy = Strategy },
             _cancellation.Token
         );
 
@@ -123,7 +111,7 @@ public class DatabaseResetBenchmarks
 
         for (var i = 0; i < _Tables; i++)
         {
-            // A nullable reference keeps every table writable on its own while still giving TRUNCATE a foreign-key graph.
+            // A nullable reference keeps every table writable on its own while still giving a foreign-key graph.
             var reference =
                 i >= 50
                     ? string.Create(

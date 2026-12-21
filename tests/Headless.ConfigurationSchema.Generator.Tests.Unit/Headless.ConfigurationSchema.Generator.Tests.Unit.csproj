@@ -1,0 +1,19 @@
+<Project Sdk="Headless.NET.Sdk.Test">
+  <PropertyGroup>
+    <RootNamespace>Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <PackageReference Include="NJsonSchema" />
+    <PackageReference Include="xunit.v3.mtp-v2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.ConfigurationSchema.Generator\Headless.ConfigurationSchema.Generator.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\eng\ConfigurationSchemaAttribute.cs" Link="ConfigurationSchemaAttribute.cs" />
+    <None Include="..\..\eng\ConfigurationSchema.targets" Link="ConfigurationSchema.targets" />
+    <None Include="..\..\eng\ConfigurationSchema.Package.targets" Link="ConfigurationSchema.Package.targets" />
+  </ItemGroup>
+</Project>

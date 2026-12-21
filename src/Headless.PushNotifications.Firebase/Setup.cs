@@ -32,6 +32,23 @@ public static class SetupFirebasePushNotifications
 {
     extension(HeadlessPushNotificationsSetupBuilder setup)
     {
+        /// <summary>
+        /// Selects Firebase, binding and validating <see cref="FirebaseOptions"/> from the
+        /// <see cref="FirebaseOptions.SectionPath"/> (<c>Headless:PushNotifications:Firebase</c>) configuration
+        /// section.
+        /// </summary>
+        /// <returns>The same builder, for chaining.</returns>
+        public HeadlessPushNotificationsSetupBuilder UseFirebase()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddFirebaseCore(services, name: null, static (s, n) =>
+                    s.Configure<FirebaseOptions, FirebaseOptionsValidator>(FirebaseOptions.SectionPath, n)
+                )
+            );
+
+            return setup;
+        }
+
         /// <summary>Selects Firebase, binding and validating <see cref="FirebaseOptions"/> from configuration.</summary>
         /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
         public HeadlessPushNotificationsSetupBuilder UseFirebase(IConfiguration configuration)
@@ -181,6 +198,26 @@ public static class SetupFirebasePushNotificationsNamed
 {
     extension(HeadlessPushNotificationsInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Firebase for this named instance, binding and validating <see cref="FirebaseOptions"/> from the
+        /// <c>Headless:PushNotifications:Firebase:{name}</c> configuration section. Named instances read only their
+        /// own sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder, for chaining.</returns>
+        public HeadlessPushNotificationsInstanceBuilder UseFirebase()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(FirebaseOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupFirebasePushNotifications.AddFirebaseCore(services, name, (s, n) =>
+                    s.Configure<FirebaseOptions, FirebaseOptionsValidator>(sectionPath, n)
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>Uses Firebase for this named instance, binding and validating <see cref="FirebaseOptions"/> from configuration.</summary>
         /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
         public HeadlessPushNotificationsInstanceBuilder UseFirebase(IConfiguration configuration)

@@ -812,6 +812,7 @@
           "Headless.Dashboard": "[1.0.0, )",
           "Headless.Emails.Dev": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
+          "Headless.HtmlRendering.Abstractions": "[1.0.0, )",
           "Headless.PushNotifications.Dev": "[1.0.0, )",
           "Headless.Sms.Dev": "[1.0.0, )"
         }
@@ -1025,6 +1026,12 @@
           "OpenTelemetry.Api": "[1.21.0, )"
         }
       },
+      "headless.htmlrendering.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )"
+        }
+      },
       "headless.http.resilience": {
         "type": "Project",
         "dependencies": {
@@ -1145,6 +1152,13 @@
       },
       "headless.jobs.sourcegenerator": {
         "type": "Project"
+      },
+      "headless.jobs.testing": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Jobs": "[1.0.0, )",
+          "Microsoft.Extensions.TimeProvider.Testing": "[10.11.1, )"
+        }
       },
       "headless.leases.dashboard": {
         "type": "Project",

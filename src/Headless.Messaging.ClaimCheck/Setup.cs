@@ -26,6 +26,19 @@ public static class SetupMessagingClaimCheck
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
+        /// Stores the bodies of lanes that opt in with <c>ClaimCheck(thresholdBytes)</c> in blob storage, binding
+        /// <see cref="ClaimCheckOptions"/> from the <see cref="ClaimCheckOptions.SectionPath"/>
+        /// (<c>Headless:Messaging:ClaimCheck</c>) configuration section.
+        /// </summary>
+        /// <returns>The setup builder for chaining.</returns>
+        public MessagingSetupBuilder UseClaimCheck()
+        {
+            return _AddClaimCheckCore(setup, static services =>
+                services.Configure<ClaimCheckOptions, ClaimCheckOptionsValidator>(ClaimCheckOptions.SectionPath)
+            );
+        }
+
+        /// <summary>
         /// Stores the bodies of lanes that opt in with <c>ClaimCheck(thresholdBytes)</c> in blob storage, configured
         /// from a section that holds <see cref="ClaimCheckOptions"/>.
         /// </summary>
@@ -36,7 +49,7 @@ public static class SetupMessagingClaimCheck
         {
             Argument.IsNotNull(configuration);
             return _AddClaimCheckCore(setup, services =>
-                services.AddOptions<ClaimCheckOptions, ClaimCheckOptionsValidator>().Bind(configuration)
+                services.AddOptions<ClaimCheckOptions, ClaimCheckOptionsValidator>().BindSection(configuration)
             );
         }
 

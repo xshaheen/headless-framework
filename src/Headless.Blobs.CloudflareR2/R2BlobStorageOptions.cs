@@ -2,6 +2,7 @@
 
 using FluentValidation;
 using Headless.Blobs.S3;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Blobs.CloudflareR2;
 
@@ -15,8 +16,16 @@ namespace Headless.Blobs.CloudflareR2;
 /// HTTP endpoint uses signed payloads, as required by the AWS SDK.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class R2BlobStorageOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Cloudflare R2 blob storage options
+    /// (<c>Headless:Blobs:CloudflareR2</c>). Default registrations bind this section; named registrations bind
+    /// <c>Headless:Blobs:CloudflareR2:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Blobs:CloudflareR2";
+
     /// <summary>Cloudflare account id used to build the R2 S3 endpoint. Required.</summary>
     public string AccountId { get; set; } = string.Empty;
 

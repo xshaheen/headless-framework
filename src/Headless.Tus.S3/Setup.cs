@@ -27,6 +27,24 @@ public static class SetupTusS3
     extension(HeadlessTusSetupBuilder setup)
     {
         /// <summary>
+        /// Uses <see cref="TusS3Store"/> as the host's tus store, binding <see cref="TusS3StoreOptions"/> from the
+        /// <see cref="TusS3StoreOptions.SectionPath"/> (<c>Headless:Tus:S3</c>) configuration section and validating
+        /// it at startup.
+        /// </summary>
+        /// <returns>The builder for chaining.</returns>
+        /// <remarks><inheritdoc cref="UseS3(HeadlessTusSetupBuilder, IConfiguration)" path="/remarks"/></remarks>
+        public HeadlessTusSetupBuilder UseS3()
+        {
+            setup.RegisterStore<TusS3Store>(static services =>
+            {
+                services.Configure<TusS3StoreOptions, TusS3StoreOptionsValidator>(TusS3StoreOptions.SectionPath);
+                AddStoreCore(services, static provider => provider.GetRequiredService<IAmazonS3>());
+            });
+
+            return setup;
+        }
+
+        /// <summary>
         /// Uses <see cref="TusS3Store"/> as the host's tus store, with options bound from
         /// <paramref name="configuration"/> and validated at startup.
         /// </summary>

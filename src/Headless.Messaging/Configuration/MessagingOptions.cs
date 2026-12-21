@@ -226,6 +226,19 @@ public sealed class MessagingOptions
     public bool TenantContextRequired { get; internal set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether publishing captures the ambient
+    /// <see cref="System.Globalization.CultureInfo.CurrentCulture"/> and
+    /// <see cref="System.Globalization.CultureInfo.CurrentUICulture"/> into the <c>headless-culture</c> and
+    /// <c>headless-ui-culture</c> headers when no explicit override is supplied. Defaults to <see langword="true"/>.
+    /// </summary>
+    /// <remarks>
+    /// Setting this to <see langword="false"/> disables automatic ambient capture on publish; explicit
+    /// <see cref="MessageOptions.Culture"/> and <see cref="MessageOptions.UICulture"/> overrides still apply, and
+    /// incoming messages carrying culture headers are still restored on consume.
+    /// </remarks>
+    public bool PropagateCulture { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets the maximum time the framework waits for a transport publish before treating it as a failed attempt.
     /// Default is 10 seconds.
     /// </summary>
@@ -437,6 +450,7 @@ public sealed class MessagingOptions
         target.OrphanProbeBatchSize = OrphanProbeBatchSize;
         target.UseStorageLock = UseStorageLock;
         target.TenantContextRequired = TenantContextRequired;
+        target.PropagateCulture = PropagateCulture;
         target.TransportPublishTimeout = TransportPublishTimeout;
         target.CommandTimeout = CommandTimeout;
         target.ShutdownTimeout = ShutdownTimeout;

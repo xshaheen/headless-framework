@@ -30,12 +30,12 @@ public sealed class SqliteSchemaRunnerFixture
 
     public ISchemaDialect Dialect => SqliteSchemaDialect.Instance;
 
-    // Sequences 1, Idempotency 1, Coordination 2.
-    public int ExpectedStepCount => 4;
+    // Sequences 1, Idempotency 2, Coordination 2.
+    public int ExpectedStepCount => 5;
 
-    // sequences, idempotency_records, the idempotency generation sequence (a one-row table on SQLite), three
-    // coordination tables, and the history table.
-    public int ExpectedTableCount => 7;
+    // sequences, idempotency_records, idempotency_record_tags, the idempotency generation sequence (a one-row table on
+    // SQLite), three coordination tables, and the history table.
+    public int ExpectedTableCount => 8;
 
     // A transaction holds the database write lock from its first statement, so the runner's steps never see a
     // foreign creator half-way: they wait for its commit and then find the objects through their guards.

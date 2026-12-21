@@ -190,6 +190,63 @@ internal sealed class UnitOfWorkIdempotencyFeature(IdempotencyRequestResolver re
         await _LockOwnRecordAsync(unitOfWork, recordKey, admission, cancellationToken).ConfigureAwait(false);
     }
 
+    public async ValueTask AddTagsAsync(
+        IUnitOfWork unitOfWork,
+        IdempotentAdmission admission,
+        IReadOnlyCollection<string> tags,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        var recordKey = IdempotencyRequestResolver.ResolveAdmitted(admission);
+        var validatedTags = IdempotencyRequestResolver.ValidateTags(tags);
+        var generation = admission.Generation!.Value;
+
+        _Enlist(unitOfWork, isWrite: true);
+
+        await store
+            .AddTagsAsync(unitOfWork, recordKey, generation, validatedTags, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async ValueTask<bool> ReplaceResultAsync(
+        IUnitOfWork unitOfWork,
+        string key,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        var recordKey = resolver.ResolveReplaceByKey(key, contract, expectedContract);
+
+        _Enlist(unitOfWork, isWrite: true);
+
+        return await store
+            .ReplaceResultAsync(unitOfWork, recordKey, result, contract, expectedContract, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async ValueTask<int> ReplaceResultsByTagAsync(
+        IUnitOfWork unitOfWork,
+        string tag,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        var tenantId = resolver.ResolveReplaceByTag(tag, contract, expectedContract);
+
+        _Enlist(unitOfWork, isWrite: true);
+
+        return await store
+            .ReplaceResultsByTagAsync(unitOfWork, tenantId, tag, result, contract, expectedContract, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     private static IdempotentAdmission _Replay(
         IdempotencyKey key,
         IdempotencyFingerprint fingerprint,

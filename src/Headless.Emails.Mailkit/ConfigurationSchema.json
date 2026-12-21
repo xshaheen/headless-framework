@@ -1,0 +1,138 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Emails.Mailkit.MailkitSmtpOptions": {
+      "type": "object",
+      "description": "Represents configuration options for the MailKit SMTP email sender.",
+      "properties": {
+        "IdleProbeThreshold": {
+          "type": "string",
+          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "description": "Gets or sets how long a pooled connection may sit unused before the next send probes it with NOOP. The default is 30 seconds. TimeSpan.Zero probes before every send.",
+          "default": "00:00:30"
+        },
+        "MaxPoolSize": {
+          "type": "integer",
+          "description": "Gets or sets the maximum number of SMTP connections retained in the pool. The default is 10. The underlying object pool always keeps one fast-path slot, so 0 retains at most a single connection rather than disabling pooling entirely.",
+          "default": 10
+        },
+        "Password": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the SMTP password. Store it in user secrets or a key vault; do not commit it to source control."
+        },
+        "Port": {
+          "type": "integer",
+          "description": "Gets or sets the SMTP port. The default is 587 (submission with STARTTLS).",
+          "default": 587
+        },
+        "Server": {
+          "type": "string",
+          "description": "Gets or sets the SMTP server hostname or IP address."
+        },
+        "SocketOptions": {
+          "type": "string",
+          "enum": [
+            "None",
+            "Auto",
+            "SslOnConnect",
+            "StartTls",
+            "StartTlsWhenAvailable"
+          ],
+          "description": "Gets or sets the TLS negotiation strategy. The default is SecureSocketOptions.StartTls, the opportunistic upgrade used on port 587.",
+          "default": "StartTls"
+        },
+        "Timeout": {
+          "type": "string",
+          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "description": "Gets or sets the connection and command timeout applied to each pooled SMTP client. The default is 30 seconds.",
+          "default": "00:00:30"
+        },
+        "User": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the SMTP username. Together with Password, determines whether authenticated SMTP is used. Leave null for anonymous relay."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Emails": {
+          "type": "object",
+          "properties": {
+            "Mailkit": {
+              "type": "object",
+              "description": "Represents configuration options for the MailKit SMTP email sender.",
+              "properties": {
+                "IdleProbeThreshold": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets how long a pooled connection may sit unused before the next send probes it with NOOP. The default is 30 seconds. TimeSpan.Zero probes before every send.",
+                  "default": "00:00:30"
+                },
+                "MaxPoolSize": {
+                  "type": "integer",
+                  "description": "Gets or sets the maximum number of SMTP connections retained in the pool. The default is 10. The underlying object pool always keeps one fast-path slot, so 0 retains at most a single connection rather than disabling pooling entirely.",
+                  "default": 10
+                },
+                "Password": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the SMTP password. Store it in user secrets or a key vault; do not commit it to source control."
+                },
+                "Port": {
+                  "type": "integer",
+                  "description": "Gets or sets the SMTP port. The default is 587 (submission with STARTTLS).",
+                  "default": 587
+                },
+                "Server": {
+                  "type": "string",
+                  "description": "Gets or sets the SMTP server hostname or IP address."
+                },
+                "SocketOptions": {
+                  "type": "string",
+                  "enum": [
+                    "None",
+                    "Auto",
+                    "SslOnConnect",
+                    "StartTls",
+                    "StartTlsWhenAvailable"
+                  ],
+                  "description": "Gets or sets the TLS negotiation strategy. The default is SecureSocketOptions.StartTls, the opportunistic upgrade used on port 587.",
+                  "default": "StartTls"
+                },
+                "Timeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the connection and command timeout applied to each pooled SMTP client. The default is 30 seconds.",
+                  "default": "00:00:30"
+                },
+                "User": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the SMTP username. Together with Password, determines whether authenticated SMTP is used. Leave null for anonymous relay."
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Emails.Mailkit.MailkitSmtpOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

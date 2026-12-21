@@ -27,7 +27,9 @@ internal static class Program
             return 64;
         }
 
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Services.AddHeadlessHostIdentity(options => options.HostName = "cancellation-process-worker");
         builder.Services.AddHeadlessCoordination(setup =>

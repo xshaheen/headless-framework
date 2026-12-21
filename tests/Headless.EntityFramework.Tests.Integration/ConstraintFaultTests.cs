@@ -12,8 +12,8 @@ namespace Tests;
 
 /// <summary>
 /// Proves on each engine that a refused write is classified by its real code: a foreign key (missing row, RESTRICT,
-/// and NO ACTION), a CHECK constraint, a NOT NULL column, a value too long, and a numeric overflow, and that
-/// <c>SaveChangesOrConflictAsync</c> answers a refused delete of a referenced row with the caller's own conflict.
+/// and NO ACTION), a CHECK constraint, a NOT NULL column, a value too long, a numeric overflow, and on PostgreSQL an
+/// exclusion constraint, and that <c>SaveChangesOrConflictAsync</c> answers a refused delete of a referenced row with the caller's own conflict.
 /// </summary>
 public abstract class ConstraintFaultTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : IConstraintFaultFixture
@@ -236,6 +236,17 @@ public sealed class Product
     public int Stock { get; set; }
 }
 
+public sealed class Booking
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    public int Room { get; set; }
+
+    public DateTimeOffset StartsAt { get; set; }
+
+    public DateTimeOffset EndsAt { get; set; }
+}
+
 public sealed class Tag
 {
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -248,6 +259,7 @@ public sealed class ConstraintFaultDbContext(DbContextOptions<ConstraintFaultDbC
     public const string ProductCategoryKey = "FK_ConstraintFaultProducts_Category";
     public const string TagCategoryKey = "FK_ConstraintFaultTags_Category";
     public const string StockCheck = "CK_ConstraintFaultProducts_Stock";
+    public const string BookingOverlapExclusion = "EX_ConstraintFaultBookings_Room_During";
     public const int NameLength = 16;
 
     public DbSet<Category> Categories => Set<Category>();
@@ -255,6 +267,8 @@ public sealed class ConstraintFaultDbContext(DbContextOptions<ConstraintFaultDbC
     public DbSet<Product> Products => Set<Product>();
 
     public DbSet<Tag> Tags => Set<Tag>();
+
+    public DbSet<Booking> Bookings => Set<Booking>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -282,12 +296,22 @@ public sealed class ConstraintFaultDbContext(DbContextOptions<ConstraintFaultDbC
                 .HasConstraintName(TagCategoryKey)
                 .OnDelete(DeleteBehavior.NoAction);
         });
+
+        // EF Core has no model API for an EXCLUDE constraint; the PostgreSQL fixture adds it after the table exists.
+        modelBuilder.Entity<Booking>().ToTable("ConstraintFaultBookings");
     }
 }
 
 [UsedImplicitly]
 public sealed class PostgreSqlConstraintFaultFixture : HeadlessPostgreSqlFixture, IConstraintFaultFixture
 {
+    // btree_gist lets the GiST index compare the plain integer room with =, beside the range overlap.
+    private const string _BookingOverlapDdl = $"""
+        CREATE EXTENSION IF NOT EXISTS btree_gist;
+        ALTER TABLE "ConstraintFaultBookings" ADD CONSTRAINT "{ConstraintFaultDbContext.BookingOverlapExclusion}"
+            EXCLUDE USING gist ("Room" WITH =, tstzrange("StartsAt", "EndsAt") WITH &&);
+        """;
+
     public bool ReportsConstraintNames => true;
 
     public bool EnforcesColumnTypes => true;
@@ -302,6 +326,7 @@ public sealed class PostgreSqlConstraintFaultFixture : HeadlessPostgreSqlFixture
         await base.InitializeAsync();
         await using var db = CreateContext();
         await db.Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);
+        await db.Database.ExecuteSqlRawAsync(_BookingOverlapDdl, TestContext.Current.CancellationToken);
     }
 }
 
@@ -357,6 +382,8 @@ public sealed class PostgreSqlConstraintFaultTests(PostgreSqlConstraintFaultFixt
     : ConstraintFaultTests<PostgreSqlConstraintFaultFixture>(fixture),
         IClassFixture<PostgreSqlConstraintFaultFixture>
 {
+    private static readonly ErrorDescriptor _RoomTaken = new("bookings:room_taken", "The room is already booked.");
+
     [Fact]
     public async Task should_recognize_a_number_beyond_its_column_precision()
     {
@@ -369,6 +396,98 @@ public sealed class PostgreSqlConstraintFaultTests(PostgreSqlConstraintFaultFixt
 
         RelationalFaults.IsNumericOverflow(exception).Should().BeTrue();
         RelationalFaults.IsMaxLengthExceeded(exception).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_name_the_exclusion_constraint_when_two_bookings_overlap()
+    {
+        await _InsertAsync(_NewBooking(room: 101, startHour: 9, endHour: 11));
+
+        await using var db = Fixture.CreateContext();
+        db.Bookings.Add(_NewBooking(room: 101, startHour: 10, endHour: 12));
+
+        var exception = await _SaveFailureAsync(db);
+
+        RelationalFaults.IsExclusionViolation(exception, out var constraintName).Should().BeTrue();
+        constraintName.Should().Be(ConstraintFaultDbContext.BookingOverlapExclusion);
+        RelationalFaults.IsUniqueViolation(exception).Should().BeFalse();
+        RelationalFaults.IsCheckViolation(exception).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_throw_the_mapped_conflict_when_a_booking_overlaps_the_named_exclusion_constraint()
+    {
+        await _InsertAsync(_NewBooking(room: 102, startHour: 9, endHour: 11));
+
+        await using var db = Fixture.CreateContext();
+        db.Bookings.Add(_NewBooking(room: 102, startHour: 10, endHour: 12));
+
+        var save = async () =>
+            await db.SaveChangesOrConflictAsync(
+                ConstraintFaultDbContext.BookingOverlapExclusion,
+                _RoomTaken,
+                AbortToken
+            );
+
+        var conflict = (await save.Should().ThrowAsync<ConflictException>()).Which;
+        conflict.Errors.Should().ContainSingle().Which.Should().BeSameAs(_RoomTaken);
+        conflict.InnerException.Should().BeOfType<DbUpdateException>();
+    }
+
+    [Fact]
+    public async Task should_describe_an_exclusion_violation_dynamically_with_kind_and_entries()
+    {
+        await _InsertAsync(_NewBooking(room: 103, startHour: 9, endHour: 11));
+
+        await using var db = Fixture.CreateContext();
+        db.Bookings.Add(_NewBooking(room: 103, startHour: 10, endHour: 12));
+
+        ConstraintViolation? observed = null;
+        var save = async () =>
+            await db.SaveChangesOrConflictAsync(
+                violation =>
+                {
+                    observed = violation;
+                    return violation.Kind == ConstraintViolationKind.Exclusion ? _RoomTaken : null;
+                },
+                AbortToken
+            );
+
+        await save.Should().ThrowAsync<ConflictException>();
+        observed.Should().NotBeNull();
+        observed!.Kind.Should().Be(ConstraintViolationKind.Exclusion);
+        observed.ConstraintName.Should().Be(ConstraintFaultDbContext.BookingOverlapExclusion);
+        observed.Entries.Should().ContainSingle().Which.Entity.Should().BeOfType<Booking>();
+    }
+
+    [Fact]
+    public async Task should_save_bookings_of_one_room_that_do_not_overlap()
+    {
+        await _InsertAsync(_NewBooking(room: 104, startHour: 9, endHour: 11));
+
+        await using var db = Fixture.CreateContext();
+        db.Bookings.Add(_NewBooking(room: 104, startHour: 11, endHour: 12));
+
+        var written = await db.SaveChangesOrConflictAsync(
+            ConstraintFaultDbContext.BookingOverlapExclusion,
+            _RoomTaken,
+            AbortToken
+        );
+
+        written.Should().Be(1);
+    }
+
+    // A fixed day keeps the ranges deterministic; only their overlap matters.
+    private static Booking _NewBooking(int room, int startHour, int endHour)
+    {
+        var day = new DateTimeOffset(2026, 1, 5, 0, 0, 0, TimeSpan.Zero);
+
+        return new()
+        {
+            Room = room,
+            StartsAt = day.AddHours(startHour),
+            EndsAt = day.AddHours(endHour),
+        };
     }
 }
 

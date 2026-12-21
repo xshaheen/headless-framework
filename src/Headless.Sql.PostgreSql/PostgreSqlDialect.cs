@@ -102,6 +102,14 @@ public sealed class PostgreSqlDialect : ISqlDialect
         return $"{expression} ILIKE @{patternParameter} ESCAPE '\\'";
     }
 
+    public string JsonText(string jsonExpression, string keyParameter)
+    {
+        Argument.IsNotNullOrWhiteSpace(jsonExpression);
+        Argument.IsNotNullOrWhiteSpace(keyParameter);
+
+        return $"jsonb_extract_path_text({jsonExpression}, @{keyParameter})";
+    }
+
     public string ReadWithoutWaiting(string table)
     {
         // A plain read takes no row lock and sees the last committed version, so it never waits.

@@ -67,4 +67,15 @@ public static class JobFailureFingerprints
     /// one branch did not succeed.
     /// </summary>
     public const string JoinBranchesNotSucceeded = VersionPrefix + "join-branches-not-succeeded";
+
+    /// <summary>
+    /// The handler intentionally ended the run without retries via <see cref="JobContext.Fail(string)"/>.
+    /// </summary>
+    public const string IntentionalFailure = VersionPrefix + "intentional-failure";
+
+    /// <summary>
+    /// The handler attempted an invalid <see cref="JobContext.SetResult{T}"/> call (wrong key, unbound step, duplicate
+    /// assignment, oversized payload, or outside a forward workflow step).
+    /// </summary>
+    public const string InvalidStepOutput = VersionPrefix + "invalid-step-output";
 }

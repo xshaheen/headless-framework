@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Http;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Net.Http.Headers;
@@ -18,8 +19,15 @@ namespace Headless.Api;
 /// <c>Origin</c> header, so no policy applies to it and its requests pass through unchanged.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class HeadlessCorsOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Headless CORS options (<c>Headless:Api:Cors</c>).
+    /// Default registrations bind this section; named policy registrations bind <c>Headless:Api:Cors:{policyName}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Api:Cors";
+
     /// <summary>
     /// The response headers the framework itself sends that browser scripts cannot read cross-origin unless exposed:
     /// <c>ETag</c> for optimistic concurrency, <c>Location</c> for created resources, <c>Retry-After</c> on rate

@@ -36,7 +36,8 @@ internal sealed record CacheIdempotencyEntry(
     string? RecoveryPoint,
     byte[]? RecoveryState,
     string? RecoveryContract,
-    long? HighestGeneration
+    long? HighestGeneration,
+    string[]? Tags = null
 )
 {
     public byte[] Encode()
@@ -128,7 +129,8 @@ internal sealed record CacheIdempotencyEntry(
             header.RecoveryPoint,
             recoveryState,
             header.RecoveryContract,
-            header.HighestGeneration
+            header.HighestGeneration,
+            header.Tags
         );
     }
 
@@ -157,7 +159,8 @@ internal sealed record CacheIdempotencyEntryHeader(
     DateTimeOffset RetentionUntil,
     string? RecoveryPoint,
     string? RecoveryContract,
-    long? HighestGeneration
+    long? HighestGeneration,
+    string[]? Tags = null
 )
 {
     public CacheIdempotencyEntryHeader()
@@ -171,7 +174,8 @@ internal sealed record CacheIdempotencyEntryHeader(
             RetentionUntil: DateTimeOffset.MinValue,
             RecoveryPoint: null,
             RecoveryContract: null,
-            HighestGeneration: null
+            HighestGeneration: null,
+            Tags: null
         ) { }
 
     public CacheIdempotencyEntryHeader(CacheIdempotencyEntry entry)
@@ -185,7 +189,8 @@ internal sealed record CacheIdempotencyEntryHeader(
             entry.RetentionUntil,
             entry.RecoveryPoint,
             entry.RecoveryContract,
-            entry.HighestGeneration
+            entry.HighestGeneration,
+            entry.Tags
         ) { }
 }
 

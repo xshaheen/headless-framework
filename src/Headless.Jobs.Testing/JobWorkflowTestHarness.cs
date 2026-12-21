@@ -1,0 +1,446 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using Headless.Checks;
+using Headless.Jobs.Provider;
+using Headless.Jobs.Testing.Internal;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
+
+namespace Headless.Jobs.Testing;
+
+/// <summary>
+/// Deterministic in-process test harness for Headless Jobs workflows. Runs the real in-memory scheduler, middleware
+/// pipeline, retry pipeline, step results, and checkpoints under a controllable <see cref="FakeTimeProvider"/>.
+/// </summary>
+[PublicAPI]
+public sealed class JobWorkflowTestHarness : IAsyncDisposable
+{
+    private readonly ServiceProvider _serviceProvider;
+    private readonly HarnessStubRegistry _stubRegistry;
+    private readonly HarnessLifecycleHook _lifecycleHook;
+    private readonly IInternalJobManager _internalJobManager;
+    private readonly JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>? _inMemoryProvider;
+    private readonly JobFunctionRegistry _functionRegistry;
+    private readonly JobsExecutionTaskHandler _taskHandler;
+    private readonly JobsExecutionCancellationRegistry _cancellationRegistry;
+    private readonly CancellationTokenSource _disposeCts = new();
+    private bool _disposed;
+
+    internal JobWorkflowTestHarness(
+        ServiceProvider serviceProvider,
+        FakeTimeProvider clock,
+        HarnessStubRegistry stubRegistry,
+        HarnessLifecycleHook lifecycleHook
+    )
+    {
+        _serviceProvider = Argument.IsNotNull(serviceProvider);
+        Clock = Argument.IsNotNull(clock);
+        _stubRegistry = Argument.IsNotNull(stubRegistry);
+        _lifecycleHook = Argument.IsNotNull(lifecycleHook);
+
+        _internalJobManager = _serviceProvider.GetRequiredService<IInternalJobManager>();
+        _inMemoryProvider =
+            _serviceProvider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>()
+            as JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>;
+        _functionRegistry = _serviceProvider.GetRequiredService<JobFunctionRegistry>();
+        _taskHandler = _serviceProvider.GetRequiredService<JobsExecutionTaskHandler>();
+        _cancellationRegistry = _serviceProvider.GetRequiredService<JobsExecutionCancellationRegistry>();
+        Scheduler = _serviceProvider.GetRequiredService<IJobScheduler>();
+        TimeJobs = _serviceProvider.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        CronJobs = _serviceProvider.GetRequiredService<ICronJobManager<CronJobEntity>>();
+        StateObserver = _serviceProvider.GetRequiredService<JobStateObserver>();
+    }
+
+    /// <summary>Starts building a new <see cref="JobWorkflowTestHarness"/>.</summary>
+    public static JobWorkflowTestHarnessBuilder Create() => new();
+
+    /// <summary>Controllable clock used by the in-memory store, leases, and retry pipeline.</summary>
+    public FakeTimeProvider Clock { get; }
+
+    /// <summary>The harness host's service provider.</summary>
+    public IServiceProvider Services => _serviceProvider;
+
+    /// <summary>The real <see cref="IJobScheduler"/> facade bound to the in-memory store.</summary>
+    public IJobScheduler Scheduler { get; }
+
+    /// <summary>The real <see cref="ITimeJobManager{TTimeJob}"/> bound to the in-memory store.</summary>
+    public ITimeJobManager<TimeJobEntity> TimeJobs { get; }
+
+    /// <summary>The real <see cref="ICronJobManager{TCronJob}"/> bound to the in-memory store.</summary>
+    public ICronJobManager<CronJobEntity> CronJobs { get; }
+
+    /// <summary>Observer recording every committed job status transition.</summary>
+    public JobStateObserver StateObserver { get; }
+
+    /// <summary>Chronological snapshot of every recorded attempt invocation.</summary>
+    public IReadOnlyList<JobWorkflowInvocation> Invocations => _stubRegistry.Invocations;
+
+    /// <summary>Returns the number of recorded attempts for the step or fan-out group bound to <paramref name="key"/>.</summary>
+    public int InvocationCount<T>(JobStepKey<T> key)
+    {
+        Argument.IsNotNull(key);
+        return _stubRegistry.CountByKey(key.Name, key.Version);
+    }
+
+    /// <summary>Returns the number of recorded attempts for steps carrying display label <paramref name="label"/>.</summary>
+    public int InvocationCount(string label)
+    {
+        Argument.IsNotNullOrWhiteSpace(label);
+        return _stubRegistry.CountByLabel(label);
+    }
+
+    /// <summary>Returns the number of recorded attempts for the specific branch carrying <paramref name="label"/> and <paramref name="branchId"/>.</summary>
+    public int InvocationCount(string label, Guid branchId)
+    {
+        Argument.IsNotNullOrWhiteSpace(label);
+        return _stubRegistry.CountByLabelAndId(label, branchId);
+    }
+
+    /// <summary>Returns the number of recorded attempts for the specific job row <paramref name="jobId"/>.</summary>
+    public int InvocationCount(Guid jobId) => _stubRegistry.CountById(jobId);
+
+    /// <summary>Returns the number of recorded attempts for registered function <paramref name="functionName"/>.</summary>
+    public int InvocationCountForFunction(string functionName)
+    {
+        Argument.IsNotNullOrWhiteSpace(functionName);
+        return _stubRegistry.CountByFunction(functionName);
+    }
+
+    /// <summary>Clears recorded invocations.</summary>
+    public void ClearInvocations() => _stubRegistry.ClearInvocations();
+
+    /// <summary>
+    /// Stubs the step (or every branch of a typed fan-out group) bound to <paramref name="key"/>. The stub runs inside
+    /// the real attempt with the real <see cref="JobContext"/>.
+    /// </summary>
+    public void Stub<T>(JobStepKey<T> key, Func<JobContext, CancellationToken, ValueTask> handler)
+    {
+        Argument.IsNotNull(key);
+        Argument.IsNotNull(handler);
+        _stubRegistry.StubByKey(key.Name, key.Version, handler);
+    }
+
+    /// <summary>
+    /// Stubs the step (or every branch of a typed fan-out group) bound to <paramref name="key"/> and automatically
+    /// calls <see cref="JobContext.SetResult{T}"/> with the returned value.
+    /// </summary>
+    public void Stub<T>(JobStepKey<T> key, Func<JobContext, CancellationToken, ValueTask<T>> handler)
+    {
+        Argument.IsNotNull(key);
+        Argument.IsNotNull(handler);
+        _stubRegistry.StubByKey(key.Name, key.Version, async (context, ct) =>
+        {
+            var value = await handler(context, ct).ConfigureAwait(false);
+            context.SetResult(key, value);
+        });
+    }
+
+    /// <summary>Stubs any workflow step carrying display label <paramref name="label"/>.</summary>
+    public void Stub(string label, Func<JobContext, CancellationToken, ValueTask> handler)
+    {
+        Argument.IsNotNullOrWhiteSpace(label);
+        Argument.IsNotNull(handler);
+        _stubRegistry.StubByLabel(label, handler);
+    }
+
+    /// <summary>Stubs a specific fan-out branch identified by its display label <paramref name="label"/> and row <paramref name="branchId"/>.</summary>
+    public void Stub(string label, Guid branchId, Func<JobContext, CancellationToken, ValueTask> handler)
+    {
+        Argument.IsNotNullOrWhiteSpace(label);
+        Argument.IsNotNull(handler);
+        _stubRegistry.StubByLabelAndId(label, branchId, handler);
+    }
+
+    /// <summary>Stubs a specific job row by <paramref name="jobId"/>.</summary>
+    public void StubById(Guid jobId, Func<JobContext, CancellationToken, ValueTask> handler)
+    {
+        Argument.IsNotNull(handler);
+        _stubRegistry.StubById(jobId, handler);
+    }
+
+    /// <summary>Stubs any execution of the registered function <paramref name="functionName"/>.</summary>
+    public void StubFunction(string functionName, Func<JobContext, CancellationToken, ValueTask> handler)
+    {
+        Argument.IsNotNullOrWhiteSpace(functionName);
+        Argument.IsNotNull(handler);
+        _stubRegistry.StubByFunction(functionName, handler);
+    }
+
+    /// <summary>Removes all registered step stubs.</summary>
+    public void ClearStubs() => _stubRegistry.ClearStubs();
+
+    /// <summary>
+    /// Simulates a worker crash mid-attempt: signals lease loss on the running job and aborts the handler without
+    /// writing a terminal status, leaving the row <see cref="JobStatus.InProgress"/> (with any already-saved
+    /// checkpoints intact) until <see cref="AdvanceClockAsync"/> or <see cref="ReclaimStalledAsync"/> reclaims it.
+    /// </summary>
+    [DoesNotReturn]
+    public void SimulateCrash(JobContext context)
+    {
+        Argument.IsNotNull(context);
+        _cancellationRegistry.TrySignalLeaseLossByJobId(context.Id);
+        throw new OperationCanceledException(
+            $"Simulated worker crash for job '{context.FunctionName}' ({context.Id:D})."
+        );
+    }
+
+    /// <summary>
+    /// Runs the real in-memory scheduler until no work is due at the current <see cref="Clock"/> instant and every
+    /// active execution has either finished or parked on a future retry timer.
+    /// </summary>
+    /// <param name="maxSteps">Upper bound on scheduler dispatch iterations before failing with <see cref="TimeoutException"/>.</param>
+    /// <param name="cancellationToken">Cancels the run.</param>
+    /// <returns>The number of scheduler dispatch iterations that executed work.</returns>
+    public async Task<int> RunUntilIdleAsync(int maxSteps = 256, CancellationToken cancellationToken = default)
+    {
+        Ensure.NotDisposed(_disposed, this);
+        Argument.IsPositive(maxSteps);
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
+        return await _RunUntilIdleCoreAsync(maxSteps, linked.Token).ConfigureAwait(false);
+    }
+
+    private async Task<int> _RunUntilIdleCoreAsync(int maxSteps, CancellationToken token)
+    {
+        var steps = 0;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+
+            // Wait for any already-running executions that are not parked on a future retry timer to settle.
+            await _lifecycleHook
+                .WaitForActiveProgressToSettleAsync(() => Clock.GetUtcNow(), token)
+                .ConfigureAwait(false);
+
+            JobExecutionState[] dueFunctions;
+            var isDue = false;
+            try
+            {
+                (_, dueFunctions) = await _internalJobManager.GetNextJobs(token).ConfigureAwait(false);
+                if (dueFunctions.Length == 0)
+                {
+                    dueFunctions = await _internalJobManager.RunTimedOutTickers(token).ConfigureAwait(false);
+                    isDue = dueFunctions.Length > 0;
+                }
+            }
+            catch
+            {
+                // Release any partially acquired Queued rows (for example cron occurrences acquired before a cancelled
+                // time-job read in GetNextJobs) without disturbing already-running InProgress jobs.
+                await _internalJobManager.ReleaseAcquiredResources([], CancellationToken.None).ConfigureAwait(false);
+                throw;
+            }
+
+            if (dueFunctions.Length == 0)
+            {
+                return steps;
+            }
+
+            steps++;
+            if (steps > maxSteps)
+            {
+                await _internalJobManager
+                    .ReleaseAcquiredResources(dueFunctions, CancellationToken.None)
+                    .ConfigureAwait(false);
+                throw new TimeoutException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"JobWorkflowTestHarness did not reach idle within {maxSteps} scheduler steps."
+                    )
+                );
+            }
+
+            JobExecutionState[] started;
+            try
+            {
+                started = await _internalJobManager.SetTickersInProgress(dueFunctions, token).ConfigureAwait(false);
+            }
+            catch
+            {
+                await _internalJobManager
+                    .ReleaseAcquiredResources(dueFunctions, CancellationToken.None)
+                    .ConfigureAwait(false);
+                throw;
+            }
+
+            foreach (var job in started)
+            {
+                JobsExecutionContext.CacheFunctionReferences(job, _functionRegistry);
+                var executionTask = _taskHandler.ExecuteTaskAsync(job, isDue, _disposeCts.Token);
+                _lifecycleHook.TrackExecution(job.JobId, executionTask);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Advances <see cref="Clock"/> by <paramref name="delta"/>, stepping chronologically through intermediate due
+    /// times, retry timers, and lease expirations so multi-step retry schedules stay aligned with their intended
+    /// instants, running stalled-lease reclamation and optionally draining all newly due work via
+    /// <see cref="RunUntilIdleAsync"/>.
+    /// </summary>
+    public async Task<int> AdvanceClockAsync(
+        TimeSpan delta,
+        bool runUntilIdle = true,
+        int maxSteps = 256,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+        Argument.IsGreaterThanOrEqualTo(delta, TimeSpan.Zero);
+        Argument.IsPositive(maxSteps);
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
+        var token = linked.Token;
+
+        var targetTime = Clock.GetUtcNow() + delta;
+        var totalSteps = 0;
+
+        // Drain any work already due at the starting instant before stepping the clock forward so immediate jobs and
+        // their retry schedules run at their true starting timestamps rather than being shifted to the end of delta.
+        await _lifecycleHook.WaitForActiveProgressToSettleAsync(() => Clock.GetUtcNow(), token).ConfigureAwait(false);
+        await _internalJobManager.ReclaimStalledResources(token).ConfigureAwait(false);
+        if (runUntilIdle)
+        {
+            totalSteps += await _RunUntilIdleCoreAsync(maxSteps, token).ConfigureAwait(false);
+        }
+
+        if (delta == TimeSpan.Zero)
+        {
+            return totalSteps;
+        }
+
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+
+            var now = Clock.GetUtcNow();
+            if (now >= targetTime)
+            {
+                return totalSteps;
+            }
+
+            var nextDeadline = _GetNextDeadline(now, includeScheduledWork: runUntilIdle);
+            var stepTo = nextDeadline is { } earliest && earliest < targetTime ? earliest : targetTime;
+
+            Clock.Advance(stepTo - now);
+
+            // Wait for any in-process retry or lease-renewal timer awakened by this step to make progress before
+            // reclaiming or claiming newly due work.
+            await _lifecycleHook
+                .WaitForActiveProgressToSettleAsync(() => Clock.GetUtcNow(), token)
+                .ConfigureAwait(false);
+
+            await _internalJobManager.ReclaimStalledResources(token).ConfigureAwait(false);
+
+            if (runUntilIdle)
+            {
+                var remainingSteps = Math.Max(0, maxSteps - totalSteps);
+                totalSteps += await _RunUntilIdleCoreAsync(remainingSteps, token).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private DateTimeOffset? _GetNextDeadline(DateTimeOffset now, bool includeScheduledWork)
+    {
+        var earliest = _lifecycleHook.GetNextTimerWakeAt(now);
+
+        if (includeScheduledWork && _inMemoryProvider is not null)
+        {
+            var storeDeadline = _inMemoryProvider.GetNextScheduledDeadline(now);
+            if (storeDeadline is { } candidate && (earliest is null || candidate < earliest.Value))
+            {
+                earliest = candidate;
+            }
+        }
+
+        return earliest;
+    }
+
+    /// <summary>Runs stalled-lease reclamation at the current <see cref="Clock"/> instant.</summary>
+    public Task<JobReclaimCounts> ReclaimStalledAsync(CancellationToken cancellationToken = default)
+    {
+        Ensure.NotDisposed(_disposed, this);
+        return _internalJobManager.ReclaimStalledResources(cancellationToken);
+    }
+
+    /// <summary>Reads the current durable state of workflow <paramref name="workflowId"/>.</summary>
+    public Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default)
+    {
+        Ensure.NotDisposed(_disposed, this);
+        return Scheduler.GetWorkflowAsync(workflowId, cancellationToken);
+    }
+
+    /// <summary>Reads one stored <see cref="TimeJobEntity"/> by <paramref name="jobId"/>.</summary>
+    public async Task<TimeJobEntity?> GetTimeJobAsync(Guid jobId, CancellationToken cancellationToken = default)
+    {
+        Ensure.NotDisposed(_disposed, this);
+        var provider = _serviceProvider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        return await provider.GetTimeJobByIdAsync(jobId, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Returns all non-internal step rows belonging to workflow <paramref name="workflowId"/>, ordered by ID.</summary>
+    public async Task<IReadOnlyList<TimeJobEntity>> GetWorkflowStepsAsync(
+        Guid workflowId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+        var provider = _serviceProvider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var roots = await provider
+            .GetTimeJobsAsync(
+                x => x.WorkflowId == workflowId && x.Function != JobContract.WorkflowCompletionFunction,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        var flattened = new List<TimeJobEntity>();
+        var pending = new Stack<TimeJobEntity>(roots);
+        while (pending.TryPop(out var node))
+        {
+            if (JobContract.IsWorkflowCompletionFunction(node.Function))
+            {
+                continue;
+            }
+
+            flattened.Add(node);
+            foreach (var child in node.Children)
+            {
+                pending.Push(child);
+            }
+        }
+
+        flattened.Sort(static (a, b) => a.Id.CompareTo(b.Id));
+        return flattened;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        await _disposeCts.CancelAsync().ConfigureAwait(false);
+
+        var active = _lifecycleHook.SnapshotActiveTasks();
+        if (active.Length > 0)
+        {
+#pragma warning disable ERP022 // Disposal awaits cancelled harness tasks; individual task faults are already observed by JobsExecutionTaskHandler.
+            try
+            {
+                await Task.WhenAll(active).ConfigureAwait(false);
+            }
+            catch
+            {
+                // ignored during harness teardown
+            }
+#pragma warning restore ERP022
+        }
+
+        _disposeCts.Dispose();
+        await _serviceProvider.DisposeAsync().ConfigureAwait(false);
+    }
+}

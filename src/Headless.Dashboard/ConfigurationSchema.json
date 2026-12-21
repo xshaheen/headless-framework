@@ -1,0 +1,261 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Dashboard.AuthConfig": {
+      "type": "object",
+      "description": "Configures authentication for dashboards.",
+      "properties": {
+        "ApiKey": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the API key used for bearer token authentication."
+        },
+        "BasicCredentials": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets basic authentication credentials as a Base64-encoded username and password pair."
+        },
+        "Host": {
+          "type": "object",
+          "description": "Gets or sets the settings that apply under AuthMode.Host: the view and operate policies, the sign-in challenge scheme, and the session's cookie and lifetime. Other modes ignore them.",
+          "properties": {
+            "ChallengeScheme": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Gets or sets the host authentication scheme challenged when a user who is not signed in to the host opens the dashboard's sign-in page, for example an OpenID Connect or cookie scheme. When null or empty, the dashboard challenges nothing: it sends the user to SignInUrl when that is set, and otherwise a host user signs in with a bearer token through the session exchange."
+            },
+            "OperatePolicy": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Gets or sets the host authorization policy a user must also pass to run operator actions, the dashboard's state-changing requests. When null or empty, the view policy applies, so viewing is enough."
+            },
+            "RevalidationInterval": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how often Revalidate runs for one session cookie: at most once per interval, so concurrent requests that arrive together after the interval may each run it. Required when Revalidate is set."
+            },
+            "SessionCookieName": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Gets or sets the name of the dashboard's session cookie. When null or empty, the dashboard shell's cookie is __Host-headless-dashboard- followed by the host's application name, reduced to lower-case letters, digits, and -, and any other dashboard's is __Host- followed by its authentication name in lower case. Set it when two applications on one host name share an application name, so their sessions do not overwrite each other."
+            },
+            "SessionIdleTimeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how long a session survives without an authenticated dashboard request. A request made after half of this window has passed renews it. Defaults to DashboardHostAuthenticationOptions.DefaultSessionIdleTimeout.",
+              "default": "00:30:00"
+            },
+            "SessionLifetime": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets the absolute lifetime of a session, counted from sign-in whatever its activity. Defaults to DashboardHostAuthenticationOptions.DefaultSessionLifetime.",
+              "default": "08:00:00"
+            },
+            "SignInUrl": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Gets or sets the host page the dashboard's sign-in sends a user to when no host user is signed in, for a host whose users sign in to a single-page app with a bearer token, which a browser navigation cannot carry. It is a path from the root of the dashboard's origin, such as /console/operations, used as given. When null or empty, the dashboard sends no one there."
+            },
+            "ViewPolicy": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Gets or sets the host authorization policy a user must pass to open the dashboard and read from it. When null or empty, the host's default policy applies."
+            }
+          },
+          "additionalProperties": false
+        },
+        "Mode": {
+          "type": "string",
+          "enum": [
+            "None",
+            "Basic",
+            "ApiKey",
+            "Host"
+          ],
+          "description": "Gets or sets the authentication mode.",
+          "default": "None"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Dashboard": {
+          "type": "object",
+          "properties": {
+            "Authentication": {
+              "type": "object",
+              "description": "Configures authentication for dashboards.",
+              "properties": {
+                "ApiKey": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the API key used for bearer token authentication."
+                },
+                "BasicCredentials": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets basic authentication credentials as a Base64-encoded username and password pair."
+                },
+                "Host": {
+                  "type": "object",
+                  "description": "Gets or sets the settings that apply under AuthMode.Host: the view and operate policies, the sign-in challenge scheme, and the session's cookie and lifetime. Other modes ignore them.",
+                  "properties": {
+                    "ChallengeScheme": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Gets or sets the host authentication scheme challenged when a user who is not signed in to the host opens the dashboard's sign-in page, for example an OpenID Connect or cookie scheme. When null or empty, the dashboard challenges nothing: it sends the user to SignInUrl when that is set, and otherwise a host user signs in with a bearer token through the session exchange."
+                    },
+                    "OperatePolicy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Gets or sets the host authorization policy a user must also pass to run operator actions, the dashboard's state-changing requests. When null or empty, the view policy applies, so viewing is enough."
+                    },
+                    "RevalidationInterval": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets or sets how often Revalidate runs for one session cookie: at most once per interval, so concurrent requests that arrive together after the interval may each run it. Required when Revalidate is set."
+                    },
+                    "SessionCookieName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Gets or sets the name of the dashboard's session cookie. When null or empty, the dashboard shell's cookie is __Host-headless-dashboard- followed by the host's application name, reduced to lower-case letters, digits, and -, and any other dashboard's is __Host- followed by its authentication name in lower case. Set it when two applications on one host name share an application name, so their sessions do not overwrite each other."
+                    },
+                    "SessionIdleTimeout": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets or sets how long a session survives without an authenticated dashboard request. A request made after half of this window has passed renews it. Defaults to DashboardHostAuthenticationOptions.DefaultSessionIdleTimeout.",
+                      "default": "00:30:00"
+                    },
+                    "SessionLifetime": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Gets or sets the absolute lifetime of a session, counted from sign-in whatever its activity. Defaults to DashboardHostAuthenticationOptions.DefaultSessionLifetime.",
+                      "default": "08:00:00"
+                    },
+                    "SignInUrl": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Gets or sets the host page the dashboard's sign-in sends a user to when no host user is signed in, for a host whose users sign in to a single-page app with a bearer token, which a browser navigation cannot carry. It is a path from the root of the dashboard's origin, such as /console/operations, used as given. When null or empty, the dashboard sends no one there."
+                    },
+                    "ViewPolicy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Gets or sets the host authorization policy a user must pass to open the dashboard and read from it. When null or empty, the host's default policy applies."
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "Mode": {
+                  "type": "string",
+                  "enum": [
+                    "None",
+                    "Basic",
+                    "ApiKey",
+                    "Host"
+                  ],
+                  "description": "Gets or sets the authentication mode.",
+                  "default": "None"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Dashboard.AuthConfig"
+              }
+            },
+            "Forwarding": {
+              "type": "object",
+              "description": "How a dashboard node calls the other nodes service discovery lists, and how it admits their calls. Forwarding is off until Key or Policy is set.",
+              "properties": {
+                "AllowInsecurePeers": {
+                  "type": "boolean",
+                  "description": "Gets or sets a value indicating whether a peer that discovery lists with an http:// address may be called. Defaults to false: such a peer gets no request, and shows as an insecure peer, because the forwarding credential and the operator's name would cross the network in clear text.",
+                  "default": false
+                },
+                "ForwardedAccess": {
+                  "type": "string",
+                  "enum": [
+                    "View",
+                    "Operate"
+                  ],
+                  "description": "Gets or sets the most this node lets a call forwarded from another node do. Defaults to DashboardForwardedAccess.View: forwarded calls read, and every forwarded command is refused with \"Node {name} accepts view-only forwarded calls\". Set DashboardForwardedAccess.Operate to run the commands the serving node decided its operator may run.",
+                  "default": "View"
+                },
+                "Key": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the key every node of the deployment shares. A node signs each forwarded call with it, in the X-Headless-Forwarding-Signature header, and never sends the key itself. At least DashboardForwardingOptions.MinimumKeyLength characters. Leave it null when Policy is set."
+                },
+                "MaxClockSkew": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets how far a signed call's timestamp may be from this node's clock, either way, before the call is refused. A peer also refuses a second call with the same nonce inside this window. Defaults to DashboardForwardingOptions.DefaultMaxClockSkew; greater than zero and at most DashboardForwardingOptions.MaximumClockSkew. Keep the nodes' clocks synchronized well inside it.",
+                  "default": "00:01:00"
+                },
+                "MaxResponseBytes": {
+                  "type": "integer",
+                  "description": "Gets or sets the largest answer, in bytes, this node reads from a peer. A larger answer is not read: the call fails as a peer that is not answering. Defaults to DashboardForwardingOptions.DefaultMaxResponseBytes; raise it when a message payload shown through forwarding can be larger.",
+                  "default": 4194304
+                },
+                "Policy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the name of a host authorization policy that admits a calling node, used instead of Key. The policy authenticates the node through the host's own service-identity scheme, such as a client certificate or a workload token, and must not be the dashboard's view, operate, or payload policy. The host configures the outbound client Headless.Messaging.Dashboard.Forwarding to present that identity."
+                },
+                "PreviousKey": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets a second key this node admits signed calls under but never signs with, so the shared key can be rotated by rolling restarts without refusing a call: it holds the incoming key before the swap and the outgoing key after it. At least DashboardForwardingOptions.MinimumKeyLength characters, different from Key, and only valid with Key set. Remove it once every node signs with the new key."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

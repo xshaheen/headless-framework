@@ -285,6 +285,79 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
         two.Should().Throw<InvalidOperationException>().WithMessage("*Multiple storage providers*");
     }
 
+    [Fact]
+    public async Task should_replace_record_tagged_and_settled_earlier_in_the_same_unit_and_wait_for_in_flight_completion()
+    {
+        await using var services = _CreateServices();
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var factory = services.GetRequiredService<IUnitOfWorkFactory>();
+
+        // 1. Same-unit tag + complete + ReplaceResultsByTagAsync observes staged rows.
+        await using (var sameUnit = await factory.BeginAsync(cancellationToken: AbortToken))
+        {
+            var admitted = await sameUnit.Idempotency.AdmitAsync(
+                "same-unit-key",
+                _Fingerprint,
+                leaseDuration: _Lease,
+                retention: _Retention,
+                cancellationToken: AbortToken
+            );
+            await sameUnit.Idempotency.AddTagAsync(admitted, "subject:same-unit", AbortToken);
+            await sameUnit.Idempotency.CompleteAsync(
+                admitted,
+                Encoding.UTF8.GetBytes("pii"),
+                _Contract,
+                cancellationToken: AbortToken
+            );
+            (
+                await sameUnit.Idempotency.ReplaceResultsByTagAsync(
+                    "subject:same-unit",
+                    Encoding.UTF8.GetBytes("scrubbed"),
+                    _Contract,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .Be(1);
+            await sameUnit.CompleteAsync(AbortToken);
+        }
+
+        Encoding
+            .UTF8.GetString((await operations.GetResultAsync("same-unit-key", AbortToken))!.Payload.Span)
+            .Should()
+            .Be("scrubbed");
+
+        // 2. Concurrent completion holds the row lock on a tagged Active row: scrub waits for commit and scrubs it.
+        var concurrent = await _AdmitAsync(operations, _Fingerprint);
+        await operations.AddTagAsync(concurrent, "subject:race", AbortToken);
+
+        await using var completingUnit = await factory.BeginAsync(cancellationToken: AbortToken);
+        await completingUnit.Idempotency.CompleteAsync(
+            concurrent,
+            Encoding.UTF8.GetBytes("race-pii"),
+            _Contract,
+            cancellationToken: AbortToken
+        );
+
+        var scrubTask = operations
+            .ReplaceResultsByTagAsync(
+                "subject:race",
+                Encoding.UTF8.GetBytes("race-scrubbed"),
+                _Contract,
+                cancellationToken: AbortToken
+            )
+            .AsTask();
+
+        // Commit the completing unit so the blocked scrub acquires the row lock and observes the Settled state.
+        await completingUnit.CompleteAsync(AbortToken);
+        (await scrubTask.WaitAsync(_Returns, AbortToken)).Should().Be(1);
+
+        Encoding
+            .UTF8.GetString((await operations.GetResultAsync("key-1", AbortToken))!.Payload.Span)
+            .Should()
+            .Be("race-scrubbed");
+    }
+
     private Task<IdempotentAdmission> _AdmitAsync(IIdempotentOperations operations, IdempotencyFingerprint fingerprint)
     {
         return operations

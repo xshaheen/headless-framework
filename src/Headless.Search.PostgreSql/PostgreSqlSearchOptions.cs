@@ -1,14 +1,21 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Hosting;
 
 namespace Headless.Search.PostgreSql;
 
 /// <summary>Connection and schema options for the PostgreSQL search provider.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class PostgreSqlSearchOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for PostgreSQL search options (<c>Headless:Search:PostgreSql</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Search:PostgreSql";
+
     /// <summary>
     /// Gets or sets the connection string of the database that receives the search functions. Required; the
     /// parameterless <c>UsePostgreSql()</c> takes the one <c>AddPostgreSqlSql</c> registered.

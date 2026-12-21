@@ -26,6 +26,7 @@ internal sealed class RelationalIdempotencyProviderExtension<TOptions, TOptionsV
     private readonly IConfiguration? _configuration;
     private readonly Action<TOptions>? _configure;
     private readonly Action<TOptions, IServiceProvider>? _configureWithServices;
+    private readonly string? _sectionPath;
 
     public RelationalIdempotencyProviderExtension(RelationalIdempotencyProvider provider, IConfiguration configuration)
     {
@@ -41,11 +42,13 @@ internal sealed class RelationalIdempotencyProviderExtension<TOptions, TOptionsV
 
     public RelationalIdempotencyProviderExtension(
         RelationalIdempotencyProvider provider,
-        Action<TOptions, IServiceProvider> configure
+        Action<TOptions, IServiceProvider> configure,
+        string? sectionPath = null
     )
     {
         _provider = provider;
         _configureWithServices = configure;
+        _sectionPath = sectionPath;
     }
 
     public void AddServices(IServiceCollection services)
@@ -61,6 +64,11 @@ internal sealed class RelationalIdempotencyProviderExtension<TOptions, TOptionsV
         else
         {
             services.Configure<TOptions, TOptionsValidator>(_configureWithServices);
+
+            if (_sectionPath is not null)
+            {
+                services.TrackOptionsConfigurationSection<TOptions>(_sectionPath);
+            }
         }
 
         services.AddOptions<IdempotencyStorageOptions, TStorageValidator>();

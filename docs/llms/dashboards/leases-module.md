@@ -44,6 +44,8 @@ The module reads the unkeyed `IDistributedLock`. A `NullDistributedLock` counts 
 | --- | --- | --- |
 | `ViewPolicy`, `OperatePolicy` | the shell's | As for every module. The module has no operate-only action, so only `ViewPolicy` gates what it serves. |
 
+`AddLeases()` binds `Headless:Leases:Dashboard` (`LeasesDashboardOptions.SectionPath`) when `IConfiguration` is registered, or uses defaults. `Headless.Leases.Dashboard` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion).
+
 `AddLeases(Action<LeasesDashboardOptions>)`, `AddLeases(Action<LeasesDashboardOptions, IServiceProvider>)`, and `AddLeases(IConfiguration)` configure them.
 
 ## Object kinds and topics

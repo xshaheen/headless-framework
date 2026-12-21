@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.ConfigurationSchema;
 using Headless.Hosting;
 
 namespace Headless.Fencing;
@@ -10,8 +11,14 @@ namespace Headless.Fencing;
 /// it.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class FencingStorageOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for fencing storage options (<c>Headless:Fencing:Storage</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Fencing:Storage";
+
     /// <summary>
     /// Gets or sets the database schema that holds the lease table and its generation sequence. Must be a valid
     /// identifier for the selected provider; validated on startup. Default:

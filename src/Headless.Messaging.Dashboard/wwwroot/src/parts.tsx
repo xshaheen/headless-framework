@@ -538,6 +538,8 @@ function Optional({ label, value, span }: { label: string; value: ReactNode; spa
 }
 
 const correlationIdHeader = 'headless-corr-id'
+const cultureHeader = 'headless-culture'
+const uiCultureHeader = 'headless-ui-culture'
 
 /** The headers besides the correlation id that tie a message to the work around it, in the order the group shows them. */
 const correlationHeaders: readonly { header: string; label: string }[] = [
@@ -558,14 +560,20 @@ export function MessageFields({
   row,
   headers,
   correlationId: servedCorrelationId,
+  culture: servedCulture,
+  uiCulture: servedUICulture,
 }: {
   kind: MessageKind
   row: MessageRow
   headers?: Readonly<Record<string, string | null>>
   correlationId?: string
+  culture?: string
+  uiCulture?: string
 }) {
   const format = useFormat()
   const correlationId = servedCorrelationId ?? headers?.[correlationIdHeader]
+  const culture = servedCulture || headers?.[cultureHeader] || undefined
+  const uiCulture = servedUICulture || headers?.[uiCultureHeader] || undefined
   const correlation = correlationHeaders.flatMap(({ header, label }) => {
     const value = headers?.[header]
 
@@ -577,6 +585,8 @@ export function MessageFields({
       <FieldGrid label="Identity">
         <Optional label="Message id" span={2} value={row.messageId ? <Mono>{row.messageId}</Mono> : undefined} />
         <Optional label="Tenant" value={row.tenantId ? <Mono>{row.tenantId}</Mono> : undefined} />
+        <Optional label="Culture" value={culture ? <Mono>{culture}</Mono> : undefined} />
+        <Optional label="UI culture" value={uiCulture ? <Mono>{uiCulture}</Mono> : undefined} />
         <GridField label="Storage id" span={2}>
           <Mono>{row.storageId}</Mono>
         </GridField>
@@ -656,6 +666,8 @@ function MessageOverview({
   row,
   headers,
   correlationId,
+  culture,
+  uiCulture,
   claim,
   notice,
 }: {
@@ -664,13 +676,22 @@ function MessageOverview({
   row: MessageRow
   headers?: Readonly<Record<string, string | null>>
   correlationId?: string
+  culture?: string
+  uiCulture?: string
   claim?: ClaimCheck
   notice?: ReactNode
 }) {
   return (
     <div>
       {notice}
-      <MessageFields kind={kind} row={row} headers={headers} correlationId={correlationId} />
+      <MessageFields
+        kind={kind}
+        row={row}
+        headers={headers}
+        correlationId={correlationId}
+        culture={culture}
+        uiCulture={uiCulture}
+      />
       {claim ? <ClaimCheckFields kind={kind} node={node} row={row} claim={claim} /> : null}
     </div>
   )
@@ -1039,6 +1060,8 @@ export function MessagePanel({
               row={row}
               headers={data?.headers}
               correlationId={data?.correlationId}
+              culture={data?.culture}
+              uiCulture={data?.uiCulture}
               claim={claim}
               notice={
                 gone ? (

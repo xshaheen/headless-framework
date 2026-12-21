@@ -1,0 +1,139 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Blobs;
+using Headless.Tabular.Storage;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Headless.Tabular.Pipeline;
+
+/// <summary>Marks expired staged/previewed runs as <see cref="TabularImportStatus.Expired" /> and deletes their staged blobs.</summary>
+internal sealed class TabularImportSweeper(
+    ITabularImportStore store,
+    IServiceProvider serviceProvider,
+    IOptionsMonitor<TabularImportsOptions> options,
+    ILogger<TabularImportSweeper> logger
+) : ITabularImportSweeper
+{
+    public async ValueTask<TabularImportSweepResult> SweepExpiredAsync(
+        int? batchSize = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var current = options.CurrentValue;
+        var limit = batchSize ?? current.SweepBatchSize;
+        if (limit <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(batchSize), limit, "Batch size must be positive.");
+        }
+
+        var candidates = await store.ClaimExpiredForSweepAsync(limit, cancellationToken).ConfigureAwait(false);
+        if (candidates.Count == 0)
+        {
+            return new TabularImportSweepResult
+            {
+                ExpiredRuns = 0,
+                DeletedBlobs = 0,
+                FailedBlobDeletes = 0,
+            };
+        }
+
+        var blobStorage = string.IsNullOrWhiteSpace(current.BlobStoreName)
+            ? serviceProvider.GetRequiredService<IBlobStorage>()
+            : serviceProvider.GetRequiredKeyedService<IBlobStorage>(current.BlobStoreName);
+
+        var expiredCount = 0;
+        var deletedCount = 0;
+        var failedCount = 0;
+
+        foreach (var candidate in candidates)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (candidate.NewlyExpired)
+            {
+                expiredCount++;
+            }
+
+            try
+            {
+                await blobStorage.DeleteAsync(candidate.StagedBlob, cancellationToken).ConfigureAwait(false);
+                await store.MarkBlobDeletedAsync(candidate.Key, cancellationToken).ConfigureAwait(false);
+                deletedCount++;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                failedCount++;
+                TabularLog.FailedToDeleteStagedBlob(
+                    logger,
+                    candidate.StagedBlob.Container,
+                    candidate.StagedBlob.Path,
+                    ex
+                );
+            }
+        }
+
+        return new TabularImportSweepResult
+        {
+            ExpiredRuns = expiredCount,
+            DeletedBlobs = deletedCount,
+            FailedBlobDeletes = failedCount,
+        };
+    }
+}
+
+/// <summary>
+/// Optional background sweep loop driven by <see cref="TabularImportsOptions.SweepInterval" />. Never writes at startup; waits
+/// for the first tick and stays idle when <see cref="TabularImportsOptions.SweepInterval" /> is <see langword="null" />.
+/// </summary>
+internal sealed class TabularImportSweepService(
+    ITabularImportSweeper sweeper,
+    IOptionsMonitor<TabularImportsOptions> options,
+    TimeProvider timeProvider,
+    ILogger<TabularImportSweepService> logger
+) : BackgroundService
+{
+    private static readonly TimeSpan _IdleRecheckInterval = TimeSpan.FromMinutes(1);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var interval = options.CurrentValue.SweepInterval;
+            var delay = interval ?? _IdleRecheckInterval;
+
+            try
+            {
+                await Task.Delay(delay, timeProvider, stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            if (options.CurrentValue.SweepInterval is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                await sweeper.SweepExpiredAsync(cancellationToken: stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                TabularLog.BackgroundSweepFailed(logger, ex);
+            }
+        }
+    }
+}

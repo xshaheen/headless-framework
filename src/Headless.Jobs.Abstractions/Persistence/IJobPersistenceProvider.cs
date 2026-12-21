@@ -1506,6 +1506,94 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     Task<DateTime?> ReleaseWorkflowCompletionAsync(Guid workflowId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Reads a workflow step's durable result for <paramref name="resultName"/> after verifying that
+    /// <paramref name="readerJobId"/> belongs to <paramref name="workflowId"/> under
+    /// <see cref="JobContract.IsWorkflowTenantAllowed"/> and is authorized to read the producer (a strict predecessor
+    /// for a scalar producer, or the branch's own row for a branch of a typed fan-out group). Returns
+    /// <see cref="JobStoredStepResult.Unauthorized"/> when the key is unknown, names another fan-out group, or the
+    /// reader is not authorized.
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="readerJobId">Identifier of the executing workflow step requesting the read.</param>
+    /// <param name="callerTenantId">Caller tenant scope, or <see langword="null"/> for system scope.</param>
+    /// <param name="rejectCrossTenant">Whether cross-tenant access is refused under <see cref="JobContract.IsWorkflowTenantAllowed"/>.</param>
+    /// <param name="resultName">Ordinal step output name to look up.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<JobStoredStepResult> ReadWorkflowStepResultAsync(
+        Guid workflowId,
+        Guid readerJobId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        string resultName,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads every branch's metadata, status, and optional persisted output for the typed fan-out group identified by
+    /// <paramref name="resultName"/> in one bounded left join, ordered by branch identifier. Returns an empty list when
+    /// <paramref name="resultName"/> is unknown, identifies a scalar step, or <paramref name="readerJobId"/> is neither
+    /// the group's join nor a descendant of that join under <see cref="JobContract.IsWorkflowTenantAllowed"/>.
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="readerJobId">Identifier of the executing workflow step requesting the read.</param>
+    /// <param name="callerTenantId">Caller tenant scope, or <see langword="null"/> for system scope.</param>
+    /// <param name="rejectCrossTenant">Whether cross-tenant access is refused under <see cref="JobContract.IsWorkflowTenantAllowed"/>.</param>
+    /// <param name="resultName">Ordinal fan-out output name to look up.</param>
+    /// <param name="maxTotalPayloadBytes">Maximum total stored payload bytes allowed across all returned branches.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    /// <exception cref="InvalidDataException">The total stored payload bytes exceed <paramref name="maxTotalPayloadBytes"/>.</exception>
+    Task<IReadOnlyList<JobStoredJoinBranchResult>> ReadWorkflowJoinBranchResultsAsync(
+        Guid workflowId,
+        Guid readerJobId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        string resultName,
+        int maxTotalPayloadBytes,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads the durable checkpoint stored for <paramref name="ownerKind"/> / <paramref name="ownerId"/> under
+    /// <paramref name="name"/>, or <see langword="null"/> when no row exists.
+    /// </summary>
+    /// <param name="ownerKind">Logical owner table (<see cref="JobValueOwnerKind.TimeJob"/> or <see cref="JobValueOwnerKind.CronJobOccurrence"/>).</param>
+    /// <param name="ownerId">Identifier of the owning time job or cron occurrence.</param>
+    /// <param name="name">Ordinal checkpoint key name.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<JobStoredCheckpoint?> GetJobCheckpointAsync(
+        JobValueOwnerKind ownerKind,
+        Guid ownerId,
+        string name,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Replaces or inserts a checkpoint for <paramref name="ownerKind"/> / <paramref name="ownerId"/> in a single
+    /// transaction fenced on the owner row being <see cref="JobStatus.InProgress"/> with an active, non-expired lease
+    /// matching <paramref name="claimGeneration"/> on the store clock.
+    /// </summary>
+    /// <param name="ownerKind">Logical owner table.</param>
+    /// <param name="ownerId">Identifier of the owning time job or cron occurrence.</param>
+    /// <param name="claimGeneration">Active lease generation fencing this attempt.</param>
+    /// <param name="name">Ordinal checkpoint key name.</param>
+    /// <param name="version">Ordinal checkpoint schema version.</param>
+    /// <param name="payload">Serialized checkpoint payload bytes.</param>
+    /// <param name="maxKeysPerRow">Maximum distinct checkpoint keys allowed per logical job row.</param>
+    /// <param name="cancellationToken">Token that aborts the write.</param>
+    /// <returns><see langword="true"/> when the checkpoint was saved; <see langword="false"/> when the fence was lost.</returns>
+    /// <exception cref="InvalidOperationException">Inserting a new key would exceed <paramref name="maxKeysPerRow"/>.</exception>
+    Task<bool> SaveJobCheckpointAsync(
+        JobValueOwnerKind ownerKind,
+        Guid ownerId,
+        long claimGeneration,
+        string name,
+        string version,
+        byte[] payload,
+        int maxKeysPerRow,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Overwrites the schedulable fields of existing time jobs and their child chains, refusing any job a node has
     /// started.
     /// </summary>

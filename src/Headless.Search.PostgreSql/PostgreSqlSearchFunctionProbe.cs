@@ -63,4 +63,10 @@ public sealed record PostgreSqlSearchFunctionProbe
     /// Optional schema override. When <see langword="null" />, uses the readiness check's default schema.
     /// </summary>
     public string? Schema { get; }
+
+    /// <summary>
+    /// When <see langword="true" />, casts the bound <see cref="SampleInput" /> parameter to <c>jsonb</c>
+    /// (<c>@p::jsonb</c>) when invoking the function. Defaults to <see langword="false" /> (<c>text</c>).
+    /// </summary>
+    public bool IsJsonbInput { get; init; }
 }

@@ -19,9 +19,9 @@ public static class SetupIdempotencyCaching
     extension(HeadlessIdempotencySetupBuilder setup)
     {
         /// <summary>
-        /// Keeps idempotency records in the application's remote cache with the default
-        /// <see cref="CacheIdempotencyOptions" />: autonomous calls only, shared by every replica that uses the same
-        /// cache.
+        /// Keeps idempotency records in the application's remote cache, binding <see cref="CacheIdempotencyOptions" />
+        /// from the canonical <see cref="CacheIdempotencyOptions.SectionPath" /> (<c>Headless:Idempotency:Caching</c>)
+        /// configuration section when <see cref="IConfiguration" /> is registered (using defaults otherwise).
         /// </summary>
         /// <returns>The builder, to allow chaining.</returns>
         /// <remarks>
@@ -118,7 +118,9 @@ internal sealed class CacheIdempotencyOptionsExtension(
         }
         else
         {
-            services.AddOptions<CacheIdempotencyOptions, CacheIdempotencyOptionsValidator>();
+            services.BindOptionalIdempotencySection<CacheIdempotencyOptions, CacheIdempotencyOptionsValidator>(
+                CacheIdempotencyOptions.SectionPath
+            );
         }
 
         if (sharedCache is null)

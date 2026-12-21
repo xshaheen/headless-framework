@@ -189,7 +189,9 @@ public sealed class SqlServerAuditLogRowsWrittenMetricsTests(SqlServerAuditLogFi
             """
         );
 
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddHeadlessDbContext<SqlServerMetricsAuditDbContext>(options =>
             options.UseSqlServer(fixture.ConnectionString)
         );

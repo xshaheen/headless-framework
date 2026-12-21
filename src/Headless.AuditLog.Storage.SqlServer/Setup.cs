@@ -6,6 +6,8 @@ using Headless.Sql;
 using Headless.Sql.SqlServer;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace Headless.AuditLog;
 
@@ -15,19 +17,51 @@ public static class SetupAuditLogSqlServer
     extension(HeadlessAuditLogSetupBuilder setup)
     {
         /// <summary>
-        /// Configures SQL Server storage with the connection registered by <c>AddSqlServerSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures SQL Server storage by binding <see cref="SqlServerAuditLogOptions"/> from the canonical
+        /// <see cref="SqlServerAuditLogOptions.SectionPath"/> (<c>Headless:AuditLog:Storage:SqlServer</c>) section
+        /// when present, and falling back to the connection registered by <c>AddSqlServerSql</c> when no connection
+        /// string is configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddSqlServerSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddSqlServerSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessAuditLogSetupBuilder UseSqlServer()
         {
-            return setup.UseSqlServer(
-                (options, services) => options.ConnectionString = services.GetSqlServerConnectionString()
+            setup.RegisterExtension(
+                new SqlServerAuditLogOptionsExtension(
+                    static (options, services) =>
+                    {
+                        var section = services
+                            .GetService<IConfiguration>()
+                            ?.GetSection(SqlServerAuditLogOptions.SectionPath);
+                        var hasSection = section is not null && section.Exists();
+                        if (hasSection)
+                        {
+                            section!.Bind(options);
+                        }
+
+                        var hasConnectionStringKey =
+                            section?.GetSection(nameof(SqlServerAuditLogOptions.ConnectionString)).Value is not null;
+
+                        if (!hasConnectionStringKey && string.IsNullOrWhiteSpace(options.ConnectionString))
+                        {
+                            if (services.GetService<ISqlConnectionFactory>() is SqlServerConnectionFactory factory)
+                            {
+                                options.ConnectionString = factory.GetConnectionString();
+                            }
+                            else if (!hasSection || services.GetService<ISqlConnectionFactory>() is not null)
+                            {
+                                options.ConnectionString = services.GetSqlServerConnectionString();
+                            }
+                        }
+                    },
+                    SqlServerAuditLogOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>
@@ -122,6 +156,7 @@ public static class SetupAuditLogSqlServer
         private readonly IConfiguration? _configuration;
         private readonly Action<SqlServerAuditLogOptions>? _configure;
         private readonly Action<SqlServerAuditLogOptions, IServiceProvider>? _configureWithServices;
+        private readonly string? _sectionPath;
 
         public SqlServerAuditLogOptionsExtension(IConfiguration configuration)
         {
@@ -133,9 +168,13 @@ public static class SetupAuditLogSqlServer
             _configure = configure;
         }
 
-        public SqlServerAuditLogOptionsExtension(Action<SqlServerAuditLogOptions, IServiceProvider> configure)
+        public SqlServerAuditLogOptionsExtension(
+            Action<SqlServerAuditLogOptions, IServiceProvider> configure,
+            string? sectionPath = null
+        )
         {
             _configureWithServices = configure;
+            _sectionPath = sectionPath;
         }
 
         public void AddServices(IServiceCollection services)
@@ -151,6 +190,20 @@ public static class SetupAuditLogSqlServer
             else
             {
                 services.Configure<SqlServerAuditLogOptions, SqlServerAuditLogOptionsValidator>(_configureWithServices);
+
+                if (_sectionPath is not null)
+                {
+                    var sectionPath = _sectionPath;
+                    services.TrackOptionsConfigurationSection<SqlServerAuditLogOptions>(sectionPath);
+                    services.AddSingleton<IOptionsChangeTokenSource<SqlServerAuditLogOptions>>(sp =>
+                        sp.GetService<IConfiguration>() is { } configuration
+                            ? new ConfigurationChangeTokenSource<SqlServerAuditLogOptions>(
+                                Options.DefaultName,
+                                configuration.GetSection(sectionPath)
+                            )
+                            : new NullChangeTokenSource()
+                    );
+                }
             }
 
             RelationalAuditLogStorage.AddServices<SqlServerAuditLogOptions>(
@@ -166,6 +219,26 @@ public static class SetupAuditLogSqlServer
                 ),
                 SqlServerAuditLogSchemaContribution.Create
             );
+        }
+    }
+
+    private sealed class NullChangeTokenSource : IOptionsChangeTokenSource<SqlServerAuditLogOptions>, IChangeToken
+    {
+        public string Name => Options.DefaultName;
+
+        public bool HasChanged => false;
+
+        public bool ActiveChangeCallbacks => false;
+
+        public IChangeToken GetChangeToken() => this;
+
+        public IDisposable RegisterChangeCallback(Action<object?> callback, object? state) => EmptyDisposable.Instance;
+
+        private sealed class EmptyDisposable : IDisposable
+        {
+            public static readonly EmptyDisposable Instance = new();
+
+            public void Dispose() { }
         }
     }
 }

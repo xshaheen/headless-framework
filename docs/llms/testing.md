@@ -1,6 +1,6 @@
 ---
 domain: Testing
-packages: Testing, Testing.AspNetCore, Testing.Testcontainers, EntityFramework.Testing
+packages: Testing, Testing.Database, Testing.AspNetCore, Testing.Testcontainers, EntityFramework.Testing
 ---
 
 # Testing
@@ -13,8 +13,9 @@ Pick the package by the kind of test you write:
 
 | Package | Use for | Main types |
 | --- | --- | --- |
-| `Headless.Testing` | Unit tests | `TestBase`, `Bounded()`, `Eventually`, `AddTestTimeProvider()`, `TimerSignalingFakeTimeProvider`, `TestCurrentUser`, `TestCurrentTenant`, `TelemetryRecorder`, `RecordingLoggerProvider`, `StubHttpMessageHandler`, `ProblemDetailsHttpAssertions`, `TenantWorld`, `TenantIsolationHttpAssertions` |
-| `Headless.Testing.AspNetCore` | Integration tests of an ASP.NET Core host | `HeadlessTestServer<TProgram>`, `DatabaseReset` |
+| `Headless.Testing` | Unit tests | `TestBase`, `Bounded()`, `Eventually`, `AddTestTimeProvider()`, `TimerSignalingFakeTimeProvider`, `SwitchableOptions<TOptions>`, `AddSwitchableOptions()`, `TestCurrentUser`, `TestCurrentTenant`, `TelemetryRecorder`, `RecordingLoggerProvider`, `StubHttpMessageHandler`, `ProblemDetailsHttpAssertions`, `TenantWorld`, `TenantIsolationHttpAssertions` |
+| `Headless.Testing.Database` | Database reset between integration tests (PostgreSQL, SQL Server, SQLite) | `DatabaseReset`, `DatabaseResetOptions`, `DatabaseTable`, `DatabaseResetEngine`, `PostgreSqlResetStrategy` |
+| `Headless.Testing.AspNetCore` | Integration tests of an ASP.NET Core host | `HeadlessTestServer<TProgram>`, `WebApplicationFactory.CreateClient(IPAddress)` |
 | `Headless.Testing.Testcontainers` | Integration tests that need a real database, cache, broker, or blob store | `HeadlessPostgreSqlFixture`, `HeadlessSqlServerFixture`, `HeadlessRedisFixture`, `HeadlessRabbitMqFixture`, the other fixtures, and `SqlServerQueryStore` |
 | `Headless.EntityFramework.Testing` | EF Core tenant-isolation assertions and deterministic command/race/fault test interceptors | `TenantIsolationDbAssertions`, `DbCommandRecorderInterceptor`, `RecordedDbCommand`, `SaveChangesRaceInterceptor`, `DbCommandRaceInterceptor`, `SaveChangesFailureInterceptor`, `DbCommandFailureInterceptor`, `DbTransactionFailureInterceptor` |
 | `Headless.Messaging.Testing` | Asserting published, consumed, and faulted messages | `MessagingTestHarness`, documented in [messaging.md](messaging/test-harness.md#headlessmessagingtesting) |
@@ -33,6 +34,8 @@ The default integration setup is one xUnit collection fixture that owns a `Headl
 - When the code under test waits on the clock from another thread or loop, advance only after its timer exists: use `TimerSignalingFakeTimeProvider` and await `WaitForTimerAsync(...)` or `WhenTimerCreated(...)` before `Advance(...)`. Do not write a local `FakeTimeProvider` subclass that overrides `CreateTimer` to signal.
 - A `FakeTimeProvider` alone cannot move a database or Redis clock. For PostgreSQL Jobs and Messaging, opt in to the [PostgreSQL test clock](#postgresql-test-clock). Keep real time for reconnects, I/O timeouts and store expiry tests that need the actual server clock.
 - For ASP.NET Core integration tests, use `HeadlessTestServer<TProgram>`, not a hand-wired `WebApplicationFactory<TProgram>`. Wrap it for project helpers. Do not reimplement its clock, database reset, or scope execution.
+- To vary an options object across tests on a shared host without booting a variant, register `services.AddSwitchableOptions<TOptions>()` (or `AddSwitchableOptions(initialValue)`) and scope each test's override with `using (options.Use(overrideValue))`. Do not boot a `DeriveAsync` host just to toggle one options value.
+- To run a database-free host test (middleware, routing, rate limits, CORS, OpenAPI, wire serialization) without Postgres or other stores, start `HeadlessTestServer<TProgram>` with `setupResources: false, seed: false, verifyResources: false, waitForWarmup: false` (or call `services.DisableResourceStartupChecks()` on a `WebApplicationFactory<TProgram>`). Do not disable individual resource kinds by hand.
 - To run a test against a host configured differently, call `await using var variant = await App.DeriveAsync(...)`. Never call `App.Factory.WithWebHostBuilder(...)`: that host skips the warm-up wait, readiness checks, shared clock, own host name, and database reset, and stays alive until the fixture is disposed.
 - To run code as a tenant in an integration test, call `App.ExecuteScopeAsync(sp => ..., tenantId: "t1")`. Do not open `ICurrentTenant.Change(...)` by hand around a scope: a throwing action then leaks the tenant into the next test unless you add the `try`/`finally` yourself.
 - To test code that reads the client IP, send the request through `App.CreateClient(IPAddress.Parse("10.0.0.7"))`. Do not fake it with an `X-Forwarded-For` header: the in-memory server sets no remote address, and that header counts only when the application's forwarded-headers settings trust the sender.
@@ -89,6 +92,8 @@ public sealed class OrderServiceTests : TestBase
 | `task.Bounded(timeout?)` | `System.Threading.Tasks` (no `using` needed) | Waits for a `Task`, `Task<T>`, `ValueTask`, or `ValueTask<T>` for at most `HeadlessTestTaskExtensions.DefaultTimeout` (30 seconds) or the given limit, and until the running test is cancelled. On expiry it throws `TimeoutException` naming the awaited expression: `Waited 30 s for 'released.Task', which did not complete.` A `TimeoutException` the task throws itself passes through unchanged. |
 | `Eventually.UntilAsync(...)` | `Headless.Testing` | Probes a condition, or reads a value until it satisfies a condition, every `Eventually.DefaultInterval` (10 ms) or the given `interval`, for at most `HeadlessTestTaskExtensions.DefaultTimeout` (30 seconds) or the given `timeout`, and until the running test or the given `cancellationToken` is cancelled. The value overloads return the first value that passed. On expiry it throws `TimeoutException` naming the probe and the last value: `Waited 30 s for '_ => store.CountAsync()' to satisfy 'n => n == 3'; the last of 41 probe(s) returned 2.` An async probe receives a token cancelled at the limit, so a probe that hangs ends the wait too. Probe exceptions propagate. `timeProvider` is the poll's own clock and defaults to `TimeProvider.System`. |
 | `services.AddTestTimeProvider()` | `Headless.Testing.DependencyInjection` | Removes every `TimeProvider` registration, registers a `FakeTimeProvider` as `TimeProvider`, and returns it. It replaces the `TimeProvider.System` default that provider packages register. |
+| `SwitchableOptions<TOptions>` | `Headless.Testing` | Thread-safe mutable options holder implementing `IOptions<TOptions>`, `IOptionsSnapshot<TOptions>`, and `IOptionsMonitor<TOptions>`. Exposes `DefaultValue`, `CurrentValue` (get/set), `Set(value)`, `Reset()`, scoped `Use(value)` (restores the previous value on first dispose, supports nesting), and live `OnChange` notifications. |
+| `services.AddSwitchableOptions(...)` | `Headless.Testing.DependencyInjection` | Replaces `IOptions<TOptions>`, `IOptionsSnapshot<TOptions>`, and `IOptionsMonitor<TOptions>` with one `SwitchableOptions<TOptions>` singleton and registers `SwitchableOptions<TOptions>` itself. Pass an explicit `initialValue` or existing `SwitchableOptions<TOptions>` to get the handle back, or call the parameterless overload `AddSwitchableOptions<TOptions>()` to initialize `DefaultValue` from `IOptionsFactory<TOptions>` (keeping configuration bindings, post-configure callbacks, and validators). |
 | `TimerSignalingFakeTimeProvider` | `Headless.Testing` | A `FakeTimeProvider` that reports each timer created against it, so a test advances the clock only after the timer it means to fire exists; an advance that lands first is lost. `WhenTimerCreated(dueTime)` and `WhenTimersCreated(count)` also match timers created before the call, and `WatchForTimer(dueTime)` matches only a later one; all three return the signal, so await it with `.Bounded()`. `WaitForTimerAsync(...)` consumes the timers in creation order, each once (the next one, the next with a given due time, or the next matching a predicate) and returns the due time, and `TryTakeTimer(out dueTime)` takes one without waiting. `AdvanceOnTimerAsync(delta)` consumes one timer and then advances, and `AdvanceUntilAsync(done, step)` repeats that until `done` holds. The `...Async` waits fail after `HeadlessTestTaskExtensions.DefaultTimeout`. `TimersCreated` counts them. |
 | `RetryFactAttribute`, `RetryTheoryAttribute` | `Headless.Testing.Retry` | Run the test up to `MaxRetries` total attempts (default 3) and report the last failure. A retry hides a race in the code under test, so reserve them for a dependency you do not control. |
 | `AlphaTestsOrderer` | `Headless.Testing.Order` | Orders test cases alphabetically by method name: `[TestCaseOrderer(typeof(AlphaTestsOrderer))]`. |
@@ -228,6 +233,86 @@ None.
 
 ---
 
+## Headless.Testing.Database
+
+First-party dirty-table database resetter for PostgreSQL, SQL Server, and SQLite. Discovers the schema once in `DatabaseReset.CreateAsync` and clears only tables holding rows on each `ResetAsync` call, with native `CancellationToken` support and zero ASP.NET Core, EF Core, or database-driver dependencies.
+
+### Setup
+
+```bash
+dotnet add package Headless.Testing.Database
+```
+
+```csharp
+using Headless.Testing.Database;
+using Npgsql;
+
+await using var connection = new NpgsqlConnection(connectionString);
+await connection.OpenAsync(AbortToken);
+
+var reset = await DatabaseReset.CreateAsync(
+    connection,
+    hostServices, // preserves dialect history tables and SchemaContribution.HostStateTables
+    new DatabaseResetOptions
+    {
+        TablesToPreserve = [new DatabaseTable("app", "countries")],
+    },
+    AbortToken
+);
+
+await reset.ResetAsync(connection, AbortToken);
+```
+
+**Verify:** after `ResetAsync`, tables written by the test contain 0 rows, preserved and history tables keep their rows, and identity/sequence values continue counting.
+
+### Options (`DatabaseResetOptions`)
+
+| Property | Default | Effect |
+| --- | --- | --- |
+| `Engine` | `DatabaseResetEngine.Auto` | Auto-detects PostgreSQL (`NpgsqlConnection`), SQL Server (`SqlConnection`), or SQLite (`SqliteConnection`), including decorated connections exposing `InnerConnection`/`WrappedConnection`. Set explicitly for custom `DbConnection` wrappers. |
+| `PostgreSqlStrategy` | `PostgreSqlResetStrategy.ReplicaDelete` | Strategy used on PostgreSQL. Ignored on SQL Server and SQLite. |
+| `TablesToPreserve` | empty | Tables whose rows survive a reset, such as startup reference data. A `DatabaseTable` without a schema matches the name in every schema. |
+| `SchemasToInclude` | empty | When non-empty, discovers and resets only tables in these schemas, leaving sibling schemas untouched for logical isolation on a shared database (assuming sibling schemas do not declare `ON DELETE CASCADE` or, under `DirtyTruncate`, any foreign key referencing a reset table). Ignored on SQLite. |
+| `SchemasToExclude` | empty | Excludes schemas from discovery. Wins over `SchemasToInclude` when both name a schema. Ignored on SQLite. |
+| `TableFilter` | `null` | Optional predicate `Func<DatabaseTable, bool>` narrowing which tables this resetter owns (for example prefix-isolated runs sharing one schema or SQLite file). History and preserved tables are still kept even when the predicate returns `true`. |
+| `PreserveHostStateTables` | `true` | Keeps host-state tables declared by `SchemaContribution.HostStateTables` when created with `IServiceProvider`. Disable only when the test restores host state and clears cached keys before reuse. |
+| `CommandTimeout` | `null` | Optional per-command timeout override; defaults to the driver's command timeout. |
+| `ConnectionProvider` | `null` | Required for `HeadlessTestServer<TProgram>.ConfigureDatabaseReset`; unused for standalone `DatabaseReset`. |
+| `MaxAttempts` | `3` | Total attempts per reset, including the first. Set to `1` to disable retries. Standalone `DatabaseReset.ResetAsync` retries deadlocks and lock contention (`40P01`, SQL Server `1205`, SQLite `BUSY`/`LOCKED`) up to this count; `HeadlessTestServer.ResetDatabaseAsync` retries all transient failures with fresh connections. |
+| `RetryDelay` | 100 ms | Real-time wait after a failed attempt, numbered from 1. Return `TimeSpan.Zero` to retry immediately. Negative delays are rejected. |
+| `AdditionalTransientExceptionFilter` | `null` | Adds a provider-specific transient exception to the retry set. |
+
+### Engine behavior
+
+- **PostgreSQL (`ReplicaDelete`, default):** one round trip in one transaction. Runs `SET LOCAL row_security = off;`, probes every owned table in a single `ARRAY[CASE WHEN EXISTS ...]` expression, and only when at least one table holds rows sets `SET LOCAL session_replication_role = replica;` and deletes the dirty tables. Avoids `ACCESS EXCLUSIVE` locks and background-poller deadlocks, handles foreign-key cycles, skips clean tables, never cascades into preserved tables, handles declarative partitioned tables (emitting `ONLY` on plain tables so classic table inheritance does not leak into preserved children), excludes extension-owned tables, and fails loudly (`42501`) when an RLS policy hides rows. Requires superuser or `GRANT SET ON PARAMETER session_replication_role` (PostgreSQL 15+).
+- **PostgreSQL (`DirtyTruncate`):** locks all owned tables in deterministic `ACCESS EXCLUSIVE` order, probes with `SET LOCAL row_security = off;`, and runs one `TRUNCATE TABLE ... CASCADE` over dirty tables. Works without `session_replication_role` privilege. Note that `CASCADE` also empties any preserved or filtered-out table (including tables in sibling schemas) whose foreign key references a dirty reset table.
+- **PostgreSQL (`OrderedDelete`):** deletes only dirty tables in foreign-key topological order with `SET LOCAL row_security = off;`, without `session_replication_role` or `ACCESS EXCLUSIVE` locks. Throws `InvalidOperationException` at `CreateAsync` if resettable tables form a foreign-key cycle. Because foreign-key triggers remain enabled, an `ON DELETE CASCADE` or `ON DELETE SET NULL` foreign key from a preserved or filtered-out table to a dirty reset table still fires.
+- **SQL Server:** discovers tables and system-versioned temporal tables (`temporal_type = 2`) from database-scoped `sys.tables` and `sys.foreign_keys` (safe on shared containers). Deletes dirty tables in topological order (`IF EXISTS (SELECT 1 FROM [s].[t]) DELETE FROM [s].[t];`) with zero `Sch-M` locks on acyclic tables. Foreign-key cycles are isolated into strongly connected components and only disable/re-enable constraints (`NOCHECK CONSTRAINT ALL` → `DELETE` → `WITH CHECK CHECK CONSTRAINT ALL`, keeping `is_not_trusted = 0`) when a table in the cycle holds rows. Dirty temporal tables (or their history tables) automatically have `SYSTEM_VERSIONING` toggled `OFF`, cleared, and restored `ON` in `finally` (guarded on live temporal state so a retry recovers cleanly). Because acyclic constraints remain enabled, `ON DELETE CASCADE` / `ON DELETE SET NULL` foreign keys from preserved or filtered-out tables still fire.
+- **SQLite:** discovers tables from `pragma_table_list` (`schema = 'main'`, `type IN ('table', 'virtual')`, excluding `sqlite_%` internal tables with `ESCAPE '\'` and virtual-table shadow tables). Probes dirty tables in chunked `UNION ALL EXISTS` queries (zero write lock or WAL churn when clean). When dirty, reads `PRAGMA foreign_keys`, turns it `OFF` **outside** the transaction, deletes dirty tables in one transaction, and restores the original `PRAGMA foreign_keys` state in `finally`.
+- **Preserved child referencing a dirty reset table:**
+
+| Engine / Strategy | Effect on a preserved (or filtered-out) table referencing a dirty reset table |
+| --- | --- |
+| PostgreSQL `ReplicaDelete` / SQLite | Preserved rows stay untouched (foreign-key checks are bypassed during the reset). |
+| PostgreSQL `OrderedDelete` / SQL Server | Foreign-key constraints remain active: `NO ACTION`/`RESTRICT` fails with an FK violation; `ON DELETE CASCADE`/`SET NULL` fires on the preserved table. |
+| PostgreSQL `DirtyTruncate` | `TRUNCATE ... CASCADE` empties the referencing table whenever its referenced reset table held rows. |
+- **Sequences and identities:** none of the engines restart sequences or identities, so IDs keep counting across resets.
+- **Cancellation:** `CancellationToken` flows natively into every discovery and reset command without closing the caller's connection.
+
+### Tables a reset preserves
+
+| Tables | Kept | Why |
+| --- | --- | --- |
+| `__EFMigrationsHistory`, `headless_schema_history` in every schema, and each registered feature's history table under the name its dialect uses (on SQLite, `<schema>_headless_schema_history`) | Always | They record schema work the reset leaves in place. Without `headless_schema_history`, the next host on the database (a `DeriveAsync` variant) replays every schema step against existing tables. |
+| Host-state tables that framework features declare | When `PreserveHostStateTables` is `true` (default) | The host depends on feature, permission and setting definitions, feature and permission groups, [Encryption keys and scopes](encryption.md#headlessencryption), and coordination membership (`coordination_node_generation`, `coordination_descriptor`, and `coordination_liveness`). |
+| `TablesToPreserve` | Always | Your own tables. |
+
+Everything else is cleared, including Messaging's outbox and inbox, Jobs, idempotency, audit, and sequence tables. Jobs keeps its tables in your `DbContext` and declares no host-state table, so cron definitions written by its seeder are cleared unless you add the cron-job table to `TablesToPreserve`.
+
+The overload without `IServiceProvider` keeps only `__EFMigrationsHistory`, `headless_schema_history`, and `TablesToPreserve`, which on SQLite misses schema-prefixed history tables. Pass the host's root `IServiceProvider` whenever a host owns the database.
+
+---
+
 ## Headless.Testing.AspNetCore
 
 `HeadlessTestServer<TProgram>`: an integration-test host over `WebApplicationFactory<TProgram>` with a fake clock, scope helpers, warm-up and readiness waits, and database reset.
@@ -303,9 +388,9 @@ On start, the server does these steps in order:
 | `AdvanceTime(TimeSpan)`, `SetTime(DateTimeOffset)` | Move the fake clock and return the resulting UTC time. Both throw `InvalidOperationException` when the host runs on another clock. |
 | `ExecuteScopeAsync(...)` | Runs a delegate in a new DI scope, optionally with a `ClaimsPrincipal` or as a tenant (`tenantId:`). Returns the delegate's result when it has one. See [Running a scope as a tenant](#running-a-scope-as-a-tenant). |
 | `CreateClient()` | An `HttpClient` to the in-memory server. |
-| `CreateClient(remoteIpAddress, options)` | An `HttpClient` whose requests reach the application with `HttpContext.Connection.RemoteIpAddress` set to `remoteIpAddress`. `options` defaults to the options `CreateClient()` uses. See [Client IP](#client-ip). |
+| `CreateClient(remoteIpAddress, options)` | An `HttpClient` whose requests reach the application with `HttpContext.Connection.RemoteIpAddress` set to `remoteIpAddress`. `options` defaults to the options `CreateClient()` uses. Also available as an extension method directly on `WebApplicationFactory<TEntryPoint>` in `Microsoft.AspNetCore.Mvc.Testing`. See [Client IP](#client-ip). |
 | `AddReadinessCheck(check, timeout)` | Adds a post-start probe. Call it before `InitializeAsync()`. |
-| `ConfigureDatabaseReset(configure)` | Turns on Respawn-based reset. Call it before `InitializeAsync()`. Reset is off until you call it. |
+| `ConfigureDatabaseReset(configure)` | Turns on first-party database reset via `Headless.Testing.Database`. Call it before `InitializeAsync()`. Reset is off until you call it. |
 | `ResetDatabaseAsync(cancellationToken)` | Clears application tables. See [Database reset](#database-reset). |
 | `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
 | `serviceProvider.SetHttpContext(principal, remoteIp, userAgent)` | Creates a `DefaultHttpContext` on a scoped provider and assigns it to `IHttpContextAccessor`, for code that reads the current request outside a real request. Its feature collection is minimal, so code that reads `IHttpConnectionFeature` directly gets `null`. |
@@ -322,31 +407,32 @@ To start at a specific instant, use `new HeadlessTestServer<Program> { InitialTi
 | `warmupTimeout` | 60 seconds | How long the gating warm-ups may take before a `TimeoutException` names each pending one. |
 | `setupResources` | `true` | Provisions every resource on start. Pass `false` for a test whose resources already exist or that tests the startup check. |
 | `seed` | `true` | Runs every seeder on start, so definitions and scheduled jobs exist before the tests. |
+| `verifyResources` | `true` | Verifies registered resources on start (`FailStart` and `GateReadiness`). Pass `false` for database-free host tests to call `services.DisableResourceStartupChecks()` before `configureTestServices`, so `configureTestServices` can still opt individual kinds back in. Propagates to `DeriveAsync`. |
+| `waitForWarmup` | `true` | Waits for gating `IWarmup` steps during `InitializeAsync()`. Pass `false` alongside `setupResources: false, seed: false, verifyResources: false` for database-free host tests whose store-backed warm-ups cannot finish without a database. Propagates to `DeriveAsync`. |
 
-`DatabaseResetOptions`, passed to `ConfigureDatabaseReset`:
+`DatabaseResetOptions`, passed to `ConfigureDatabaseReset`, comes from `Headless.Testing.Database` (see [Options (`DatabaseResetOptions`)](#options-databaseresetoptions)):
 
-| Property | Default | Effect |
-| --- | --- | --- |
-| `ConnectionProvider` | `null` | Required for `ResetDatabaseAsync()`. Returns an unopened `DbConnection` to the test database. |
-| `DbAdapter` | `DbAdapter.Postgres` | The Respawn adapter for the database engine. On PostgreSQL, `HeadlessDbAdapter.PostgresDirtyTables` truncates only the tables that hold rows. See [Reset only the tables a test wrote](#reset-only-the-tables-a-test-wrote). |
-| `TablesToPreserve` | empty | Your tables whose rows survive a reset, such as reference data seeded once at startup. A `Table` without a schema matches the name in every schema. |
-| `PreserveHostStateTables` | `true` | Also keeps the host-state tables framework features declare. Disable only when the test restores host state and clears cached encryption keys before reuse. |
-| `MaxAttempts` | `3` | Total attempts per reset, including the first. Set to `1` to disable retries. |
-| `RetryDelay` | 100 ms | Returns the real-time wait after a failed attempt, numbered from 1. Return `TimeSpan.Zero` to retry immediately. Negative delays are rejected. |
-| `AdditionalTransientExceptionFilter` | `null` | Adds a provider-specific transient exception, such as a bare `InvalidOperationException`, to the retry set. |
+```csharp
+using Headless.Testing.Database;
+
+App.ConfigureDatabaseReset(options =>
+{
+    options.ConnectionProvider = _ => new NpgsqlConnection(connectionString);
+    options.TablesToPreserve.Add(new DatabaseTable("app", "countries")); // seeded once at startup
+});
+```
 
 ### Database reset
 
-- `ResetDatabaseAsync()` defaults to the running test's cancellation token.
-- The first connection open and Respawn setup run once. If either fails, the next call tries setup again.
-- The server retries `DbException`, `IOException`, `SocketException`, their wrappers and failures accepted by `AdditionalTransientExceptionFilter`. Cancellation and other failures propagate immediately.
+- `ResetDatabaseAsync()` defaults to the running test's cancellation token and passes it natively to discovery and reset commands.
+- The first connection open and schema discovery run once. If either fails, the next call tries setup again.
+- The server retries `DbException`, `IOException`, `SocketException`, their wrappers, and failures accepted by `AdditionalTransientExceptionFilter` up to `MaxAttempts`. Cancellation and other failures propagate immediately.
 - Each retry opens a fresh connection. A failed replacement open counts as an attempt. After the last transient failure, `InvalidOperationException` reports the attempt count and carries that failure as its inner exception.
-- Respawn's own commands take no cancellation token. On cancellation, the server closes the reset connection and holds the next reset until Respawn unwinds. A cancelled reset on a connection you own leaves that connection closed.
-- On PostgreSQL, `DbAdapter.Postgres` runs one `TRUNCATE ... CASCADE` over every table the reset owns, in one transaction. It does not restart sequences, so identity values keep counting across resets.
+- For engine selection, PostgreSQL strategies (`ReplicaDelete`, `DirtyTruncate`, `OrderedDelete`), SQL Server temporal tables, SQLite foreign keys, logical schema/prefix isolation, and preserved tables, see [Headless.Testing.Database](#headlesstestingdatabase).
 
 #### Allow more time for contention
 
-If locks routinely outlast the two default waits, allow up to eight attempts and increase the delay by 100 ms after each failure.
+If locks routinely outlast the two default waits, allow up to eight attempts and increase the delay by 100 ms after each failure:
 
 ```csharp
 App.ConfigureDatabaseReset(options =>
@@ -357,63 +443,7 @@ App.ConfigureDatabaseReset(options =>
 });
 ```
 
-**Verify:** on the fourth attempt, a reset that failed transiently three times can now clear the test rows. The server waits 100, 200 and 300 ms without advancing the test clock.
-
-Standalone `DatabaseReset.ResetAsync` uses your open connection once. To retry, wrap connection creation, opening and reset in `Headless.Threading.TransientRetry.RunAsync` so each attempt owns a fresh connection.
-
-#### Reset only the tables a test wrote
-
-`DbAdapter.Postgres` truncates every table on each reset, so a reset costs more as the schema grows, whatever the test wrote. On PostgreSQL, use `HeadlessDbAdapter.PostgresDirtyTables` when most tests write a few tables of a large schema:
-
-```csharp
-App.ConfigureDatabaseReset(options =>
-{
-    options.ConnectionProvider = _ => new NpgsqlConnection(connectionString);
-    options.DbAdapter = HeadlessDbAdapter.PostgresDirtyTables;
-});
-```
-
-- The reset stays one command in one transaction. It locks every table the reset owns in `ACCESS EXCLUSIVE` mode, in the order `DbAdapter.Postgres` truncates them. Then one query checks every table for a row, and one `TRUNCATE ... CASCADE` empties the tables that hold one.
-- The locks are the same as under `DbAdapter.Postgres`. A reset still waits for any open transaction on any table it owns, including a table it does not truncate.
-- The tables it resets are the same, `TablesToPreserve` and the history and host-state tables are kept the same way, and sequences keep counting.
-- One difference: `CASCADE` empties a preserved table whose foreign key references a reset table only when that reset table held rows. `DbAdapter.Postgres` empties such a table on every reset.
-- The check reads with `row_security` off. When a row-level security policy would hide rows from the reset's role, the reset fails with `42501` instead of keeping those rows. Reset as the tables' owner or a superuser.
-- It is PostgreSQL only. On SQL Server and SQLite, keep the Respawn adapter for the engine.
-
-On a local PostgreSQL 18 server with a 150-table schema, `DbAdapter.Postgres` takes about 50 to 58 ms per reset whatever the test wrote. `HeadlessDbAdapter.PostgresDirtyTables` takes about 2.5 ms when no table holds rows, 6.5 ms when 3 do, 36 ms when 30 do, and the same 50 ms when all 150 do. A suite of 1,000 tests that each write 3 tables saves about 50 seconds.
-
-**Verify:** after `ResetDatabaseAsync()`, a table the test wrote is empty, and `SELECT pg_relation_filenode('app.untouched')` returns the same value as before the reset for a table no test wrote.
-
-#### Tables a Reset Preserves
-
-`ResetDatabaseAsync()` clears application data and keeps the bookkeeping the running host depends on:
-
-| Tables | Kept | Why |
-| --- | --- | --- |
-| `__EFMigrationsHistory`, `headless_schema_history` in every schema, and each registered feature's history table under the name its dialect uses (on SQLite, `<schema>_headless_schema_history`) | Always | They record schema work the reset leaves in place. Without `headless_schema_history`, the next host on the database (a `DeriveAsync` variant) replays every schema step against existing tables. |
-| Host-state tables that framework features declare | When `PreserveHostStateTables` is `true` (default) | The host depends on feature, permission and setting definitions, feature and permission groups, [Encryption keys and scopes](encryption.md#headlessencryption), and coordination membership (on PostgreSQL `coordination_node_generation`, `coordination_descriptor`, and `coordination_liveness`, on SQLite the same names with the schema prefix). Deleting membership rows makes the next heartbeat report the membership as lost. |
-| `TablesToPreserve` | Always | Your own tables. |
-
-Everything else is cleared, including Messaging's outbox and inbox, Jobs, idempotency, audit, and sequence tables. Jobs keeps its tables in your `DbContext` and declares no host-state table, so the cron definitions its seeder writes from `[Job(Cron = ...)]` are cleared too. A test that relies on them adds the cron-job table to `TablesToPreserve`. Host-state tables are matched by their configured names, so a renamed table stays preserved.
-
-A suite that drives its own `WebApplicationFactory` gets the same protection by passing the host's root service provider to `DatabaseReset.CreateAsync`:
-
-```csharp
-await using var connection = new NpgsqlConnection(connectionString);
-await connection.OpenAsync();
-var reset = await DatabaseReset.CreateAsync(connection, factory.Services, new DatabaseResetOptions());
-await reset.ResetAsync(connection);
-```
-
-The overload without a service provider keeps only `__EFMigrationsHistory`, `headless_schema_history`, and `TablesToPreserve`, which on SQLite misses the prefixed history table. Use it only for a database no host runs against.
-
-```csharp
-App.ConfigureDatabaseReset(options =>
-{
-    options.ConnectionProvider = _ => new NpgsqlConnection(connectionString);
-    options.TablesToPreserve.Add(new Table("app", "countries")); // seeded once at startup
-});
-```
+**Verify:** on the fourth attempt, a reset that failed transiently three times can now clear the test rows. The server waits 100, 200, and 300 ms without advancing the test clock.
 
 #### State that database reset does not clear
 
@@ -488,6 +518,7 @@ using var response = await client.PostAsync("/login", content, AbortToken);
 - Every request from that client carries the address. Create one client per address.
 - The second parameter takes the same `WebApplicationFactoryClientOptions` as `CreateClient(options)`: base address, redirects, and cookies. It defaults to the options `CreateClient()` uses.
 - The address is set before the application pipeline runs, so forwarded-headers middleware can still replace it.
+- Tests that drive `WebApplicationFactory<TEntryPoint>` directly get the same `factory.CreateClient(remoteIpAddress, options)` extension from `Headless.Testing.AspNetCore` in the `Microsoft.AspNetCore.Mvc.Testing` namespace.
 
 **Verify:** an endpoint that returns `HttpContext.Connection.RemoteIpAddress` answers `10.0.0.7`.
 
@@ -608,7 +639,7 @@ Other types:
 
 - `HeadlessSqlServerFixture` and `HeadlessPostgreSqlFixture` create a database named `hf_` plus 12 hex digits per fixture, and `ConnectionString` points at it. Use `AdminConnectionString` only for server-level statements.
 - `HeadlessRabbitMqFixture` creates a virtual host per fixture. Pass `VirtualHost` to the client options and `-p` to any `rabbitmqctl` command.
-- For a second database, take its name from `DerivedDatabaseName("suffix")` and create it with `CreateDatabaseAsync`, so it carries the owner's id and is cleaned up with it.
+- For a second database, take its name from `DerivedDatabaseName("suffix")` and create it with `CreateDatabaseAsync` (empty) or `CreateDatabaseFromTemplateAsync` (cloned from the fixture's `TemplateKey` template, throwing `InvalidOperationException` when `TemplateKey` is `null`), so it carries the owner's id and is cleaned up with it.
 - A fixture drops its own databases or virtual host on dispose. Every fixture start also drops those left by a dead test process: a database whose owner's session lock (`sp_getapplock`, `pg_try_advisory_lock`) is free, and a RabbitMQ virtual host with no connection that is at least two minutes old.
 - A RabbitMQ fixture on a private container (`ShareContainer => false`, or sharing off) skips the virtual host delete and removes the container. Each `rabbitmqctl` command the fixture runs has a one-minute bound. A command that does not return in time fails the fixture's start or dispose with `TimeoutException` instead of holding the test run. A virtual host whose delete timed out is swept by the next fixture start.
 
@@ -913,9 +944,9 @@ dotnet add package Headless.EntityFramework.Testing
 | --- | --- |
 | `DbCommandRecorderInterceptor` / `RecordedDbCommand` | Counts all commands (`AllCount`) and filtered commands (`MatchingCount`) and records matching `Commands` (kind, SQL `CommandText`, and `Parameters` with indexer `this[string name]`) and `Statements` across sync and async execution; call `Clear()` to reset. |
 | `SaveChangesRaceInterceptor` / `SaveChangesRaceInterceptor<TEntity>` | Runs an armed one-shot async callback (`Arm(...)`) right before a matching `SaveChangesAsync`, inside `ExecutionContext.SuppressFlow()` so the competing write never inherits ambient tenant/request state, and disarms atomically so the callback's own save never re-triggers it. |
-| `DbCommandRaceInterceptor` | Runs an armed one-shot async callback (`Arm(...)`) right before the next matching async SQL command (`DbCommandKinds.Reads` by default), with `ExecutionContext.SuppressFlow()` and atomic disarming. |
-| `SaveChangesFailureInterceptor` / `SaveChangesFailureInterceptor<TEntity>` | Throws a caller-supplied exception on matching `SaveChanges` / `SaveChangesAsync` calls after `skipMatches` (default 0) for up to `maxFailures` (default 1) failures to test retry strategies, rollback, and save-fault handling. `faultPoint: DbFaultPoint.AfterExecution` throws after the save's commands ran, so its rows exist inside the ambient transaction; the generic form then matches any tracked `TEntity` entry, because a completed save has reset entry states. |
-| `DbCommandFailureInterceptor` | Throws a caller-supplied exception on matching commands (`DbCommandKinds.NonQuery` by default) after `skipMatches` (default 0) for up to `maxFailures` (default 1) failures to prove retry strategies and fault handling without dropping real connections. `faultPoint: DbFaultPoint.AfterExecution` throws after the database executed the command (a lost reply), disposing a matching reader first so the connection stays usable for the rollback. |
+| `DbCommandRaceInterceptor` | Runs an armed one-shot async callback (`Arm(...)`, including a per-arm `Arm(match, callback)` overload for shared hosts) either before (`DbFaultPoint.BeforeExecution`, default) or right after (`DbFaultPoint.AfterExecution`) the next matching async SQL command (`DbCommandKinds.Reads` by default), with `ExecutionContext.SuppressFlow()` and atomic disarming. On `AfterExecution`, if the callback throws after a reader command, the reader is disposed so the connection stays usable. Exposes `IsArmed`, `Fired`, and `Reset()`. |
+| `SaveChangesFailureInterceptor` / `SaveChangesFailureInterceptor<TEntity>` | Throws a caller-supplied exception on matching `SaveChanges` / `SaveChangesAsync` calls after `skipMatches` (default 0) for up to `maxFailures` (default 1) failures to test retry strategies, rollback, and save-fault handling. `faultPoint: DbFaultPoint.AfterExecution` throws after the save's commands ran, so its rows exist inside the ambient transaction; the generic form then matches any tracked `TEntity` entry, because a completed save has reset entry states. Supports `armed: false` with `Arm()` / `Disarm()` / `IsArmed` and `Reset()` for shared hosts. |
+| `DbCommandFailureInterceptor` | Throws a caller-supplied exception on matching commands (`DbCommandKinds.NonQuery` by default) after `skipMatches` (default 0) for up to `maxFailures` (default 1) failures to prove retry strategies and fault handling without dropping real connections. `faultPoint: DbFaultPoint.AfterExecution` throws after the database executed the command (a lost reply), disposing a matching reader first so the connection stays usable for the rollback. Supports `armed: false` with `Arm()` / `Disarm()` / `IsArmed` and `Reset()` for shared hosts. |
 | `DbTransactionFailureInterceptor` | Throws a caller-supplied exception on matching `DbTransactionOperation` flags (`Begin`, `Commit`, `Rollback`, `CreateSavepoint`, `RollbackToSavepoint`, `ReleaseSavepoint`; `Commit` by default) either before or after execution (`DbFaultPoint.AfterExecution` on `Commit` models a lost commit reply). Supports `armed: false` with `Arm()` / `Disarm()`, `skipMatches`, `maxFailures`, `shouldFire`, and `Reset()`. |
 
 ### Runtime behavior

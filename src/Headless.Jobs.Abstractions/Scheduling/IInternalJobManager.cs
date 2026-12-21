@@ -121,6 +121,51 @@ internal interface IInternalJobManager
     Task<JobJoinBranch[]> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Reads and deserializes one predecessor workflow step result (or the executing branch's own result for its typed
+    /// fan-out key) while enforcing graph authorization and tenant isolation.
+    /// </summary>
+    Task<JobStepResult<T>> ReadStepResultAsync<T>(
+        Guid workflowId,
+        Guid readerJobId,
+        string? readerTenantId,
+        JobStepKey<T> key,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads and deserializes every branch result of a typed fan-out group in one bounded read, ordered by branch ID.
+    /// </summary>
+    Task<IReadOnlyList<JobJoinBranchResult<T>>> ReadJoinBranchResultsAsync<T>(
+        Guid workflowId,
+        Guid readerJobId,
+        string? readerTenantId,
+        JobStepKey<T> key,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>Reads and deserializes a checkpoint scoped to one logical job row.</summary>
+    Task<JobValue<T>> GetCheckpointAsync<T>(
+        JobValueOwnerKind ownerKind,
+        Guid ownerId,
+        JobCheckpointKey<T> key,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Persists a serialized checkpoint for one logical job row under its active lease generation fence.
+    /// Returns <see langword="false"/> when the fence is lost.
+    /// </summary>
+    Task<bool> SaveCheckpointAsync(
+        JobValueOwnerKind ownerKind,
+        Guid ownerId,
+        long claimGeneration,
+        string name,
+        string version,
+        byte[] payload,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Reads and deserializes the stored request of the job <paramref name="context"/> is executing, after checking
     /// the context's function and contract version against this node's registry.
     /// </summary>

@@ -629,4 +629,12 @@ describe('jobs recurring jobs list', () => {
       retryIntervals: [15, 45],
     })
   })
+
+  it('shows culture and UI culture on a cron job page when configured', async () => {
+    const job = cronJob({ culture: 'de-DE', uiCulture: 'ar-EG' })
+    open({ cronJobs: [job] }, { path: `cron-jobs/${job.id}` })
+
+    expect(await screen.findByText('de-DE')).toBeTruthy()
+    expect(screen.getByText('ar-EG')).toBeTruthy()
+  })
 })

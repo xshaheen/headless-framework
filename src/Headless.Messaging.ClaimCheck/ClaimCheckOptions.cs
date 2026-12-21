@@ -1,13 +1,20 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Messaging.ClaimCheck;
 
 /// <summary>Configures where claimed message bodies are stored and how long they are kept.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class ClaimCheckOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for messaging claim-check options (<c>Headless:Messaging:ClaimCheck</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:ClaimCheck";
+
     /// <summary>
     /// Gets or sets the blob container claimed bodies are written to. Every publisher and consumer of a claimed message
     /// names the same container. Required.

@@ -2,13 +2,21 @@
 
 using Azure.Storage.Blobs.Models;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Blobs.Azure;
 
 /// <summary>Configuration for the Azure Blob Storage provider.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class AzureStorageOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Azure Blob Storage options (<c>Headless:Blobs:Azure</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Blobs:Azure:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Blobs:Azure";
+
     /// <summary>
     /// Access type applied when <see cref="IBlobContainerManager.EnsureContainerAsync"/> creates a new container.
     /// </summary>

@@ -263,6 +263,8 @@ internal sealed class RequestClient(
         {
             DeliveryMode = DeliveryMode.Direct,
             TenantId = options?.TenantId,
+            Culture = options?.Culture,
+            UICulture = options?.UICulture,
             CorrelationId = options?.CorrelationId,
             Headers = options?.Headers,
         };

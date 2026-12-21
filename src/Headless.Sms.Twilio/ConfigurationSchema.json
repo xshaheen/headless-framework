@@ -1,0 +1,260 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Sms.Twilio.TwilioSmsOptions": {
+      "type": "object",
+      "description": "Options for the Twilio SMS provider.",
+      "properties": {
+        "AddressRetention": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "Retain",
+            "Obfuscate",
+            null
+          ],
+          "description": "Optional Twilio address retention policy. When null, the parameter is omitted and the account default applies."
+        },
+        "ApiKeySecret": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional Twilio API Key secret paired with ApiKeySid."
+        },
+        "ApiKeySid": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional Twilio API Key SID (SK followed by 32 hex digits). When set together with ApiKeySecret, REST requests authenticate using the API key instead of AuthToken."
+        },
+        "AuthToken": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The Twilio Auth Token. Required unless ApiKeySid and ApiKeySecret are configured; also used by ITwilioWebhookValidator to verify X-Twilio-Signature headers."
+        },
+        "ContentRetention": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "Retain",
+            "Discard",
+            null
+          ],
+          "description": "Optional Twilio content retention policy. When null, the parameter is omitted and the account default applies."
+        },
+        "Edge": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional Twilio Edge location (for example ashburn, dublin). Combined with Region to select a specific point of presence. null uses the default edge."
+        },
+        "From": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The sender: an E.164 phone number (for example +12025551234) or an alphanumeric sender ID of 1–11 ASCII letters, digits, and internal spaces containing at least one letter (for example MyApp). Required when MessagingServiceSid is not set; omitted when MessagingServiceSid is set."
+        },
+        "MessagingServiceSid": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional Twilio Messaging Service SID (MG followed by 32 hex digits). When set, Twilio selects the sender from the service's sender pool and From is not sent."
+        },
+        "Region": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional Twilio region (for example us1, ie1). Controls which Twilio infrastructure region handles the request. null uses the default region."
+        },
+        "ShortenUrls": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Optional flag asking Twilio to shorten URLs in the message body. Requires MessagingServiceSid with Link Shortening configured when true."
+        },
+        "Sid": {
+          "type": "string",
+          "description": "The Twilio Account SID (AC...). Found in the Twilio Console dashboard."
+        },
+        "SmartEncoded": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Optional flag asking Twilio to replace Unicode lookalike characters with GSM-7 equivalents to avoid unintended UCS-2 segment splitting."
+        },
+        "StatusCallbackMessageIdQueryParameter": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional query parameter name appended to StatusCallbackUrl with MessageId when both are non-empty (for example send). Requires StatusCallbackUrl to be set."
+        },
+        "StatusCallbackUrl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional absolute https:// URL (without user info or fragment) to which Twilio posts message delivery status callbacks."
+        },
+        "ValidityPeriod": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "description": "Optional maximum duration a message may remain queued in Twilio before being dropped (whole seconds between 1 second and 10 hours / 36,000 seconds). Useful for time-sensitive messages such as one-time codes."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Sms": {
+          "type": "object",
+          "properties": {
+            "Twilio": {
+              "type": "object",
+              "description": "Options for the Twilio SMS provider.",
+              "properties": {
+                "AddressRetention": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "Retain",
+                    "Obfuscate",
+                    null
+                  ],
+                  "description": "Optional Twilio address retention policy. When null, the parameter is omitted and the account default applies."
+                },
+                "ApiKeySecret": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional Twilio API Key secret paired with ApiKeySid."
+                },
+                "ApiKeySid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional Twilio API Key SID (SK followed by 32 hex digits). When set together with ApiKeySecret, REST requests authenticate using the API key instead of AuthToken."
+                },
+                "AuthToken": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The Twilio Auth Token. Required unless ApiKeySid and ApiKeySecret are configured; also used by ITwilioWebhookValidator to verify X-Twilio-Signature headers."
+                },
+                "ContentRetention": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "Retain",
+                    "Discard",
+                    null
+                  ],
+                  "description": "Optional Twilio content retention policy. When null, the parameter is omitted and the account default applies."
+                },
+                "Edge": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional Twilio Edge location (for example ashburn, dublin). Combined with Region to select a specific point of presence. null uses the default edge."
+                },
+                "From": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The sender: an E.164 phone number (for example +12025551234) or an alphanumeric sender ID of 1–11 ASCII letters, digits, and internal spaces containing at least one letter (for example MyApp). Required when MessagingServiceSid is not set; omitted when MessagingServiceSid is set."
+                },
+                "MessagingServiceSid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional Twilio Messaging Service SID (MG followed by 32 hex digits). When set, Twilio selects the sender from the service's sender pool and From is not sent."
+                },
+                "Region": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional Twilio region (for example us1, ie1). Controls which Twilio infrastructure region handles the request. null uses the default region."
+                },
+                "ShortenUrls": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Optional flag asking Twilio to shorten URLs in the message body. Requires MessagingServiceSid with Link Shortening configured when true."
+                },
+                "Sid": {
+                  "type": "string",
+                  "description": "The Twilio Account SID (AC...). Found in the Twilio Console dashboard."
+                },
+                "SmartEncoded": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Optional flag asking Twilio to replace Unicode lookalike characters with GSM-7 equivalents to avoid unintended UCS-2 segment splitting."
+                },
+                "StatusCallbackMessageIdQueryParameter": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional query parameter name appended to StatusCallbackUrl with MessageId when both are non-empty (for example send). Requires StatusCallbackUrl to be set."
+                },
+                "StatusCallbackUrl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional absolute https:// URL (without user info or fragment) to which Twilio posts message delivery status callbacks."
+                },
+                "ValidityPeriod": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Optional maximum duration a message may remain queued in Twilio before being dropped (whole seconds between 1 second and 10 hours / 36,000 seconds). Useful for time-sensitive messages such as one-time codes."
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Sms.Twilio.TwilioSmsOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

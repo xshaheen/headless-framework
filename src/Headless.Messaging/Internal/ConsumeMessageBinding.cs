@@ -33,7 +33,8 @@ internal abstract class ConsumeMessageBinding
         MediumMessage mediumMessage,
         MessageHeader headers,
         string? tenantId,
-        MessageLane lane
+        MessageLane lane,
+        ResolvedCulture culture = default
     );
 
     /// <summary>Calls typed middleware, which <see cref="MiddlewareServiceType"/> resolved, with a context of this type.</summary>
@@ -116,7 +117,8 @@ internal sealed class ConsumeMessageBinding<TMessage> : ConsumeMessageBinding
         MediumMessage mediumMessage,
         MessageHeader headers,
         string? tenantId,
-        MessageLane lane
+        MessageLane lane,
+        ResolvedCulture culture = default
     )
     {
         var originHeaders = mediumMessage.Origin.Headers;
@@ -132,6 +134,8 @@ internal sealed class ConsumeMessageBinding<TMessage> : ConsumeMessageBinding
             ContractVersion = ResolveContractVersion(originHeaders),
             TransportAddress = ResolveOptionalHeader(originHeaders, Headers.TransportAddress),
             TenantId = tenantId,
+            Culture = culture.CultureName,
+            UICulture = culture.UICultureName,
             Lane = lane,
             Headers = headers,
             Timestamp = ResolveTimestamp(originHeaders, mediumMessage.Added),

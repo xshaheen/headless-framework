@@ -1,0 +1,22 @@
+@inherits HtmlComponentBase
+@inject IScopedGreetingService Greeting
+<p>@Greeting.Prefix</p>
+@code {
+    [Parameter]
+    public TaskCompletionSource? Entered { get; set; }
+
+    [Parameter]
+    public TaskCompletionSource? Release { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Entered?.TrySetResult();
+
+        if (Release is not null)
+        {
+            await Release.Task.WaitAsync(RenderCancellationToken);
+        }
+
+        RenderCancellationToken.ThrowIfCancellationRequested();
+    }
+}

@@ -1,0 +1,759 @@
+<Project>
+  <!--
+    Packed as buildTransitive\<PackageId>.targets inside Headless packages that ship ConfigurationSchema.json.
+    Registers JsonSchemaSegment for Rider and Visual Studio, and merges all JsonSchemaSegment files into a
+    single deterministic JSON Schema file under obj/ for VS Code json.schemas completion.
+  -->
+
+  <ItemGroup>
+    <JsonSchemaSegment
+      Include="$(MSBuildThisFileDirectory)..\ConfigurationSchema.json"
+      FilePathPattern="appsettings\..*json"
+    />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <HeadlessMergeConfigurationSchema Condition="'$(HeadlessMergeConfigurationSchema)' == ''"
+      >true</HeadlessMergeConfigurationSchema>
+    <HeadlessMergedConfigurationSchemaPath Condition="'$(HeadlessMergedConfigurationSchemaPath)' == ''"
+      >$(BaseIntermediateOutputPath)headless.appsettings.schema.json</HeadlessMergedConfigurationSchemaPath>
+  </PropertyGroup>
+
+  <UsingTask
+    TaskName="_HeadlessMergeConfigurationSchemasTask"
+    TaskFactory="RoslynCodeTaskFactory"
+    AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll"
+  >
+    <ParameterGroup>
+      <Segments ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="false" />
+      <OutputPath ParameterType="System.String" Required="true" />
+      <TargetFramework ParameterType="System.String" Required="false" />
+      <ActiveTargetFrameworks ParameterType="System.String" Required="false" />
+      <ManifestDirectory ParameterType="System.String" Required="false" />
+      <ProjectFile ParameterType="System.String" Required="false" />
+      <AssetsFile ParameterType="System.String" Required="false" />
+      <DirectoryBuildPropsFile ParameterType="System.String" Required="false" />
+      <DirectoryBuildTargetsFile ParameterType="System.String" Required="false" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Class" Language="cs">
+        <![CDATA[
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using Microsoft.Build.Framework;
+
+public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Utilities.Task
+{
+    public ITaskItem[] Segments { get; set; } = Array.Empty<ITaskItem>();
+
+    [Required]
+    public string OutputPath { get; set; } = string.Empty;
+
+    public string TargetFramework { get; set; } = string.Empty;
+
+    public string ActiveTargetFrameworks { get; set; } = string.Empty;
+
+    public string ManifestDirectory { get; set; } = string.Empty;
+
+    public string ProjectFile { get; set; } = string.Empty;
+
+    public string AssetsFile { get; set; } = string.Empty;
+
+    public string DirectoryBuildPropsFile { get; set; } = string.Empty;
+
+    public string DirectoryBuildTargetsFile { get; set; } = string.Empty;
+
+    public override bool Execute()
+    {
+        var currentPaths = (Segments ?? Array.Empty<ITaskItem>())
+            .Select(item => item.GetMetadata("FullPath"))
+            .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var fullOutputPath = Path.GetFullPath(OutputPath);
+        var outputDirectory = Path.GetDirectoryName(fullOutputPath);
+        if (!string.IsNullOrEmpty(outputDirectory))
+        {
+            Directory.CreateDirectory(outputDirectory);
+        }
+
+        var lockPath = ResolveLockPath(fullOutputPath);
+        var lockDirectory = Path.GetDirectoryName(lockPath);
+        if (!string.IsNullOrEmpty(lockDirectory))
+        {
+            Directory.CreateDirectory(lockDirectory);
+        }
+
+        using (AcquireLock(lockPath))
+        {
+            var allPaths = CollectUnionPaths(currentPaths);
+            if (allPaths.Length == 0)
+            {
+                if (File.Exists(fullOutputPath))
+                {
+                    File.Delete(fullOutputPath);
+                }
+
+                return true;
+            }
+
+            var mergedDefinitions = new Dictionary<string, object>(StringComparer.Ordinal);
+            var mergedProperties = new Dictionary<string, object>(StringComparer.Ordinal);
+
+            foreach (var path in allPaths)
+            {
+                var text = File.ReadAllText(path, Encoding.UTF8);
+                var parsed = JsonParser.Parse(text) as Dictionary<string, object>;
+                if (parsed == null)
+                {
+                    continue;
+                }
+
+                object definitionsObj;
+                if (parsed.TryGetValue("definitions", out definitionsObj) && definitionsObj is Dictionary<string, object> definitions)
+                {
+                    MergeObject(mergedDefinitions, definitions);
+                }
+
+                object propertiesObj;
+                if (parsed.TryGetValue("properties", out propertiesObj) && propertiesObj is Dictionary<string, object> properties)
+                {
+                    MergeObject(mergedProperties, properties);
+                }
+            }
+
+            var root = new Dictionary<string, object>(StringComparer.Ordinal);
+            root["$schema"] = "http://json-schema.org/draft-07/schema#";
+
+            if (mergedDefinitions.Count > 0)
+            {
+                root["definitions"] = mergedDefinitions;
+            }
+
+            root["type"] = "object";
+            root["properties"] = mergedProperties;
+
+            var serialized = JsonWriter.Serialize(root);
+
+            if (File.Exists(fullOutputPath))
+            {
+                var existing = File.ReadAllText(fullOutputPath, Encoding.UTF8);
+                if (string.Equals(existing, serialized, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            var tempPath = fullOutputPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(tempPath, serialized, new UTF8Encoding(false));
+                if (File.Exists(fullOutputPath))
+                {
+                    File.Replace(tempPath, fullOutputPath, destinationBackupFileName: null);
+                }
+                else
+                {
+                    File.Move(tempPath, fullOutputPath);
+                }
+            }
+            finally
+            {
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private string ResolveLockPath(string fullOutputPath)
+    {
+        if (string.IsNullOrWhiteSpace(ManifestDirectory))
+        {
+            return fullOutputPath + ".lock";
+        }
+
+        var fullManifestDir = Path.GetFullPath(ManifestDirectory);
+        var normalized = fullOutputPath.ToUpperInvariant();
+        var hash = ComputeSha256Hex(Encoding.UTF8.GetBytes(normalized)).Substring(0, 16);
+        return Path.Combine(fullManifestDir, ".merge-" + hash + ".lock");
+    }
+
+    private string ComputeProjectFingerprint()
+    {
+        var inputs = new[] { ProjectFile, AssetsFile, DirectoryBuildPropsFile, DirectoryBuildTargetsFile };
+        using (var sha = SHA256.Create())
+        {
+            foreach (var rawPath in inputs)
+            {
+                if (string.IsNullOrWhiteSpace(rawPath) || !File.Exists(rawPath))
+                {
+                    continue;
+                }
+
+                var fullPath = Path.GetFullPath(rawPath);
+                var header = Encoding.UTF8.GetBytes(fullPath.ToUpperInvariant() + "\0");
+                sha.TransformBlock(header, 0, header.Length, null, 0);
+
+                var bytes = File.ReadAllBytes(fullPath);
+                sha.TransformBlock(bytes, 0, bytes.Length, null, 0);
+            }
+
+            sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+            return ToHex(sha.Hash ?? Array.Empty<byte>());
+        }
+    }
+
+    private static string ComputeSha256Hex(byte[] bytes)
+    {
+        using (var sha = SHA256.Create())
+        {
+            return ToHex(sha.ComputeHash(bytes));
+        }
+    }
+
+    private static string ToHex(byte[] bytes)
+    {
+        var sb = new StringBuilder(bytes.Length * 2);
+        foreach (var b in bytes)
+        {
+            sb.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+        }
+
+        return sb.ToString();
+    }
+
+    private string[] CollectUnionPaths(string[] currentPaths)
+    {
+        if (string.IsNullOrWhiteSpace(ManifestDirectory))
+        {
+            return currentPaths;
+        }
+
+        var fullManifestDir = Path.GetFullPath(ManifestDirectory);
+        Directory.CreateDirectory(fullManifestDir);
+
+        var currentKey = SanitizeKey(string.IsNullOrWhiteSpace(TargetFramework) ? "default" : TargetFramework);
+        var activeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { currentKey };
+
+        if (!string.IsNullOrWhiteSpace(ActiveTargetFrameworks))
+        {
+            foreach (var raw in ActiveTargetFrameworks.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var trimmed = raw.Trim();
+                if (trimmed.Length > 0)
+                {
+                    activeKeys.Add(SanitizeKey(trimmed));
+                }
+            }
+        }
+
+        var fingerprint = ComputeProjectFingerprint();
+        var fingerprintHeader = "#fp:" + fingerprint;
+        var currentManifestPath = Path.Combine(fullManifestDir, currentKey + ".txt");
+        var currentManifestLines = new List<string>(currentPaths.Length + 1) { fingerprintHeader };
+        currentManifestLines.AddRange(currentPaths);
+        var currentManifestContent = string.Join("\n", currentManifestLines) + "\n";
+
+        if (
+            !File.Exists(currentManifestPath)
+            || !string.Equals(File.ReadAllText(currentManifestPath, Encoding.UTF8), currentManifestContent, StringComparison.Ordinal)
+        )
+        {
+            File.WriteAllText(currentManifestPath, currentManifestContent, new UTF8Encoding(false));
+        }
+
+        var union = new HashSet<string>(currentPaths, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var manifestFile in Directory.EnumerateFiles(fullManifestDir, "*.txt"))
+        {
+            var stem = Path.GetFileNameWithoutExtension(manifestFile);
+            if (!activeKeys.Contains(stem))
+            {
+                File.Delete(manifestFile);
+                continue;
+            }
+
+            var lines = File.ReadAllLines(manifestFile, Encoding.UTF8);
+            if (lines.Length == 0 || !string.Equals(lines[0].Trim(), fingerprintHeader, StringComparison.Ordinal))
+            {
+                File.Delete(manifestFile);
+                continue;
+            }
+
+            for (var i = 1; i < lines.Length; i++)
+            {
+                var trimmed = lines[i].Trim();
+                if (trimmed.Length > 0 && File.Exists(trimmed))
+                {
+                    union.Add(trimmed);
+                }
+            }
+        }
+
+        return union.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private static string SanitizeKey(string value)
+    {
+        var sb = new StringBuilder(value.Length);
+        foreach (var ch in value)
+        {
+            sb.Append(char.IsLetterOrDigit(ch) || ch == '.' || ch == '-' || ch == '_' ? ch : '_');
+        }
+        return sb.Length == 0 ? "default" : sb.ToString();
+    }
+
+    private static FileStream AcquireLock(string lockPath)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (deadline.ElapsedMilliseconds < 10000)
+            {
+                Thread.Sleep(25);
+            }
+        }
+    }
+
+    private static void MergeObject(Dictionary<string, object> target, Dictionary<string, object> source)
+    {
+        foreach (var kvp in source)
+        {
+            object existing;
+            if (
+                target.TryGetValue(kvp.Key, out existing)
+                && existing is Dictionary<string, object> existingObj
+                && kvp.Value is Dictionary<string, object> incomingObj
+                && CanDeepMerge(existingObj, incomingObj)
+            )
+            {
+                MergeSchemaNodes(existingObj, incomingObj);
+            }
+            else
+            {
+                target[kvp.Key] = DeepClone(kvp.Value);
+            }
+        }
+    }
+
+    private static bool CanDeepMerge(Dictionary<string, object> existing, Dictionary<string, object> incoming)
+    {
+        object a;
+        object b;
+        return existing.TryGetValue("properties", out a)
+            && a is Dictionary<string, object>
+            && incoming.TryGetValue("properties", out b)
+            && b is Dictionary<string, object>;
+    }
+
+    private static void MergeSchemaNodes(Dictionary<string, object> target, Dictionary<string, object> source)
+    {
+        foreach (var kvp in source)
+        {
+            object targetProps;
+            if (
+                string.Equals(kvp.Key, "properties", StringComparison.Ordinal)
+                && target.TryGetValue("properties", out targetProps)
+                && targetProps is Dictionary<string, object> targetPropsDict
+                && kvp.Value is Dictionary<string, object> sourcePropsDict
+            )
+            {
+                MergeObject(targetPropsDict, sourcePropsDict);
+            }
+            else
+            {
+                target[kvp.Key] = DeepClone(kvp.Value);
+            }
+        }
+    }
+
+    private static object DeepClone(object value)
+    {
+        if (value is Dictionary<string, object> dict)
+        {
+            var copy = new Dictionary<string, object>(dict.Count, StringComparer.Ordinal);
+            foreach (var kvp in dict)
+            {
+                copy[kvp.Key] = DeepClone(kvp.Value);
+            }
+            return copy;
+        }
+
+        if (value is List<object> list)
+        {
+            var copy = new List<object>(list.Count);
+            foreach (var item in list)
+            {
+                copy.Add(DeepClone(item));
+            }
+            return copy;
+        }
+
+        return value;
+    }
+
+    private sealed class JsonNumber
+    {
+        public string Raw { get; }
+        public JsonNumber(string raw) { Raw = raw; }
+    }
+
+    private sealed class JsonParser
+    {
+        private readonly string _text;
+        private int _pos;
+
+        private JsonParser(string text) { _text = text; }
+
+        public static object Parse(string text)
+        {
+            var parser = new JsonParser(text);
+            parser.SkipWhitespace();
+            return parser.ParseValue();
+        }
+
+        private object ParseValue()
+        {
+            SkipWhitespace();
+            if (_pos >= _text.Length)
+            {
+                throw new FormatException("Unexpected end of JSON.");
+            }
+
+            switch (_text[_pos])
+            {
+                case '{': return ParseObject();
+                case '[': return ParseArray();
+                case '"': return ParseString();
+                case 't': ConsumeLiteral("true"); return true;
+                case 'f': ConsumeLiteral("false"); return false;
+                case 'n': ConsumeLiteral("null"); return null;
+                default: return ParseNumber();
+            }
+        }
+
+        private Dictionary<string, object> ParseObject()
+        {
+            _pos++; // '{'
+            var obj = new Dictionary<string, object>(StringComparer.Ordinal);
+            SkipWhitespace();
+            if (_pos < _text.Length && _text[_pos] == '}')
+            {
+                _pos++;
+                return obj;
+            }
+
+            while (true)
+            {
+                SkipWhitespace();
+                var key = ParseString();
+                SkipWhitespace();
+                if (_pos >= _text.Length || _text[_pos] != ':')
+                {
+                    throw new FormatException("Expected ':' in JSON object.");
+                }
+                _pos++;
+                obj[key] = ParseValue();
+                SkipWhitespace();
+                if (_pos < _text.Length && _text[_pos] == ',')
+                {
+                    _pos++;
+                    continue;
+                }
+                if (_pos < _text.Length && _text[_pos] == '}')
+                {
+                    _pos++;
+                    return obj;
+                }
+                throw new FormatException("Expected ',' or '}' in JSON object.");
+            }
+        }
+
+        private List<object> ParseArray()
+        {
+            _pos++; // '['
+            var list = new List<object>();
+            SkipWhitespace();
+            if (_pos < _text.Length && _text[_pos] == ']')
+            {
+                _pos++;
+                return list;
+            }
+
+            while (true)
+            {
+                list.Add(ParseValue());
+                SkipWhitespace();
+                if (_pos < _text.Length && _text[_pos] == ',')
+                {
+                    _pos++;
+                    continue;
+                }
+                if (_pos < _text.Length && _text[_pos] == ']')
+                {
+                    _pos++;
+                    return list;
+                }
+                throw new FormatException("Expected ',' or ']' in JSON array.");
+            }
+        }
+
+        private string ParseString()
+        {
+            if (_pos >= _text.Length || _text[_pos] != '"')
+            {
+                throw new FormatException("Expected '\"' starting JSON string.");
+            }
+            _pos++;
+            var sb = new StringBuilder();
+            while (_pos < _text.Length)
+            {
+                var ch = _text[_pos++];
+                if (ch == '"')
+                {
+                    return sb.ToString();
+                }
+                if (ch == '\\')
+                {
+                    if (_pos >= _text.Length)
+                    {
+                        throw new FormatException("Unterminated escape in JSON string.");
+                    }
+                    var esc = _text[_pos++];
+                    switch (esc)
+                    {
+                        case '"': sb.Append('"'); break;
+                        case '\\': sb.Append('\\'); break;
+                        case '/': sb.Append('/'); break;
+                        case 'b': sb.Append('\b'); break;
+                        case 'f': sb.Append('\f'); break;
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'u':
+                            if (_pos + 4 > _text.Length)
+                            {
+                                throw new FormatException("Truncated unicode escape in JSON string.");
+                            }
+                            var hex = _text.Substring(_pos, 4);
+                            sb.Append((char)int.Parse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
+                            _pos += 4;
+                            break;
+                        default:
+                            throw new FormatException("Invalid escape character in JSON string.");
+                    }
+                }
+                else
+                {
+                    sb.Append(ch);
+                }
+            }
+            throw new FormatException("Unterminated JSON string.");
+        }
+
+        private JsonNumber ParseNumber()
+        {
+            var start = _pos;
+            while (_pos < _text.Length)
+            {
+                var ch = _text[_pos];
+                if ((ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.' || ch == 'e' || ch == 'E')
+                {
+                    _pos++;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            if (_pos == start)
+            {
+                throw new FormatException("Invalid JSON number.");
+            }
+            return new JsonNumber(_text.Substring(start, _pos - start));
+        }
+
+        private void ConsumeLiteral(string literal)
+        {
+            if (string.Compare(_text, _pos, literal, 0, literal.Length, StringComparison.Ordinal) != 0)
+            {
+                throw new FormatException("Expected JSON literal '" + literal + "'.");
+            }
+            _pos += literal.Length;
+        }
+
+        private void SkipWhitespace()
+        {
+            while (_pos < _text.Length && char.IsWhiteSpace(_text[_pos]))
+            {
+                _pos++;
+            }
+        }
+    }
+
+    private static class JsonWriter
+    {
+        public static string Serialize(object value)
+        {
+            var sb = new StringBuilder();
+            WriteValue(sb, value, 0, false);
+            sb.Append('\n');
+            return sb.ToString();
+        }
+
+        private static void WriteValue(StringBuilder sb, object value, int indent, bool sortKeys)
+        {
+            if (value == null)
+            {
+                sb.Append("null");
+                return;
+            }
+            if (value is bool b)
+            {
+                sb.Append(b ? "true" : "false");
+                return;
+            }
+            if (value is JsonNumber num)
+            {
+                sb.Append(num.Raw);
+                return;
+            }
+            if (value is string s)
+            {
+                WriteString(sb, s);
+                return;
+            }
+            if (value is Dictionary<string, object> dict)
+            {
+                if (dict.Count == 0)
+                {
+                    sb.Append("{}");
+                    return;
+                }
+                sb.Append("{\n");
+                IEnumerable<KeyValuePair<string, object>> entries = sortKeys
+                    ? dict.OrderBy(p => p.Key, StringComparer.Ordinal)
+                    : (IEnumerable<KeyValuePair<string, object>>)dict;
+                var list = entries.ToList();
+                for (var i = 0; i < list.Count; i++)
+                {
+                    AppendIndent(sb, indent + 2);
+                    WriteString(sb, list[i].Key);
+                    sb.Append(": ");
+                    var sortChild = string.Equals(list[i].Key, "properties", StringComparison.Ordinal)
+                        || string.Equals(list[i].Key, "definitions", StringComparison.Ordinal);
+                    WriteValue(sb, list[i].Value, indent + 2, sortChild);
+                    if (i < list.Count - 1)
+                    {
+                        sb.Append(',');
+                    }
+                    sb.Append('\n');
+                }
+                AppendIndent(sb, indent);
+                sb.Append('}');
+                return;
+            }
+            if (value is List<object> arr)
+            {
+                if (arr.Count == 0)
+                {
+                    sb.Append("[]");
+                    return;
+                }
+                sb.Append("[\n");
+                for (var i = 0; i < arr.Count; i++)
+                {
+                    AppendIndent(sb, indent + 2);
+                    WriteValue(sb, arr[i], indent + 2, false);
+                    if (i < arr.Count - 1)
+                    {
+                        sb.Append(',');
+                    }
+                    sb.Append('\n');
+                }
+                AppendIndent(sb, indent);
+                sb.Append(']');
+                return;
+            }
+            WriteString(sb, value.ToString());
+        }
+
+        private static void WriteString(StringBuilder sb, string value)
+        {
+            sb.Append('"');
+            foreach (var ch in value)
+            {
+                switch (ch)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\b': sb.Append("\\b"); break;
+                    case '\f': sb.Append("\\f"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (ch < 0x20)
+                        {
+                            sb.Append("\\u");
+                            sb.Append(((int)ch).ToString("x4", CultureInfo.InvariantCulture));
+                        }
+                        else
+                        {
+                            sb.Append(ch);
+                        }
+                        break;
+                }
+            }
+            sb.Append('"');
+        }
+
+        private static void AppendIndent(StringBuilder sb, int spaces)
+        {
+            for (var i = 0; i < spaces; i++)
+            {
+                sb.Append(' ');
+            }
+        }
+    }
+}
+        ]]>
+      </Code>
+    </Task>
+  </UsingTask>
+
+  <Target
+    Name="_HeadlessMergeConfigurationSchemas"
+    AfterTargets="PrepareForBuild"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(HeadlessMergeConfigurationSchema)' != 'false'"
+  >
+    <_HeadlessMergeConfigurationSchemasTask
+      Segments="@(JsonSchemaSegment)"
+      OutputPath="$(HeadlessMergedConfigurationSchemaPath)"
+      TargetFramework="$(TargetFramework)"
+      ActiveTargetFrameworks="$(TargetFrameworks);$(TargetFramework)"
+      ManifestDirectory="$(BaseIntermediateOutputPath)headless.appsettings.segments"
+      ProjectFile="$(MSBuildProjectFullPath)"
+      AssetsFile="$(ProjectAssetsFile)"
+      DirectoryBuildPropsFile="$(_DirectoryBuildPropsFile)"
+      DirectoryBuildTargetsFile="$(_DirectoryBuildTargetsFile)"
+    />
+  </Target>
+</Project>

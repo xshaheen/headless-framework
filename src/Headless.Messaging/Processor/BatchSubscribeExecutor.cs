@@ -768,7 +768,8 @@ internal sealed class BatchSubscribeExecutor(
                 row,
                 new MessageHeader(row.Origin.Headers),
                 TenantContextScope.ResolveTenantId(row.Origin.Headers, logger),
-                descriptor.Lane
+                descriptor.Lane,
+                CultureContextScope.Resolve(row.Origin.Headers, logger)
             );
             context.SetCancellationToken(cancellationToken);
             context.UnitOfWork = unitOfWork;

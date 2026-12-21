@@ -21,6 +21,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
     private readonly JobsRequestSerializationOptions _serializationOptions;
     private readonly int _maxChainDepth;
     private readonly int _maxFanOutWidth;
+    private readonly int _maxWorkflowNodes;
     private readonly JobSchedulingPolicies _policies;
 
     public JobScheduler(
@@ -46,7 +47,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             schedulerOptions?.MaxChainDepth ?? SchedulerOptionsBuilder.DefaultMaxChainDepth,
             policies,
             schedulerOptions?.MaxFanOutWidth ?? SchedulerOptionsBuilder.DefaultMaxFanOutWidth,
-            workflowTimeJobManager
+            workflowTimeJobManager,
+            schedulerOptions?.MaxWorkflowNodes ?? SchedulerOptionsBuilder.DefaultMaxWorkflowNodes
         ) { }
 
     internal JobScheduler(
@@ -61,7 +63,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         int maxChainDepth = SchedulerOptionsBuilder.DefaultMaxChainDepth,
         JobSchedulingPolicies? policies = null,
         int maxFanOutWidth = SchedulerOptionsBuilder.DefaultMaxFanOutWidth,
-        IWorkflowTimeJobManager<TTimeJob>? workflowTimeJobManager = null
+        IWorkflowTimeJobManager<TTimeJob>? workflowTimeJobManager = null,
+        int maxWorkflowNodes = SchedulerOptionsBuilder.DefaultMaxWorkflowNodes
     )
     {
         _timeJobManager = Argument.IsNotNull(timeJobManager);
@@ -75,6 +78,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         _serializationOptions = serializationOptions ?? JobsRequestSerializationOptions.Default;
         _maxChainDepth = Argument.IsPositive(maxChainDepth);
         _maxFanOutWidth = Argument.IsPositive(maxFanOutWidth);
+        _maxWorkflowNodes = Argument.IsPositive(maxWorkflowNodes);
         _policies = policies ?? JobSchedulingPolicies.Empty;
     }
 
@@ -219,7 +223,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             );
         }
 
-        _EnsureFanOutWidth(chain.Root);
+        _EnsureWorkflowBounds(chain.Root);
 
         // Map to a fresh TTimeJob tree on every call so re-enqueueing the same built chain yields independent trees;
         // workflow-capable managers persist the instance, tree, and completion row atomically in one transaction.
@@ -390,6 +394,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             RetryIntervals = resolved.RetryIntervals,
             OnNodeDeath = resolved.OnNodeDeath ?? NodeDeathPolicy.Retry,
             TenantId = resolved.TenantId,
+            Culture = resolved.Culture,
+            UICulture = resolved.UICulture,
             IsSystemJob = resolved.IsSystemJob,
         };
 
@@ -441,6 +447,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             Expression = cronExpression,
             Description = options?.Description,
             TimeZoneId = options?.TimeZoneId,
+            Culture = options?.Culture,
+            UICulture = options?.UICulture,
             Retries = policy.Retries ?? 0,
             RetryIntervals = policy.RetryIntervals,
             OnNodeDeath = policy.OnNodeDeath ?? NodeDeathPolicy.Retry,
@@ -472,15 +480,25 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             CausationId = options.CausationId,
             Request = descriptor.RequestType is null
                 ? null
-                : JobsHelper.CreateJobRequest(node.Payload!, descriptor.RequestType, _serializationOptions),
+                : JobsHelper.CreateBoundedJobRequest(
+                    node.Payload!,
+                    descriptor.RequestType,
+                    _serializationOptions,
+                    _serializationOptions.MaxDecompressedRequestBytes
+                ),
             ExecutionTime = node.ExecutionTime?.UtcDateTime,
             Description = options.Description,
             Retries = options.Retries ?? 0,
             RetryIntervals = options.RetryIntervals,
             OnNodeDeath = options.OnNodeDeath ?? NodeDeathPolicy.Retry,
             TenantId = options.TenantId,
+            Culture = options.Culture,
+            UICulture = options.UICulture,
             IsSystemJob = options.IsSystemJob,
             RunCondition = runCondition,
+            StepName = node.StepName,
+            ResultName = node.ResultName,
+            ResultVersion = node.ResultVersion,
         };
 
         foreach (var branch in node.Branches)
@@ -503,26 +521,49 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return entity;
     }
 
-    private void _EnsureFanOutWidth(JobWorkflowNode node)
+    private void _EnsureWorkflowBounds(JobWorkflowNode root)
     {
-        if (node.Branches.Count > _maxFanOutWidth)
-        {
-            throw new InvalidOperationException(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"A fan-out has {node.Branches.Count} branches, which exceeds the configured maximum fan-out width of {_maxFanOutWidth} branches."
-                )
-            );
-        }
+        var totalNodes = 0;
+        var pending = new Stack<JobWorkflowNode>();
+        pending.Push(root);
 
-        if (node.OnSuccess is not null)
+        while (pending.TryPop(out var node))
         {
-            _EnsureFanOutWidth(node.OnSuccess);
-        }
+            totalNodes++;
+            if (totalNodes > _maxWorkflowNodes)
+            {
+                throw new InvalidOperationException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"The job workflow has more than the configured maximum of {_maxWorkflowNodes} nodes."
+                    )
+                );
+            }
 
-        if (node.OnFailure is not null)
-        {
-            _EnsureFanOutWidth(node.OnFailure);
+            if (node.Branches.Count > _maxFanOutWidth)
+            {
+                throw new InvalidOperationException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"A fan-out has {node.Branches.Count} branches, which exceeds the configured maximum fan-out width of {_maxFanOutWidth} branches."
+                    )
+                );
+            }
+
+            foreach (var branch in node.Branches)
+            {
+                pending.Push(branch);
+            }
+
+            if (node.OnSuccess is not null)
+            {
+                pending.Push(node.OnSuccess);
+            }
+
+            if (node.OnFailure is not null)
+            {
+                pending.Push(node.OnFailure);
+            }
         }
     }
 

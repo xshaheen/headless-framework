@@ -159,6 +159,14 @@ public sealed class SqliteDialect : ISqlDialect
         return $"{expression} LIKE @{patternParameter} ESCAPE '\\'";
     }
 
+    public string JsonText(string jsonExpression, string keyParameter)
+    {
+        Argument.IsNotNullOrWhiteSpace(jsonExpression);
+        Argument.IsNotNullOrWhiteSpace(keyParameter);
+
+        return $"json_extract({jsonExpression}, '$.\"' || replace(replace(@{keyParameter}, '\\', '\\\\'), '\"', '\\\"') || '\"')";
+    }
+
     /// <inheritdoc />
     /// <remarks>
     /// A plain read outside a transaction takes no write lock, so it reads the last committed rows while a writer

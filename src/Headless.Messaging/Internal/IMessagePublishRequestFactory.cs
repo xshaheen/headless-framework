@@ -138,6 +138,8 @@ internal sealed class MessagePublishRequestFactory(
         Headers.ReplyStatus,
         Headers.TransportAddress,
         Headers.ClaimCheck,
+        Headers.Culture,
+        Headers.UICulture,
     };
 
     private static readonly HashSet<string> _ProviderReservedHeaders = new(_ReservedHeaders, StringComparer.Ordinal)
@@ -378,6 +380,7 @@ internal sealed class MessagePublishRequestFactory(
 
         _ValidateCustomHeaderNames(headers);
         _ApplyTenantId(headers, options);
+        _ApplyCulture(headers, options);
 
         // A request's message id is never caller- or middleware-chosen: each request gets a fresh one, so inbox
         // duplicate detection cannot swallow a retried call, and correlation never depends on it.
@@ -822,6 +825,45 @@ internal sealed class MessagePublishRequestFactory(
         );
 
         _ValidateHeaderValue(Headers.TenantId, tenantId);
+    }
+
+    private void _ApplyCulture(Dictionary<string, string?> headers, MessageOptions? options)
+    {
+        var captureAmbient =
+            _options.PropagateCulture
+            && options?.SuppressAmbientBusinessContext != true
+            && options?.IsSystemMessage != true;
+
+        if (
+            !CultureHelper.TryResolveTags(
+                options?.Culture,
+                options?.UICulture,
+                captureAmbient,
+                MessageOptions.CultureMaxLength,
+                out var resolvedCulture,
+                out var resolvedUICulture,
+                out var invalidTag,
+                out var invalidIsUICulture
+            )
+        )
+        {
+            var paramName = invalidIsUICulture ? nameof(MessageOptions.UICulture) : nameof(MessageOptions.Culture);
+            var safeTag = LogSanitizer.Sanitize(invalidTag!, MessageOptions.CultureMaxLength);
+            throw new ArgumentException(
+                $"Options.{paramName} '{safeTag}' is not a valid culture name (must be a recognized BCP-47 culture tag of at most {MessageOptions.CultureMaxLength} characters).",
+                paramName
+            );
+        }
+
+        if (resolvedCulture is not null)
+        {
+            headers[Headers.Culture] = resolvedCulture;
+        }
+
+        if (resolvedUICulture is not null)
+        {
+            headers[Headers.UICulture] = resolvedUICulture;
+        }
     }
 
     private static void _ValidateCustomHeaderNames(Dictionary<string, string?> headers)

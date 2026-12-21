@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Microsoft.Data.SqlClient;
 
 namespace Headless.DistributedLocks.SqlServer;
@@ -11,8 +12,15 @@ namespace Headless.DistributedLocks.SqlServer;
 /// through the <see cref="SetupDistributedLocksSqlServer"/> extension members.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class SqlServerDistributedLockOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for SQL Server distributed-lock options
+    /// (<c>Headless:DistributedLocks:SqlServer</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:DistributedLocks:SqlServer";
+
     /// <summary>
     /// SQL Server connection string used to open dedicated connections for lock acquisition and the fencing
     /// sequence. Must not be <see langword="null"/> or empty; validated on startup.

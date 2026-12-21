@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Frozen;
 using System.Diagnostics;
 using Headless.Checks;
 using Headless.Context;
@@ -20,7 +21,7 @@ internal sealed class DevEmailSender(
     EmailCaptureStore store,
     string senderName = "",
     ICorrelationIdProvider? correlationIdProvider = null
-) : IEmailSender, IDisposable
+) : IEmailSender, IBatchEmailSender, IDisposable
 {
     private const string _Separator = "--------------------";
     private readonly DevEmailOptions _options = Argument.IsNotNull(options);
@@ -54,9 +55,9 @@ internal sealed class DevEmailSender(
 
         try
         {
-            request.EnsureHasBody();
+            request.Validate();
         }
-        catch (InvalidOperationException e)
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException)
         {
             _Capture(request, e.Message);
 
@@ -82,6 +83,28 @@ internal sealed class DevEmailSender(
         return SendSingleEmailResponse.Succeeded(captured.Id.ToString());
     }
 
+    public async ValueTask<SendBatchEmailResponse> SendBatchAsync(
+        SendBatchEmailRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(request);
+        request.ValidateEnvelope();
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var results = new SendSingleEmailResponse[request.Emails.Count];
+
+        for (var i = 0; i < request.Emails.Count; i++)
+        {
+            var email = request.Emails[i];
+            Argument.IsNotNull(email, nameof(request));
+            results[i] = await SendAsync(email, cancellationToken).ConfigureAwait(false);
+        }
+
+        return SendBatchEmailResponse.FromResults(results);
+    }
+
     /// <summary>Releases resources used by the write lock.</summary>
     public void Dispose()
     {
@@ -93,16 +116,26 @@ internal sealed class DevEmailSender(
         var maxAttachmentBytes = _options.MaxCapturedAttachmentBytes;
 
         // Copy every caller-owned collection and buffer so a later change to the request leaves the capture intact.
-        var attachments = request
-            .Attachments.Select(a => new CapturedEmailAttachment
+        var attachments = (request.Attachments ?? [])
+            .Where(static a => a is not null)
+            .Select(a => new CapturedEmailAttachment
             {
                 FileName = a.Name,
                 ContentType = a.ContentType,
+                ContentId = EmailAttachmentContentId.Normalize(a.ContentId),
                 SizeBytes = a.File.Length,
                 // A bare null would convert to empty memory through the byte[] conversion, not to "not kept".
                 Content = a.File.Length <= maxAttachmentBytes ? a.File.ToArray() : default(ReadOnlyMemory<byte>?),
             })
             .ToArray();
+
+        IReadOnlyDictionary<string, string> headers = request.Headers is { Count: > 0 }
+            ? new Dictionary<string, string>(request.Headers, StringComparer.Ordinal)
+            : FrozenDictionary<string, string>.Empty;
+
+        IReadOnlyDictionary<string, string> tags = request.Tags is { Count: > 0 }
+            ? new Dictionary<string, string>(request.Tags, StringComparer.Ordinal)
+            : FrozenDictionary<string, string>.Empty;
 
         return _store.Add(
             new CapturedEmail
@@ -112,6 +145,10 @@ internal sealed class DevEmailSender(
                 To = [.. request.Destination.ToAddresses],
                 Cc = [.. request.Destination.CcAddresses],
                 Bcc = [.. request.Destination.BccAddresses],
+                ReplyTo = [.. request.ReplyTo ?? []],
+                Headers = headers,
+                Tags = tags,
+                IdempotencyKey = request.IdempotencyKey,
                 Subject = request.Subject,
                 HtmlBody = request.MessageHtml,
                 TextBody = request.MessageText,
@@ -144,14 +181,49 @@ internal sealed class DevEmailSender(
             sb.Append("Bcc: ").AppendLine(request.Destination.BccAddresses.JoinAsString(", "));
         }
 
+        if (request.ReplyTo.Count > 0)
+        {
+            sb.Append("Reply-To: ").AppendLine(request.ReplyTo.JoinAsString(", "));
+        }
+
+        if (request.IdempotencyKey is not null)
+        {
+            sb.Append("Idempotency-Key: ").AppendLine(request.IdempotencyKey);
+        }
+
         sb.Append("Subject: ").AppendLine(request.Subject);
+
+        if (request.Headers.Count > 0)
+        {
+            sb.AppendLine("Headers:");
+            foreach (var (name, value) in request.Headers)
+            {
+                sb.Append("  ").Append(name).Append(": ").AppendLine(value);
+            }
+        }
+
+        if (request.Tags.Count > 0)
+        {
+            sb.AppendLine("Tags:");
+            foreach (var (name, value) in request.Tags)
+            {
+                sb.Append("  ").Append(name).Append('=').AppendLine(value);
+            }
+        }
 
         if (request.Attachments.Count > 0)
         {
             sb.AppendLine("Attachments:");
             foreach (var attachment in request.Attachments)
             {
-                sb.Append("  Name: ").AppendLine(attachment.Name);
+                sb.Append("  Name: ").Append(attachment.Name);
+
+                if (EmailAttachmentContentId.Normalize(attachment.ContentId) is { } contentId)
+                {
+                    sb.Append(" (cid:").Append(contentId).Append(')');
+                }
+
+                sb.AppendLine();
             }
         }
 

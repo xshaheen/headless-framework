@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.UnitOfWork;
@@ -37,6 +39,10 @@ internal sealed class InMemoryIdempotencyRecordStore(
 {
     // No holder: an admission is granted only to a record no live attempt holds, so no retried grant needs matching.
     private static readonly LeaseGrantOptions _AdmitOptions = new();
+
+    // Tracks keys staged inside each active unit so ReplaceResultsByTagAsync observes writes made earlier in the same
+    // unit alongside committed rows without widening UnitRowTransaction's API surface.
+    private readonly ConditionalWeakTable<IUnitOfWork, UnitStagedKeys> _unitStagedKeys = [];
 
     private InMemoryRowTable<IdempotencyRecordKey, InMemoryIdempotencyRecord> Table => storage.Table;
 
@@ -86,7 +92,7 @@ internal sealed class InMemoryIdempotencyRecordStore(
 
         var grant = RowLeaseRules.Grant(default, now, leaseDuration, _AdmitOptions, storage.NextGeneration());
         var inserted = new InMemoryIdempotencyRecord(grant.Next, fingerprint, Result: null, _Add(now, retention));
-        transaction.Stage(key, inserted);
+        _Stage(unitOfWork, transaction, key, inserted);
 
         return _State(inserted, now, inserted: true);
     }
@@ -137,14 +143,17 @@ internal sealed class InMemoryIdempotencyRecordStore(
         }
 
         // Also the in-place reset of a record past its retention: every outcome field is overwritten.
-        transaction.Stage(
+        _Stage(
+            unitOfWork,
+            transaction,
             key,
             new InMemoryIdempotencyRecord(
                 grant.Next,
                 fingerprint,
                 Result: null,
                 _Extend(record.RetentionUntil, now, retention),
-                keepRecoveryPoint ? record.RecoveryPoint : null
+                keepRecoveryPoint ? record.RecoveryPoint : null,
+                keepRecoveryPoint ? record.Tags : null
             )
         );
 
@@ -178,7 +187,9 @@ internal sealed class InMemoryIdempotencyRecordStore(
         }
 
         // The result copies the caller's bytes.
-        transaction.Stage(
+        _Stage(
+            unitOfWork,
+            transaction,
             key,
             record with
             {
@@ -216,7 +227,9 @@ internal sealed class InMemoryIdempotencyRecordStore(
 
         // Staged like every other write, so the point reaches the table only when the unit completes and a rollback
         // drops it with the step's own work. The point copies the caller's bytes.
-        transaction.Stage(
+        _Stage(
+            unitOfWork,
+            transaction,
             key,
             record with
             {
@@ -248,7 +261,9 @@ internal sealed class InMemoryIdempotencyRecordStore(
             return _ToLeaseStatus(released.Status);
         }
 
-        transaction.Stage(
+        _Stage(
+            unitOfWork,
+            transaction,
             key,
             record with
             {
@@ -452,6 +467,206 @@ internal sealed class InMemoryIdempotencyRecordStore(
     {
         // A live lease keeps its record even past retention, because its attempt may still complete.
         return record.RetentionUntil <= cutoff && !_IsLive(record.Lease, now);
+    }
+
+    #endregion
+
+    #region Tags and result replacement
+
+    public async ValueTask AddTagsAsync(
+        IUnitOfWork unitOfWork,
+        IdempotencyRecordKey key,
+        long generation,
+        IReadOnlyList<string> tags,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(tags);
+        var transaction = await _LockAsync(unitOfWork, key, cancellationToken).ConfigureAwait(false);
+
+        if (transaction.Read(key) is not { } record)
+        {
+            throw new StaleAdmissionException(key.ToKey(), generation, IdempotentLeaseStatus.Stale);
+        }
+
+        var status = RowLeaseRules.Judge(record.Lease, generation, transaction.Now(timeProvider));
+
+        if (status != LeaseFenceStatus.Current)
+        {
+            throw new StaleAdmissionException(key.ToKey(), generation, _ToLeaseStatus(status));
+        }
+
+        var existing = record.Tags ?? ImmutableHashSet.Create<string>(StringComparer.Ordinal);
+        var merged = existing.Union(tags);
+
+        if (!ReferenceEquals(merged, existing))
+        {
+            _Stage(unitOfWork, transaction, key, record with { Tags = merged });
+        }
+    }
+
+    public async ValueTask<bool> ReplaceResultAsync(
+        IUnitOfWork unitOfWork,
+        IdempotencyRecordKey key,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(contract);
+        var transaction = await _LockAsync(unitOfWork, key, cancellationToken).ConfigureAwait(false);
+
+        if (
+            transaction.Read(key) is not { Lease.State: RowLeaseState.Settled } record
+            || (
+                expectedContract is not null
+                && !string.Equals(record.Result?.Contract, expectedContract, StringComparison.Ordinal)
+            )
+        )
+        {
+            return false;
+        }
+
+        _Stage(unitOfWork, transaction, key, record with { Result = new IdempotentResult(result.Span, contract) });
+
+        return true;
+    }
+
+    public async ValueTask<int> ReplaceResultsByTagAsync(
+        IUnitOfWork unitOfWork,
+        string tenantId,
+        string tag,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNull(tenantId);
+        Argument.IsNotNull(tag);
+        Argument.IsNotNull(contract);
+
+        var transaction = Table.Join(unitOfWork);
+        var candidates = new HashSet<IdempotencyRecordKey>();
+        var stagedKeys = new HashSet<IdempotencyRecordKey>();
+
+        if (_unitStagedKeys.TryGetValue(unitOfWork, out var unitKeys))
+        {
+            foreach (var key in unitKeys.Snapshot())
+            {
+                stagedKeys.Add(key);
+
+                if (
+                    string.Equals(key.TenantId, tenantId, StringComparison.Ordinal)
+                    && _HasCandidateTag(transaction.Read(key), tag)
+                )
+                {
+                    candidates.Add(key);
+                }
+            }
+        }
+
+        foreach (var (key, committed) in Table.Rows)
+        {
+            // Include tagged records even while Active: another unit may be settling the row right now, and locking
+            // it below waits for that commit before re-evaluating LeaseState, matching relational UPDATE locking.
+            if (
+                !stagedKeys.Contains(key)
+                && string.Equals(key.TenantId, tenantId, StringComparison.Ordinal)
+                && _HasCandidateTag(committed, tag)
+            )
+            {
+                candidates.Add(key);
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return 0;
+        }
+
+        // Lock newly acquired candidate keys in one deterministic order to avoid deadlocks among concurrent tag scrubs.
+        var ordered = candidates.ToList();
+        ordered.Sort(static (a, b) => string.CompareOrdinal(LockName(a), LockName(b)));
+
+        var replaced = 0;
+
+        foreach (var key in ordered)
+        {
+            await transaction.LockAsync(key, cancellationToken).ConfigureAwait(false);
+            var current = transaction.Read(key);
+
+            if (_MatchesSettledTag(current, tag, expectedContract))
+            {
+                _Stage(
+                    unitOfWork,
+                    transaction,
+                    key,
+                    current! with
+                    {
+                        Result = new IdempotentResult(result.Span, contract),
+                    }
+                );
+                replaced++;
+            }
+            else
+            {
+                transaction.Unlock(key);
+            }
+        }
+
+        return replaced;
+    }
+
+    private void _Stage(
+        IUnitOfWork unitOfWork,
+        UnitRowTransaction<IdempotencyRecordKey, InMemoryIdempotencyRecord> transaction,
+        IdempotencyRecordKey key,
+        InMemoryIdempotencyRecord record
+    )
+    {
+        transaction.Stage(key, record);
+        _unitStagedKeys.GetOrCreateValue(unitOfWork).Add(key);
+    }
+
+    private static bool _HasCandidateTag(InMemoryIdempotencyRecord? record, string tag)
+    {
+        return record is { Lease.State: RowLeaseState.Settled or RowLeaseState.Active, Tags: { } tags }
+            && tags.Contains(tag);
+    }
+
+    private static bool _MatchesSettledTag(InMemoryIdempotencyRecord? record, string tag, string? expectedContract)
+    {
+        return record is { Lease.State: RowLeaseState.Settled, Tags: { } tags }
+            && tags.Contains(tag)
+            && (
+                expectedContract is null
+                || string.Equals(record.Result?.Contract, expectedContract, StringComparison.Ordinal)
+            );
+    }
+
+    private sealed class UnitStagedKeys
+    {
+        private readonly Lock _gate = new();
+        private readonly HashSet<IdempotencyRecordKey> _keys = [];
+
+        public void Add(IdempotencyRecordKey key)
+        {
+            lock (_gate)
+            {
+                _keys.Add(key);
+            }
+        }
+
+        public IdempotencyRecordKey[] Snapshot()
+        {
+            lock (_gate)
+            {
+                return [.. _keys];
+            }
+        }
     }
 
     #endregion

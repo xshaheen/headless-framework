@@ -73,6 +73,19 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
 
     /// <summary>
     /// Binds the shared <see cref="MessagingStorageOptions"/>, which owns the database naming used by every
+    /// storage provider, from the <see cref="MessagingStorageOptions.SectionPath"/> (<c>Headless:Messaging:Storage</c>)
+    /// configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public MessagingSetupBuilder ConfigureStorage()
+    {
+        Services.AddOptions<MessagingStorageOptions>().BindSection(MessagingStorageOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds the shared <see cref="MessagingStorageOptions"/>, which owns the database naming used by every
     /// storage provider, from <paramref name="configuration"/>.
     /// </summary>
     /// <param name="configuration">
@@ -85,7 +98,7 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
     {
         Argument.IsNotNull(configuration);
 
-        Services.Configure<MessagingStorageOptions>(configuration);
+        Services.BindOptions<MessagingStorageOptions>(configuration);
 
         return this;
     }

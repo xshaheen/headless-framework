@@ -31,6 +31,7 @@ public sealed class PostgreSqlStorageHostManifestTests : TestBase
     {
         // given
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
                 services.AddHeadlessMessaging(setup =>
                 {

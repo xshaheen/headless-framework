@@ -1,0 +1,19 @@
+{
+  "text": {
+    "refusal": {
+      "metadata_key_invalid": "لا يجوز أن يحتوي مفتاح Upload-Metadata على مسافة أو رمز تحكم.",
+      "metadata_required": "يجب أن يحمل الرفع قيمة في حقل البيانات الوصفية \"{field}\".",
+      "content_type_missing": "يجب أن يعلن الرفع نوع محتواه في حقل البيانات الوصفية \"filetype\".",
+      "content_type_not_allowed": "نوع المحتوى \"{contentType}\" غير مسموح به.",
+      "file_extension_missing": "يجب أن يعلن الرفع اسم ملف بامتداد في حقل البيانات الوصفية \"filename\".",
+      "file_extension_not_allowed": "امتداد الملف \"{extension}\" غير مسموح به.",
+      "empty_upload": "لا يُسمح برفع ملف فارغ.",
+      "declared_length_too_large": "يعلن الرفع أن حجمه {length} بايت، وهذا أكبر من الحد الذي تسمح به نقطة النهاية وهو {maxSize} بايت.",
+      "stored_length_too_large": "حجم الرفع {length} بايت، وهذا أكبر من الحد الذي تسمح به نقطة النهاية وهو {maxSize} بايت.",
+      "first_bytes_timeout": "لم تصل البايتات الأولى من الرفع في الوقت المحدد.",
+      "first_write_too_short": "يجب أن تحمل أول كتابة في الرفع أول {headLength} بايت منه، أو الرفع كله إن كان أقصر من ذلك.",
+      "detected_content_not_allowed": "محتوى الرفع من النوع \"{mediaType}\"، وهو نوع غير مسموح به.",
+      "content_not_declared_type": "محتوى الرفع ليس من النوع الذي أعلنه."
+    }
+  }
+}

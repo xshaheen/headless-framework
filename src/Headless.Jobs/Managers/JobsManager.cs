@@ -32,7 +32,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     IServiceScopeFactory? serviceScopeFactory = null,
     ICurrentTenant? currentTenant = null,
     IOptions<JobsTenancyOptions>? tenancyOptions = null,
-    SchedulerOptionsBuilder? schedulerOptions = null
+    SchedulerOptionsBuilder? schedulerOptions = null,
+    JobsRequestSerializationOptions? serializationOptions = null
 )
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
@@ -50,6 +51,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     private readonly ICurrentTenant? _currentTenant = currentTenant;
     private readonly bool _rejectCrossTenant = tenancyOptions?.Value.RejectCrossTenantEnqueue ?? false;
     private readonly int? _workflowRetentionSeconds = schedulerOptions?.WorkflowRetentionSeconds;
+    private readonly int _maxRequestBytes = serializationOptions?.MaxDecompressedRequestBytes
+        ?? JobsRequestSerializationOptions.DefaultMaxDecompressedRequestBytes;
 
     // Add is the transaction-enlisting op: it returns the persisted entity and THROWS on any failure — validation
     // (JobValidatorException), a dead/completed enlisted unit of work or a mis-wired provider (InvalidOperationException),
@@ -127,6 +130,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     {
         _RejectInvalidDelayedEntry(entity, delay);
         JobIntentFingerprint.RejectOrdinaryMutation(entity);
+        _RejectReservedWorkflowFieldsOnTree(entity);
         return _AddIdempotentTimeJobAsync(entity, idempotencyKey, idempotencyTtl, delay, unitOfWork, cancellationToken);
     }
 
@@ -707,6 +711,11 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         try
         {
             _EnsureValidRecoverySettings(cronJob);
+            (cronJob.Culture, cronJob.UICulture) = JobCultureValidation.ResolveForSchedule(
+                cronJob.Culture,
+                cronJob.UICulture,
+                captureAmbient: false
+            );
         }
         catch (JobValidatorException exception)
         {
@@ -1218,10 +1227,15 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             RetryCount = job.RetryCount,
             RetryIntervals = job.RetryIntervals,
             TenantId = job.TenantId,
+            Culture = job.Culture,
+            UICulture = job.UICulture,
             ParentId = job.ParentId,
             WorkflowId = job.WorkflowId,
             JoinId = job.JoinId,
             JoinPolicy = job.JoinPolicy,
+            StepName = job.StepName,
+            ResultName = job.ResultName,
+            ResultVersion = job.ResultVersion,
             ExecutionTime = job.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
             RunCondition = job.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,
@@ -1633,6 +1647,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
         var ambientTenantId = _currentTenant?.Id;
         var rootTenantId = root.TenantId;
+        var rootCulture = root.Culture;
+        var rootUICulture = root.UICulture;
 
         var pending = new Stack<TTimeJob>();
         foreach (var child in root.Children)
@@ -1643,11 +1659,33 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         while (pending.TryPop(out var node))
         {
             _ResolveDescendantTenant(node, rootTenantId, ambientTenantId);
+            _ResolveDescendantCulture(node, rootCulture, rootUICulture);
 
             foreach (var child in node.Children)
             {
                 pending.Push(child);
             }
+        }
+    }
+
+    private static void _ResolveDescendantCulture(TTimeJob node, string? rootCulture, string? rootUICulture)
+    {
+        if (node.Culture is not null || node.UICulture is not null)
+        {
+            var (culture, uiCulture) = JobCultureValidation.ResolveForSchedule(
+                node.Culture,
+                node.UICulture,
+                captureAmbient: false
+            );
+            node.Culture = culture ?? rootCulture;
+            node.UICulture = uiCulture;
+            return;
+        }
+
+        if (!node.IsSystemJob)
+        {
+            node.Culture = rootCulture;
+            node.UICulture = rootUICulture;
         }
     }
 
@@ -1679,12 +1717,13 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         node.TenantId = rootTenantId;
     }
 
-    // Capture the TenantId of every node across a batch of chains so a failed all-or-nothing batch can restore the
-    // caller's original values (see _AddTimeJobsBatchAsync). Snapshots ONLY tenants — ids/timestamps stamped by the
-    // pipeline are irrelevant to a retry's tenant resolution.
-    private static List<(TTimeJob Node, string? TenantId)> _SnapshotTreeTenants(List<TTimeJob> roots)
+    // Capture the TenantId and culture of every node across a batch of chains so a failed all-or-nothing batch can
+    // restore the caller's original values (see _AddTimeJobsBatchAsync).
+    private static List<(TTimeJob Node, string? TenantId, string? Culture, string? UICulture)> _SnapshotTreeTenants(
+        List<TTimeJob> roots
+    )
     {
-        var snapshot = new List<(TTimeJob, string?)>();
+        var snapshot = new List<(TTimeJob, string?, string?, string?)>();
         // Reference-equality visited set: this walk runs before _StampTimeJobTree's cycle validation, so a cyclic or
         // reused-node graph must not loop here — the stamping walk rejects it right after with JobValidatorException.
         var visited = new HashSet<TTimeJob>(ReferenceEqualityComparer.Instance);
@@ -1701,7 +1740,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 continue;
             }
 
-            snapshot.Add((node, node.TenantId));
+            snapshot.Add((node, node.TenantId, node.Culture, node.UICulture));
 
             foreach (var child in node.Children)
             {
@@ -1712,25 +1751,32 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         return snapshot;
     }
 
-    private static void _RestoreTreeTenants(List<(TTimeJob Node, string? TenantId)> snapshot)
+    private static void _RestoreTreeTenants(
+        List<(TTimeJob Node, string? TenantId, string? Culture, string? UICulture)> snapshot
+    )
     {
-        foreach (var (node, tenantId) in snapshot)
+        foreach (var (node, tenantId, culture, uiCulture) in snapshot)
         {
             node.TenantId = tenantId;
+            node.Culture = culture;
+            node.UICulture = uiCulture;
         }
     }
 
-    // Resolve chain-descendant tenants for an update. New descendants appended via UpdateAsync/UpdateBatchAsync bypass
-    // the schedule-time resolution the Add path runs, so re-apply it here against the STORED root tenant (immutable
-    // after schedule): temporarily point the in-memory root at the stored value, run the same per-node walk the Add
-    // path uses (inherit onto unset non-system descendants, validate explicit values, apply the system-job rules per
-    // node), then restore the caller's root value — the provider preserves the stored root regardless of it. Existing
-    // rows keep their stored tenant (provider-preserved); only brand-new descendants take the resolved value.
+    // Resolve chain-descendant tenants and cultures for an update. New descendants appended via UpdateAsync/UpdateBatchAsync bypass
+    // the schedule-time resolution the Add path runs, so re-apply it here against the STORED root tenant/culture (immutable
+    // after schedule): temporarily point the in-memory root at the stored values, run the same per-node walk the Add
+    // path uses, then restore the caller's root values — the provider preserves the stored root regardless of them. Existing
+    // rows keep their stored tenant/culture (provider-preserved); only brand-new descendants take the resolved values.
     private async Task _ResolveUpdatedChainTenantsAsync(TTimeJob timeJob, CancellationToken cancellationToken)
     {
         var stored = await persistenceProvider.GetTimeJobByIdAsync(timeJob.Id, cancellationToken).ConfigureAwait(false);
         var callerRootTenant = timeJob.TenantId;
+        var callerRootCulture = timeJob.Culture;
+        var callerRootUICulture = timeJob.UICulture;
         timeJob.TenantId = stored?.TenantId;
+        timeJob.Culture = stored?.Culture;
+        timeJob.UICulture = stored?.UICulture;
         try
         {
             _ResolveChainTenants(timeJob);
@@ -1738,6 +1784,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         finally
         {
             timeJob.TenantId = callerRootTenant;
+            timeJob.Culture = callerRootCulture;
+            timeJob.UICulture = callerRootUICulture;
         }
     }
 
@@ -1874,6 +1922,11 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             try
             {
                 _EnsureValidRecoverySettings(cronJob);
+                (cronJob.Culture, cronJob.UICulture) = JobCultureValidation.ResolveForSchedule(
+                    cronJob.Culture,
+                    cronJob.UICulture,
+                    captureAmbient: false
+                );
             }
             catch (JobValidatorException exception)
             {

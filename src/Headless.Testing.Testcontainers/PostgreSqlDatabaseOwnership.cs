@@ -86,13 +86,28 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
         }
     }
 
-    /// <summary>Creates <paramref name="database"/> unless it exists. The name must belong to this owner.</summary>
-    public async Task CreateDatabaseAsync(string database, CancellationToken cancellationToken)
+    /// <summary>Throws when <paramref name="database"/> does not belong to this owner.</summary>
+    public void EnsureOwnsDatabase(string database)
     {
         if (!string.Equals(TestDatabaseOwner.OwnerOf(database), OwnerId, StringComparison.Ordinal))
         {
             throw new ArgumentException($"Database {database} does not belong to owner {OwnerId}.", nameof(database));
         }
+    }
+
+    /// <summary>Creates <paramref name="database"/> unless it exists. The name must belong to this owner.</summary>
+    public Task CreateDatabaseAsync(string database, CancellationToken cancellationToken)
+    {
+        return CreateDatabaseAsync(database, template: null, cancellationToken);
+    }
+
+    /// <summary>
+    /// Creates <paramref name="database"/> unless it exists, cloned from <paramref name="template"/> when given. The
+    /// name must belong to this owner.
+    /// </summary>
+    public async Task CreateDatabaseAsync(string database, string? template, CancellationToken cancellationToken)
+    {
+        EnsureOwnsDatabase(database);
 
         var connection = new NpgsqlConnection(_adminConnectionString);
         await using var _ = connection.ConfigureAwait(false);
@@ -107,6 +122,14 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
             {
                 return;
             }
+        }
+
+        if (template is not null)
+        {
+            await PostgreSqlTemplateDatabase
+                .CloneAsync(connection, database, template, cancellationToken)
+                .ConfigureAwait(false);
+            return;
         }
 
         var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\";", connection);

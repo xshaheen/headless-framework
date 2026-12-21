@@ -81,6 +81,81 @@ internal sealed class IdempotencyRequestResolver(
         return new IdempotencyRecordKey(tenantId, key);
     }
 
+    /// <summary>Validates a key-based replacement's arguments and the current tenant, returning the record key.</summary>
+    /// <exception cref="ArgumentException">The key, contract, expected contract, or current tenant id is invalid.</exception>
+    public IdempotencyRecordKey ResolveReplaceByKey(string key, string contract, string? expectedContract)
+    {
+        _ValidateKey(key, nameof(key));
+        ValidateContract(contract, nameof(contract));
+
+        if (expectedContract is not null)
+        {
+            ValidateContract(expectedContract, nameof(expectedContract));
+        }
+
+        var tenantId = _NormalizeTenantId(currentTenant.Id, "The current tenant id", "tenantId");
+
+        return new IdempotencyRecordKey(tenantId, key);
+    }
+
+    /// <summary>Validates a tag-based replacement's arguments and the current tenant, returning the normalized tenant id.</summary>
+    /// <exception cref="ArgumentException">The tag, contract, expected contract, or current tenant id is invalid.</exception>
+    public string ResolveReplaceByTag(string tag, string contract, string? expectedContract)
+    {
+        ValidateTag(tag, nameof(tag));
+        ValidateContract(contract, nameof(contract));
+
+        if (expectedContract is not null)
+        {
+            ValidateContract(expectedContract, nameof(expectedContract));
+        }
+
+        return _NormalizeTenantId(currentTenant.Id, "The current tenant id", "tenantId");
+    }
+
+    /// <summary>Validates and deduplicates a caller's tag collection.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="tags" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException">The collection is empty, exceeds the limit, or contains an invalid tag.</exception>
+    public static IReadOnlyList<string> ValidateTags(IReadOnlyCollection<string> tags)
+    {
+        Argument.IsNotNull(tags);
+
+        if (tags.Count == 0)
+        {
+            throw new ArgumentException("At least one tag must be provided.", nameof(tags));
+        }
+
+        if (tags.Count > IdempotencyFieldLimits.MaxTagsPerCall)
+        {
+            throw new ArgumentException(
+                $"At most {IdempotencyFieldLimits.MaxTagsPerCall} tags may be added in a single call; got {tags.Count}.",
+                nameof(tags)
+            );
+        }
+
+        var seen = new HashSet<string>(tags.Count, StringComparer.Ordinal);
+        var result = new List<string>(tags.Count);
+
+        foreach (var tag in tags)
+        {
+            ValidateTag(tag, nameof(tags));
+
+            if (seen.Add(tag))
+            {
+                result.Add(tag);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Validates a single record tag.</summary>
+    /// <exception cref="ArgumentException"><paramref name="tag" /> is invalid.</exception>
+    public static void ValidateTag(string tag, string paramName)
+    {
+        IdempotencyTagValidation.ValidateTag(tag, paramName);
+    }
+
     /// <summary>Refuses a fingerprint whose algorithm this version cannot compare or whose digest cannot be stored.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="fingerprint" /> is <see langword="null" />.</exception>
     /// <exception cref="ArgumentException">The fingerprint's algorithm is unknown or its digest is too long.</exception>

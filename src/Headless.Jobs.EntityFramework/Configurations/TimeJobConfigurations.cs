@@ -57,6 +57,8 @@ public class TimeJobConfigurations<TTimeJob>(string schema, StorageNamingStyle s
         builder.Property(x => x.ExecutionTime).IsRequired(false).HasConversion(nullableUtcDateTimeConverter);
 
         builder.Property(x => x.TenantId).IsRequired(false).HasMaxLength(JobsTenancyOptions.TenantIdMaxLength);
+        builder.Property(x => x.Culture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);
+        builder.Property(x => x.UICulture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);
         builder.Property(x => x.ProgressMessage).HasMaxLength(JobProgress.MessageMaxLength);
         builder.Property(x => x.TraceParent).HasMaxLength(JobTraceParent.MaxLength);
 
@@ -81,6 +83,15 @@ public class TimeJobConfigurations<TTimeJob>(string schema, StorageNamingStyle s
         builder.Property(x => x.RunCondition).HasConversion<string>().HasMaxLength(32);
         builder.Property(x => x.JoinPolicy).HasConversion<string>().HasMaxLength(32);
         builder.Property(x => x.WorkflowId).IsRequired(false);
+        builder.Property(x => x.StepName).IsRequired(false).HasMaxLength(JobContract.NameMaxLength);
+        builder.Property(x => x.ResultName).IsRequired(false).HasMaxLength(JobContract.NameMaxLength);
+        builder.Property(x => x.ResultVersion).IsRequired(false).HasMaxLength(JobContract.VersionMaxLength);
+        if (contractCollation is not null)
+        {
+            builder.Property(x => x.StepName).UseCollation(contractCollation);
+            builder.Property(x => x.ResultName).UseCollation(contractCollation);
+            builder.Property(x => x.ResultVersion).UseCollation(contractCollation);
+        }
 
         builder
             .HasOne(x => x.Parent)

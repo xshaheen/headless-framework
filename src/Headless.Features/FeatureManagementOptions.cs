@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Features;
 
@@ -9,8 +10,12 @@ namespace Headless.Features;
 /// Configure via <c>HeadlessFeaturesSetupBuilder.ConfigureManagement</c>. All properties are validated
 /// on startup; an invalid value (for example a zero-length lock expiration) prevents the application from starting.
 /// </remarks>
+[ConfigurationSchema(SectionPath)]
 public sealed class FeatureManagementOptions
 {
+    /// <summary>The canonical configuration section path for feature management options (<c>Headless:Features</c>).</summary>
+    public const string SectionPath = "Headless:Features";
+
     /// <summary>
     /// When <see langword="true"/>, the <c>FeatureDefinitions</c> seeder persists static feature definitions to the
     /// database so they are available to all application instances via the dynamic store. Default:

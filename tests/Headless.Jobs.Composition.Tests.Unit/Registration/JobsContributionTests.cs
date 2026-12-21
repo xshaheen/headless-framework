@@ -95,7 +95,9 @@ public sealed class JobsContributionTests : TestBase
     public async Task should_keep_contributions_inert_when_the_host_never_adds_jobs()
     {
         // given
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.JobsModule>());
 
         // when

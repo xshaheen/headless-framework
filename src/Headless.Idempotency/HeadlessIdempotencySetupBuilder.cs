@@ -21,10 +21,34 @@ public sealed class HeadlessIdempotencySetupBuilder
 
     internal IServiceCollection Services { get; }
 
-    // Composed in call order rather than last-write-wins, so setup split across several calls keeps every part.
-    internal Action<IdempotentOperationsOptions>? OptionsConfigurator { get; private set; }
-
     internal IList<IIdempotencyProviderOptionsExtension> Extensions { get; } = [];
+
+    /// <summary>
+    /// Binds <see cref="IdempotentOperationsOptions" /> from the canonical
+    /// <see cref="IdempotentOperationsOptions.SectionPath" /> (<c>Headless:Idempotency</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessIdempotencySetupBuilder ConfigureOptions()
+    {
+        Services.AddOptions<IdempotentOperationsOptions>().BindSection(IdempotentOperationsOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <see cref="IdempotentOperationsOptions" /> from <paramref name="configuration" />.
+    /// </summary>
+    /// <param name="configuration">The configuration section to bind from.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration" /> is <see langword="null" />.</exception>
+    public HeadlessIdempotencySetupBuilder ConfigureOptions(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        Services.BindOptions<IdempotentOperationsOptions>(configuration);
+
+        return this;
+    }
 
     /// <summary>
     /// Configures <see cref="IdempotentOperationsOptions" />. Repeated calls run in call order against the same
@@ -37,14 +61,7 @@ public sealed class HeadlessIdempotencySetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        var previous = OptionsConfigurator;
-        OptionsConfigurator = previous is null
-            ? configure
-            : options =>
-            {
-                previous(options);
-                configure(options);
-            };
+        Services.Configure(configure);
 
         return this;
     }
@@ -65,6 +82,19 @@ public sealed class HeadlessIdempotencySetupBuilder
     }
 
     /// <summary>
+    /// Binds <see cref="IdempotencyStorageOptions" /> from the canonical
+    /// <see cref="IdempotencyStorageOptions.SectionPath" /> (<c>Headless:Idempotency:Storage</c>) configuration
+    /// section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessIdempotencySetupBuilder ConfigureStorage()
+    {
+        Services.AddOptions<IdempotencyStorageOptions>().BindSection(IdempotencyStorageOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>
     /// Binds <see cref="IdempotencyStorageOptions" /> from <paramref name="configuration" />; pass the
     /// <c>Headless:Idempotency:Storage</c> section to bind <c>Headless:Idempotency:Storage:Schema</c>.
     /// </summary>
@@ -75,7 +105,7 @@ public sealed class HeadlessIdempotencySetupBuilder
     {
         Argument.IsNotNull(configuration);
 
-        Services.Configure<IdempotencyStorageOptions>(configuration);
+        Services.BindOptions<IdempotencyStorageOptions>(configuration);
 
         return this;
     }

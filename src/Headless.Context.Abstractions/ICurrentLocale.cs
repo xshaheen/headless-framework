@@ -27,6 +27,11 @@ public interface ICurrentLocale
     /// and date formatting, sorting, and casing.
     /// </summary>
     CultureInfo LocaleCulture { get; }
+
+    /// <summary>
+    /// Gets the <see cref="CultureInfo"/> controlling localized resource and UI text lookup.
+    /// </summary>
+    CultureInfo UICulture { get; }
 }
 
 /// <summary>
@@ -50,6 +55,9 @@ public sealed class DefaultCurrentLocale : ICurrentLocale
     /// <inheritdoc/>
     public CultureInfo LocaleCulture => _Culture;
 
+    /// <inheritdoc/>
+    public CultureInfo UICulture => _Culture;
+
     private static CultureInfo _ResolveCulture()
     {
         try
@@ -65,12 +73,13 @@ public sealed class DefaultCurrentLocale : ICurrentLocale
 }
 
 /// <summary>
-/// Live locale that reads <see cref="CultureInfo.CurrentCulture"/> on every access, reflecting a culture
-/// set by the ASP.NET Core request-localization middleware.
+/// Live locale that reads <see cref="CultureInfo.CurrentCulture"/> and <see cref="CultureInfo.CurrentUICulture"/> on
+/// every access, reflecting the culture set by ASP.NET Core request localization or restored by Messaging consumers
+/// and Jobs handlers.
 /// </summary>
 /// <remarks>
-/// Do not use in background jobs without an explicit culture scope, since the ambient culture there
-/// is not request-bound.
+/// Outside an HTTP request, message consumer, job handler, or explicit culture scope, this reads the host's default
+/// cultures.
 /// </remarks>
 public sealed class CurrentCultureCurrentLocale : ICurrentLocale
 {
@@ -82,4 +91,7 @@ public sealed class CurrentCultureCurrentLocale : ICurrentLocale
 
     /// <inheritdoc/>
     public CultureInfo LocaleCulture => CultureInfo.CurrentCulture;
+
+    /// <inheritdoc/>
+    public CultureInfo UICulture => CultureInfo.CurrentUICulture;
 }

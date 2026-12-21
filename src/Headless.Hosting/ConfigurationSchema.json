@@ -1,0 +1,117 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Hosting.HeadlessHealthCheckOptions": {
+      "type": "object",
+      "description": "What an application can change about one health check a Headless provider package contributes. Configure it under the check's name with services.ConfigureHeadlessHealthCheck(name, options => ...), or in configuration under Headless:HealthChecks:{name}; a check nobody configures keeps the defaults. Code wins over configuration.",
+      "properties": {
+        "Enabled": {
+          "type": "boolean",
+          "description": "Whether the check is registered at all. false removes it from every health endpoint, for example Headless:HealthChecks:cache-redis:Enabled = false for a deployment that does not want its Redis probed. Default: true.",
+          "default": true
+        },
+        "FailureStatus": {
+          "type": "string",
+          "enum": [
+            "Unhealthy",
+            "Degraded",
+            "Healthy"
+          ],
+          "description": "The status a failed or timed-out probe reports. HealthStatus.Degraded keeps a non-critical dependency from failing readiness. Default: HealthStatus.Unhealthy.",
+          "default": "Unhealthy"
+        },
+        "Tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Tags added to the check's own, for example to route it to a separate readiness endpoint."
+        },
+        "TestCommand": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The command the probe runs, where the check supports one; checks that do not ignore it. The SQL and DbContext checks run it as their query (default SELECT 1 / Database.CanConnectAsync), for example a query that also proves a schema object exists. Default: null, the check's own probe."
+        },
+        "Timeout": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "description": "How long the probe may run before it reports FailureStatus with a timeout description. Default: null, no limit beyond the driver's own timeouts and the health request's cancellation."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "HealthChecks": {
+          "type": "object",
+          "description": "What an application can change about one health check a Headless provider package contributes. Configure it under the check's name with services.ConfigureHeadlessHealthCheck(name, options => ...), or in configuration under Headless:HealthChecks:{name}; a check nobody configures keeps the defaults. Code wins over configuration.",
+          "properties": {
+            "Enabled": {
+              "type": "boolean",
+              "description": "Whether the check is registered at all. false removes it from every health endpoint, for example Headless:HealthChecks:cache-redis:Enabled = false for a deployment that does not want its Redis probed. Default: true.",
+              "default": true
+            },
+            "FailureStatus": {
+              "type": "string",
+              "enum": [
+                "Unhealthy",
+                "Degraded",
+                "Healthy"
+              ],
+              "description": "The status a failed or timed-out probe reports. HealthStatus.Degraded keeps a non-critical dependency from failing readiness. Default: HealthStatus.Unhealthy.",
+              "default": "Unhealthy"
+            },
+            "Tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Tags added to the check's own, for example to route it to a separate readiness endpoint."
+            },
+            "TestCommand": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The command the probe runs, where the check supports one; checks that do not ignore it. The SQL and DbContext checks run it as their query (default SELECT 1 / Database.CanConnectAsync), for example a query that also proves a schema object exists. Default: null, the check's own probe."
+            },
+            "Timeout": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "How long the probe may run before it reports FailureStatus with a timeout description. Default: null, no limit beyond the driver's own timeouts and the health request's cancellation."
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/Headless.Hosting.HeadlessHealthCheckOptions"
+          }
+        }
+      }
+    },
+    "ProductionGuard": {
+      "type": "object",
+      "description": "The production guard rules an application accepts in Production. Configure it with services.ConfigureProductionGuard(options => options.AllowInProduction(ProductionGuardRules.FencingInMemory)) or bind it from configuration.",
+      "properties": {
+        "AllowedRules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The IDs from ProductionGuardRules that never fail a Production start, compared ordinally. An ID no registered rule uses is ignored, so one configuration can serve hosts that register different providers. Default: empty."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

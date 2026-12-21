@@ -6,6 +6,8 @@ using Headless.Sql;
 using Headless.Sql.SqlServer;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace Headless.Permissions;
 
@@ -18,19 +20,51 @@ public static class SetupPermissionsSqlServer
     extension(HeadlessPermissionsSetupBuilder setup)
     {
         /// <summary>
-        /// Configures SQL Server storage with the connection registered by <c>AddSqlServerSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures SQL Server storage by binding <see cref="SqlServerPermissionsOptions"/> from the canonical
+        /// <see cref="SqlServerPermissionsOptions.SectionPath"/> (<c>Headless:Permissions:Storage:SqlServer</c>)
+        /// section when present, and falling back to the connection registered by <c>AddSqlServerSql</c> when no
+        /// connection string is configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddSqlServerSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddSqlServerSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessPermissionsSetupBuilder UseSqlServer()
         {
-            return setup.UseSqlServer(
-                (options, services) => options.ConnectionString = services.GetSqlServerConnectionString()
+            setup.RegisterExtension(
+                new SqlServerPermissionsOptionsExtension(
+                    static (options, services) =>
+                    {
+                        var section = services
+                            .GetService<IConfiguration>()
+                            ?.GetSection(SqlServerPermissionsOptions.SectionPath);
+                        var hasSection = section is not null && section.Exists();
+                        if (hasSection)
+                        {
+                            section!.Bind(options);
+                        }
+
+                        var hasConnectionStringKey =
+                            section?.GetSection(nameof(SqlServerPermissionsOptions.ConnectionString)).Value is not null;
+
+                        if (!hasConnectionStringKey && string.IsNullOrWhiteSpace(options.ConnectionString))
+                        {
+                            if (services.GetService<ISqlConnectionFactory>() is SqlServerConnectionFactory factory)
+                            {
+                                options.ConnectionString = factory.GetConnectionString();
+                            }
+                            else if (!hasSection || services.GetService<ISqlConnectionFactory>() is not null)
+                            {
+                                options.ConnectionString = services.GetSqlServerConnectionString();
+                            }
+                        }
+                    },
+                    SqlServerPermissionsOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>
@@ -100,6 +134,7 @@ public static class SetupPermissionsSqlServer
         private readonly IConfiguration? _configuration;
         private readonly Action<SqlServerPermissionsOptions>? _configure;
         private readonly Action<SqlServerPermissionsOptions, IServiceProvider>? _configureWithServices;
+        private readonly string? _sectionPath;
 
         public SqlServerPermissionsOptionsExtension(IConfiguration configuration)
         {
@@ -111,9 +146,13 @@ public static class SetupPermissionsSqlServer
             _configure = configure;
         }
 
-        public SqlServerPermissionsOptionsExtension(Action<SqlServerPermissionsOptions, IServiceProvider> configure)
+        public SqlServerPermissionsOptionsExtension(
+            Action<SqlServerPermissionsOptions, IServiceProvider> configure,
+            string? sectionPath = null
+        )
         {
             _configureWithServices = configure;
+            _sectionPath = sectionPath;
         }
 
         public void AddServices(IServiceCollection services)
@@ -131,6 +170,20 @@ public static class SetupPermissionsSqlServer
                 services.Configure<SqlServerPermissionsOptions, SqlServerPermissionsOptionsValidator>(
                     _configureWithServices
                 );
+
+                if (_sectionPath is not null)
+                {
+                    var sectionPath = _sectionPath;
+                    services.TrackOptionsConfigurationSection<SqlServerPermissionsOptions>(sectionPath);
+                    services.AddSingleton<IOptionsChangeTokenSource<SqlServerPermissionsOptions>>(sp =>
+                        sp.GetService<IConfiguration>() is { } configuration
+                            ? new ConfigurationChangeTokenSource<SqlServerPermissionsOptions>(
+                                Options.DefaultName,
+                                configuration.GetSection(sectionPath)
+                            )
+                            : new NullChangeTokenSource()
+                    );
+                }
             }
 
             RelationalPermissionsStorage.AddServices<SqlServerPermissionsOptions>(
@@ -139,6 +192,26 @@ public static class SetupPermissionsSqlServer
                 StorageProvider.SqlServer,
                 SqlServerPermissionsSchemaContribution.Create
             );
+        }
+    }
+
+    private sealed class NullChangeTokenSource : IOptionsChangeTokenSource<SqlServerPermissionsOptions>, IChangeToken
+    {
+        public string Name => Options.DefaultName;
+
+        public bool HasChanged => false;
+
+        public bool ActiveChangeCallbacks => false;
+
+        public IChangeToken GetChangeToken() => this;
+
+        public IDisposable RegisterChangeCallback(Action<object?> callback, object? state) => EmptyDisposable.Instance;
+
+        private sealed class EmptyDisposable : IDisposable
+        {
+            public static readonly EmptyDisposable Instance = new();
+
+            public void Dispose() { }
         }
     }
 }

@@ -300,7 +300,9 @@ public sealed class ChaosRun : IAsyncDisposable
             ? (_stack.BrokerProxy.Host, _stack.BrokerProxy.Port)
             : (_stack.BrokerHost, _stack.BrokerPort);
 
-        var builder = Host.CreateEmptyApplicationBuilder(settings: null);
+        var builder = Host.CreateEmptyApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         var services = builder.Services;
 
         // A host start only verifies the broker topology, so each chaos host provisions it first, as a deploy would.

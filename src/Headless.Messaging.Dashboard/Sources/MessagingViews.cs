@@ -474,8 +474,9 @@ internal sealed record MessagingRowView
 }
 
 /// <summary>
-/// One row with everything its detail page shows: headers, content, the failure, and the correlation id. For a user
-/// without the payload permission the headers and content are withheld and <see cref="PayloadWithheld"/> is set.
+/// One row with everything its detail page shows: headers, content, the failure, the correlation id, and the culture.
+/// For a user without the payload permission the headers and content are withheld and <see cref="PayloadWithheld"/> is
+/// set.
 /// </summary>
 internal sealed record MessagingMessageDetail(
     MessagingRowView Row,
@@ -492,6 +493,18 @@ internal sealed record MessagingMessageDetail(
     public string? CorrelationId { get; init; } = Headers?.GetValueOrDefault(Messaging.Headers.CorrelationId);
 
     /// <summary>
+    /// The formatting culture from the stored headers. It is served apart from them, because a user who may not read
+    /// the headers may still inspect the message's culture.
+    /// </summary>
+    public string? Culture { get; init; } = _NonEmpty(Headers?.GetValueOrDefault(Messaging.Headers.Culture));
+
+    /// <summary>
+    /// The UI culture from the stored headers. It is served apart from them, because a user who may not read the
+    /// headers may still inspect the message's UI culture.
+    /// </summary>
+    public string? UICulture { get; init; } = _NonEmpty(Headers?.GetValueOrDefault(Messaging.Headers.UICulture));
+
+    /// <summary>
     /// The claim-check reference of a message whose body is held in the claim check, or <see langword="null"/> for a
     /// message carried inline. It is served apart from the headers, because a user who may not read the body may still
     /// see where it is and how large it is.
@@ -502,20 +515,25 @@ internal sealed record MessagingMessageDetail(
     public bool PayloadWithheld { get; init; }
 
     /// <summary>
-    /// Returns this detail with its headers and content withheld, keeping the row, the failure, and the correlation id.
+    /// Returns this detail with its headers and content withheld, keeping the row, the failure, the correlation id,
+    /// and the culture.
     /// </summary>
     public MessagingMessageDetail Withheld() =>
         this with
         {
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal),
             Content = string.Empty,
-            // Read back from a peer's JSON, an absent correlation id arrives as null rather than the headers' value, and
-            // a peer on an older build sends it only inside the headers.
+            // Read back from a peer's JSON, an absent correlation id or culture arrives as null rather than the
+            // headers' value, and a peer on an older build sends it only inside the headers.
             CorrelationId = CorrelationId ?? Headers?.GetValueOrDefault(Messaging.Headers.CorrelationId),
+            Culture = _NonEmpty(Culture) ?? _NonEmpty(Headers?.GetValueOrDefault(Messaging.Headers.Culture)),
+            UICulture = _NonEmpty(UICulture) ?? _NonEmpty(Headers?.GetValueOrDefault(Messaging.Headers.UICulture)),
             // A peer on an older build sends the reference only inside the headers.
             ClaimCheck = ClaimCheck ?? MessagingClaimCheckView.From(Headers),
             PayloadWithheld = true,
         };
+
+    private static string? _NonEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 }
 
 /// <summary>Where a claimed message's body is held and how many bytes it is, read from its header with no I/O.</summary>

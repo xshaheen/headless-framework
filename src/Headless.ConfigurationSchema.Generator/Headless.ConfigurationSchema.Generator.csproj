@@ -1,0 +1,16 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GenerateSBOM>false</GenerateSBOM>
+    <!-- Standalone internal build tool with no sibling ProjectReferences (including Headless.Checks). -->
+    <BannedGuardClauseSymbols>false</BannedGuardClauseSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.ConfigurationSchema.Generator.Tests.Unit" />
+  </ItemGroup>
+</Project>

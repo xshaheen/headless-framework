@@ -19,12 +19,18 @@ public static class SetupNetVips
     extension(HeadlessImagingSetupBuilder setup)
     {
         /// <summary>
-        /// Adds the libvips resize, compress, and inspect contributors with the default <see cref="NetVipsOptions" />.
+        /// Adds the libvips resize, compress, and inspect contributors, binding <see cref="NetVipsOptions" /> from the
+        /// <see cref="NetVipsOptions.SectionPath" /> (<c>Headless:Imaging:NetVips</c>) configuration section when
+        /// <see cref="IConfiguration" /> is registered, or using defaults.
         /// </summary>
         /// <returns>The same builder so calls can be chained.</returns>
         public HeadlessImagingSetupBuilder UseNetVips()
         {
-            setup.RegisterExtension(new NetVipsOptionsExtension(static _ => { }));
+            setup.RegisterExtension(
+                new NetVipsOptionsExtension(static services =>
+                    services.AddOptions<NetVipsOptions>().BindOptionalSection(NetVipsOptions.SectionPath)
+                )
+            );
 
             return setup;
         }
@@ -41,7 +47,7 @@ public static class SetupNetVips
             Argument.IsNotNull(configuration);
 
             setup.RegisterExtension(
-                new NetVipsOptionsExtension(services => services.Configure<NetVipsOptions>(configuration))
+                new NetVipsOptionsExtension(services => services.BindOptions<NetVipsOptions>(configuration))
             );
 
             return setup;

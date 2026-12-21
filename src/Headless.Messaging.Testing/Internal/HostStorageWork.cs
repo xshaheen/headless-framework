@@ -18,6 +18,28 @@ internal sealed class HostStorageWork : IMessageWorkObserver, IMessageStateObser
 {
     private readonly ConcurrentDictionary<(MessageType MessageType, Guid StorageId), TrackedRow> _taken = new();
 
+    /// <summary>Whether this host currently tracks no unsettled stored rows of any kind.</summary>
+    public bool IsEmpty => _taken.IsEmpty;
+
+    /// <summary>Whether this host tracks at least one unsettled stored row of <paramref name="messageType"/>.</summary>
+    public bool HasWork(MessageType messageType)
+    {
+        if (_taken.IsEmpty)
+        {
+            return false;
+        }
+
+        foreach (var entry in _taken)
+        {
+            if (entry.Key.MessageType == messageType)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>Whether this host took on the row <paramref name="storageId"/> and has not seen it settle.</summary>
     public bool Holds(MessageType messageType, Guid storageId) => _taken.ContainsKey((messageType, storageId));
 
@@ -65,6 +87,11 @@ internal sealed class HostStorageWork : IMessageWorkObserver, IMessageStateObser
         CancellationToken cancellationToken
     )
     {
+        if (_taken.IsEmpty)
+        {
+            return;
+        }
+
         // A transaction may not be visible to this reader yet. A fresh pickup also replaces the entry so that
         // an older snapshot cannot remove it when its probe finishes.
         var candidates = _taken.Where(static row => !row.Value.AwaitingCommit).ToDictionary();

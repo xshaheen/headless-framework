@@ -256,6 +256,12 @@
           "OpenTelemetry.Api": "[1.21.0, )"
         }
       },
+      "headless.htmlrendering.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )"
+        }
+      },
       "headless.http.resilience": {
         "type": "Project",
         "dependencies": {

@@ -74,6 +74,7 @@ Headless.Emails.Aws
 Headless.Emails.Azure
 Headless.Emails.Dev
 Headless.Emails.Mailkit
+Headless.Emails.Resend
 Headless.Encryption
 Headless.Encryption.Abstractions
 Headless.Encryption.AzureKeyVault
@@ -106,6 +107,9 @@ Headless.Hashing
 Headless.Hashing.Abstractions
 Headless.Hashing.Argon2
 Headless.Hosting
+Headless.HtmlRendering
+Headless.HtmlRendering.Abstractions
+Headless.HtmlRendering.Testing
 Headless.Http.Resilience
 Headless.Idempotency
 Headless.Idempotency.Abstractions
@@ -130,6 +134,7 @@ Headless.Jobs.EntityFramework
 Headless.Jobs.EntityFramework.PostgreSql
 Headless.Jobs.EntityFramework.SqlServer
 Headless.Jobs.SourceGenerator
+Headless.Jobs.Testing
 Headless.Leases.Dashboard
 Headless.Logging
 Headless.Logging.Redaction
@@ -227,8 +232,17 @@ Headless.Sql.Abstractions
 Headless.Sql.PostgreSql
 Headless.Sql.SqlServer
 Headless.Sql.Sqlite
+Headless.Tabular
+Headless.Tabular.Abstractions
+Headless.Tabular.Imports
+Headless.Tabular.Imports.Abstractions
+Headless.Tabular.Imports.InMemory
+Headless.Tabular.Imports.PostgreSql
+Headless.Tabular.Imports.Sql
+Headless.Tabular.Imports.SqlServer
 Headless.Testing
 Headless.Testing.AspNetCore
+Headless.Testing.Database
 Headless.Testing.Testcontainers
 Headless.Tus
 Headless.Tus.Azure

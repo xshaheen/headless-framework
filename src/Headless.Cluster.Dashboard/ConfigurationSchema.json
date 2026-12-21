@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Cluster": {
+          "type": "object",
+          "properties": {
+            "Dashboard": {
+              "type": "object",
+              "description": "Settings of the Cluster dashboard module: the view and operate policies every dashboard module carries, and how many node changes one live read returns.",
+              "properties": {
+                "ChangePageSize": {
+                  "type": "integer",
+                  "description": "Gets or sets the most node changes one live read returns. Defaults to 200; a larger burst, such as a whole cluster restarting, is read over several polls.",
+                  "default": 200
+                },
+                "OperatePolicy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the host authorization policy a user must pass to run this module's commands and other state-changing requests. When null or empty, ViewPolicy applies when it is set, else the shell's operate policy."
+                },
+                "ViewPolicy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the host authorization policy a user must pass to see this module and read from it. When null or empty, the shell's view policy applies."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "errors": {
+    "tabular_unsupported_format": "نوع الملف '{@format}' مش مدعوم. ارفع ملف CSV أو .xlsx.",
+    "tabular_invalid_encoding": "الملف مش UTF-8 سليم. احفظه بترميز UTF-8 أو اختار الترميز بتاعه.",
+    "tabular_unsupported_encoding": "الترميز '{@encoding}' مش مدعوم أو مش متسجل على السيرفر.",
+    "tabular_byte_limit_exceeded": "حجم الملف أكبر من الحد المسموح وهو {@maxBytes} بايت.",
+    "tabular_row_limit_exceeded": "عدد الصفوف في الملف أكبر من الحد المسموح وهو {@maxRows} صف.",
+    "tabular_column_limit_exceeded": "عدد الأعمدة في الملف أكبر من الحد المسموح وهو {@maxColumns} عمود.",
+    "tabular_record_length_exceeded": "الصف {@rowNumber} أطول من الحد المسموح وهو {@maxRecordLength} حرف.",
+    "tabular_zip_entry_limit_exceeded": "ملف .xlsx فيه ملفات داخلية أكتر من الحد المسموح وهو {@maxEntries}.",
+    "tabular_zip_uncompressed_limit_exceeded": "الحجم بعد فك الضغط لملف .xlsx أكبر من الحد المسموح وهو {@maxUncompressedBytes} بايت.",
+    "tabular_zip_ratio_exceeded": "نسبة الضغط في ملف .xlsx أكبر من الحد المسموح وهو {@maxCompressionRatio}.",
+    "tabular_invalid_archive": "الملف مش ملف .xlsx سليم.",
+    "tabular_sheet_not_found": "ورقة العمل '{@sheet}' مش موجودة في الملف.",
+    "tabular_malformed_record": "الصف {@rowNumber} فيه خطأ في التنسيق ومقدرتش أقراه."
+  }
+}

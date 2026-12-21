@@ -34,6 +34,9 @@ internal static class JobsKeyedModelConfiguration
     internal static string WorkflowIdIndexName(StorageNamingStyle style, string tableName) =>
         HeadlessStorageNaming.IndexName(style, tableName, "WorkflowId");
 
+    internal static string WorkflowResultNameIndexName(StorageNamingStyle style, string tableName) =>
+        HeadlessStorageNaming.IndexName(style, tableName, "WorkflowId", "ResultName");
+
     private static string _KeyedMetadataCheck(StorageNamingStyle style) =>
         JobsStorageNaming.Name(style, "CK", _Table(style), "KeyedMetadata");
 
@@ -122,6 +125,7 @@ internal static class JobsKeyedModelConfiguration
         var parent = column(nameof(TimeJobEntity.ParentId));
         var condition = column(nameof(TimeJobEntity.RunCondition));
         var workflow = column(nameof(TimeJobEntity.WorkflowId));
+        var resultName = column(nameof(TimeJobEntity.ResultName));
         // The peek and every claim filter to the not-yet-started rows and read them in (ExecutionTime, Id) order. Filtered
         // to those rows, the index stays the size of the backlog instead of the whole history, and the scan reads it in
         // order and stops at its page instead of skipping past every finished row. Built here, from the final column
@@ -143,6 +147,12 @@ internal static class JobsKeyedModelConfiguration
             .HasIndex(nameof(TimeJobEntity.WorkflowId))
             .HasFilter($"{workflow} IS NOT NULL")
             .HasDatabaseName(WorkflowIdIndexName(style, tableName));
+        // Workflow step-result reads resolve the producer or fan-out group by (WorkflowId, ResultName). Filtered so
+        // ordinary jobs and unbound workflow steps add zero index entries.
+        builder
+            .HasIndex(nameof(TimeJobEntity.WorkflowId), nameof(TimeJobEntity.ResultName))
+            .HasFilter($"{workflow} IS NOT NULL AND {resultName} IS NOT NULL")
+            .HasDatabaseName(WorkflowResultNameIndexName(style, tableName));
         var tenantFilter = $"{key} IS NOT NULL AND {tenant} IS NOT NULL";
         var systemFilter = $"{key} IS NOT NULL AND {tenant} IS NULL";
         builder

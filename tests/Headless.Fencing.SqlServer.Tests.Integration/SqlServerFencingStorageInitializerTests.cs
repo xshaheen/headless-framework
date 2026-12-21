@@ -153,7 +153,9 @@ public sealed class SqlServerFencingStorageInitializerTests(SqlServerFencingFixt
         bool setupResources = true
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
 
         if (setupResources)
         {

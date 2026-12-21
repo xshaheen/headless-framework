@@ -3,6 +3,7 @@
 using System.Buffers;
 using System.Data.Common;
 using System.Globalization;
+using Headless.Primitives;
 using Headless.Sql;
 using Headless.Testing.Tests;
 using Nito.AsyncEx;
@@ -1100,6 +1101,70 @@ public abstract class SqlDialectConformanceTests : TestBase
         command.Parameters.AddRange(Dialect.CreateTupleListParameters("rows", types, rows).ToArray());
 
         return Convert.ToInt64(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture);
+    }
+
+    [Fact]
+    public virtual async Task should_store_read_and_pick_localized_text_json()
+    {
+        var table = await _CreateTableAsync();
+        var keyCol = _Column("Key");
+        var valueCol = _Column("Value");
+        var payloadCol = _Column("Payload");
+
+        var coffee = LocalizedText.Create(("ar", "قهوة"), ("en", "Coffee"));
+        var tea = LocalizedText.Create(("ar-EG", "شاي"), ("en", "Tea"));
+        var juice = LocalizedText.Create(("en", "Juice"));
+
+        await using var conn = await _OpenAsync();
+
+        foreach (
+            var (k, v, payload) in new (string, long, LocalizedText?)[]
+            {
+                ("1", 1, coffee),
+                ("2", 2, tea),
+                ("3", 3, juice),
+                ("4", 4, null),
+            }
+        )
+        {
+            await using var insert = conn.CreateCommand();
+#pragma warning disable CA2100 // Table and column names come from the dialect's identifier quoting.
+            insert.CommandText = $"INSERT INTO {table} ({keyCol}, {valueCol}, {payloadCol}) VALUES (@k, @v, @p)";
+#pragma warning restore CA2100
+            Dialect.AddParameter(insert, "k", SqlColumnType.KeyText(64), k);
+            Dialect.AddParameter(insert, "v", SqlColumnType.Int64, v);
+            Dialect.AddLocalizedTextParameter(insert, "p", payload);
+            await insert.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        var pickExpr = Dialect.LocalizedPick(payloadCol, "loc", "ar-EG", "en");
+        await using var query = conn.CreateCommand();
+#pragma warning disable CA2100 // Table, column, and pick expressions come from the dialect.
+        query.CommandText = $"SELECT {keyCol}, {payloadCol}, {pickExpr} FROM {table} ORDER BY {valueCol}";
+#pragma warning restore CA2100
+        Dialect.AddLocalizedPickParameters(query, "loc", "ar-EG", "en");
+
+        var rows = new List<(string Key, LocalizedText? Full, LocalizedText NonNull, string? Picked)>();
+        await using var reader = await query.ExecuteReaderAsync(AbortToken);
+
+        while (await reader.ReadAsync(AbortToken))
+        {
+            rows.Add(
+                (
+                    reader.GetString(0),
+                    reader.GetLocalizedTextOrNull(1),
+                    reader.GetLocalizedText(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2)
+                )
+            );
+        }
+
+        rows.Select(x => x.Picked).Should().Equal("قهوة", "شاي", "Juice", null);
+        rows[0].Full!.Equals(coffee).Should().BeTrue();
+        rows[1].Full!.Equals(tea).Should().BeTrue();
+        rows[2].Full!.Equals(juice).Should().BeTrue();
+        rows[3].Full.Should().BeNull();
+        rows[3].NonNull.Should().BeSameAs(LocalizedText.Empty);
     }
 
     private async Task<long?> _ReadValueAsync(string table, string key)

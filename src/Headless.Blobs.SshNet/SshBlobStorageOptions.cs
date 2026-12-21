@@ -1,14 +1,22 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Renci.SshNet;
 
 namespace Headless.Blobs.SshNet;
 
 /// <summary>Configuration for the SFTP blob storage provider.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = [nameof(PrivateKey)])]
 public sealed class SshBlobStorageOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for SSH/SFTP blob storage options (<c>Headless:Blobs:SshNet</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Blobs:SshNet:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Blobs:SshNet";
+
     /// <summary>
     /// SFTP connection URI in the form <c>sftp://user:password@host:port</c>. Required.
     /// The password is URL-decoded before use, so special characters must be percent-encoded.

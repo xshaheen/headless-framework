@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
@@ -12,5 +13,8 @@
     <ProjectReference Include="..\..\src\Headless.Cloudflare.AspNetCore\Headless.Cloudflare.AspNetCore.csproj" />
     <ProjectReference Include="..\..\src\Headless.Dashboard\Headless.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\src\Headless.Cloudflare.AspNetCore\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
   </ItemGroup>
 </Project>

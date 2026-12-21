@@ -125,8 +125,6 @@ public static class SetupPermissions
             static name => new PermissionsStorageProviderRegistration(name)
         );
 
-        serviceCollection.Configure<PermissionsStorageOptions>(options => setup.StorageOptions.CopyTo(options));
-
         foreach (var extension in setup.Extensions)
         {
             extension.AddServices(serviceCollection);

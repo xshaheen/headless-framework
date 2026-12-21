@@ -574,12 +574,12 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                     ({mapping.Id}, {mapping.Status}, {mapping.ExecutionTime}, {mapping.CronJobId},
                      {mapping.OnNodeDeath}, {mapping.ElapsedTime}, {mapping.RetryCount},
                      {mapping.CreatedAt}, {mapping.UpdatedAt}, {mapping.Disposition},
-                     {mapping.Function}, {mapping.ContractVersion}, {mapping.Request}, {mapping.CorrelationId}, {mapping.CausationId})
+                     {mapping.Function}, {mapping.ContractVersion}, {mapping.Request}, {mapping.CorrelationId}, {mapping.CausationId}, {mapping.Culture}, {mapping.UICulture})
                 SELECT
                     @id, @status, @executionTime, @cronJobId,
                     @onNodeDeath,
                     @elapsedTime, @retryCount, {SqlDialectTokens.Now}, {SqlDialectTokens.Now}, @disposition,
-                    @function, @contractVersion, @request, @correlationId, @causationId
+                    @function, @contractVersion, @request, @correlationId, @causationId, @culture, @uiCulture
                 WHERE NOT EXISTS (
                     SELECT 1
                     FROM {mapping.Table}
@@ -618,6 +618,12 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             {
                 Value = (object?)snapshot.CausationId ?? DBNull.Value,
             }
+        );
+        command.Parameters.Add(
+            new NpgsqlParameter("culture", NpgsqlDbType.Text) { Value = (object?)snapshot.Culture ?? DBNull.Value }
+        );
+        command.Parameters.Add(
+            new NpgsqlParameter("uiCulture", NpgsqlDbType.Text) { Value = (object?)snapshot.UICulture ?? DBNull.Value }
         );
         command.Parameters.Add(
             new NpgsqlParameter("status", lease ? nameof(JobStatus.Queued) : nameof(JobStatus.Idle))

@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.ConfigurationSchema;
+
 namespace Headless.Dashboard.Consul;
 
 /// <summary>
@@ -7,8 +9,12 @@ namespace Headless.Dashboard.Consul;
 /// Controls how the current node registers itself with Consul and how the dashboard
 /// discovers peer nodes to display in the multi-node federation view.
 /// </summary>
+[ConfigurationSchema(SectionPath)]
 public sealed class ConsulDiscoveryOptions
 {
+    /// <summary>The canonical configuration section path for Consul discovery options (<c>Headless:Dashboard:Consul</c>).</summary>
+    public const string SectionPath = "Headless:Dashboard:Consul";
+
     /// <summary>Default Consul agent host name (<c>localhost</c>).</summary>
     public const string DefaultDiscoveryServerHost = "localhost";
 

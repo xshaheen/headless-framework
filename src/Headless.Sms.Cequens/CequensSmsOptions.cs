@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Sms.Cequens;
 
@@ -12,8 +13,15 @@ namespace Headless.Sms.Cequens;
 /// instead (useful for testing or environments where outbound auth calls are restricted).
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class CequensSmsOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Cequens SMS options (<c>Headless:Sms:Cequens</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Sms:Cequens:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Sms:Cequens";
+
     /// <summary>The Cequens REST endpoint for sending a single SMS. Defaults to the Cequens production URL.</summary>
     public string SingleSmsEndpoint { get; set; } = "https://apis.cequens.com/sms/v1/messages";
 

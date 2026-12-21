@@ -43,6 +43,13 @@ public sealed class SendSingleEmailResponse
     /// </summary>
     public EmailFailureKind FailureKind { get; private init; }
 
+    /// <summary>
+    /// Gets the provider-advised delay before retrying a rate-limited or temporarily unavailable send
+    /// (for example from an HTTP <c>Retry-After</c> header), when available. Always <see langword="null"/>
+    /// when <see cref="Success"/> is <see langword="true"/> or the provider did not supply a delay.
+    /// </summary>
+    public TimeSpan? RetryAfter { get; private init; }
+
     /// <summary>Creates a response representing a successful delivery attempt.</summary>
     /// <param name="providerMessageId">The provider-assigned message identifier, when available.</param>
     /// <returns>A successful <see cref="SendSingleEmailResponse"/> instance.</returns>
@@ -54,44 +61,56 @@ public sealed class SendSingleEmailResponse
     /// <summary>Creates a response representing a failed delivery attempt.</summary>
     /// <param name="failureError">The human-readable failure reason.</param>
     /// <param name="failureKind">The failure classification. Defaults to <see cref="EmailFailureKind.Unknown"/>.</param>
+    /// <param name="retryAfter">Optional provider-advised retry delay (must not be negative).</param>
     /// <returns>A failed <see cref="SendSingleEmailResponse"/> instance.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="failureError"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="failureError"/> is empty.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="retryAfter"/> is negative.</exception>
     public static SendSingleEmailResponse Failed(
         string failureError,
-        EmailFailureKind failureKind = EmailFailureKind.Unknown
+        EmailFailureKind failureKind = EmailFailureKind.Unknown,
+        TimeSpan? retryAfter = null
     )
     {
+        if (retryAfter < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(retryAfter), retryAfter, "RetryAfter must not be negative.");
+        }
+
         return new()
         {
             Success = false,
             FailureError = Argument.IsNotNullOrEmpty(failureError),
             FailureKind = failureKind,
+            RetryAfter = retryAfter,
         };
     }
 
     /// <summary>
     /// Creates a failed response from a caught exception, surfacing the exception's message and falling back
     /// to the exception type name when the message is empty, so the non-empty-message guarantee of
-    /// <see cref="Failed(string, EmailFailureKind)"/> always holds.
+    /// <see cref="Failed(string, EmailFailureKind, TimeSpan?)"/> always holds.
     /// </summary>
     /// <param name="exception">The caught exception.</param>
     /// <param name="failureKind">
     /// The failure classification derived from the provider's own contract or <c>EmailFailureKinds.FromException</c>.
     /// Defaults to <see cref="EmailFailureKind.Unknown"/>.
     /// </param>
+    /// <param name="retryAfter">Optional provider-advised retry delay (must not be negative).</param>
     /// <returns>A failed <see cref="SendSingleEmailResponse"/> instance.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="exception"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="retryAfter"/> is negative.</exception>
     public static SendSingleEmailResponse FromException(
         Exception exception,
-        EmailFailureKind failureKind = EmailFailureKind.Unknown
+        EmailFailureKind failureKind = EmailFailureKind.Unknown,
+        TimeSpan? retryAfter = null
     )
     {
         Argument.IsNotNull(exception);
 
         var message = string.IsNullOrWhiteSpace(exception.Message) ? exception.GetType().Name : exception.Message;
 
-        return Failed(message, failureKind);
+        return Failed(message, failureKind, retryAfter);
     }
 }
 

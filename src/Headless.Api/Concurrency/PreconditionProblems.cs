@@ -18,6 +18,15 @@ internal static class PreconditionProblems
         return creator.PreconditionRequired(error: GeneralErrors.IfMatchRequired());
     }
 
+    /// <summary>
+    /// The 400 <c>g:if_match_invalid</c> problem for a well-formed strong tag whose representation the API does not
+    /// accept.
+    /// </summary>
+    public static ProblemDetails Unsupported(IProblemDetailsCreator creator)
+    {
+        return creator.BadRequest(ApiMessagesText.Problem.IfMatchUnsupported(), GeneralErrors.IfMatchInvalid());
+    }
+
     /// <summary>The 412 <c>g:precondition_failed</c> problem.</summary>
     public static ProblemDetails Failed(IProblemDetailsCreator creator)
     {

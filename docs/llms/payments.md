@@ -144,7 +144,7 @@ The Paymob Accept cash-in broker.
 dotnet add package Headless.Payments.Paymob.CashIn
 ```
 
-`AddPaymobCashIn` takes `IConfiguration`, `Action<PaymobCashInOptions>`, or `Action<PaymobCashInOptions, IServiceProvider>`, then optional `configureClient` and `configureResilience`.
+`AddPaymobCashIn()` binds `Headless:Payments:Paymob:CashIn` (`PaymobCashInOptions.SectionPath`). Other overloads take `IConfiguration`, `Action<PaymobCashInOptions>`, or `Action<PaymobCashInOptions, IServiceProvider>`, then optional `configureClient` and `configureResilience`. `Headless.Payments.Paymob.CashIn` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
@@ -156,7 +156,9 @@ builder.Services.AddPaymobCashIn(options =>
     options.SecretKey = builder.Configuration["Paymob:SecretKey"]!;
 });
 
-// Or: builder.Services.AddPaymobCashIn(builder.Configuration.GetSection("Paymob:CashIn"));
+// Or bind the canonical Headless:Payments:Paymob:CashIn section:
+// builder.Services.AddPaymobCashIn();
+// Or bind a custom section: builder.Services.AddPaymobCashIn(builder.Configuration.GetSection("Paymob:CashIn"));
 ```
 
 Create a payment intention (preferred), or a legacy payment key:
@@ -297,9 +299,13 @@ dotnet add package Headless.Payments.Paymob.CashOut
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
 
-// The credentials are init-only, so bind them from configuration.
+// Binds Headless:Payments:Paymob:CashOut (PaymobCashOutOptions.SectionPath).
+builder.Services.AddPaymobCashOut();
+// Or bind a custom section:
 builder.Services.AddPaymobCashOut(builder.Configuration.GetSection("Paymob:CashOut"));
 ```
+
+`Headless.Payments.Paymob.CashOut` ships a generated `ConfigurationSchema.json` for `Headless:Payments:Paymob:CashOut`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 ```json
 {

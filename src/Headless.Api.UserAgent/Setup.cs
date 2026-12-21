@@ -12,11 +12,17 @@ public static class SetupUserAgent
 {
     extension(IServiceCollection services)
     {
-        /// <summary>Registers the user-agent parser with default <see cref="UserAgentParserOptions"/>.</summary>
+        /// <summary>
+        /// Registers the user-agent parser, binding <see cref="UserAgentParserOptions"/> from the
+        /// <see cref="UserAgentParserOptions.SectionPath"/> (<c>Headless:Api:UserAgent</c>) configuration section when
+        /// <see cref="IConfiguration"/> is registered, or using defaults.
+        /// </summary>
         /// <returns>The same <see cref="IServiceCollection"/>.</returns>
         public IServiceCollection AddHeadlessUserAgentParser()
         {
-            services.AddOptions<UserAgentParserOptions, UserAgentParserOptionsValidator>();
+            services.ConfigureOptionalSection<UserAgentParserOptions, UserAgentParserOptionsValidator>(
+                UserAgentParserOptions.SectionPath
+            );
 
             return services._AddUserAgentParserCore();
         }

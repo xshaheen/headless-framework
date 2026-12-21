@@ -18,7 +18,9 @@ public sealed class SqlServerCoordinationConnectionTests : TestBase
     [Fact]
     public void coordination_refuses_a_context_connection_that_authenticates_with_an_access_token()
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddDbContext<TokenApplicationContext>(db =>
             db.UseSqlServer(new SqlConnection("Server=localhost;Database=jobs") { AccessToken = "token" })
         );

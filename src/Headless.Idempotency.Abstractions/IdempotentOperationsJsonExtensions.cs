@@ -79,6 +79,72 @@ public static class IdempotentOperationsJsonExtensions
 
             return operations.SetRecoveryPointAsync(admission, point, payload, contract, cancellationToken);
         }
+
+        /// <summary>
+        /// Serializes <paramref name="result" /> as UTF-8 JSON and replaces the stored result of the settled record
+        /// for <paramref name="key" /> in the current tenant.
+        /// </summary>
+        /// <typeparam name="T">The replacement result type.</typeparam>
+        /// <param name="key">The idempotency key.</param>
+        /// <param name="result">The replacement result.</param>
+        /// <param name="typeInfo">The result type's JSON metadata.</param>
+        /// <param name="contract">The contract tag the replacement JSON is written under.</param>
+        /// <param name="expectedContract">
+        /// When specified, replaces the record only if its stored result uses this contract; <see langword="null" />
+        /// matches any contract.
+        /// </param>
+        /// <param name="cancellationToken">Token used to cancel the store calls before the commit.</param>
+        /// <returns><see langword="true" /> when a settled record matched and was replaced; otherwise <see langword="false" />.</returns>
+        /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
+        public ValueTask<bool> ReplaceResultAsync<T>(
+            string key,
+            T result,
+            JsonTypeInfo<T> typeInfo,
+            string contract,
+            string? expectedContract = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(operations);
+            Argument.IsNotNull(typeInfo);
+
+            var payload = JsonSerializer.SerializeToUtf8Bytes(result, typeInfo);
+
+            return operations.ReplaceResultAsync(key, payload, contract, expectedContract, cancellationToken);
+        }
+
+        /// <summary>
+        /// Serializes <paramref name="result" /> as UTF-8 JSON and replaces the stored result of every settled record
+        /// in the current tenant associated with <paramref name="tag" />.
+        /// </summary>
+        /// <typeparam name="T">The replacement result type.</typeparam>
+        /// <param name="tag">The tag to match.</param>
+        /// <param name="result">The replacement result.</param>
+        /// <param name="typeInfo">The result type's JSON metadata.</param>
+        /// <param name="contract">The contract tag the replacement JSON is written under.</param>
+        /// <param name="expectedContract">
+        /// When specified, replaces only settled records whose stored result uses this contract;
+        /// <see langword="null" /> matches any contract.
+        /// </param>
+        /// <param name="cancellationToken">Token used to cancel the store calls before the commit.</param>
+        /// <returns>The number of settled records whose result was replaced.</returns>
+        /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
+        public ValueTask<int> ReplaceResultsByTagAsync<T>(
+            string tag,
+            T result,
+            JsonTypeInfo<T> typeInfo,
+            string contract,
+            string? expectedContract = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(operations);
+            Argument.IsNotNull(typeInfo);
+
+            var payload = JsonSerializer.SerializeToUtf8Bytes(result, typeInfo);
+
+            return operations.ReplaceResultsByTagAsync(tag, payload, contract, expectedContract, cancellationToken);
+        }
     }
 
     extension(UnitOfWorkIdempotency idempotency)
@@ -144,6 +210,72 @@ public static class IdempotentOperationsJsonExtensions
             var payload = JsonSerializer.SerializeToUtf8Bytes(state, typeInfo);
 
             return idempotency.SetRecoveryPointAsync(admission, point, payload, contract, cancellationToken);
+        }
+
+        /// <summary>
+        /// Serializes <paramref name="result" /> as UTF-8 JSON and replaces the stored result of the settled record
+        /// for <paramref name="key" /> in the current tenant inside the bound unit's transaction.
+        /// </summary>
+        /// <typeparam name="T">The replacement result type.</typeparam>
+        /// <param name="key">The idempotency key.</param>
+        /// <param name="result">The replacement result.</param>
+        /// <param name="typeInfo">The result type's JSON metadata.</param>
+        /// <param name="contract">The contract tag the replacement JSON is written under.</param>
+        /// <param name="expectedContract">
+        /// When specified, replaces the record only if its stored result uses this contract; <see langword="null" />
+        /// matches any contract.
+        /// </param>
+        /// <param name="cancellationToken">Token used to cancel the store commands.</param>
+        /// <returns><see langword="true" /> when a settled record matched and was replaced; otherwise <see langword="false" />.</returns>
+        /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
+        public ValueTask<bool> ReplaceResultAsync<T>(
+            string key,
+            T result,
+            JsonTypeInfo<T> typeInfo,
+            string contract,
+            string? expectedContract = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(idempotency);
+            Argument.IsNotNull(typeInfo);
+
+            var payload = JsonSerializer.SerializeToUtf8Bytes(result, typeInfo);
+
+            return idempotency.ReplaceResultAsync(key, payload, contract, expectedContract, cancellationToken);
+        }
+
+        /// <summary>
+        /// Serializes <paramref name="result" /> as UTF-8 JSON and replaces the stored result of every settled record
+        /// in the current tenant associated with <paramref name="tag" /> inside the bound unit's transaction.
+        /// </summary>
+        /// <typeparam name="T">The replacement result type.</typeparam>
+        /// <param name="tag">The tag to match.</param>
+        /// <param name="result">The replacement result.</param>
+        /// <param name="typeInfo">The result type's JSON metadata.</param>
+        /// <param name="contract">The contract tag the replacement JSON is written under.</param>
+        /// <param name="expectedContract">
+        /// When specified, replaces only settled records whose stored result uses this contract;
+        /// <see langword="null" /> matches any contract.
+        /// </param>
+        /// <param name="cancellationToken">Token used to cancel the store commands.</param>
+        /// <returns>The number of settled records whose result was replaced.</returns>
+        /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
+        public ValueTask<int> ReplaceResultsByTagAsync<T>(
+            string tag,
+            T result,
+            JsonTypeInfo<T> typeInfo,
+            string contract,
+            string? expectedContract = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(idempotency);
+            Argument.IsNotNull(typeInfo);
+
+            var payload = JsonSerializer.SerializeToUtf8Bytes(result, typeInfo);
+
+            return idempotency.ReplaceResultsByTagAsync(tag, payload, contract, expectedContract, cancellationToken);
         }
     }
 

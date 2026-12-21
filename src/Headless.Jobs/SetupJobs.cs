@@ -197,6 +197,14 @@ public static class SetupJobs
             schedulerOptionsBuilder.MaxFanOutWidth >= 1,
             "SchedulerOptionsBuilder.MaxFanOutWidth must be at least 1."
         );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxWorkflowNodes >= 1,
+            "SchedulerOptionsBuilder.MaxWorkflowNodes must be at least 1."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxJobValueBytes >= 1,
+            "JobsOptionsBuilder.SetMaxJobValueBytes must be at least 1 byte."
+        );
         var retryOptions = optionInstance.RetryOptions;
         services.Configure<JobsRetryOptions, JobsRetryOptionsValidator>(configured =>
         {
@@ -247,6 +255,18 @@ public static class SetupJobs
             IJobPersistenceProvider<TTimeJob, TCronJob>,
             JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
         >();
+        // A durable provider adds its registration after this default instead of removing it, so the rule asks which
+        // registration resolves when the host starts, not whether the in-memory one was ever added.
+        services.AddProductionGuardRule(
+            ProductionGuardRules.JobsInMemoryPersistence,
+            "Jobs keep their schedule and run history in this process's memory, so a restart loses every pending job and each replica runs its own copy. Configure a durable operational store in Production.",
+            static services =>
+                services
+                    .LastOrDefault(descriptor =>
+                        descriptor.ServiceType == typeof(IJobPersistenceProvider<TTimeJob, TCronJob>)
+                    )
+                    ?.ImplementationType == typeof(JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>)
+        );
         // TryAdd, so a dashboard registered before AddHeadlessJobs keeps its own sender.
         services.TryAddSingleton<IJobsNotificationHubSender, NoOpJobsNotificationHubSender>();
         // The dashboard module takes no entity type arguments; this seam carries the host's types to it. One instance
@@ -260,8 +280,9 @@ public static class SetupJobs
         );
         services.TryAddSingleton(TimeProvider.System);
 
-        // Per-host tenancy DI (see _AddTenancyServices).
+        // Per-host tenancy and culture DI (see _AddTenancyServices / _AddCultureServices).
         _AddTenancyServices(services);
+        _AddCultureServices(services);
 
         // Jobs-scoped distributed lock. The Core-layer UseDistributedLock extension stashed a single deferred keyed
         // registration on the builder (last-wins), replayed here; the NullDistributedLock fallback is always present
@@ -419,6 +440,12 @@ public static class SetupJobs
     private const string _TenancyExecuteMiddlewareIdentity =
         JobsCatalogBuilder.FrameworkSource + ":Headless.Jobs.TenantRestoreExecuteMiddleware";
 
+    private const string _CultureScheduleMiddlewareIdentity =
+        JobsCatalogBuilder.FrameworkSource + ":Headless.Jobs.CulturePropagationScheduleMiddleware";
+
+    private const string _CultureExecuteMiddlewareIdentity =
+        JobsCatalogBuilder.FrameworkSource + ":Headless.Jobs.CultureRestoreExecuteMiddleware";
+
     // Hand-written dispatch: resolve the middleware from the bounded scope and no-op (call next) when it is absent, so
     // JobsManager's EmptyServiceProvider unit path and any host that never registered the middleware type stay a no-op.
     private static readonly JobScheduleMiddlewareDispatch _TenancyScheduleDispatch = static async (
@@ -455,6 +482,40 @@ public static class SetupJobs
         await middleware.InvokeAsync(context, next, cancellationToken).ConfigureAwait(false);
     };
 
+    private static readonly JobScheduleMiddlewareDispatch _CultureScheduleDispatch = static async (
+        context,
+        next,
+        cancellationToken
+    ) =>
+    {
+        var middleware = context.Services.GetService<CulturePropagationScheduleMiddleware>();
+        if (middleware is null)
+        {
+            await next(cancellationToken).ConfigureAwait(false);
+
+            return;
+        }
+
+        await middleware.InvokeAsync(context, next, cancellationToken).ConfigureAwait(false);
+    };
+
+    private static readonly JobExecuteMiddlewareDispatch _CultureExecuteDispatch = static async (
+        context,
+        next,
+        cancellationToken
+    ) =>
+    {
+        var middleware = context.Services.GetService<CultureRestoreExecuteMiddleware>();
+        if (middleware is null)
+        {
+            await next(cancellationToken).ConfigureAwait(false);
+
+            return;
+        }
+
+        await middleware.InvokeAsync(context, next, cancellationToken).ConfigureAwait(false);
+    };
+
     private static JobFunctionRegistry _BuildRegistry(
         IEnumerable<JobsModuleContribution> modules,
         IEnumerable<JobsTuningContribution> tunings,
@@ -475,6 +536,7 @@ public static class SetupJobs
         }
 
         _AddTenancyMiddleware(catalog);
+        _AddCultureMiddleware(catalog);
 
         return catalog.Build(tunings.Select(x => x.Tuning), runOnly, configuration, defaultFailurePolicy);
     }
@@ -494,6 +556,28 @@ public static class SetupJobs
             JobMiddlewarePriority.Tenancy,
             _TenancyExecuteDispatch
         );
+    }
+
+    private static void _AddCultureMiddleware(JobsCatalogBuilder catalog)
+    {
+        catalog.AddScheduleMiddleware(
+            _CultureScheduleMiddlewareIdentity,
+            function: null,
+            JobMiddlewarePriority.Early,
+            _CultureScheduleDispatch
+        );
+        catalog.AddExecuteMiddleware(
+            _CultureExecuteMiddlewareIdentity,
+            function: null,
+            JobMiddlewarePriority.Early,
+            _CultureExecuteDispatch
+        );
+    }
+
+    private static void _AddCultureServices(IServiceCollection services)
+    {
+        services.TryAddSingleton<CulturePropagationScheduleMiddleware>();
+        services.TryAddSingleton<CultureRestoreExecuteMiddleware>();
     }
 
     // Per-host DI: the middleware types plus the tenant-context primitives, mirroring Headless.Messaging's

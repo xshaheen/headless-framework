@@ -3,6 +3,7 @@
 using System.Net;
 using System.Net.Sockets;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Cloudflare;
 
@@ -14,8 +15,12 @@ namespace Headless.Cloudflare;
 /// request's <c>CF-*</c> headers are read.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class CloudflareProxyOptions
 {
+    /// <summary>The canonical configuration section path for Cloudflare proxy options (<c>Headless:Cloudflare:Proxy</c>).</summary>
+    public const string SectionPath = "Headless:Cloudflare:Proxy";
+
     /// <summary>The paths Origin Lock lets through when <see cref="ExcludedPaths"/> is not set.</summary>
     public static readonly IReadOnlyList<string> DefaultExcludedPaths = ["/health", "/alive"];
 

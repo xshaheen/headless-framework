@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Frozen;
+
 namespace Headless.Emails;
 
 /// <summary>
@@ -41,6 +43,18 @@ public sealed record CapturedEmail
 
     /// <summary>Gets the blind carbon copy recipients.</summary>
     public IReadOnlyList<EmailRequestAddress> Bcc { get; init; } = [];
+
+    /// <summary>Gets the reply-to addresses.</summary>
+    public IReadOnlyList<EmailRequestAddress> ReplyTo { get; init; } = [];
+
+    /// <summary>Gets the custom RFC 5322 headers supplied on the request.</summary>
+    public IReadOnlyDictionary<string, string> Headers { get; init; } = FrozenDictionary<string, string>.Empty;
+
+    /// <summary>Gets the provider metadata tags supplied on the request.</summary>
+    public IReadOnlyDictionary<string, string> Tags { get; init; } = FrozenDictionary<string, string>.Empty;
+
+    /// <summary>Gets the caller-supplied idempotency key, or <see langword="null"/> when none was provided.</summary>
+    public string? IdempotencyKey { get; init; }
 
     /// <summary>Gets the subject line.</summary>
     public required string Subject { get; init; }
@@ -105,6 +119,9 @@ public sealed record CapturedEmailAttachment
 
     /// <summary>Gets the MIME content type the request gave, or <see langword="null"/> when it gave none.</summary>
     public string? ContentType { get; init; }
+
+    /// <summary>Gets the inline Content-ID (CID) when the attachment is embedded inline, or <see langword="null"/> otherwise.</summary>
+    public string? ContentId { get; init; }
 
     /// <summary>Gets the size of the attachment content in bytes.</summary>
     public long SizeBytes { get; init; }

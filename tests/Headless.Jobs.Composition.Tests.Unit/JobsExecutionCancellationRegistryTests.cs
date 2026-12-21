@@ -30,9 +30,11 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
     public void two_same_process_hosts_resolve_independent_registries()
     {
         using var firstHost = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(static services => services.AddHeadlessJobs())
             .Build();
         using var secondHost = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(static services => services.AddHeadlessJobs())
             .Build();
         var firstRegistry = firstHost.Services.GetRequiredService<JobsExecutionCancellationRegistry>();
@@ -242,6 +244,7 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
 
     private static IHost _CreateHost(IJobPersistenceProvider<TimeJobEntity, CronJobEntity> durableStore) =>
         new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddHeadlessJobs(options =>

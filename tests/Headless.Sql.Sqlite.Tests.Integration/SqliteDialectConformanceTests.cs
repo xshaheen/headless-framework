@@ -24,7 +24,8 @@ public sealed class SqliteDialectConformanceTests : SqlDialectConformanceTests
                 flag INTEGER NULL,
                 id TEXT NULL,
                 stamp TEXT NULL,
-                owner TEXT NULL
+                owner TEXT NULL,
+                payload TEXT NULL
             );
             """;
     }

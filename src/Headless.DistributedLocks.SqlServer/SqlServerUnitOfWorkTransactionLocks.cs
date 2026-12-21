@@ -8,9 +8,9 @@ using Microsoft.Extensions.Options;
 namespace Headless.DistributedLocks.SqlServer;
 
 /// <summary>
-/// The SQL Server <c>unit.TransactionLocks</c> feature: takes <c>sp_getapplock @LockOwner = 'Transaction'</c> on
-/// the unit's own <see cref="SqlTransaction" />, encoding each resource exactly as the session-scoped provider does
-/// so both mutually exclude on one logical name.
+/// The SQL Server <c>unit.TransactionLocks</c> feature: takes <c>sp_getapplock @LockOwner = 'Transaction'</c> with
+/// <c>@LockMode = 'Shared'</c> or <c>'Exclusive'</c> on the unit's own <see cref="SqlTransaction" />, encoding each
+/// resource exactly as the session-scoped provider does so both mutually exclude on one logical name.
 /// </summary>
 /// <remarks>
 /// A set of two or more is all-or-nothing: when a resource is contended past the budget or its acquire fails, the
@@ -24,13 +24,13 @@ internal sealed class SqlServerUnitOfWorkTransactionLocks(IOptions<SqlServerDist
 
     public ValueTask<bool> TryAcquireAsync(
         IUnitOfWork unitOfWork,
-        IReadOnlyList<string> canonicalResources,
+        IReadOnlyList<DistributedReadWriteLockRequest> canonicalRequests,
         TimeSpan acquireTimeout,
         CancellationToken cancellationToken
     )
     {
         var value = options.Value;
-        var resources = _Encode(canonicalResources, value.KeyPrefix);
+        var resources = _Encode(canonicalRequests, value.KeyPrefix);
         var transaction = UnitOfWorkTransactions.RequireTransaction<SqlTransaction>(unitOfWork, _Operation);
 
         return SqlServerApplicationLock.TryAcquireTransactionSetAsync(
@@ -42,10 +42,14 @@ internal sealed class SqlServerUnitOfWorkTransactionLocks(IOptions<SqlServerDist
         );
     }
 
-    public bool TryAcquire(IUnitOfWork unitOfWork, IReadOnlyList<string> canonicalResources, TimeSpan acquireTimeout)
+    public bool TryAcquire(
+        IUnitOfWork unitOfWork,
+        IReadOnlyList<DistributedReadWriteLockRequest> canonicalRequests,
+        TimeSpan acquireTimeout
+    )
     {
         var value = options.Value;
-        var resources = _Encode(canonicalResources, value.KeyPrefix);
+        var resources = _Encode(canonicalRequests, value.KeyPrefix);
         var transaction = UnitOfWorkTransactions.RequireTransaction<SqlTransaction>(unitOfWork, _Operation);
 
         return SqlServerApplicationLock.TryAcquireTransactionSet(
@@ -56,18 +60,28 @@ internal sealed class SqlServerUnitOfWorkTransactionLocks(IOptions<SqlServerDist
         );
     }
 
-    private static string[] _Encode(IReadOnlyList<string> canonicalResources, string keyPrefix)
+    private static (string LogicalResource, string EncodedResource, bool IsShared)[] _Encode(
+        IReadOnlyList<DistributedReadWriteLockRequest> canonicalRequests,
+        string keyPrefix
+    )
     {
-        Argument.IsNotNullOrEmpty(canonicalResources);
+        Argument.IsNotNullOrEmpty(canonicalRequests);
 
-        var resources = new string[canonicalResources.Count];
+        var resources = new (string LogicalResource, string EncodedResource, bool IsShared)[canonicalRequests.Count];
 
         for (var i = 0; i < resources.Length; i++)
         {
+            var request = Argument.IsNotNull(canonicalRequests[i], paramName: nameof(canonicalRequests));
+            var resource = Argument.IsNotNullOrWhiteSpace(request.Resource, paramName: nameof(canonicalRequests));
+            Argument.IsNotDefault(request.Mode, paramName: nameof(canonicalRequests));
+            Argument.IsInEnum(request.Mode, paramName: nameof(canonicalRequests));
+
             // Mirror the session provider's encoding (KeyPrefix + resource) so both derive an identical @Resource
             // and mutually exclude on the same logical resource name.
-            resources[i] = SqlServerResourceName.Encode(
-                keyPrefix + Argument.IsNotNullOrWhiteSpace(canonicalResources[i], paramName: nameof(canonicalResources))
+            resources[i] = (
+                resource,
+                SqlServerResourceName.Encode(keyPrefix + resource),
+                request.Mode is DistributedLockMode.Read
             );
         }
 

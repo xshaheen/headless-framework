@@ -69,6 +69,36 @@ public sealed class JobsModuleViewsTests : TestBase
         view.ExceptionStack.Should().BeNull();
     }
 
+    [Fact]
+    public void should_expose_culture_and_ui_culture_on_run_and_cron_views()
+    {
+        var run = new JobRunSummary
+        {
+            Kind = JobRunKind.TimeJob,
+            Id = Guid.NewGuid(),
+            Function = "billing.charge",
+            Status = JobStatus.Succeeded,
+            Culture = "fr-FR",
+            UICulture = "ar-EG",
+        };
+        var cronJob = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "billing.daily",
+            Expression = "0 0 * * * *",
+            Culture = "de-DE",
+            UICulture = "en-GB",
+        };
+
+        var runView = JobsRunView.From(run);
+        var cronView = JobsCronJobView.From(cronJob, preview: null, nextFires: [], lastRun: null);
+
+        runView.Culture.Should().Be("fr-FR");
+        runView.UICulture.Should().Be("ar-EG");
+        cronView.Culture.Should().Be("de-DE");
+        cronView.UICulture.Should().Be("en-GB");
+    }
+
     private static Exception _Thrown()
     {
         try

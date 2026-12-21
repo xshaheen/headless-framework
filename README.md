@@ -14,7 +14,7 @@
 
 [اللغة: العربية](README.ar.md)
 
-242 packages &bull; One setup grammar &bull; Swap any provider in one line
+256 packages &bull; One setup grammar &bull; Swap any provider in one line
 
 [Why Headless](#why-headless) &bull; [60-second start](#60-second-start) &bull; [One grammar, every domain](#one-grammar-every-domain) &bull; [What is in the box](#what-is-in-the-box) &bull; [Package catalog](#package-catalog)
 
@@ -44,7 +44,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 Every service, repository, and handler that injects `ICache` is untouched by that edit. The same holds for `IBlobStorage` across S3, Azure, Cloudflare R2, the file system, Redis, and SFTP; for `IEmailSender` across SES, Azure Communication Services, and SMTP; and for messaging across seven transports.
 
-**You install three packages, not 242.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
+**You install three packages, not 256.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
 
 **Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 123 unit-test projects and 63 integration-test projects on that split.
 
@@ -158,16 +158,18 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Caching | `AddHeadlessCaching` | `UseInMemory`, `UseRedis`, `UseHybrid` (L1+L2, with `UseRedisBackplane`, `UseMessagingBackplane`, or `UseSingleInstanceBackplane`) |
 | Blob storage | `AddHeadlessBlobs` | `UseS3`, `UseS3Compatible`, `UseAzure`, `UseCloudflareR2`, `UseFileSystem`, `UseRedis`, `UseSsh` (optional `AddS3BucketProvisioner` for S3 and R2) |
 | Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`, `UseCloudflareR2`, `UseS3`, `UseFileSystem`, `UseStore` (any other `ITusStore`) |
-| Email | `AddHeadlessEmails` | `UseAwsSes`, `UseAzure`, `UseMailkit`, `UseDevelopment`, `UseNoop` |
+| Email | `AddHeadlessEmails` | `UseAwsSes`, `UseAzure`, `UseMailkit`, `UseResend`, `UseDevelopment`, `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`, `UseAwsSns`, `UseInfobip`, `UseCequens`, `UseConnekio`, `UseVictoryLink`, `UseVodafone`, `UseDevelopment` |
 | Push notifications | `AddHeadlessPushNotifications` | `UseFirebase`, `UseApns`, `UseWebPush`, `UseDevelopment`, `UseNoop` |
 | Notifications | `AddHeadlessNotifications` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory` |
-| Distributed locks | `AddHeadlessDistributedLocks` | `UseInMemory`, `UseRedis`, `UsePostgreSql`, `UseSqlServer` |
+| Distributed locks | `AddHeadlessDistributedLocks` | `UseInMemory`, `UseRedis`, `UsePostgreSql`, `UseSqlServer` (standalone `unit.TransactionLocks`: `AddHeadlessPostgreSqlTransactionLocks`, `AddHeadlessSqlServerTransactionLocks`) |
 | Node membership | `AddHeadlessCoordination` | `UseRedis`, `UsePostgreSql`, `UseSqlServer` |
 | Sequences | `AddHeadlessSequences` | `UsePostgreSql`, `UseSqlServer` |
 | Arabic search | `AddHeadlessSearch` | `UsePostgreSql` |
 | Fencing (durable leases) | `AddHeadlessFencing` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory` |
 | Idempotency | `AddHeadlessIdempotency` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory`, `UseCache` |
+| Tabular formats & workbooks | `AddHeadlessTabular` | Zero-DB CSV + `.xlsx` readers/writers, multi-sheet workbooks, templates |
+| Tabular import pipeline | `AddHeadlessTabularImports` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory` (+ `UseJobsConfirm`, `UseOutboxConfirm`) |
 | Feature flags | `AddHeadlessFeatures` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
 | Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`, `UseSqlServer`. Key-encryption key: `UseLocalKey`, `UseAzureKeyVault`, `UseAzureKeyVaultAesKey` |
 | Dynamic settings | `AddHeadlessSettings` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
@@ -256,7 +258,7 @@ Provider packages are ordinary NuGet packages. To add a custom backend, implemen
 ## Package catalog
 
 <details>
-<summary><strong>All 242 packages, grouped by domain</strong> — expand to browse</summary>
+<summary><strong>All 256 packages, grouped by domain</strong> — expand to browse</summary>
 
 ### API & Web
 
@@ -374,6 +376,7 @@ Transactional and marketing email through one interface.
 | [Headless.Emails.Azure](src/Headless.Emails.Azure/README.md) | Azure Communication Services email provider |
 | [Headless.Emails.Dev](src/Headless.Emails.Dev/README.md) | Development email provider |
 | [Headless.Emails.Mailkit](src/Headless.Emails.Mailkit/README.md) | MailKit SMTP provider |
+| [Headless.Emails.Resend](src/Headless.Emails.Resend/README.md) | Resend REST API email provider |
 
 ### Encryption
 
@@ -399,6 +402,16 @@ Runtime feature flags backed by persistent storage. Toggle features without a re
 | [Headless.Features.Storage.EntityFramework](src/Headless.Features.Storage.EntityFramework/README.md) | EF Core feature storage |
 | [Headless.Features.Storage.PostgreSql](src/Headless.Features.Storage.PostgreSql/README.md) | PostgreSQL raw-DDL feature storage |
 | [Headless.Features.Storage.SqlServer](src/Headless.Features.Storage.SqlServer/README.md) | SQL Server raw-DDL feature storage |
+
+### HTML Rendering
+
+Typed, HTML-encoded, culture-aware HTML rendering for printable documents and RTL/LTR email layouts using Razor components with no web host required.
+
+| Package | Description |
+|---------|-------------|
+| [Headless.HtmlRendering.Abstractions](src/Headless.HtmlRendering.Abstractions/README.md) | `IHtmlRenderer`, `IHtmlTemplate<TModel>`, `HtmlTemplateBase<TModel>`, `HtmlRenderOptions`, and `HtmlRenderContext` |
+| [Headless.HtmlRendering](src/Headless.HtmlRendering/README.md) | ASP.NET Core Razor `HtmlRenderer`, `AddHeadlessHtmlRendering`, RTL-aware print and email layouts, and bidi/email components |
+| [Headless.HtmlRendering.Testing](src/Headless.HtmlRendering.Testing/README.md) | Standalone `HtmlTestRenderer` and snapshot normalizer for unit and snapshot tests |
 
 ### Identity
 
@@ -500,6 +513,7 @@ Distributed background job scheduling with cron expressions, delayed execution, 
 | [Headless.Jobs.EntityFramework](src/Headless.Jobs.EntityFramework/README.md) | EF Core job state persistence; uses optional `Headless.Caching.ICache` for cron-expression caching |
 | [Headless.Jobs.EntityFramework.PostgreSql](src/Headless.Jobs.EntityFramework.PostgreSql/README.md) | PostgreSQL atomic claims with `FOR UPDATE SKIP LOCKED` |
 | [Headless.Jobs.EntityFramework.SqlServer](src/Headless.Jobs.EntityFramework.SqlServer/README.md) | SQL Server atomic claims with `UPDLOCK`, `READPAST`, and `ROWLOCK` |
+| [Headless.Jobs.Testing](src/Headless.Jobs.Testing/README.md) | In-process workflow test harness with controllable clock, step stubs, and invocation counts |
 
 ### Reliability
 
@@ -664,6 +678,21 @@ Durable, tenant-scoped idempotent admission: admit a key once across processes a
 | [Headless.Idempotency.SqlServer](src/Headless.Idempotency.SqlServer/README.md) | SQL Server idempotency records |
 | [Headless.Idempotency.Sqlite](src/Headless.Idempotency.Sqlite/README.md) | SQLite idempotency records; admission commits on its own |
 
+### Tabular Import and Export
+
+Guarded CSV and `.xlsx` streaming readers and writers, multi-part blob exports, and a preview-then-confirm import pipeline with fenced chunked resume over Blobs, explicit `IUnitOfWork`, Jobs, and the Messaging outbox.
+
+| Package | Description |
+|---------|-------------|
+| [Headless.Tabular.Abstractions](src/Headless.Tabular.Abstractions/README.md) | Zero-DB format and workbook contracts (`ITabularReader`, `ITabularWriter`, `ITabularWorkbookReader`, `IXlsxWorkbookWriter`, `ITabularExportService`, `TabularErrors`) |
+| [Headless.Tabular](src/Headless.Tabular/README.md) | Zero-DB guarded CsvHelper and Sylvan `.xlsx` readers, multi-sheet workbook reader, inflated-byte zip guard, and streaming `.xlsx` table & template writers |
+| [Headless.Tabular.Imports.Abstractions](src/Headless.Tabular.Imports.Abstractions/README.md) | Preview-then-confirm pipeline contracts (`ITabularImportPipeline`, `ITabularImportInspector`, `ITabularBlobExportService`, `unit.Tabular`, `TabularImportsErrors`) |
+| [Headless.Tabular.Imports](src/Headless.Tabular.Imports/README.md) | Stateful preview-then-confirm import pipeline, multi-part blob export, expiry sweep, and Jobs/Outbox confirm adapters |
+| [Headless.Tabular.Imports.Sql](src/Headless.Tabular.Imports.Sql/README.md) | Shared relational fenced ledger store used by PostgreSQL and SQL Server tabular import providers |
+| [Headless.Tabular.Imports.InMemory](src/Headless.Tabular.Imports.InMemory/README.md) | In-process import-run ledger for tests and single-instance hosts (no SQL dependencies) |
+| [Headless.Tabular.Imports.PostgreSql](src/Headless.Tabular.Imports.PostgreSql/README.md) | PostgreSQL import-run ledger with fenced row leases and atomic `unit.Tabular` checkpoints |
+| [Headless.Tabular.Imports.SqlServer](src/Headless.Tabular.Imports.SqlServer/README.md) | SQL Server import-run ledger with fenced row leases and atomic `unit.Tabular` checkpoints |
+
 ### Unit of Work
 
 Explicit unit of work: begin it on the line you choose from a singleton factory, do business work, and complete it. Messages published through `unit.Outbox` and durable jobs scheduled inside it commit with the transaction, dispatch after it commits, and are discarded on rollback.
@@ -746,6 +775,7 @@ Base classes, builders, fixtures, and Testcontainers integration for real-databa
 | Package | Description |
 |---------|-------------|
 | [Headless.Testing](src/Headless.Testing/README.md) | Testing utilities and base classes |
+| [Headless.Testing.Database](src/Headless.Testing.Database/README.md) | Fast first-party database resetter for PostgreSQL, SQL Server, and SQLite |
 | [Headless.Testing.AspNetCore](src/Headless.Testing.AspNetCore/README.md) | ASP.NET Core integration-test server with time control and DB reset |
 | [Headless.Testing.Testcontainers](src/Headless.Testing.Testcontainers/README.md) | Testcontainers fixtures |
 | [Headless.EntityFramework.Testing](src/Headless.EntityFramework.Testing/README.md) | Tenant-isolation assertions for EF Core: cross-tenant reads empty, cross-tenant writes refused |

@@ -1,0 +1,168 @@
+<Project>
+  <!--
+    MSBuild targets for generating, drift-checking, and packing ConfigurationSchema.json for Headless
+    packages that declare [ConfigurationSchema(...)] or [assembly: ConfigurationSchema(...)].
+
+    Imported automatically by src/Directory.Build.targets whenever ConfigurationSchema.json exists,
+    EnableConfigurationSchema=true is set, or /p:UpdateConfigurationSchema=true is passed.
+
+    Properties:
+      EnableConfigurationSchema                    Default true when imported; set false to disable generation,
+                                                   drift verification, and packing of ConfigurationSchema.json.
+      UpdateConfigurationSchema                    Default false; pass /p:UpdateConfigurationSchema=true to
+                                                   create, refresh, or remove the committed ConfigurationSchema.json.
+      IncludeInternalConfigurationSchemaAttribute  Default false; set true only for standalone projects that do
+                                                   not reference Headless.Hosting.
+  -->
+
+  <PropertyGroup>
+    <EnableConfigurationSchema Condition="'$(EnableConfigurationSchema)' == ''">true</EnableConfigurationSchema>
+    <ConfigurationSchemaPath Condition="'$(ConfigurationSchemaPath)' == ''"
+      >$(MSBuildProjectDirectory)\ConfigurationSchema.json</ConfigurationSchemaPath>
+    <ConfigurationSchemaGeneratorProjectPath Condition="'$(ConfigurationSchemaGeneratorProjectPath)' == ''"
+      >$(MSBuildThisFileDirectory)..\src\Headless.ConfigurationSchema.Generator\Headless.ConfigurationSchema.Generator.csproj</ConfigurationSchemaGeneratorProjectPath>
+    <_HeadlessConfigurationSchemaDotNet Condition="'$(DotNetTool)' != ''"
+      >$(DotNetTool)</_HeadlessConfigurationSchemaDotNet>
+    <_HeadlessConfigurationSchemaDotNet Condition="'$(_HeadlessConfigurationSchemaDotNet)' == ''"
+      >dotnet</_HeadlessConfigurationSchemaDotNet>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EnableConfigurationSchema)' == 'true'">
+    <Compile
+      Condition="'$(IncludeInternalConfigurationSchemaAttribute)' == 'true'"
+      Include="$(MSBuildThisFileDirectory)ConfigurationSchemaAttribute.cs"
+      Link="ConfigurationSchemaAttribute.cs"
+      Visible="false"
+    />
+    <!-- Ensure the internal schema generator builds before this package without leaking into NuGet dependencies. -->
+    <ProjectReference
+      Include="$(ConfigurationSchemaGeneratorProjectPath)"
+      Private="false"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+      ExcludeAssets="all"
+    />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(EnableConfigurationSchema)' == 'true' and Exists('$(ConfigurationSchemaPath)')">
+    <None Include="$(ConfigurationSchemaPath)" Pack="true" PackagePath="ConfigurationSchema.json" />
+    <None
+      Include="$(MSBuildThisFileDirectory)ConfigurationSchema.Package.targets"
+      Pack="true"
+      PackagePath="buildTransitive\$(PackageId).targets"
+      Visible="false"
+    />
+  </ItemGroup>
+
+  <!-- Compute intermediate paths at target execution time after the SDK sets IntermediateOutputPath. -->
+  <Target
+    Name="_PrepareConfigurationSchemaPaths"
+    Condition="'$(EnableConfigurationSchema)' == 'true' and '$(DesignTimeBuild)' != 'true'"
+  >
+    <PropertyGroup>
+      <ConfigurationSchemaGeneratorRspPath>$(IntermediateOutputPath)$(AssemblyName).configschema.rsp</ConfigurationSchemaGeneratorRspPath>
+      <GeneratedConfigurationSchemaOutputPath>$(IntermediateOutputPath)ConfigurationSchema.json</GeneratedConfigurationSchemaOutputPath>
+      <_HeadlessConfigSchemaDocInput Condition="'$(DocumentationFile)' != '' and Exists('$(DocumentationFile)')"
+        >$(DocumentationFile)</_HeadlessConfigSchemaDocInput>
+    </PropertyGroup>
+  </Target>
+
+  <Target
+    Name="_WriteConfigurationSchemaGeneratorRspFile"
+    DependsOnTargets="_PrepareConfigurationSchemaPaths"
+    Condition="'$(EnableConfigurationSchema)' == 'true' and '$(DesignTimeBuild)' != 'true'"
+  >
+    <PropertyGroup>
+      <_HeadlessConfigSchemaInput>@(IntermediateAssembly->'%(FullPath)')</_HeadlessConfigSchemaInput>
+    </PropertyGroup>
+    <ItemGroup>
+      <_HeadlessConfigSchemaRuntimeRef Include="@(ReferenceCopyLocalPaths)" Condition="'%(Extension)' == '.dll'" />
+      <_HeadlessConfigSchemaArg Include="--input &quot;$(_HeadlessConfigSchemaInput)&quot;" />
+      <_HeadlessConfigSchemaArg Include="--output &quot;$(GeneratedConfigurationSchemaOutputPath)&quot;" />
+      <_HeadlessConfigSchemaArg
+        Include="--reference &quot;%(ReferencePath.FullPath)&quot;"
+        Condition="'@(ReferencePath)' != ''"
+      />
+      <_HeadlessConfigSchemaArg
+        Include="--runtime-reference &quot;%(_HeadlessConfigSchemaRuntimeRef.FullPath)&quot;"
+        Condition="'@(_HeadlessConfigSchemaRuntimeRef)' != ''"
+      />
+    </ItemGroup>
+
+    <WriteLinesToFile
+      File="$(ConfigurationSchemaGeneratorRspPath)"
+      Lines="@(_HeadlessConfigSchemaArg)"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true"
+    />
+  </Target>
+
+  <Target
+    Name="_CalculateConfigurationSchemaGeneratorPath"
+    Condition="'$(EnableConfigurationSchema)' == 'true' and '$(DesignTimeBuild)' != 'true'"
+  >
+    <MSBuild
+      Projects="$(ConfigurationSchemaGeneratorProjectPath)"
+      Targets="GetTargetPath"
+      RemoveProperties="TargetFramework"
+    >
+      <Output TaskParameter="TargetOutputs" PropertyName="_ConfigurationSchemaGeneratorPath" />
+    </MSBuild>
+  </Target>
+
+  <Target
+    Name="CoreGenerateConfigurationSchema"
+    AfterTargets="CoreCompile"
+    DependsOnTargets="_PrepareConfigurationSchemaPaths;_WriteConfigurationSchemaGeneratorRspFile;_CalculateConfigurationSchemaGeneratorPath"
+    Condition="'$(EnableConfigurationSchema)' == 'true' and '$(DesignTimeBuild)' != 'true'"
+    Inputs="$(_ConfigurationSchemaGeneratorPath);@(IntermediateAssembly);$(_HeadlessConfigSchemaDocInput);@(ReferencePath);$(ConfigurationSchemaGeneratorRspPath)"
+    Outputs="$(GeneratedConfigurationSchemaOutputPath)"
+  >
+    <Exec Command="&quot;$(_HeadlessConfigurationSchemaDotNet)&quot; exec &quot;$(_ConfigurationSchemaGeneratorPath)&quot; @&quot;$(ConfigurationSchemaGeneratorRspPath)&quot;" />
+
+    <ItemGroup>
+      <FileWrites
+        Include="$(GeneratedConfigurationSchemaOutputPath)"
+        Condition="Exists('$(GeneratedConfigurationSchemaOutputPath)')"
+      />
+    </ItemGroup>
+  </Target>
+
+  <!--
+    Runs unconditionally after CoreGenerateConfigurationSchema on every non-design-time build so
+    both drift checks and /p:UpdateConfigurationSchema=true fire even on incremental builds where
+    CoreCompile is skipped.
+  -->
+  <Target
+    Name="VerifyOrUpdateConfigurationSchema"
+    AfterTargets="CoreGenerateConfigurationSchema"
+    DependsOnTargets="_PrepareConfigurationSchemaPaths"
+    Condition="'$(EnableConfigurationSchema)' == 'true' and '$(DesignTimeBuild)' != 'true'"
+  >
+    <Copy
+      Condition="Exists('$(GeneratedConfigurationSchemaOutputPath)') and (!Exists('$(ConfigurationSchemaPath)') or '$(UpdateConfigurationSchema)' == 'true')"
+      SourceFiles="$(GeneratedConfigurationSchemaOutputPath)"
+      DestinationFiles="$(ConfigurationSchemaPath)"
+    />
+
+    <Delete
+      Condition="Exists('$(ConfigurationSchemaPath)') and !Exists('$(GeneratedConfigurationSchemaOutputPath)') and '$(UpdateConfigurationSchema)' == 'true'"
+      Files="$(ConfigurationSchemaPath)"
+    />
+
+    <Error
+      Condition="Exists('$(ConfigurationSchemaPath)') and !Exists('$(GeneratedConfigurationSchemaOutputPath)') and '$(UpdateConfigurationSchema)' != 'true'"
+      Text="ConfigurationSchema.json exists for $(MSBuildProjectFile), but no [ConfigurationSchema] declarations were found. Remove ConfigurationSchema.json or run 'dotnet build $(MSBuildProjectFile) /p:UpdateConfigurationSchema=true'."
+    />
+
+    <PropertyGroup Condition="Exists('$(ConfigurationSchemaPath)') and Exists('$(GeneratedConfigurationSchemaOutputPath)')">
+      <_CurrentConfigurationSchemaContent>$([System.IO.File]::ReadAllText('$(ConfigurationSchemaPath)').Replace('&#xD;&#xA;', '&#xA;'))</_CurrentConfigurationSchemaContent>
+      <_GeneratedConfigurationSchemaContent>$([System.IO.File]::ReadAllText('$(GeneratedConfigurationSchemaOutputPath)').Replace('&#xD;&#xA;', '&#xA;'))</_GeneratedConfigurationSchemaContent>
+    </PropertyGroup>
+
+    <Error
+      Condition="Exists('$(ConfigurationSchemaPath)') and Exists('$(GeneratedConfigurationSchemaOutputPath)') and '$(_CurrentConfigurationSchemaContent)' != '$(_GeneratedConfigurationSchemaContent)'"
+      Text="ConfigurationSchema.json is out of date for $(MSBuildProjectFile). Run 'dotnet build $(MSBuildProjectFile) /p:UpdateConfigurationSchema=true' to regenerate it."
+    />
+  </Target>
+</Project>

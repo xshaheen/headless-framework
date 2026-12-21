@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "SecretHasher": {
+          "type": "object",
+          "properties": {
+            "Argon2id": {
+              "type": "object",
+              "description": "Argon2id cost parameters, configured through UseArgon2id.",
+              "properties": {
+                "HashSize": {
+                  "type": "integer",
+                  "description": "Gets or sets the hash length in bytes. Must be between 16 and 64. Defaults to 32.",
+                  "default": 32
+                },
+                "Iterations": {
+                  "type": "integer",
+                  "description": "Gets or sets the number of passes over memory. Must be between SecretHashLimits.MinArgon2idIterations and SecretHashLimits.MaxArgon2idIterations. Defaults to 2.",
+                  "default": 2
+                },
+                "MemorySize": {
+                  "type": "integer",
+                  "description": "Gets or sets the memory size in KiB. Must be between SecretHashLimits.MinArgon2idMemorySize and SecretHashLimits.MaxArgon2idMemorySize. Defaults to 19,456 (19 MiB, the OWASP baseline).",
+                  "default": 19456
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

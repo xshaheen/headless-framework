@@ -16,7 +16,9 @@ public static class SetupJobsDashboard
     extension(HeadlessDashboardSetupBuilder dashboard)
     {
         /// <summary>
-        /// Adds the Jobs module to the unified dashboard under <see cref="JobsDashboardOptions.ModuleId"/>: runs, cron
+        /// Adds the Jobs module to the unified dashboard under <see cref="JobsDashboardOptions.ModuleId"/>,
+        /// binding <see cref="JobsDashboardOptions"/> from <see cref="JobsDashboardOptions.SectionPath"/>
+        /// (<c>Headless:Jobs:Dashboard</c>) when <see cref="IConfiguration"/> is registered: runs, cron
         /// jobs, functions, and nodes of the store <c>AddHeadlessJobs</c> configured, with Needs you, Overview figures,
         /// live changes from every node, commands, and Operations.
         /// </summary>
@@ -29,7 +31,11 @@ public static class SetupJobsDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>jobs</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddJobs()
         {
-            return dashboard.AddJobs(static _ => { });
+            dashboard.Services.ConfigureOptionalSection<JobsDashboardOptions, JobsDashboardOptionsValidator>(
+                JobsDashboardOptions.SectionPath
+            );
+
+            return _AddJobsModule(dashboard);
         }
 
         /// <summary>Adds the Jobs module configured by <paramref name="setupAction"/>.</summary>

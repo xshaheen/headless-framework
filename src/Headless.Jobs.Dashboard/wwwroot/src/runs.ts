@@ -68,6 +68,8 @@ export interface Run {
   causationId?: string
   traceId?: string
   tenantId?: string
+  culture?: string
+  uiCulture?: string
   description?: string
   cronJobId?: string
   parentId?: string

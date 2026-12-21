@@ -23,6 +23,9 @@ internal sealed class SeedStartupService(
             return;
         }
 
+        // Before any write: this service may start ahead of the startup validators, which run the same guard.
+        ProductionGuardStartupValidator.ThrowIfViolated(services);
+
         if (resourceSetup is not null)
         {
             // Seeders write into the tables the provisioning creates; a concurrently started host runs both at once.

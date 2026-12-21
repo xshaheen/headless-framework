@@ -321,7 +321,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
             var rotating = await Fixture.CreateHostAsync(
                 table,
                 EncryptionFixtureExtensions.UseBothKeysWithKeyTwoActive,
-                AbortToken
+                cancellationToken: AbortToken
             )
         )
         {
@@ -336,7 +336,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         await using var after = await Fixture.CreateHostAsync(
             table,
             EncryptionFixtureExtensions.UseKeyTwoOnly,
-            AbortToken
+            cancellationToken: AbortToken
         );
         (await after.Encryptor.DecryptStringAsync(encrypted, context, AbortToken)).Should().Be(_NationalId);
     }
@@ -369,14 +369,39 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
     {
         await using var host = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
         var scope = _Scope("retire");
+        var v2 = _Key(scope, version: 2, DataKeyKind.Lookup);
         await host.Store.TryInsertAsync(_Key(scope, version: 1, DataKeyKind.Lookup), false, AbortToken);
-        await host.Store.TryInsertAsync(_Key(scope, version: 2, DataKeyKind.Lookup), false, AbortToken);
+        await host.Store.TryInsertAsync(v2, false, AbortToken);
         await host.Store.TryInsertAsync(_Key(scope, version: 1), false, AbortToken);
 
-        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 2, AbortToken)).Should().BeFalse();
-        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Data, 1, AbortToken)).Should().BeFalse();
-        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 1, AbortToken)).Should().BeTrue();
-        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 1, AbortToken)).Should().BeFalse();
+        var negativeAge = () =>
+            host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 1, TimeSpan.FromSeconds(-1), AbortToken);
+        await negativeAge.Should().ThrowAsync<ArgumentOutOfRangeException>().WithParameterName("minimumSupersededAge");
+
+        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 2, TimeSpan.Zero, AbortToken))
+            .Status.Should()
+            .Be(DataKeyDeleteSupersededStatus.NotSuperseded);
+        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Data, 1, TimeSpan.Zero, AbortToken))
+            .Status.Should()
+            .Be(DataKeyDeleteSupersededStatus.NotSuperseded);
+
+        var storedV2 = (await host.Store.GetVersionAsync(scope, DataKeyKind.Lookup, 2, AbortToken))!;
+        var tooEarly = await host.Store.DeleteSupersededVersionAsync(
+            scope,
+            DataKeyKind.Lookup,
+            1,
+            TimeSpan.FromMinutes(5),
+            AbortToken
+        );
+        tooEarly.Status.Should().Be(DataKeyDeleteSupersededStatus.TooEarly);
+        tooEarly.EarliestRetryAt.Should().Be(storedV2.CreatedAt.ToUniversalTime() + TimeSpan.FromMinutes(5));
+
+        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 1, TimeSpan.Zero, AbortToken))
+            .Status.Should()
+            .Be(DataKeyDeleteSupersededStatus.Deleted);
+        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 1, TimeSpan.Zero, AbortToken))
+            .Status.Should()
+            .Be(DataKeyDeleteSupersededStatus.NotSuperseded);
 
         var remaining = await host.Store.ListScopeAsync(scope, AbortToken);
         remaining
@@ -399,6 +424,8 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().BeNull();
         var first = await writer.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
 
+        // The reader's candidate lookups are warm at version 1 before the writer rotates.
+        (await reader.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken)).Should().Equal(first);
         await writer.Manager.RotateAsync(scope, DataKeyKind.Lookup, AbortToken);
         var second = await writer.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
         (await reader.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken)).Should().Be(2);
@@ -411,9 +438,36 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         both[1].Hash.Should().Equal(first.Hash);
         (await reader.BlindIndexer.RehashAsync(context, _NationalId, first.KeyVersion, AbortToken)).Should().Be(second);
 
-        (await writer.Manager.RetireAsync(scope, DataKeyKind.Lookup, 1, AbortToken)).Should().BeTrue();
+        var superseding = (await writer.Store.GetVersionAsync(scope, DataKeyKind.Lookup, 2, AbortToken))!;
+        var expectedDeadline = superseding.CreatedAt.ToUniversalTime() + TimeSpan.FromMinutes(5);
+
+        // Even a host clock skewed far ahead of the store cannot bypass the store-clock cache window.
+        writer.Clock.Advance(TimeSpan.FromHours(24));
+
+        var retireTooEarly = () => writer.Manager.RetireAsync(scope, DataKeyKind.Lookup, 1, AbortToken);
+        var refused = (await retireTooEarly.Should().ThrowAsync<LookupKeyRetirementTooEarlyException>()).Which;
+        refused.Scope.Should().Be(scope);
+        refused.Version.Should().Be(1);
+        refused.EarliestRetryAt.Should().Be(expectedDeadline);
+        (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().Be(first);
+
+        // Once the superseding key has aged past KeyCacheDuration on the store's clock, retirement succeeds even when
+        // the retiring host's own clock is skewed far behind.
+        var storeNow = await writer.Store.GetUtcNowAsync(AbortToken);
+        await Fixture.BackdateKeyCreatedAtAsync(
+            _SharedTable,
+            superseding.KeyId,
+            storeNow - TimeSpan.FromMinutes(6),
+            AbortToken
+        );
+        await using var slowHost = await Fixture.CreateHostAsync(
+            _SharedTable,
+            cancellationToken: AbortToken,
+            initialUtcNow: DateTimeOffset.Parse("2000-01-01T00:00:00Z", CultureInfo.InvariantCulture)
+        );
+
+        (await slowHost.Manager.RetireAsync(scope, DataKeyKind.Lookup, 1, AbortToken)).Should().BeTrue();
         (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().BeNull();
-        reader.Clock.Advance(TimeSpan.FromMinutes(5));
         var remaining = await reader.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
 
         remaining.Should().ContainSingle().Which.Hash.Should().Equal(second.Hash);

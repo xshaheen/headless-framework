@@ -218,7 +218,9 @@ public sealed class SqlServerSequencesStorageInitializerTests(SqlServerSequences
 
     private static IHost _CreateHost(Action<SqlServerSequencesOptions> configure, bool setupResources = true)
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
 
         if (setupResources)
         {

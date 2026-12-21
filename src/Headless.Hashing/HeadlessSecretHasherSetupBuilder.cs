@@ -23,6 +23,19 @@ public sealed class HeadlessSecretHasherSetupBuilder
 
     internal IList<ISecretHashAlgorithmOptionsExtension> Extensions { get; } = [];
 
+    /// <summary>
+    /// Binds <see cref="SecretHasherOptions" /> from the canonical <see cref="SetupSecretHashing.OptionsSectionPath" />
+    /// (<c>Headless:SecretHasher</c>) configuration section.
+    /// </summary>
+    /// <returns>The same builder so calls can be chained.</returns>
+    public HeadlessSecretHasherSetupBuilder Configure()
+    {
+        // Validation is attached once by AddHeadlessSecretHasher, however many Configure calls there are.
+        Services.AddOptions<SecretHasherOptions>().BindSection(SetupSecretHashing.OptionsSectionPath);
+
+        return this;
+    }
+
     /// <summary>Binds <see cref="SecretHasherOptions" /> from the supplied configuration section.</summary>
     /// <param name="configuration">The configuration section to bind from.</param>
     /// <returns>The same builder so calls can be chained.</returns>
@@ -32,7 +45,7 @@ public sealed class HeadlessSecretHasherSetupBuilder
         Argument.IsNotNull(configuration);
 
         // Validation is attached once by AddHeadlessSecretHasher, however many Configure calls there are.
-        Services.Configure<SecretHasherOptions>(configuration);
+        Services.BindOptions<SecretHasherOptions>(configuration);
 
         return this;
     }

@@ -38,6 +38,13 @@
     "file_unexpected_signature": "نوع الملف غير مسموح به.",
     "file_greater_than_or_equal_to": "الحد الأدنى لحجم الملف '{{PropertyName}}' هو {{MinSize}} MB، وحجم الملف المرفوع {{TotalLength}} MB.",
     "file_less_than_or_equal_to": "الحد الأقصى لحجم الملف '{{PropertyName}}' هو {{MaxSize}} MB، وحجم الملف المرفوع {{TotalLength}} MB.",
-    "file_unexpected_content_type": "يجب أن يكون نوع محتوى الملف '{{PropertyName}}' أحد الأنواع التالية: {{ContentTypes}}."
+    "file_unexpected_content_type": "يجب أن يكون نوع محتوى الملف '{{PropertyName}}' أحد الأنواع التالية: {{ContentTypes}}.",
+    "missing_translation": "يجب أن يحتوي {{PropertyName}} على ترجمة واحدة على الأقل.",
+    "missing_required_culture": "يجب أن يحتوي {{PropertyName}} على ترجمة للغة '{{Culture}}'.",
+    "missing_required_cultures": "ينقص {{PropertyName}} الترجمات المطلوبة للغات التالية: {{MissingCultures}}.",
+    "translation_max_length": "يجب ألا يزيد طول ترجمة '{{Culture}}' في {{PropertyName}} عن {{MaxLength}} حرفاً (الطول الحالي {{TotalLength}}).",
+    "translation_min_length": "يجب ألا يقل طول ترجمة '{{Culture}}' في {{PropertyName}} عن {{MinLength}} حرفاً (الطول الحالي {{TotalLength}}).",
+    "disallowed_culture": "يحتوي {{PropertyName}} على لغة غير مدعومة '{{Culture}}'. اللغات المسموح بها: {{AllowedCultures}}.",
+    "invalid_localized_culture": "يحتوي {{PropertyName}} على رمز لغة غير معروف '{{Culture}}'."
   }
 }

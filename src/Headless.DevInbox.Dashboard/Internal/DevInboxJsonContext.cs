@@ -18,6 +18,10 @@ namespace Headless.DevInbox.Dashboard.Internal;
 [JsonSerializable(typeof(DevInboxSmsDetail))]
 [JsonSerializable(typeof(DevInboxPushDetail))]
 [JsonSerializable(typeof(DevInboxClearFilter))]
+[JsonSerializable(typeof(DevInboxTemplateListView))]
+[JsonSerializable(typeof(DevInboxTemplateRow))]
+[JsonSerializable(typeof(DevInboxTemplateDetail))]
+[JsonSerializable(typeof(DevInboxTemplatePreviewView))]
 internal sealed partial class DevInboxJsonContext : JsonSerializerContext;
 
 /// <summary>One channel the host configured: its kind (<c>email</c>, <c>sms</c>, <c>push</c>) and store capacity.</summary>

@@ -28,6 +28,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
         }
 
+        if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(job))
+        {
+            throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
+        }
+
         if (JobContract.IsWorkflowCompletionFunction(job.Function))
         {
             throw TimeJobEditGuard.WorkflowCompletionRowRefused();
@@ -125,6 +130,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         )
                     );
                 }
+
+                // Replacing a keyed generation clears the superseded generation's checkpoints.
+                _RemoveOwnerCheckpointsLocked(JobValueOwnerKind.TimeJob, current.Id);
             }
 
             // The published row replaces the barrier readers could already see, so it carries its own marker.

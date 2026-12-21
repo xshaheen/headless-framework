@@ -14,6 +14,8 @@ internal static class SqliteIdempotencySchemaContribution
 {
     public const string StepVersion = "1";
 
+    public const string TagsStepVersion = "2";
+
     public static SchemaContribution Create(
         RelationalIdempotencyOptions options,
         IdempotencyStorageOptions storageOptions
@@ -105,6 +107,29 @@ internal static class SqliteIdempotencySchemaContribution
             END;
             """;
 
+        // An AFTER DELETE trigger cleans up tag rows even when a connection runs with PRAGMA foreign_keys = OFF.
+        var tagsSql = $"""
+            CREATE TABLE IF NOT EXISTS {t.TagsTable} (
+                {t.TenantId} TEXT NOT NULL,
+                {t.Key} TEXT NOT NULL,
+                {t.Tag} TEXT NOT NULL,
+                CONSTRAINT {name("PK_IdempotencyRecordTags")} PRIMARY KEY ({t.TenantId}, {t.Tag}, {t.Key}),
+                CONSTRAINT {name("FK_IdempotencyRecordTags_Record")} FOREIGN KEY ({t.TenantId}, {t.Key})
+                    REFERENCES {t.Table} ({t.TenantId}, {t.Key}) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS {global(
+                "IX_IdempotencyRecordTags_Record"
+            )} ON {t.TagsTable} ({t.TenantId}, {t.Key});
+
+            CREATE TRIGGER IF NOT EXISTS {global("TR_IdempotencyRecords_DeleteTags")}
+            AFTER DELETE ON {t.Table}
+            BEGIN
+                DELETE FROM {t.TagsTable}
+                WHERE {t.TenantId} = OLD.{t.TenantId} AND {t.Key} = OLD.{t.Key};
+            END;
+            """;
+
         return new SchemaContribution(
             feature: "Idempotency",
             dialect: SqliteSchemaDialect.Instance,
@@ -113,11 +138,17 @@ internal static class SqliteIdempotencySchemaContribution
             steps:
             [
                 new SchemaStep(StepVersion, "Create the generation sequence, record table, and retention index.", sql),
+                new SchemaStep(
+                    TagsStepVersion,
+                    "Create the record tags table, lookup index, and delete trigger.",
+                    tagsSql
+                ),
             ],
             objects:
             [
                 SchemaObject.Sequence(SqliteDialect.QualifiedName(schema, t.SequenceName)),
                 SchemaObject.Table(SqliteDialect.QualifiedName(schema, t.TableName)),
+                SchemaObject.Table(SqliteDialect.QualifiedName(schema, t.TagsTableName)),
             ]
         );
     }

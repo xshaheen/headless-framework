@@ -128,7 +128,7 @@ public sealed record ConsumerMetadata(
     /// configuration applied over it. Every entry of one identity shares one instance. <see langword="null"/> for an
     /// every-instance consumer, which never retries.
     /// </summary>
-    internal FailurePolicyDefinition? FailurePolicy { get; init; }
+    public FailurePolicyDefinition? FailurePolicy { get; init; }
 
     /// <summary>
     /// The rate <c>Tune</c> or <c>Headless:Messaging:Consumers:{identity}:RateLimit</c> configuration gave this consumer,
@@ -140,7 +140,7 @@ public sealed record ConsumerMetadata(
     /// Whether <c>Tune</c> or <c>Headless:Messaging:Consumers:{identity}:Sequential</c> configuration made this consumer
     /// handle the messages that share a routing affinity key one at a time.
     /// </summary>
-    internal bool Sequential { get; init; }
+    public bool Sequential { get; init; }
 
     /// <summary>
     /// The named transport <c>Tune</c> or <c>Headless:Messaging:Consumers:{identity}:Transport</c> configuration bound

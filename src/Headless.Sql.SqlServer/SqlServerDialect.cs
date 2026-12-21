@@ -109,6 +109,14 @@ public sealed class SqlServerDialect : ISqlDialect
         return $"{expression} LIKE @{patternParameter} ESCAPE '\\'";
     }
 
+    public string JsonText(string jsonExpression, string keyParameter)
+    {
+        Argument.IsNotNullOrWhiteSpace(jsonExpression);
+        Argument.IsNotNullOrWhiteSpace(keyParameter);
+
+        return $"JSON_VALUE({jsonExpression}, N'$.\"' + REPLACE(REPLACE(@{keyParameter}, N'\\', N'\\\\'), N'\"', N'\\\"') + N'\"')";
+    }
+
     public string ReadWithoutWaiting(string table)
     {
         // READPAST is refused under a snapshot read, so READCOMMITTEDLOCK keeps it valid whether or not the database

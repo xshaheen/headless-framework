@@ -20,6 +20,8 @@ public sealed class MessagingPayloadPolicyTests : TestBase
 {
     private const string _Secret = "ORD-QZX-NATIONAL-ID";
     private const string _CorrelationId = "corr-7";
+    private const string _Culture = "fr-FR";
+    private const string _UICulture = "ar-EG";
 
     // Holds a role no test user signs in with, so every user is refused the payloads.
     private const string _NobodyPolicy = "PrivacyOfficers";
@@ -41,11 +43,13 @@ public sealed class MessagingPayloadPolicyTests : TestBase
         var withheld = await _DetailAsync(client, stored, viewer);
         var full = await _DetailAsync(client, stored, ops);
 
-        // then: the viewer gets the row and its correlation id, flagged, without a header or a byte of the body
+        // then: the viewer gets the row, its correlation id, and its culture, flagged, without a header or body byte
         withheld.GetProperty("payloadWithheld").GetBoolean().Should().BeTrue();
         withheld.GetProperty("headers").EnumerateObject().Should().BeEmpty();
         withheld.GetProperty("content").GetString().Should().BeEmpty();
         withheld.GetProperty("correlationId").GetString().Should().Be(_CorrelationId);
+        withheld.GetProperty("culture").GetString().Should().Be(_Culture);
+        withheld.GetProperty("uiCulture").GetString().Should().Be(_UICulture);
         withheld.GetProperty("row").GetProperty("storageId").GetGuid().Should().Be(stored.StorageId);
         withheld.GetRawText().Should().NotContain(_Secret);
 
@@ -54,6 +58,8 @@ public sealed class MessagingPayloadPolicyTests : TestBase
         full.GetProperty("content").GetString().Should().Contain(_Secret);
         full.GetProperty("headers").GetProperty(Headers.CorrelationId).GetString().Should().Be(_CorrelationId);
         full.GetProperty("correlationId").GetString().Should().Be(_CorrelationId);
+        full.GetProperty("culture").GetString().Should().Be(_Culture);
+        full.GetProperty("uiCulture").GetString().Should().Be(_UICulture);
     }
 
     [Fact]
@@ -213,6 +219,8 @@ public sealed class MessagingPayloadPolicyTests : TestBase
             [Headers.MessageId] = Guid.NewGuid().ToString("N"),
             [Headers.MessageName] = "orders.placed",
             [Headers.CorrelationId] = _CorrelationId,
+            [Headers.Culture] = _Culture,
+            [Headers.UICulture] = _UICulture,
         };
 
         return await app

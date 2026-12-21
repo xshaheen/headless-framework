@@ -1,0 +1,142 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Blobs.CloudflareR2.R2BlobStorageOptions": {
+      "type": "object",
+      "description": "Configuration for the Cloudflare R2 blob storage provider.",
+      "properties": {
+        "AccessKeyId": {
+          "type": "string",
+          "description": "R2 access key id. Required.",
+          "default": ""
+        },
+        "AccountId": {
+          "type": "string",
+          "description": "Cloudflare account id used to build the R2 S3 endpoint. Required.",
+          "default": ""
+        },
+        "CacheControl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Cache-Control header applied to uploaded objects. Defaults to must-revalidate, max-age=7776000 (90 days). Set to null or empty to omit the header so Cloudflare Cache Rules govern edge caching instead.",
+          "default": "must-revalidate, max-age=7776000"
+        },
+        "EndpointUrl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional explicit endpoint override. When set, it takes precedence over Jurisdiction. A {0} placeholder is replaced with AccountId. Use HTTPS, or HTTP on loopback for a local S3-compatible server with development credentials."
+        },
+        "HealthCheckContainerName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional bucket name probed by the readiness health check (blobs-cloudflare-r2 for the default store, blobs-cloudflare-r2-{name} for named stores) via ListObjectsV2 with MaxKeys = 1. Defaults to null (no health check registered)."
+        },
+        "Jurisdiction": {
+          "type": "string",
+          "enum": [
+            "Default",
+            "EuropeanUnion",
+            "FedRamp"
+          ],
+          "description": "Jurisdiction selecting the R2 endpoint when EndpointUrl is not set. Defaults to R2Jurisdiction.Default (the global endpoint).",
+          "default": "Default"
+        },
+        "PublicContainerBaseUrls": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Maps R2 bucket names to absolute HTTPS public base URLs (for example a Cloudflare R2 custom domain). When non-empty, the resolved IBlobStorage also implements IPublicUrlBlobStorage; unmapped buckets return null from GetPublicUrl."
+        },
+        "SecretAccessKey": {
+          "type": "string",
+          "description": "R2 secret access key. Required.",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Blobs": {
+          "type": "object",
+          "properties": {
+            "CloudflareR2": {
+              "type": "object",
+              "description": "Configuration for the Cloudflare R2 blob storage provider.",
+              "properties": {
+                "AccessKeyId": {
+                  "type": "string",
+                  "description": "R2 access key id. Required.",
+                  "default": ""
+                },
+                "AccountId": {
+                  "type": "string",
+                  "description": "Cloudflare account id used to build the R2 S3 endpoint. Required.",
+                  "default": ""
+                },
+                "CacheControl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Cache-Control header applied to uploaded objects. Defaults to must-revalidate, max-age=7776000 (90 days). Set to null or empty to omit the header so Cloudflare Cache Rules govern edge caching instead.",
+                  "default": "must-revalidate, max-age=7776000"
+                },
+                "EndpointUrl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional explicit endpoint override. When set, it takes precedence over Jurisdiction. A {0} placeholder is replaced with AccountId. Use HTTPS, or HTTP on loopback for a local S3-compatible server with development credentials."
+                },
+                "HealthCheckContainerName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional bucket name probed by the readiness health check (blobs-cloudflare-r2 for the default store, blobs-cloudflare-r2-{name} for named stores) via ListObjectsV2 with MaxKeys = 1. Defaults to null (no health check registered)."
+                },
+                "Jurisdiction": {
+                  "type": "string",
+                  "enum": [
+                    "Default",
+                    "EuropeanUnion",
+                    "FedRamp"
+                  ],
+                  "description": "Jurisdiction selecting the R2 endpoint when EndpointUrl is not set. Defaults to R2Jurisdiction.Default (the global endpoint).",
+                  "default": "Default"
+                },
+                "PublicContainerBaseUrls": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Maps R2 bucket names to absolute HTTPS public base URLs (for example a Cloudflare R2 custom domain). When non-empty, the resolved IBlobStorage also implements IPublicUrlBlobStorage; unmapped buckets return null from GetPublicUrl."
+                },
+                "SecretAccessKey": {
+                  "type": "string",
+                  "description": "R2 secret access key. Required.",
+                  "default": ""
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Blobs.CloudflareR2.R2BlobStorageOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

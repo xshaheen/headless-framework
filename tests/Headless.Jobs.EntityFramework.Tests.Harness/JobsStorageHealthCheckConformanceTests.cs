@@ -50,7 +50,9 @@ public abstract class JobsStorageHealthCheckConformanceTests<TFixture>(TFixture 
 
     protected IHost BuildHost(string storeConnectionString)
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Services.AddHeadlessHostIdentity(options => options.HostName = "storage-health");
         builder.Services.AddHeadlessCoordination(fixture.ConfigureCoordination);

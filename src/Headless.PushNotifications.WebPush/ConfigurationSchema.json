@@ -1,0 +1,120 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.PushNotifications.WebPush.WebPushOptions": {
+      "type": "object",
+      "description": "Configuration options for the standard Web Push (VAPID / RFC 8292 / RFC 8291 / RFC 8030) provider.",
+      "properties": {
+        "DefaultTimeToLive": {
+          "type": "string",
+          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "description": "Gets or sets the default RFC 8030 TTL header applied when a PushNotificationRequest leaves TimeToLivenull. Defaults to 24 hours. Valid range: 0 to 28 days.",
+          "default": "1.00:00:00"
+        },
+        "DefaultUrgency": {
+          "type": "string",
+          "enum": [
+            "VeryLow",
+            "Low",
+            "Normal",
+            "High"
+          ],
+          "description": "Gets or sets the default RFC 8030 Urgency header applied when a PushNotificationRequest leaves Prioritynull. Defaults to WebPushUrgency.Normal.",
+          "default": "Normal"
+        },
+        "MaxConcurrency": {
+          "type": "integer",
+          "description": "Gets or sets the maximum number of requests a multicast send has in flight at once. Defaults to 100. Valid range: 1-1000.",
+          "default": 100
+        },
+        "PrivateKey": {
+          "type": "string",
+          "description": "Gets or sets the base64url-encoded 32-byte NIST P-256 VAPID private scalar.",
+          "default": ""
+        },
+        "PublicKey": {
+          "type": "string",
+          "description": "Gets or sets the base64url-encoded 65-byte uncompressed NIST P-256 VAPID public key (0x04 || X(32) || Y(32)).",
+          "default": ""
+        },
+        "Subject": {
+          "type": "string",
+          "description": "Gets or sets the VAPID sub claim identifying the application server operator: a mailto: or https: URI (RFC 8292 Section 2.1).",
+          "default": ""
+        },
+        "TokenLifetime": {
+          "type": "string",
+          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "description": "Gets or sets the lifetime of minted VAPID JWT tokens (exp claim). Defaults to 12 hours. Valid range: 1 minute to 24 hours (RFC 8292 Section 2 caps VAPID token lifetimes at 24 hours).",
+          "default": "12:00:00"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "PushNotifications": {
+          "type": "object",
+          "properties": {
+            "WebPush": {
+              "type": "object",
+              "description": "Configuration options for the standard Web Push (VAPID / RFC 8292 / RFC 8291 / RFC 8030) provider.",
+              "properties": {
+                "DefaultTimeToLive": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the default RFC 8030 TTL header applied when a PushNotificationRequest leaves TimeToLivenull. Defaults to 24 hours. Valid range: 0 to 28 days.",
+                  "default": "1.00:00:00"
+                },
+                "DefaultUrgency": {
+                  "type": "string",
+                  "enum": [
+                    "VeryLow",
+                    "Low",
+                    "Normal",
+                    "High"
+                  ],
+                  "description": "Gets or sets the default RFC 8030 Urgency header applied when a PushNotificationRequest leaves Prioritynull. Defaults to WebPushUrgency.Normal.",
+                  "default": "Normal"
+                },
+                "MaxConcurrency": {
+                  "type": "integer",
+                  "description": "Gets or sets the maximum number of requests a multicast send has in flight at once. Defaults to 100. Valid range: 1-1000.",
+                  "default": 100
+                },
+                "PrivateKey": {
+                  "type": "string",
+                  "description": "Gets or sets the base64url-encoded 32-byte NIST P-256 VAPID private scalar.",
+                  "default": ""
+                },
+                "PublicKey": {
+                  "type": "string",
+                  "description": "Gets or sets the base64url-encoded 65-byte uncompressed NIST P-256 VAPID public key (0x04 || X(32) || Y(32)).",
+                  "default": ""
+                },
+                "Subject": {
+                  "type": "string",
+                  "description": "Gets or sets the VAPID sub claim identifying the application server operator: a mailto: or https: URI (RFC 8292 Section 2.1).",
+                  "default": ""
+                },
+                "TokenLifetime": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the lifetime of minted VAPID JWT tokens (exp claim). Defaults to 12 hours. Valid range: 1 minute to 24 hours (RFC 8292 Section 2 caps VAPID token lifetimes at 24 hours).",
+                  "default": "12:00:00"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.PushNotifications.WebPush.WebPushOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+@inherits HtmlComponentBase
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" dir="@ResolvedDirection" style="margin:@ResolvedMargin;">
+<tbody>
+<tr>
+<td dir="@ResolvedDirection" align="@ResolvedAlign" style="padding:0;">
+<a href="@ResolvedHref" target="_blank" rel="noopener noreferrer" style="@LinkStyle">@((MarkupString)LeadingMsoSpacer)<span style="@InnerSpanStyle">@if (ChildContent is not null){@ChildContent}else{@Text}</span>@((MarkupString)TrailingMsoSpacer)</a>
+</td>
+</tr>
+</tbody>
+</table>

@@ -21,10 +21,34 @@ public sealed class HeadlessFencingSetupBuilder
 
     internal IServiceCollection Services { get; }
 
-    // Composed in call order rather than last-write-wins, so setup split across several calls keeps every part.
-    internal Action<FencingOptions>? OptionsConfigurator { get; private set; }
-
     internal IList<IFencingProviderOptionsExtension> Extensions { get; } = [];
+
+    /// <summary>
+    /// Binds <see cref="FencingOptions" /> from the canonical <see cref="FencingOptions.SectionPath" />
+    /// (<c>Headless:Fencing</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessFencingSetupBuilder ConfigureOptions()
+    {
+        Services.AddOptions<FencingOptions>().BindSection(FencingOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <see cref="FencingOptions" /> from <paramref name="configuration" />.
+    /// </summary>
+    /// <param name="configuration">The configuration section to bind from.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration" /> is <see langword="null" />.</exception>
+    public HeadlessFencingSetupBuilder ConfigureOptions(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        Services.BindOptions<FencingOptions>(configuration);
+
+        return this;
+    }
 
     /// <summary>
     /// Configures <see cref="FencingOptions" />. Repeated calls run in call order against the same instance, so a
@@ -37,14 +61,7 @@ public sealed class HeadlessFencingSetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        var previous = OptionsConfigurator;
-        OptionsConfigurator = previous is null
-            ? configure
-            : options =>
-            {
-                previous(options);
-                configure(options);
-            };
+        Services.Configure(configure);
 
         return this;
     }
@@ -65,6 +82,18 @@ public sealed class HeadlessFencingSetupBuilder
     }
 
     /// <summary>
+    /// Binds <see cref="FencingStorageOptions" /> from the canonical <see cref="FencingStorageOptions.SectionPath" />
+    /// (<c>Headless:Fencing:Storage</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessFencingSetupBuilder ConfigureStorage()
+    {
+        Services.AddOptions<FencingStorageOptions>().BindSection(FencingStorageOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>
     /// Binds <see cref="FencingStorageOptions" /> from <paramref name="configuration" />; pass the
     /// <c>Headless:Fencing:Storage</c> section to bind <c>Headless:Fencing:Storage:Schema</c>.
     /// </summary>
@@ -75,7 +104,7 @@ public sealed class HeadlessFencingSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
-        Services.Configure<FencingStorageOptions>(configuration);
+        Services.BindOptions<FencingStorageOptions>(configuration);
 
         return this;
     }

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Captcha;
 
@@ -9,8 +10,15 @@ namespace Headless.Captcha;
 /// for both the siteverify endpoint and the client API script, so it can be repointed at a test stub.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class TurnstileOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Cloudflare Turnstile options (<c>Headless:Captcha:Turnstile</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Captcha:Turnstile:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Captcha:Turnstile";
+
     /// <summary>
     /// The base URL of the Cloudflare Turnstile API. External endpoints require HTTPS; HTTP is accepted only for
     /// loopback development and test servers. Defaults to the public Cloudflare endpoint.

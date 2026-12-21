@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Dashboard;
 
 namespace Headless.Jobs;
@@ -10,8 +11,12 @@ namespace Headless.Jobs;
 /// module reads changes and traces from the Jobs store.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class JobsDashboardOptions : DashboardModuleOptions
 {
+    /// <summary>The canonical configuration section path for Jobs dashboard module options (<c>Headless:Jobs:Dashboard</c>).</summary>
+    public const string SectionPath = "Headless:Jobs:Dashboard";
+
     /// <summary>The id the Jobs module serves under: its URL segment, API group, and stream topic prefix.</summary>
     public const string ModuleId = "jobs";
 

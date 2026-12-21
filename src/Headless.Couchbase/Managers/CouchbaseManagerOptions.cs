@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Couchbase.Managers;
 
@@ -10,8 +11,15 @@ namespace Headless.Couchbase.Managers;
 /// manager operation.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class CouchbaseManagerOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Couchbase manager resilience options
+    /// (<c>Headless:Couchbase</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Couchbase";
+
     /// <summary>
     /// Gets or sets the maximum number of retries, in addition to the original attempt.
     /// Defaults to 3. Must be positive.
