@@ -289,6 +289,42 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         /// <summary>
+        /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> bound to the
+        /// <paramref name="sectionPath"/> section of DI's <see cref="IConfiguration"/>, with FluentValidation
+        /// startup validation reporting the exact configuration key path.
+        /// </summary>
+        /// <typeparam name="TOption">The type of the options.</typeparam>
+        /// <typeparam name="TOptionValidator">The fluent validator of the options.</typeparam>
+        /// <param name="sectionPath">The colon-delimited configuration section path (for example <c>Headless:Emails:Mailkit</c>).</param>
+        /// <param name="name">The name of the options instance, or <see langword="null"/> for the default instance.</param>
+        /// <param name="validation">The validation function.</param>
+        /// <param name="configureBinder">Used to configure the binder options.</param>
+        /// <returns>The same services collection.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="services"/> is null.</exception>
+        /// <exception cref="ArgumentException">Thrown when <paramref name="sectionPath"/> is null or whitespace.</exception>
+        [RequiresUnreferencedCode(HostingTrimmingMessages.ConfigurationBinding)]
+        [RequiresDynamicCode(HostingTrimmingMessages.ConfigurationBindingDynamicCode)]
+        public IServiceCollection Configure<
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOption,
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TOptionValidator
+        >(
+            string sectionPath,
+            string? name = null,
+            Func<TOption, bool>? validation = null,
+            Action<BinderOptions>? configureBinder = null
+        )
+            where TOption : class
+            where TOptionValidator : class, IValidator<TOption>
+        {
+            Argument.IsNotNull(services);
+            Argument.IsNotNullOrWhiteSpace(sectionPath);
+
+            services.AddOptions<TOption, TOptionValidator>(name, validation).BindSection(sectionPath, configureBinder);
+
+            return services;
+        }
+
+        /// <summary>
         /// Registers <see cref="IOptions{TOptions}"/> and <typeparamref name="TOption"/> to the services container.
         /// Also runs FluentValidation validation and custom validation using the default failure message on application startup.
         /// </summary>
