@@ -266,13 +266,17 @@ internal sealed partial class SshBlobStorage(
         var client = await pool.AcquireAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // Narrow enumeration to the deepest safe directory implied by prefix (matching ListAsync), instead of
+            // walking the entire container root over SFTP.
+            var (startDirectory, relativePrefix) = GetEnumerationScope(container, prefix);
+
             // Collect matches first, then delete: deleting while enumerating would mutate the directory under the
             // recursive listing. Each matched blob's sidecar is deleted alongside it.
             var toDelete = new List<string>();
             var count = 0;
 
             await foreach (
-                var (key, _) in _EnumerateBlobsAsync(client, container, relativePrefix: "", cancellationToken)
+                var (key, _) in _EnumerateBlobsAsync(client, startDirectory, relativePrefix, cancellationToken)
                     .ConfigureAwait(false)
             )
             {

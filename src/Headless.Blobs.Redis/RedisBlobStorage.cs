@@ -2,6 +2,7 @@
 
 using System.Buffers;
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.Serializer;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -51,6 +52,10 @@ internal sealed class RedisBlobStorage : IBlobStorage
     // Server-page hint for the internal full-scan loops (delete-all). The public ListAsync uses BlobQuery.PageSize.
     private const int _ScanBatchSize = 1000;
 
+    // Chunk size for batched Lua deletes so each EVALSHA stays well within Lua's stack/unpack limits while
+    // collapsing N per-key round-trips into ceil(N / 500).
+    private const int _DeleteBatchSize = 500;
+
     // Lua script for atomic move: rejects an occupied destination, else copies blob+info then deletes source.
     // KEYS[1] = source blob hash, KEYS[2] = source info hash
     // KEYS[3] = dest blob hash, KEYS[4] = dest info hash
@@ -99,6 +104,24 @@ internal sealed class RedisBlobStorage : IBlobStorage
         local infoDeleted = redis.call('HDEL', KEYS[2], ARGV[1])
         if blobDeleted == 1 or infoDeleted == 1 then return 1 end
         return 0
+        """;
+
+    // Lua script for batched atomic delete: deletes all ARGV fields from blob and info hashes in one round-trip.
+    // KEYS[1] = blob hash, KEYS[2] = info hash
+    // ARGV[1..N] = field names
+    // Returns an array of N integers (1 if either blob or info existed for that field, 0 otherwise).
+    private const string _BatchDeleteScript = """
+        local results = {}
+        for i = 1, #ARGV do
+            local blobDeleted = redis.call('HDEL', KEYS[1], ARGV[i])
+            local infoDeleted = redis.call('HDEL', KEYS[2], ARGV[i])
+            if blobDeleted == 1 or infoDeleted == 1 then
+                results[i] = 1
+            else
+                results[i] = 0
+            end
+        end
+        return results
         """;
 
     // Lua script for the source half of a cross-slot move/copy: reads blob+info in one consistent snapshot.
@@ -383,6 +406,48 @@ internal sealed class RedisBlobStorage : IBlobStorage
         return (int)result == 1;
     }
 
+    private async Task<bool[]> _BatchDeleteResolvedAsync(
+        string blobsHash,
+        string infoHash,
+        string[] keys,
+        CancellationToken cancellationToken
+    )
+    {
+        var argv = new RedisValue[keys.Length];
+
+        for (var i = 0; i < keys.Length; i++)
+        {
+            argv[i] = keys[i];
+        }
+
+        var result = await _unsentOnlyRetryPipeline
+            .ExecuteAsync(
+                async _ =>
+                    await Database
+                        .ScriptEvaluateAsync(_BatchDeleteScript, [blobsHash, infoHash], argv)
+                        .ConfigureAwait(false),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        var raw = (RedisResult[]?)result;
+        var outcomes = new bool[keys.Length];
+
+        if (raw is null)
+        {
+            return outcomes;
+        }
+
+        var len = Math.Min(raw.Length, keys.Length);
+
+        for (var i = 0; i < len; i++)
+        {
+            outcomes[i] = (int)raw[i] == 1;
+        }
+
+        return outcomes;
+    }
+
     #endregion
 
     #region Bulk Delete
@@ -396,22 +461,80 @@ internal sealed class RedisBlobStorage : IBlobStorage
         Argument.IsNotNullOrWhiteSpace(container);
         Argument.IsNotNull(paths);
 
-        return await BlobStorageHelpers
-            .RunBulkAsync(
-                container,
-                paths,
-                _options.MaxBulkParallelism,
-                static path => path,
-                async (location, _, ct) =>
-                {
-                    // Resolve through the single seam so a bulk delete can never target a raw, un-validated key.
-                    var (blobsHash, infoHash, key) = _Resolve(location);
+        if (paths.Count == 0)
+        {
+            return [];
+        }
 
-                    return await _DeleteResolvedAsync(blobsHash, infoHash, key, ct).ConfigureAwait(false);
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        var items = paths.AsIReadOnlyList();
+        var results = new BlobBulkResult[items.Count];
+
+        // First pass: validate and resolve every path through the single seam so an unaddressable key fails only its
+        // own entry while addressable keys are batched into chunked Lua HDEL round-trips (all share one hash slot).
+        var batchEntries = new List<(int Index, BlobLocation Location, string Key)>(items.Count);
+        string? blobsHash = null;
+        string? infoHash = null;
+
+        for (var i = 0; i < items.Count; i++)
+        {
+            try
+            {
+                var location = new BlobLocation(container, items[i]);
+                var (resolvedBlobsHash, resolvedInfoHash, key) = _Resolve(location);
+                blobsHash ??= resolvedBlobsHash;
+                infoHash ??= resolvedInfoHash;
+                batchEntries.Add((i, location, key));
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                results[i] = new BlobBulkResult(container, items[i], Result<bool, Exception>.Fail(e));
+            }
+        }
+
+        if (batchEntries.Count > 0)
+        {
+            foreach (var chunk in batchEntries.Chunk(_DeleteBatchSize))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var keys = new string[chunk.Length];
+
+                for (var j = 0; j < chunk.Length; j++)
+                {
+                    keys[j] = chunk[j].Key;
+                }
+
+                try
+                {
+                    var outcomes = await _BatchDeleteResolvedAsync(blobsHash!, infoHash!, keys, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    for (var j = 0; j < chunk.Length; j++)
+                    {
+                        results[chunk[j].Index] = new BlobBulkResult(
+                            chunk[j].Location,
+                            Result<bool, Exception>.Ok(outcomes[j])
+                        );
+                    }
+                }
+                catch (OperationCanceledException oce) when (oce.CancellationToken == cancellationToken)
+                {
+                    throw;
+                }
+                catch (Exception e)
+                {
+                    for (var j = 0; j < chunk.Length; j++)
+                    {
+                        results[chunk[j].Index] = new BlobBulkResult(
+                            chunk[j].Location,
+                            Result<bool, Exception>.Fail(e)
+                        );
+                    }
+                }
+            }
+        }
+
+        return results;
     }
 
     public async ValueTask<int> DeleteAllAsync(BlobQuery query, CancellationToken cancellationToken = default)
@@ -421,7 +544,7 @@ internal sealed class RedisBlobStorage : IBlobStorage
         var (blobsHash, infoHash, prefix) = _ResolveQuery(query);
         var match = _ToRedisGlobPrefixMatch(prefix);
 
-        // Walk the HSCAN cursor to completion to collect every field under the prefix, then delete each blob. The
+        // Walk the HSCAN cursor to completion to collect every field under the prefix, then delete in chunks. The
         // cursor is exhausted when it returns to "0"; COUNT is only a hint, so each batch is approximate.
         var keys = new List<string>();
         var cursor = "0";
@@ -454,45 +577,42 @@ internal sealed class RedisBlobStorage : IBlobStorage
 
         _logger.LogDeletingFiles(distinctKeys.Count, prefix);
 
-        // Delete each resolved field directly (bypassing BlobLocation re-validation): the fields come from scanning
-        // this container's own info hash, so they are valid backend keys even when their shape (e.g. an out-of-band
-        // reserved suffix) would be rejected by new BlobLocation — re-wrapping could hard-fail and leave the container
-        // un-clearable. Results are written to disjoint indices so the parallel bodies need no synchronization.
-        var deleteOutcomes = new bool[distinctKeys.Count];
-        var deleteErrors = new Exception?[distinctKeys.Count];
+        // Delete each resolved field directly in batched Lua chunks (bypassing BlobLocation re-validation): the fields
+        // come from scanning this container's own info hash, so they are valid backend keys even when their shape
+        // (e.g. an out-of-band reserved suffix) would be rejected by new BlobLocation.
+        var count = 0;
+        List<Exception>? failures = null;
 
-        var options = new ParallelOptions
+        foreach (var chunk in distinctKeys.Chunk(_DeleteBatchSize))
         {
-            MaxDegreeOfParallelism = _options.MaxBulkParallelism,
-            CancellationToken = cancellationToken,
-        };
+            cancellationToken.ThrowIfCancellationRequested();
 
-        await Parallel
-            .ForAsync(0, distinctKeys.Count, options, async (i, ct) =>
+            try
             {
-                try
-                {
-                    deleteOutcomes[i] = await _DeleteResolvedAsync(blobsHash, infoHash, distinctKeys[i], ct)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception e) when (e is not OperationCanceledException)
-                {
-                    deleteErrors[i] = e;
-                }
-            })
-            .ConfigureAwait(false);
+                var outcomes = await _BatchDeleteResolvedAsync(blobsHash, infoHash, chunk, cancellationToken)
+                    .ConfigureAwait(false);
 
-        var failures = deleteErrors.Where(static e => e is not null).Select(static e => e!).ToList();
+                foreach (var deleted in outcomes)
+                {
+                    if (deleted)
+                    {
+                        count++;
+                    }
+                }
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                (failures ??= []).Add(e);
+            }
+        }
 
-        if (failures.Count > 0)
+        if (failures is { Count: > 0 })
         {
             throw new AggregateException(
-                $"DeleteAllAsync({infoHash}, {prefix}) failed for {failures.Count} blob(s).",
+                $"DeleteAllAsync({infoHash}, {prefix}) failed for {failures.Count} batch(es).",
                 failures
             );
         }
-
-        var count = deleteOutcomes.Count(static deleted => deleted);
 
         _logger.LogFinishedDeletingFiles(count, prefix);
 

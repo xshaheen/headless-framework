@@ -633,6 +633,63 @@ public sealed partial class SshBlobStorageTests(SshBlobStorageFixture fixture) :
         }
     }
 
+    [Fact]
+    public async Task delete_all_narrows_enumeration_to_prefix_directory_without_walking_sibling_directories()
+    {
+        // given - blobs in a target directory and in a sibling directory made unreadable to prove root is not walked
+        await using var storage = GetStorage();
+        await ResetAsync(storage);
+
+        var targetA = new BlobLocation(ContainerName, "target/sub/a.txt");
+        var targetB = new BlobLocation(ContainerName, "target/b.txt");
+        var sibling = new BlobLocation(ContainerName, "sibling/c.txt");
+
+        await storage.UploadContentAsync(targetA, "a", AbortToken);
+        await storage.UploadContentAsync(targetB, "b", AbortToken);
+        await storage.UploadContentAsync(sibling, "c", AbortToken);
+
+        var siblingDir = $"{ContainerName}/sibling";
+        var client = await fixture.Pool.AcquireAsync(AbortToken);
+        try
+        {
+            client.ChangePermissions(siblingDir, 0);
+        }
+        finally
+        {
+            await fixture.Pool.ReleaseAsync(client);
+        }
+
+        try
+        {
+            // when - deleting by directory prefix must start at target/ and never descend into sibling/
+            var deleted = await storage.DeleteAllAsync(new BlobQuery(ContainerName, "target/"), AbortToken);
+            var missingDeleted = await storage.DeleteAllAsync(
+                new BlobQuery(ContainerName, "missing/nested/"),
+                AbortToken
+            );
+
+            // then
+            deleted.Should().Be(2);
+            missingDeleted.Should().Be(0);
+            (await storage.ExistsAsync(targetA, AbortToken)).Should().BeFalse();
+            (await storage.ExistsAsync(targetB, AbortToken)).Should().BeFalse();
+        }
+        finally
+        {
+            var restoreClient = await fixture.Pool.AcquireAsync(AbortToken);
+            try
+            {
+                restoreClient.ChangePermissions(siblingDir, 755);
+            }
+            finally
+            {
+                await fixture.Pool.ReleaseAsync(restoreClient);
+            }
+        }
+
+        (await storage.GetBlobContentAsync(sibling, AbortToken)).Should().Be("c");
+    }
+
     #endregion
 
     private SshBlobStorage _CreateStorage(SftpClientPool pool, SshBlobStorageOptions options)

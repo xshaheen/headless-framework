@@ -174,4 +174,75 @@ public sealed class TusFileSystemCapacityTests : TestBase
             .Should()
             .NotContain(static path => !Path.GetFileName(path).StartsWith(".write-probe-", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public async Task should_seed_owed_bytes_once_and_track_subsequent_operations_incrementally()
+    {
+        // given - a pre-existing unfinished upload on disk created before the first capacity check
+        var store = _Store();
+        var preExistingId = await store.CreateFileAsync(200, string.Empty, AbortToken);
+
+        // when - first reserve triggers the one-time cold-start scan (1000 free - 200 owed - 100 floor = 700 available)
+        var context1 = new DefaultHttpContext();
+        _accessor.HttpContext = context1;
+        (await _ReserveAsync(store, context1, 701)).Should().NotBeNull();
+        (await _ReserveAsync(store, context1, 300)).Should().BeNull();
+        var declaredId = await store.CreateFileAsync(300, string.Empty, AbortToken);
+        _accessor.HttpContext = null;
+
+        // deferred-length upload reserving 200 bytes (remaining available: 200)
+        var context2 = new DefaultHttpContext();
+        _accessor.HttpContext = context2;
+        (await _ReserveAsync(store, context2, 200)).Should().BeNull();
+        var deferredId = await store.CreateFileAsync(-1, string.Empty, AbortToken);
+        _accessor.HttpContext = null;
+
+        // then - 200 preExisting + 300 declared + 200 deferred = 700 owed; only 200 fits
+        (await _ReserveAsync(store, new DefaultHttpContext(), 201)).Should().NotBeNull();
+
+        // when - append 150 bytes to declaredId (free drops by 150, owed drops by 150 -> available unchanged at 200)
+        await using (var body = new MemoryStream(new byte[150]))
+        {
+            await store.AppendDataAsync(declaredId, body, AbortToken);
+        }
+
+        _free -= 150;
+        (await _ReserveAsync(store, new DefaultHttpContext(), 201)).Should().NotBeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 200)).Should().BeNull();
+
+        // when - deferred upload declares a smaller final length (100 instead of 200 reserved -> 100 freed)
+        await store.SetUploadLengthAsync(deferredId, 100, AbortToken);
+
+        // when - pre-existing upload is deleted (200 owed freed)
+        await store.DeleteFileAsync(preExistingId, AbortToken);
+
+        // then - remaining owed: 150 (declaredId) + 100 (deferredId) = 250; free = 850, floor = 100 -> 500 available
+        // (note: the earlier 200 reservation on an unattached DefaultHttpContext is still pending until disposed)
+        // Only the single initial scan ran across all reserve calls.
+        store.OwedScanCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_update_tracked_owed_bytes_for_pipe_appends_and_finished_uploads()
+    {
+        // given - store seeded and an upload of 400 bytes created under a reservation
+        var store = _Store();
+        var context = new DefaultHttpContext();
+        _accessor.HttpContext = context;
+        (await _ReserveAsync(store, context, 400)).Should().BeNull();
+        var fileId = await store.CreateFileAsync(400, string.Empty, AbortToken);
+        _accessor.HttpContext = null;
+
+        // when - finish the upload via PipeReader
+        var pipe = new System.IO.Pipelines.Pipe();
+        await pipe.Writer.WriteAsync(new byte[400], AbortToken);
+        await pipe.Writer.CompleteAsync();
+        await store.AppendDataAsync(fileId, pipe.Reader, AbortToken);
+        _free -= 400;
+
+        // then - finished upload owes 0 bytes (600 free - 100 floor = 500 available)
+        (await _ReserveAsync(store, new DefaultHttpContext(), 501)).Should().NotBeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 500)).Should().BeNull();
+        store.OwedScanCount.Should().Be(1);
+    }
 }

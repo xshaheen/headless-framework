@@ -123,20 +123,44 @@ public sealed partial class TusFileSystemStore
     /// <exception cref="TusStoreException">Thrown when the upload does not exist.</exception>
     public async Task<long> AppendDataAsync(string fileId, Stream stream, CancellationToken cancellationToken)
     {
-        var store = _Current();
+        var folder = _CurrentFolder(create: false);
+        var store = _StoreFor(folder);
         await _ThrowIfMissingAsync(store, fileId, cancellationToken).ConfigureAwait(false);
 
-        return await store.AppendDataAsync(fileId, stream, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var written = await store.AppendDataAsync(fileId, stream, cancellationToken).ConfigureAwait(false);
+            _RecordAppendedBytes(folder, fileId, written);
+
+            return written;
+        }
+        catch
+        {
+            _SyncOffsetFromDisk(folder, fileId);
+            throw;
+        }
     }
 
     /// <inheritdoc />
     /// <exception cref="TusStoreException">Thrown when the upload does not exist.</exception>
     public async Task<long> AppendDataAsync(string fileId, PipeReader pipeReader, CancellationToken cancellationToken)
     {
-        var store = _Current();
+        var folder = _CurrentFolder(create: false);
+        var store = _StoreFor(folder);
         await _ThrowIfMissingAsync(store, fileId, cancellationToken).ConfigureAwait(false);
 
-        return await store.AppendDataAsync(fileId, pipeReader, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var written = await store.AppendDataAsync(fileId, pipeReader, cancellationToken).ConfigureAwait(false);
+            _RecordAppendedBytes(folder, fileId, written);
+
+            return written;
+        }
+        catch
+        {
+            _SyncOffsetFromDisk(folder, fileId);
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -197,7 +221,8 @@ public sealed partial class TusFileSystemStore
     /// </exception>
     public async Task SetUploadLengthAsync(string fileId, long uploadLength, CancellationToken cancellationToken)
     {
-        var store = _Current();
+        var folder = _CurrentFolder(create: false);
+        var store = _StoreFor(folder);
 
         // tusdotnet's HTTP checks cover a client; these cover a direct caller, and keep a deferred length declarable.
         if (await store.GetUploadLengthAsync(fileId, cancellationToken).ConfigureAwait(false) is { } current)
@@ -228,6 +253,7 @@ public sealed partial class TusFileSystemStore
         }
 
         await store.SetUploadLengthAsync(fileId, uploadLength, cancellationToken).ConfigureAwait(false);
+        _RecordUploadLengthSet(folder, fileId, uploadLength, offset);
     }
 
     #endregion
@@ -400,5 +426,6 @@ public sealed partial class TusFileSystemStore
         // Last: tusdotnet removes the data file first, so a delete that stops part-way leaves this claim, and the
         // next pass finds it and removes what is left.
         File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RemovingExtension));
+        _RecordUploadRemoved(folder, fileId);
     }
 }
