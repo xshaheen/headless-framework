@@ -225,6 +225,7 @@ Headless.Sql.SqlServer
 Headless.Sql.Sqlite
 Headless.Testing
 Headless.Testing.AspNetCore
+Headless.Testing.Database
 Headless.Testing.Testcontainers
 Headless.Tus
 Headless.Tus.Azure

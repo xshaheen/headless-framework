@@ -148,7 +148,6 @@
     <PackageVersion Include="Polly.Extensions" Version="8.9.1" />
     <PackageVersion Include="Polly.RateLimiting" Version="8.9.1" />
     <PackageVersion Include="RabbitMQ.Client" Version="7.3.0" />
-    <PackageVersion Include="Respawn" Version="7.0.0" />
     <PackageVersion Include="Scalar.AspNetCore" Version="3.5.0" />
     <!-- Transitive via WireMock.Net.Minimal; pinned to the patched release for GHSA-24c8-4792-22hx (NU1903) -->
     <PackageVersion Include="Scriban.Signed" Version="7.6.1" />
