@@ -190,7 +190,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Emails | `AddHeadlessEmails` | `UseAwsSes`، `UseAzure`، `UseMailkit`، `UseDevelopment`، `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`، `UseAwsSns`، `UseInfobip`، `UseCequens`، `UseConnekio`، `UseVictoryLink`، `UseVodafone`، `UseDevelopment` |
 | Push notifications | `AddHeadlessPushNotifications` | `UseFirebase`، `UseApns`، `UseWebPush`، `UseDevelopment`، `UseNoop` |
-| Distributed locks | `AddHeadlessDistributedLocks` | `UseInMemory`، `UseRedis`، `UsePostgreSql`، `UseSqlServer` |
+| Distributed locks | `AddHeadlessDistributedLocks` | `UseInMemory`، `UseRedis`، `UsePostgreSql`، `UseSqlServer` (أو للـ `unit.TransactionLocks` لوحده: `AddHeadlessPostgreSqlTransactionLocks`، `AddHeadlessSqlServerTransactionLocks`) |
 | Node membership | `AddHeadlessCoordination` | `UseRedis`، `UsePostgreSql`، `UseSqlServer` |
 | Sequences | `AddHeadlessSequences` | `UsePostgreSql`، `UseSqlServer` |
 | Arabic search | `AddHeadlessSearch` | `UsePostgreSql` |

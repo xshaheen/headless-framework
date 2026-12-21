@@ -805,6 +805,80 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         (await _TryContendAsync(third)).Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_enforce_transaction_locks_when_registered_standalone_alongside_in_memory_lease_provider()
+    {
+        // given — InMemory owns IDistributedLock; SQL Server provides only unit.TransactionLocks
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
+        services.AddHeadlessSqlServerTransactionLocks();
+        services.AddUnitOfWork();
+
+        await using var provider = services.BuildServiceProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var leaseLock = provider.GetRequiredService<IDistributedLock>();
+        var resource = _CreateResourceName();
+
+        // IDistributedLock still resolves to the InMemory provider, not SQL Server's connection-scoped provider
+        leaseLock.Should().BeOfType<DistributedLock>();
+
+        await using var readerConnection = new SqlConnection(fixture.ConnectionString);
+        await using var writerConnection = new SqlConnection(fixture.ConnectionString);
+        await using var reader = await factory.BeginAsync(readerConnection, AbortToken);
+        await using var writer = await factory.BeginAsync(writerConnection, AbortToken);
+
+        // when — a Read holder in one unit blocks a Write acquirer in a second unit until the first commits
+        await reader.TransactionLocks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+        var writerAcquire = writer
+            .TransactionLocks.AcquireAsync(resource, TimeSpan.FromSeconds(10), AbortToken)
+            .AsTask();
+        await _WaitUntilWaitingOnApplicationLockAsync(writerConnection);
+
+        // then
+        writerAcquire.IsCompleted.Should().BeFalse();
+
+        await reader.CompleteAsync(AbortToken);
+        var writerHandle = await writerAcquire;
+        writerHandle.Should().Be(new TransactionLockHandle(resource));
+        await writer.CompleteAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_interoperate_between_use_sql_server_host_and_standalone_transaction_locks_host()
+    {
+        // given — rolling deployment: host A uses UseSqlServer; host B uses InMemory + standalone
+        await using var fullProvider = _BuildProvider();
+        var fullFactory = fullProvider.GetRequiredService<IUnitOfWorkFactory>();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
+        services.AddHeadlessSqlServerTransactionLocks();
+        services.AddUnitOfWork();
+
+        await using var standaloneProvider = services.BuildServiceProvider();
+        var standaloneFactory = standaloneProvider.GetRequiredService<IUnitOfWorkFactory>();
+        var resource = _CreateResourceName();
+
+        await using var holderConnection = new SqlConnection(fixture.ConnectionString);
+        await using var holder = await fullFactory.BeginAsync(holderConnection, AbortToken);
+        await holder.TransactionLocks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+
+        await using var contenderConnection = new SqlConnection(fixture.ConnectionString);
+        await using var contender = await standaloneFactory.BeginAsync(contenderConnection, AbortToken);
+
+        // when / then — standalone host contends on the exact same key until the UseSqlServer host rolls back
+        (await contender.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken)).Should().BeNull();
+
+        await holder.RollbackAsync();
+
+        (await contender.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken))
+            .Should()
+            .Be(new TransactionLockHandle(resource));
+        await contender.CompleteAsync(AbortToken);
+    }
+
     private static (string First, string Second) _CreateOrderedPair()
     {
         var prefix = "uow-transaction-lock-set:" + Guid.NewGuid() + ":";

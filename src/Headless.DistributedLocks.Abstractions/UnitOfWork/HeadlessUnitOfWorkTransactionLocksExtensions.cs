@@ -13,7 +13,8 @@ namespace Headless.UnitOfWork;
 public static class HeadlessUnitOfWorkTransactionLocksExtensions
 {
     private const string _NotRegisteredMessage =
-        "No transaction-scoped lock provider is registered for this unit of work. Configure "
+        "No transaction-scoped lock provider is registered for this unit of work. Call "
+        + "AddHeadlessPostgreSqlTransactionLocks or AddHeadlessSqlServerTransactionLocks, or configure "
         + "AddHeadlessDistributedLocks with UsePostgreSql or UseSqlServer; the Redis and InMemory providers hold "
         + "no transaction to scope a lock to.";
 

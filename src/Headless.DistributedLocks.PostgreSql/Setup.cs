@@ -17,12 +17,81 @@ using Npgsql;
 namespace Headless.DistributedLocks;
 
 /// <summary>
-/// Provides extension members on <see cref="HeadlessDistributedLocksSetupBuilder"/> to configure the
-/// PostgreSQL advisory-lock distributed-lock provider.
+/// Provides extension members to configure the PostgreSQL advisory-lock distributed-lock provider
+/// (<see cref="HeadlessDistributedLocksSetupBuilder"/>) and standalone transaction-scoped unit-of-work locks
+/// (<see cref="IServiceCollection"/>).
 /// </summary>
 [PublicAPI]
+[SuppressMessage(
+    "Naming",
+    "CA1708:Identifiers should differ by more than case",
+    Justification = "C# 14 extension member blocks emit compiler-generated marker members differing only by case."
+)]
 public static class SetupDistributedLocksPostgreSql
 {
+    extension(IServiceCollection services)
+    {
+        /// <summary>
+        /// Registers the PostgreSQL <c>unit.TransactionLocks</c> feature (<see cref="IUnitOfWorkTransactionLocks"/>)
+        /// without making PostgreSQL the host's <see cref="IDistributedLock"/> provider.
+        /// </summary>
+        /// <remarks>
+        /// Use this when the host runs another <see cref="IDistributedLock"/> provider (such as Redis or InMemory) or
+        /// none at all, and needs transaction-scoped PostgreSQL advisory locks on its units of work. It registers no
+        /// connection pool, no release signal, and no fence-sequence schema contribution. Safe to call alongside
+        /// <c>UsePostgreSql</c> in either order (keeps one singleton feature and shares any
+        /// <see cref="PostgreSqlDistributedLockOptions.KeyPrefix"/> configured on the provider). Throws
+        /// <see cref="InvalidOperationException"/> if another <see cref="IUnitOfWorkTransactionLocks"/> provider (such
+        /// as SQL Server) is already registered.
+        /// </remarks>
+        /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
+        /// <exception cref="ArgumentNullException">
+        /// Thrown when <paramref name="services"/> is <see langword="null"/>.
+        /// </exception>
+        /// <exception cref="InvalidOperationException">
+        /// Thrown when a different <see cref="IUnitOfWorkTransactionLocks"/> implementation is already registered.
+        /// </exception>
+        public IServiceCollection AddHeadlessPostgreSqlTransactionLocks()
+        {
+            Argument.IsNotNull(services);
+
+            var existing = services.FirstOrDefault(static descriptor =>
+                !descriptor.IsKeyedService && descriptor.ServiceType == typeof(IUnitOfWorkTransactionLocks)
+            );
+
+            if (existing is not null)
+            {
+                if (existing.ImplementationType == typeof(PostgreSqlUnitOfWorkTransactionLocks))
+                {
+                    return services;
+                }
+
+                var registered = existing.ImplementationType?.Name
+                    ?? existing.ImplementationInstance?.GetType().Name
+                    ?? "a custom provider";
+
+                throw new InvalidOperationException(
+                    $"A transaction-scoped lock provider ({registered}) is already registered. Register only one "
+                        + "provider for unit.TransactionLocks."
+                );
+            }
+
+            // Validate the transaction-lock subset without adding PostgreSqlDistributedLockOptionsValidator, which
+            // requires a ConnectionString or DataSource that standalone transaction locks do not use.
+            services
+                .AddOptions<PostgreSqlDistributedLockOptions>()
+                .Validate(
+                    static options => !string.IsNullOrWhiteSpace(options.KeyPrefix),
+                    $"{nameof(PostgreSqlDistributedLockOptions)}.{nameof(PostgreSqlDistributedLockOptions.KeyPrefix)} must not be empty."
+                )
+                .ValidateOnStart();
+
+            services.AddSingleton<IUnitOfWorkTransactionLocks, PostgreSqlUnitOfWorkTransactionLocks>();
+
+            return services;
+        }
+    }
+
     extension(HeadlessDistributedLocksSetupBuilder setup)
     {
         /// <summary>
@@ -268,7 +337,7 @@ public static class SetupDistributedLocksPostgreSql
         );
         // The unit-of-work feature behind unit.TransactionLocks; resolved by GetFeature on a host that also registered
         // a unit-of-work provider, inert otherwise.
-        services.TryAddSingleton<IUnitOfWorkTransactionLocks, PostgreSqlUnitOfWorkTransactionLocks>();
+        services.AddHeadlessPostgreSqlTransactionLocks();
         // Resolve from IOptions so any configuration binding of DistributedLockOptions (the
         // shared guardrail knobs) flows through to the provider rather than constructor defaults.
         services.TryAddSingleton<DistributedLockOptions>(sp =>

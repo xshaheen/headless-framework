@@ -15,14 +15,87 @@ using Microsoft.Extensions.Options;
 namespace Headless.DistributedLocks;
 
 /// <summary>
-/// Extension members on <see cref="HeadlessDistributedLocksSetupBuilder"/> that wire the SQL Server
-/// <c>sp_getapplock</c>-backed provider. Use one of the <c>UseSqlServer</c> overloads from within
-/// <c>AddHeadlessDistributedLocks</c> to register <see cref="IDistributedLock"/> and
-/// <see cref="IDistributedReadWriteLock"/> backed by SQL Server session-scoped application locks.
+/// Extension members that wire the SQL Server <c>sp_getapplock</c>-backed provider on
+/// <see cref="HeadlessDistributedLocksSetupBuilder"/> and standalone transaction-scoped unit-of-work locks on
+/// <see cref="IServiceCollection"/>.
 /// </summary>
 [PublicAPI]
+[SuppressMessage(
+    "Naming",
+    "CA1708:Identifiers should differ by more than case",
+    Justification = "C# 14 extension member blocks emit compiler-generated marker members differing only by case."
+)]
 public static class SetupDistributedLocksSqlServer
 {
+    extension(IServiceCollection services)
+    {
+        /// <summary>
+        /// Registers the SQL Server <c>unit.TransactionLocks</c> feature (<see cref="IUnitOfWorkTransactionLocks"/>)
+        /// without making SQL Server the host's <see cref="IDistributedLock"/> provider.
+        /// </summary>
+        /// <remarks>
+        /// Use this when the host runs another <see cref="IDistributedLock"/> provider (such as Redis or InMemory) or
+        /// none at all, and needs transaction-scoped SQL Server application locks on its units of work. It registers
+        /// no connection factory, no release signal, and no fence-sequence schema contribution. Safe to call alongside
+        /// <c>UseSqlServer</c> in either order (keeps one singleton feature and shares any
+        /// <see cref="SqlServerDistributedLockOptions.KeyPrefix"/> and
+        /// <see cref="SqlServerDistributedLockOptions.CommandTimeout"/> configured on the provider). Throws
+        /// <see cref="InvalidOperationException"/> if another <see cref="IUnitOfWorkTransactionLocks"/> provider (such
+        /// as PostgreSQL) is already registered.
+        /// </remarks>
+        /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
+        /// <exception cref="ArgumentNullException">
+        /// Thrown when <paramref name="services"/> is <see langword="null"/>.
+        /// </exception>
+        /// <exception cref="InvalidOperationException">
+        /// Thrown when a different <see cref="IUnitOfWorkTransactionLocks"/> implementation is already registered.
+        /// </exception>
+        public IServiceCollection AddHeadlessSqlServerTransactionLocks()
+        {
+            Argument.IsNotNull(services);
+
+            var existing = services.FirstOrDefault(static descriptor =>
+                !descriptor.IsKeyedService && descriptor.ServiceType == typeof(IUnitOfWorkTransactionLocks)
+            );
+
+            if (existing is not null)
+            {
+                if (existing.ImplementationType == typeof(SqlServerUnitOfWorkTransactionLocks))
+                {
+                    return services;
+                }
+
+                var registered = existing.ImplementationType?.Name
+                    ?? existing.ImplementationInstance?.GetType().Name
+                    ?? "a custom provider";
+
+                throw new InvalidOperationException(
+                    $"A transaction-scoped lock provider ({registered}) is already registered. Register only one "
+                        + "provider for unit.TransactionLocks."
+                );
+            }
+
+            // Validate the transaction-lock subset without adding SqlServerDistributedLockOptionsValidator, which
+            // requires a ConnectionString that standalone transaction locks do not use.
+            services
+                .AddOptions<SqlServerDistributedLockOptions>()
+                .Validate(
+                    static options => !string.IsNullOrWhiteSpace(options.KeyPrefix),
+                    $"{nameof(SqlServerDistributedLockOptions)}.{nameof(SqlServerDistributedLockOptions.KeyPrefix)} must not be empty."
+                )
+                .Validate(
+                    static options =>
+                        options.CommandTimeout > TimeSpan.Zero && options.CommandTimeout <= TimeSpan.FromMinutes(10),
+                    $"{nameof(SqlServerDistributedLockOptions)}.{nameof(SqlServerDistributedLockOptions.CommandTimeout)} must be greater than zero and at most 10 minutes."
+                )
+                .ValidateOnStart();
+
+            services.AddSingleton<IUnitOfWorkTransactionLocks, SqlServerUnitOfWorkTransactionLocks>();
+
+            return services;
+        }
+    }
+
     extension(HeadlessDistributedLocksSetupBuilder setup)
     {
         /// <summary>
@@ -195,7 +268,7 @@ public static class SetupDistributedLocksSqlServer
         );
         // The unit-of-work feature behind unit.TransactionLocks; resolved by GetFeature on a host that also registered
         // a unit-of-work provider, inert otherwise.
-        services.TryAddSingleton<IUnitOfWorkTransactionLocks, SqlServerUnitOfWorkTransactionLocks>();
+        services.AddHeadlessSqlServerTransactionLocks();
         // The contribution factory reads options at first resolution, so EnableFencing keeps its contract: false
         // means the host never verifies the fence sequence, which nothing then reads.
         services.AddHeadlessSchemaContribution(sp =>
