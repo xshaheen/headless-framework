@@ -159,6 +159,48 @@ public sealed class InMemoryCacheConfigurationSchemaTests
             );
     }
 
+    [Fact]
+    public void should_bind_max_memory_size_and_default_entry_options_from_configuration_and_tolerate_missing_configuration()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:Caching:InMemory:MaxMemorySize"] = "1048576",
+                    ["Headless:Caching:InMemory:DefaultEntryOptions:Duration"] = "00:10:00",
+                    ["Headless:Caching:InMemory:DefaultEntryOptions:IsFailSafeEnabled"] = "true",
+                }
+            )
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessCaching(static setup => setup.UseInMemory());
+
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<InMemoryCacheOptions>>().Value;
+        options.MaxMemorySize.Should().Be(1_048_576);
+        options.DefaultEntryOptions.Should().NotBeNull();
+        options.DefaultEntryOptions!.Value.Duration.Should().Be(TimeSpan.FromMinutes(10));
+        options.DefaultEntryOptions.Value.IsFailSafeEnabled.Should().BeTrue();
+
+        var bareServices = new ServiceCollection();
+        bareServices.AddHeadlessCaching(static setup => setup.UseInMemory());
+
+        using var bareProvider = bareServices.BuildServiceProvider();
+        bareProvider.GetRequiredService<IOptions<InMemoryCacheOptions>>().Value.MaxItems.Should().Be(10000);
+
+        var bareTierServices = new ServiceCollection();
+        bareTierServices.AddHeadlessCaching(static setup =>
+        {
+            setup.AddMemoryTier();
+            setup.RegisterDefaultProvider(CacheConstants.HybridCacheProvider, static _ => { });
+        });
+
+        using var bareTierProvider = bareTierServices.BuildServiceProvider();
+        bareTierProvider.GetRequiredService<IOptions<InMemoryCacheOptions>>().Value.MaxItems.Should().Be(10000);
+    }
+
     private static string _FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

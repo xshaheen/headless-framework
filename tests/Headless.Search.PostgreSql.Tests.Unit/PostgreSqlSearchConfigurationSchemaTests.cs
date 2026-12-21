@@ -132,6 +132,19 @@ public sealed class PostgreSqlSearchConfigurationSchemaTests
             .Contain(static failure => failure.Contains("Headless:Search:PostgreSql:Schema", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void should_throw_when_parameterless_use_postgresql_has_neither_section_nor_shared_connection()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessSearch(static setup => setup.UsePostgreSql());
+
+        using var provider = services.BuildServiceProvider();
+        var act = () => provider.GetRequiredService<IOptions<PostgreSqlSearchOptions>>().Value;
+
+        act.Should().Throw<InvalidOperationException>();
+    }
+
     private static string _FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

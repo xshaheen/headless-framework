@@ -120,10 +120,6 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(options => options.K
 
 `UseRedis()` and `AddRedisTier()` bind `Headless:Caching:Redis` (`RedisCacheOptions.SectionPath`); named `UseRedis()` binds `Headless:Caching:Redis:{name}` without inheriting defaults. Every shape, the parameterless and `IConfiguration` ones included, uses the registered `IConnectionMultiplexer` when `ConnectionMultiplexer` is unset. Set it in code to give one cache its own connection. Options validation fails at startup when neither exists. The setup never creates a multiplexer.
 
-### Configuration
-
-Canonical section `Headless:Caching:Redis` (`RedisCacheOptions.SectionPath`; named instances bind `Headless:Caching:Redis:{name}`). Ships a generated `ConfigurationSchema.json` for IDE completion.
-
 **Verify:** the readiness health check `cache-redis` (tags `ready`, `headless`, `redis`) reports Redis reachable; a named instance adds `cache-redis-{name}`. See [Health checks](../utilities.md#health-checks).
 
 Named instances, each with its own multiplexer and prefix; the setup still needs exactly one default `Use*`:
@@ -168,7 +164,7 @@ builder.Services.AddHeadlessCaching(setup =>
 
 ### Configuration
 
-Canonical section `Headless:Caching:InMemory` (`InMemoryCacheOptions.SectionPath`; named instances bind `Headless:Caching:InMemory:{name}` via parameterless `UseInMemory()`). Ships a generated `ConfigurationSchema.json` for IDE completion.
+Canonical section `Headless:Caching:Redis` (`RedisCacheOptions.SectionPath`; named instances bind `Headless:Caching:Redis:{name}` via parameterless `UseRedis()`). Ships a generated `ConfigurationSchema.json` for IDE completion.
 
 | Option | Default | Description |
 | --- | --- | --- |

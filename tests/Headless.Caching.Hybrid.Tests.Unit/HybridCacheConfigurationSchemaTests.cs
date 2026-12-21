@@ -157,6 +157,44 @@ public sealed class HybridCacheConfigurationSchemaTests
             );
     }
 
+    [Fact]
+    public void should_bind_instance_id_from_configuration_and_tolerate_missing_configuration()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:Caching:Hybrid:InstanceId"] = "node-01",
+                }
+            )
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessCaching(static setup =>
+        {
+            setup.UseHybrid();
+            setup.UseSingleInstanceBackplane();
+        });
+
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<IOptions<HybridCacheOptions>>().Value.InstanceId.Should().Be("node-01");
+
+        var bareServices = new ServiceCollection();
+        bareServices.AddLogging();
+        bareServices.AddHeadlessCaching(static setup =>
+        {
+            setup.UseHybrid();
+            setup.UseSingleInstanceBackplane();
+        });
+
+        using var bareProvider = bareServices.BuildServiceProvider();
+        var bareOptions = bareProvider.GetRequiredService<IOptions<HybridCacheOptions>>().Value;
+        bareOptions.DefaultLocalExpiration.Should().Be(TimeSpan.FromMinutes(5));
+        bareOptions.InstanceId.Should().BeNull();
+    }
+
     private static string _FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

@@ -93,6 +93,16 @@ public sealed class CouchbaseConfigurationSchemaTests
             .Contain(static failure => failure.Contains("Headless:Couchbase:MaxRetries", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void should_tolerate_missing_configuration_on_parameterless_add_headless_couchbase()
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessCouchbase();
+
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<IOptions<CouchbaseManagerOptions>>().Value.MaxRetries.Should().Be(3);
+    }
+
     private static string _FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

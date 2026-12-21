@@ -113,6 +113,21 @@ public sealed class CachingDistributedLocksConfigurationSchemaTests
             );
     }
 
+    [Fact]
+    public void should_tolerate_missing_configuration_on_parameterless_use_distributed_factory_lock()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(Substitute.For<IDistributedLock>());
+        services.AddHeadlessCaching(static setup =>
+        {
+            setup.RegisterDefaultProvider(CacheConstants.MemoryCacheProvider, static _ => { });
+            setup.UseDistributedFactoryLock();
+        });
+
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<CacheFactoryLockOptions>().ResourcePrefix.Should().Be("cache:factory:");
+    }
+
     private static string _FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
