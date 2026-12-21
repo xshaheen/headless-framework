@@ -36,7 +36,7 @@ public sealed class ObjectToInferredTypesJsonConverter : JsonConverter<object?>
             JsonTokenType.Number when reader.TryGetInt64(out var l) => l,
             JsonTokenType.Number => _ReadNonInteger(ref reader),
             JsonTokenType.String => reader.GetString(),
-            _ => JsonDocument.ParseValue(ref reader).RootElement.Clone(),
+            _ => JsonElement.ParseValue(ref reader),
         };
     }
 

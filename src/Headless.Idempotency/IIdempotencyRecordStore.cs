@@ -52,25 +52,28 @@ public interface IIdempotencyRecordStore
     void ValidateEnlistment(IUnitOfWork unitOfWork);
 
     /// <summary>
-    /// Locks the record for update, inserting it first when absent, and returns it. Never raises a unique-key
-    /// violation, even when concurrent callers insert the same key: a losing insert waits for and then locks the
-    /// winner's row.
+    /// Admits a new record in one step when absent, or locks and returns the existing record unchanged. Never raises a
+    /// unique-key violation, even when concurrent callers insert the same key: a losing insert waits for and then locks
+    /// the winner's row.
     /// </summary>
     /// <remarks>
-    /// An inserted row is <see cref="IdempotencyRecordStatus.Pending" /> with <paramref name="fingerprint" />, no
-    /// generation or lease, no result, and <c>retention_until</c> at the database clock plus
+    /// An inserted row is already admitted: <see cref="IdempotencyRecordStatus.Pending" /> with
+    /// <paramref name="fingerprint" />, a newly drawn generation, a lease expiring <paramref name="leaseDuration" />
+    /// after the database clock, no result, and <c>retention_until</c> at the database clock plus
     /// <paramref name="retention" />. An existing row is returned unchanged.
     /// </remarks>
     /// <param name="unitOfWork">The unit of work, already accepted by <see cref="ValidateEnlistment" />.</param>
     /// <param name="key">The record key.</param>
     /// <param name="fingerprint">The fingerprint an inserted row carries.</param>
+    /// <param name="leaseDuration">How long an inserted row's admitted attempt owns the key, from the database clock.</param>
     /// <param name="retention">The inserted row's retention from the database clock.</param>
     /// <param name="cancellationToken">Token used to cancel the database commands.</param>
-    /// <returns>The locked record.</returns>
-    ValueTask<IdempotencyRecordState> LockOrInsertAsync(
+    /// <returns>The inserted-and-admitted record (<see cref="IdempotencyRecordState.Inserted" /> is <see langword="true" />), or the locked existing record.</returns>
+    ValueTask<IdempotencyRecordState> LockOrAdmitAsync(
         IUnitOfWork unitOfWork,
         IdempotencyRecordKey key,
         IdempotencyFingerprint fingerprint,
+        TimeSpan leaseDuration,
         TimeSpan retention,
         CancellationToken cancellationToken = default
     );
@@ -118,10 +121,11 @@ public interface IIdempotencyRecordStore
     );
 
     /// <summary>
-    /// Stores the result on the record this transaction already locked and found held by
-    /// <paramref name="generation" />: state <see cref="IdempotencyRecordStatus.Completed" />, the result bytes and
-    /// contract, no lease expiry (the generation is kept), no recovery point, and retention extended. A record this
-    /// generation already completed is left as it is, so a repeat writes nothing; the caller refuses it from its own read.
+    /// Atomically verifies under the row's update-intent lock that <paramref name="generation" /> still holds a live
+    /// lease and stores the result: state <see cref="IdempotencyRecordStatus.Completed" />, the result bytes and
+    /// contract, no lease expiry (the generation is kept), no recovery point, and retention extended. Throws
+    /// <see cref="StaleAdmissionException" /> and writes nothing when the attempt no longer owns the key (including a
+    /// second completion by the same generation).
     /// </summary>
     /// <param name="unitOfWork">The unit of work, already accepted by <see cref="ValidateEnlistment" />.</param>
     /// <param name="key">The record key.</param>
@@ -131,6 +135,7 @@ public interface IIdempotencyRecordStore
     /// <param name="retention">The retention to extend to, from the database clock.</param>
     /// <param name="cancellationToken">Token used to cancel the database command.</param>
     /// <returns>A task that completes when the row is written.</returns>
+    /// <exception cref="StaleAdmissionException">The attempt no longer owns the key.</exception>
     ValueTask CompleteAsync(
         IUnitOfWork unitOfWork,
         IdempotencyRecordKey key,
@@ -142,18 +147,18 @@ public interface IIdempotencyRecordStore
     );
 
     /// <summary>
-    /// Frees the record this transaction already locked and found held by <paramref name="generation" /> for the next
-    /// admission: state <see cref="IdempotencyRecordStatus.Pending" /> with no generation or lease, the recovery point
-    /// kept, and retention extended. A record this generation already released is left as it is, so a repeat writes
-    /// nothing.
+    /// Atomically verifies under the row's update-intent lock that <paramref name="generation" /> still holds a live
+    /// lease and frees the record for the next admission: state <see cref="IdempotencyRecordStatus.Pending" /> with no
+    /// active lease, the recovery point kept, and retention extended. A record this generation already released reports
+    /// <see cref="IdempotentLeaseStatus.Released" /> and writes nothing; any other refusal reports why and writes nothing.
     /// </summary>
     /// <param name="unitOfWork">The unit of work, already accepted by <see cref="ValidateEnlistment" />.</param>
     /// <param name="key">The record key.</param>
     /// <param name="generation">The releasing attempt's generation.</param>
     /// <param name="retention">The retention to extend to, from the database clock.</param>
     /// <param name="cancellationToken">Token used to cancel the database command.</param>
-    /// <returns>A task that completes when the row is written.</returns>
-    ValueTask ReleaseAsync(
+    /// <returns><see cref="IdempotentLeaseStatus.Released" /> on success or repeat, or why the release was refused.</returns>
+    ValueTask<IdempotentLeaseStatus> ReleaseAsync(
         IUnitOfWork unitOfWork,
         IdempotencyRecordKey key,
         long generation,
@@ -162,8 +167,9 @@ public interface IIdempotencyRecordStore
     );
 
     /// <summary>
-    /// Replaces the recovery point on the record this transaction already locked and found held by
-    /// <paramref name="generation" />. Nothing else on the row changes.
+    /// Atomically verifies under the row's update-intent lock that <paramref name="generation" /> still holds a live
+    /// lease and replaces the recovery point. Nothing else on the row changes. Throws
+    /// <see cref="StaleAdmissionException" /> and writes nothing when the attempt no longer owns the key.
     /// </summary>
     /// <param name="unitOfWork">The unit of work, already accepted by <see cref="ValidateEnlistment" />.</param>
     /// <param name="key">The record key.</param>
@@ -173,6 +179,7 @@ public interface IIdempotencyRecordStore
     /// <param name="contract">The state's contract tag.</param>
     /// <param name="cancellationToken">Token used to cancel the database command.</param>
     /// <returns>A task that completes when the row is written.</returns>
+    /// <exception cref="StaleAdmissionException">The attempt no longer owns the key.</exception>
     ValueTask SetRecoveryPointAsync(
         IUnitOfWork unitOfWork,
         IdempotencyRecordKey key,

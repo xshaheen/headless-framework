@@ -74,12 +74,12 @@ internal sealed class IdempotencyTestContext
             Inserted: true,
             IdempotencyRecordStatus.Pending,
             Fingerprint,
-            Generation: null,
-            LeaseExpiresAt: null,
+            Generation,
+            ExpiresAt,
             Result: null,
             ExpiresAt.AddDays(1),
             IsRetentionElapsed: false,
-            IsLeaseLive: false
+            IsLeaseLive: true
         );
     }
 

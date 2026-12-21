@@ -195,6 +195,61 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_expired_evicted_and_superseded_release_and_completion_with_matching_statuses()
+    {
+        var time = new FakeTimeProvider();
+        await using var services = _CreateServices(time);
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var cache = services.GetRequiredService<ICache>();
+
+        // Expired without takeover: CompleteAsync throws Expired, ReleaseAsync returns Expired.
+        var expiredKey = _Key();
+        var expired = await operations.AdmitAsync(
+            expiredKey,
+            _Fingerprint,
+            leaseDuration: TimeSpan.FromSeconds(1),
+            retention: _Retention,
+            cancellationToken: AbortToken
+        );
+        time.Advance(TimeSpan.FromSeconds(1.2));
+
+        var completeExpired = async () =>
+            await operations.CompleteAsync(expired, _Bytes("late"), _Contract, cancellationToken: AbortToken);
+        (await completeExpired.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Expired);
+        (await operations.ReleaseAsync(expired, AbortToken)).Should().Be(IdempotentLeaseStatus.Expired);
+
+        // Takeover then release: the superseded attempt sees Stale on CompleteAsync, SetRecoveryPointAsync, and ReleaseAsync.
+        var takeover = await _AdmitAsync(operations, expiredKey);
+        takeover.IsTakeover.Should().BeTrue();
+        (await operations.ReleaseAsync(takeover, AbortToken)).Should().Be(IdempotentLeaseStatus.Released);
+
+        var completeSuperseded = async () =>
+            await operations.CompleteAsync(expired, _Bytes("zombie"), _Contract, cancellationToken: AbortToken);
+        (await completeSuperseded.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Stale);
+
+        var pointSuperseded = async () =>
+            await operations.SetRecoveryPointAsync(expired, "zombie", _Bytes("z"), _Contract, AbortToken);
+        (await pointSuperseded.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Stale);
+
+        (await operations.ReleaseAsync(expired, AbortToken)).Should().Be(IdempotentLeaseStatus.Stale);
+
+        // Evicted: ReleaseAsync returns Stale.
+        var evictedKey = _Key();
+        var evicted = await _AdmitAsync(operations, evictedKey);
+        await cache.RemoveAsync(
+            CacheIdempotencyRecordStore.RecordKey(_Prefix, new IdempotencyRecordKey("", evictedKey)),
+            AbortToken
+        );
+        (await operations.ReleaseAsync(evicted, AbortToken)).Should().Be(IdempotentLeaseStatus.Stale);
+    }
+
+    [Fact]
     public async Task should_hand_a_takeover_the_last_point_and_clear_it_on_completion()
     {
         var time = new FakeTimeProvider();

@@ -128,6 +128,24 @@ public sealed class ObjectToInferredTypesJsonConverterTests
         // then
         result.Should().NotBeNull();
         result.Should().BeOfType<JsonElement>();
+        ((JsonElement)result!).GetProperty("property").GetString().Should().Be("value");
+    }
+
+    [Fact]
+    public void should_convert_valid_array_type_to_standalone_json_element_when_object_to_types_converter()
+    {
+        // given
+        const string json = """[{"id":1,"tags":["a","b"]},{"id":2,"tags":[]}]""";
+
+        // when
+        var result = JsonSerializer.Deserialize<object?>(json, _jsonOptions);
+
+        // then
+        var element = result.Should().BeOfType<JsonElement>().Subject;
+        element.ValueKind.Should().Be(JsonValueKind.Array);
+        element.GetArrayLength().Should().Be(2);
+        element[0].GetProperty("id").GetInt32().Should().Be(1);
+        element[0].GetProperty("tags")[1].GetString().Should().Be("b");
     }
 
     [Fact]
