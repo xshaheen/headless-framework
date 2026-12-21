@@ -141,16 +141,7 @@ internal static class HtmlRenderingGuards
 
     public static int ValidateHeadingLevel(int level, string paramName)
     {
-        if (level is < 1 or > 4)
-        {
-            throw new ArgumentOutOfRangeException(
-                paramName,
-                level,
-                $"Parameter '{paramName}' must be between 1 and 4."
-            );
-        }
-
-        return level;
+        return Argument.IsInclusiveBetween(level, 1, 4, argumentParamName: paramName);
     }
 
     public static string ValidateImageSrc(string src, string paramName)

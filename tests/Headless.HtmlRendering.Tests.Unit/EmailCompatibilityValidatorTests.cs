@@ -198,4 +198,49 @@ public sealed class EmailCompatibilityValidatorTests : TestBase
         var failOnWarningsAct = () => warningsOnly.AssertCompatible(failOnWarnings: true);
         failOnWarningsAct.Should().Throw<EmailCompatibilityException>().WithMessage("*EMAIL012*");
     }
+
+    [Fact]
+    public void should_cover_validator_off_switches_and_remaining_url_and_link_edge_cases()
+    {
+        const string html = """
+            <html>
+            <head>
+                <link rel="alternate stylesheet" href="https://example.com/alt.css" />
+            </head>
+            <body>
+                <a href="https://example.com/line&#10;break">Control href</a>
+                <img src="http://example.com/photo.png" />
+                <img src="https://example.com/icon.svg?v=2#top" alt="Logo" />
+                <img src="data:text/html,hi" alt="Bad data" />
+                <img src="ftp://example.com/file.png" alt="Unsupported scheme" />
+                <img src="https://example.com/ctrl&#10;.png" alt="Control src" />
+            </body>
+            </html>
+            """;
+
+        var defaultReport = EmailCompatibilityValidator.Validate(html);
+        defaultReport
+            .Errors.Where(i => string.Equals(i.Code, "EMAIL005", StringComparison.Ordinal))
+            .Should()
+            .HaveCount(4);
+        defaultReport.Errors.Should().ContainSingle(i => i.Code == "EMAIL007");
+        defaultReport.Warnings.Should().ContainSingle(i => i.Code == "EMAIL006");
+        defaultReport.Warnings.Should().ContainSingle(i => i.Code == "EMAIL008");
+        defaultReport.Warnings.Should().ContainSingle(i => i.Code == "EMAIL014");
+
+        var relaxed = EmailCompatibilityValidator.Validate(
+            $"<html><body><img src=\"http://example.com/photo.png\" /><p>{new string('a', 110_000)}</p></body></html>",
+            new EmailCompatibilityOptions
+            {
+                MaxHtmlBytes = 0,
+                WarnHtmlBytes = 0,
+                RequireImageAlt = false,
+                RequireDocumentDirection = false,
+                RequireDocumentLanguage = false,
+                AllowHttpUrls = true,
+            }
+        );
+        relaxed.IsCompatible.Should().BeTrue();
+        relaxed.HasWarnings.Should().BeFalse();
+    }
 }

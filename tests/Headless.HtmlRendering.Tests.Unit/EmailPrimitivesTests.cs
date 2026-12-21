@@ -50,7 +50,26 @@ public sealed class EmailPrimitivesTests : TestBase
         rtlEmail
             .Html.Should()
             .Contain("<img src=\"https://example.com/assets/logo.png\" alt=\"Acme\" width=\"120\" height=\"32\"");
-        rtlEmail.Html.Should().Contain("align=\"right\"").And.Contain("align=\"left\"");
+        rtlEmail.Html.Should().Contain("valign=\"middle\"").And.Contain("vertical-align:middle;");
+        rtlEmail.Html.Should().Contain("color:#6b7280;");
+        // Key-value rows: RTL puts label on right with 45% width and divider, value on left wrapped in ValueLtr span
+        rtlEmail
+            .Html.Should()
+            .Contain("align=\"right\" valign=\"top\" width=\"45%\" style=\"padding:10px 14px;")
+            .And.Contain("border-bottom:1px solid #cbd5e1;width:45%;\">المجموع الفرعي</td>");
+        rtlEmail
+            .Html.Should()
+            .Contain(
+                "text-align:left;border-bottom:1px solid #cbd5e1;\"><span dir=\"ltr\" style=\"direction:ltr;unicode-bidi:isolate;\">1,200.00</span></td>"
+            );
+        // Emphasized final row has font-weight:700 and ShowDivider=false (no border-bottom)
+        rtlEmail
+            .Html.Should()
+            .Contain("font-weight:700;direction:rtl;text-align:right;width:45%;\">الإجمالي</td>")
+            .And.Contain(
+                "font-weight:700;direction:rtl;text-align:left;\"><span dir=\"ltr\" style=\"direction:ltr;unicode-bidi:isolate;\">1,368.50</span></td>"
+            );
+        // Code block isolates OTP payload as LTR monospace
         rtlEmail.Html.Should().Contain("direction:ltr;unicode-bidi:isolate;font-family:ui-monospace");
         rtlEmail.Html.Should().Contain("849201");
         rtlEmail.Html.Should().Contain("color:#0f766e;text-decoration:underline;");
@@ -59,9 +78,10 @@ public sealed class EmailPrimitivesTests : TestBase
         rtlEmail.PlainText.Should().NotContain("إيصال طلبك رقم ORD-2026-0042");
         rtlEmail.PlainText.Should().Contain("تأكيد الطلب");
         rtlEmail.PlainText.Should().Contain("مرحباً أحمد");
-        rtlEmail.PlainText.Should().Contain("ORD-2026-0042");
-        rtlEmail.PlainText.Should().Contain("1,368.50");
-        rtlEmail.PlainText.Should().Contain("849201");
+        rtlEmail.PlainText.Should().Contain("رقم الطلب\n\nORD-2026-0042");
+        rtlEmail.PlainText.Should().Contain("المجموع الفرعي\n1,200.00");
+        rtlEmail.PlainText.Should().Contain("الإجمالي\n1,368.50");
+        rtlEmail.PlainText.Should().Contain("رمز التأكيد\n\n849201");
         rtlEmail.PlainText.Should().Contain("عرض الإيصال (https://example.com/orders/42)");
         rtlEmail.PlainText.Should().Contain("support@example.com");
 
@@ -82,6 +102,13 @@ public sealed class EmailPrimitivesTests : TestBase
 
         ltrEmail.Html.Should().Contain("lang=\"en-US\"").And.Contain("dir=\"ltr\"");
         ltrEmail.Html.Should().Contain("<h1 dir=\"ltr\"");
+        // LTR flips key-value alignment: label left, value right
+        ltrEmail.Html.Should().Contain("direction:ltr;text-align:left;width:45%;\">Total</td>");
+        ltrEmail
+            .Html.Should()
+            .Contain(
+                "font-weight:700;direction:ltr;text-align:right;\"><span dir=\"ltr\" style=\"direction:ltr;unicode-bidi:isolate;\">1,368.50</span></td>"
+            );
         EmailCompatibilityValidator.AssertCompatible(ltrEmail.Html, failOnWarnings: true);
     }
 

@@ -240,5 +240,63 @@ public sealed class HtmlPlainTextTests : TestBase
             cancellationToken: AbortToken
         );
         withParams.PlainText.Should().Contain("Nour");
+
+        // Verify non-default HtmlPlainTextOptions flows through RenderEmailAsync
+        var noLinks = await renderer.RenderEmailAsync<WelcomeEmailTemplate, WelcomeEmailModel>(
+            new WelcomeEmailModel
+            {
+                Title = "Welcome",
+                Preheader = "Hidden",
+                RecipientName = "Nour",
+                AccountCode = "A1",
+                Balance = 10m,
+                ActionUrl = "https://example.com/go?a=1&b=2",
+                ActionText = "Open",
+            },
+            HtmlRenderOptions.ForCulture("en-US"),
+            new HtmlPlainTextOptions { PreserveLinks = false },
+            AbortToken
+        );
+        noLinks.PlainText.Should().Contain("Open").And.NotContain("https://example.com/go");
+
+        // Verify null dictionary check and cancellation propagation
+        var nullDict = () => renderer.RenderEmailAsync<MultiParamTemplate>(parameters: null!).AsTask();
+        await nullDict.Should().ThrowAsync<ArgumentNullException>();
+
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var canceled = () => renderer.RenderEmailAsync<ParameterlessDocTemplate>(cancellationToken: cts.Token).AsTask();
+        await canceled.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public void should_decode_encoded_query_params_and_handle_nested_ol_dl_cdata_and_table_breaks()
+    {
+        const string html = """
+            <p><a href="https://example.com/verify?a=1&amp;b=2">Verify</a></p>
+            <p><a href="https://example.com/verify?a=1&amp;b=2">https://example.com/verify?a=1&amp;b=2</a></p>
+            <p><a href="https://example.com/img-link"><img src="https://example.com/a.png" alt="" /></a></p>
+            <ol>
+                <li>Step 1
+                    <ol>
+                        <li>Sub 1</li>
+                        <li>Sub 2</li>
+                    </ol>
+                </li>
+            </ol>
+            <dl><dt>Term</dt><dd>Definition</dd></dl>
+            <table><tr><td>Line A<br />Line B</td></tr></table>
+            <![CDATA[Raw & literal]]>
+            """;
+
+        var plain = HtmlPlainText.Convert(html);
+
+        plain.Should().Contain("Verify (https://example.com/verify?a=1&b=2)");
+        plain.Should().Contain("\nhttps://example.com/verify?a=1&b=2\n");
+        plain.Should().Contain("\nhttps://example.com/img-link\n");
+        plain.Should().Contain("1. Step 1\n   1. Sub 1\n   2. Sub 2");
+        plain.Should().Contain("Term\nDefinition");
+        plain.Should().Contain("Line A\nLine B");
+        plain.Should().Contain("Raw & literal");
     }
 }
