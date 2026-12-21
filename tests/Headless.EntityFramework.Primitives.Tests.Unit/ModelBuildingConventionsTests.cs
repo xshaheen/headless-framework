@@ -119,6 +119,7 @@ public sealed class ModelBuildingConventionsTests : TestBase
         var amount = entityType!.FindProperty(nameof(PrimitiveConventionRow.Amount));
         var accountId = entityType.FindProperty(nameof(PrimitiveConventionRow.AccountId));
         var state = entityType.FindProperty(nameof(PrimitiveConventionRow.State));
+        var names = entityType.FindProperty(nameof(PrimitiveConventionRow.Names));
 
         amount!.GetPrecision().Should().Be(32);
         amount.GetScale().Should().Be(10);
@@ -126,6 +127,7 @@ public sealed class ModelBuildingConventionsTests : TestBase
         accountId!.GetTypeMapping().Converter.Should().BeOfType<AccountIdValueConverter>();
         state!.GetMaxLength().Should().Be(Headless.Domain.DomainConstants.EnumMaxLength);
         state.GetTypeMapping().Converter!.ProviderClrType.Should().Be<string>();
+        names!.GetTypeMapping().Converter.Should().BeOfType<LocalizedTextValueConverter>();
     }
 
     [Fact]
@@ -144,14 +146,14 @@ public sealed class ModelBuildingConventionsTests : TestBase
             Amount = MoneyAmount.Zero,
             AccountId = new AccountId("account-1"),
             Attachment = _CreateFile(),
-            Names = new() { ["en"] = new(StringComparer.Ordinal) { ["name"] = "Book" } },
+            Names = LocalizedText.FromSingle("en", "Book"),
         };
         context.Rows.Add(row);
         await context.SaveChangesAsync(AbortToken);
 
-        // when - nested mutable members are changed in place rather than replaced
+        // when - nested mutable members are changed in place and immutable LocalizedText is updated
         row.Attachment!.Metadata!["checksum"] = "abc";
-        row.Names!["en"]["name"] = "Novel";
+        row.Names = row.Names!.With("en", "Novel");
         context.ChangeTracker.DetectChanges();
         var entry = context.Entry(row);
 
@@ -164,7 +166,7 @@ public sealed class ModelBuildingConventionsTests : TestBase
         var stored = await context.Rows.SingleAsync(AbortToken);
 
         stored.Attachment!.Metadata.Should().ContainKey("checksum");
-        stored.Names!["en"]["name"].Should().Be("Novel");
+        stored.Names!["en"].Should().Be("Novel");
     }
 
     [Fact]
@@ -182,7 +184,7 @@ public sealed class ModelBuildingConventionsTests : TestBase
             Amount = MoneyAmount.Zero,
             AccountId = new AccountId("account-1"),
             Attachment = _CreateFile(),
-            Names = new() { ["en"] = new(StringComparer.Ordinal) { ["name"] = "Book" } },
+            Names = LocalizedText.FromSingle("en", "Book"),
         };
         context.Rows.Add(row);
         await context.SaveChangesAsync(AbortToken);
@@ -342,7 +344,7 @@ public sealed class ModelBuildingConventionsTests : TestBase
 
         public Headless.Primitives.File? Attachment { get; init; }
 
-        public Locales? Names { get; init; }
+        public LocalizedText? Names { get; set; }
     }
 
     private enum PrimitiveState

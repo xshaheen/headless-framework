@@ -124,6 +124,26 @@ public static class SetupSearchPostgreSql
         }
 
         /// <summary>
+        /// Registers the PostgreSQL <c>localized_text_v1(jsonb)</c> flatten function as a schema-runner contribution,
+        /// created by <c>resources provision</c> and verified at host start. Pair with
+        /// <c>HasLocalizedTextSearchKey</c>, <c>HasArabicSearchKey</c>, or <c>HasNormalizedSearchKey</c> over
+        /// <c>LocalizedText</c> columns in EF Core.
+        /// </summary>
+        /// <returns>The builder, to allow chaining.</returns>
+        public HeadlessSearchSetupBuilder AddLocalizedTextSearch()
+        {
+            setup.RegisterPostProviderAction(static services =>
+                services.AddHeadlessSchemaContribution(static sp =>
+                    PostgreSqlLocalizedTextSearchSchemaContribution.Create(
+                        sp.GetRequiredService<IOptions<PostgreSqlSearchOptions>>().Value
+                    )
+                )
+            );
+
+            return setup;
+        }
+
+        /// <summary>
         /// Registers a custom <see cref="SearchRuleSet" /> as an immutable PostgreSQL normalization function provisioned
         /// by <c>resources provision</c> and verified at host start.
         /// </summary>

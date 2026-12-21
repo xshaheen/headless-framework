@@ -465,6 +465,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
     public void ConfigureConventions(ModelConfigurationBuilder builder)
     {
         builder.AddBuildingBlocksPrimitivesConvertersMappings();
+        builder.Conventions.Add(_ => new HeadlessLocalizedTextModelConvention(_db.Database.ProviderName));
         // The entity mapping runs first: the tenant convention validates the finished mapping of each root.
         builder.Conventions.Add(services => new HeadlessEntityModelConvention(
             services.GetService<ILoggerFactory>()?.CreateLogger<HeadlessEntityModelConvention>()
