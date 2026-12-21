@@ -2,6 +2,7 @@
 
 using Azure;
 using Azure.Communication.Email;
+using Headless.Checks;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Emails.Azure;
@@ -51,8 +52,10 @@ internal sealed class AzureCommunicationEmailSender(EmailClient client, ILogger<
         CancellationToken cancellationToken = default
     )
     {
-        // Reject a body-less request identically to the other providers (AWS/Mailkit/Dev all call this first).
-        request.EnsureHasBody();
+        Argument.IsNotNull(request);
+        // Validate identically to the other providers (body, headers, tags, idempotency key, inline CID).
+        // ACS ignores Tags and IdempotencyKey (no native support).
+        request.Validate();
 
         var message = AzureCommunicationEmailMessageMapper.ToEmailMessage(request);
 
@@ -77,7 +80,11 @@ internal sealed class AzureCommunicationEmailSender(EmailClient client, ILogger<
             // Surface the provider's raw rejection reason to the caller (parity with the SES/Mailkit
             // providers). The calling app owns the recipient data, so the message is not a leak in the
             // response — only log sinks are kept PII-free (see the non-PII log above).
-            return SendSingleEmailResponse.FromException(ex, _ClassifyRequestFailedException(ex));
+            return SendSingleEmailResponse.FromException(
+                ex,
+                _ClassifyRequestFailedException(ex),
+                _TryGetRetryAfter(ex)
+            );
         }
         catch (Exception ex)
         {
@@ -115,6 +122,31 @@ internal sealed class AzureCommunicationEmailSender(EmailClient client, ILogger<
             && response.Headers.TryGetValue("x-ms-request-id", out var requestId)
             ? requestId
             : null;
+    }
+
+    private static TimeSpan? _TryGetRetryAfter(RequestFailedException exception)
+    {
+        if (exception.GetRawResponse() is not { } response)
+        {
+            return null;
+        }
+
+        if (response.Headers.TryGetValue("Retry-After", out var retryAfter))
+        {
+            return EmailRetryAfterParser.ParseHeaderValue(retryAfter);
+        }
+
+        if (response.Headers.TryGetValue("retry-after-ms", out var retryAfterMs))
+        {
+            return EmailRetryAfterParser.ParseMilliseconds(retryAfterMs);
+        }
+
+        if (response.Headers.TryGetValue("x-ms-retry-after-ms", out var msRetryAfterMs))
+        {
+            return EmailRetryAfterParser.ParseMilliseconds(msRetryAfterMs);
+        }
+
+        return null;
     }
 
     private static EmailFailureKind _ClassifyRequestFailedException(RequestFailedException exception)

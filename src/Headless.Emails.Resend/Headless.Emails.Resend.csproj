@@ -1,0 +1,21 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Resend integration for Headless email delivery.</Description>
+    <PackageTags>headless;emails;resend;dotnet</PackageTags>
+    <RootNamespace>Headless.Emails.Resend</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Emails.Composition.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Emails.Providers.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Emails.Resend.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Emails.Abstractions\Headless.Emails.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Emails\Headless.Emails.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Http.Resilience\Headless.Http.Resilience.csproj" />
+  </ItemGroup>
+</Project>

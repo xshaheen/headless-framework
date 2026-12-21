@@ -74,6 +74,7 @@ Headless.Emails.Aws
 Headless.Emails.Azure
 Headless.Emails.Dev
 Headless.Emails.Mailkit
+Headless.Emails.Resend
 Headless.Encryption
 Headless.Encryption.Abstractions
 Headless.Encryption.AzureKeyVault

@@ -90,7 +90,8 @@ internal sealed class EmailCaptureStore(int capacity, TimeProvider timeProvider)
             || _ContainsAddress(item.From, search)
             || item.To.Any(a => _ContainsAddress(a, search))
             || item.Cc.Any(a => _ContainsAddress(a, search))
-            || item.Bcc.Any(a => _ContainsAddress(a, search));
+            || item.Bcc.Any(a => _ContainsAddress(a, search))
+            || item.ReplyTo.Any(a => _ContainsAddress(a, search));
     }
 
     private static bool _ContainsAddress(EmailRequestAddress address, string search)

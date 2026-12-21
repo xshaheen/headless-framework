@@ -125,7 +125,13 @@ public static class SetupDevEmail
         /// <returns>The builder instance.</returns>
         public HeadlessEmailsSetupBuilder UseNoop()
         {
-            setup.RegisterDefaultProvider(static services => services.AddSingleton<IEmailSender, NoopEmailSender>());
+            setup.RegisterDefaultProvider(static services =>
+            {
+                services.AddSingleton<IEmailSender, NoopEmailSender>();
+                services.AddSingleton<IBatchEmailSender>(static sp =>
+                    (IBatchEmailSender)sp.GetRequiredService<IEmailSender>()
+                );
+            });
 
             return setup;
         }
@@ -256,7 +262,13 @@ public static class SetupDevEmailNamed
         {
             var name = instance.Name;
 
-            instance.RegisterProvider(services => services.AddKeyedSingleton<IEmailSender, NoopEmailSender>(name));
+            instance.RegisterProvider(services =>
+            {
+                services.AddKeyedSingleton<IEmailSender, NoopEmailSender>(name);
+                services.AddKeyedSingleton<IBatchEmailSender>(name, (sp, _) =>
+                    (IBatchEmailSender)sp.GetRequiredKeyedService<IEmailSender>(name)
+                );
+            });
 
             return instance;
         }
@@ -295,11 +307,17 @@ internal sealed record DevEmailRegistration(string? Name)
         if (name is null)
         {
             services.AddSingleton<IEmailSender>(static sp => _CreateSender(sp, name: null));
+            services.AddSingleton<IBatchEmailSender>(static sp =>
+                (IBatchEmailSender)sp.GetRequiredService<IEmailSender>()
+            );
 
             return;
         }
 
         services.AddKeyedSingleton<IEmailSender>(name, (sp, _) => _CreateSender(sp, name));
+        services.AddKeyedSingleton<IBatchEmailSender>(name, (sp, _) =>
+            (IBatchEmailSender)sp.GetRequiredKeyedService<IEmailSender>(name)
+        );
     }
 
     public static void ConfigureFromSectionIfPresent(IServiceCollection services, string sectionPath, string? name)

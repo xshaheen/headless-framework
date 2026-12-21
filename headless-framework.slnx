@@ -228,12 +228,14 @@
         <Project Path="src\Headless.Emails\Headless.Emails.csproj" />
         <Project Path="src\Headless.Emails.Dev\Headless.Emails.Dev.csproj" />
         <Project Path="src\Headless.Emails.Mailkit\Headless.Emails.Mailkit.csproj" />
+        <Project Path="src\Headless.Emails.Resend\Headless.Emails.Resend.csproj" />
     </Folder>
     <Folder Name="/Emails/Tests/">
         <Project Path="tests/Headless.Emails.Composition.Tests.Unit/Headless.Emails.Composition.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Emails.Azure.Tests.Unit/Headless.Emails.Azure.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Emails.Aws.Tests.Unit/Headless.Emails.Aws.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Emails.Mailkit.Tests.Unit/Headless.Emails.Mailkit.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Emails.Resend.Tests.Unit/Headless.Emails.Resend.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Emails.Providers.Tests.Unit\Headless.Emails.Providers.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/Encryption/">

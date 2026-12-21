@@ -1,11 +1,11 @@
 ---
 domain: Email
-packages: Emails.Abstractions, Emails, Emails.Aws, Emails.Azure, Emails.Dev, Emails.Mailkit
+packages: Emails.Abstractions, Emails, Emails.Aws, Emails.Azure, Emails.Dev, Emails.Mailkit, Emails.Resend
 ---
 
 # Email
 
-> Provider-agnostic email sending through `IEmailSender`, with providers for Azure Communication Services, AWS SES, SMTP (MailKit), and development.
+> Provider-agnostic email sending through `IEmailSender` and optional `IBatchEmailSender`, with providers for Azure Communication Services, AWS SES, SMTP (MailKit), Resend, and development.
 
 ## Orientation
 
@@ -13,10 +13,11 @@ Install `Headless.Emails.Abstractions` and one provider package. Each provider p
 
 | Need | Package | Call |
 | --- | --- | --- |
-| Local development, tests | `Headless.Emails.Dev` | `UseDevelopment()` captures each email in an in-memory inbox (`IEmailCaptureStore`), and optionally a file. `UseNoop()` discards it. |
+| Local development, tests | `Headless.Emails.Dev` | `UseDevelopment()` captures each email in an in-memory inbox (`IEmailCaptureStore`), and optionally a file. `UseNoop()` discards it. Both implement `IBatchEmailSender`. |
 | Azure | `Headless.Emails.Azure` | `UseAzure(...)` sends through Azure Communication Services (ACS) Email. |
 | AWS | `Headless.Emails.Aws` | `UseAwsSes(awsOptions)` sends through AWS SES v2. |
-| Any SMTP server | `Headless.Emails.Mailkit` | `UseMailkit(...)` sends over pooled SMTP connections. |
+| Any SMTP server | `Headless.Emails.Mailkit` | `UseMailkit(...)` sends over pooled SMTP connections and implements `IBatchEmailSender`. |
+| Resend | `Headless.Emails.Resend` | `UseResend(...)` sends through the Resend REST API with native idempotency keys, tags, and `IBatchEmailSender`. |
 
 Register every sender in one `AddHeadlessEmails` call: an optional **default** sender, chosen by a `Use*` call on the setup builder, plus any number of **named** senders added with `setup.AddNamed(name, i => i.Use…())`. Inject `IEmailSender` for the default. Resolve a named sender with `[FromKeyedServices("name")] IEmailSender` or `IEmailSenderProvider.GetSender("name")`.
 
@@ -34,17 +35,20 @@ builder.Services.AddHeadlessEmails(setup =>
 });
 ```
 
-**Verify:** start the host. A provider with invalid options (Mailkit, Azure) fails the start with `OptionsValidationException`. Under `RunHeadlessAsync`, `dotnet MyApp.dll check` prints `check failed: ...` and exits 1 for the same mistake. Validation proves the options are present, not that the credentials work: send one email and assert `response.Success`.
+**Verify:** start the host. A provider with invalid options (Mailkit, Azure, Resend) fails the start with `OptionsValidationException`. Under `RunHeadlessAsync`, `dotnet MyApp.dll check` prints `check failed: ...` and exits 1 for the same mistake. Validation proves the options are present, not that the credentials work: send one email and assert `response.Success`.
 
 ## Agent Rules
 
 - Call `AddHeadlessEmails` once per service collection. A second call, or more than one default `Use*` call in the delegate, throws `InvalidOperationException` at registration. Zero defaults is allowed: the unkeyed `IEmailSender` is then not registered, and the host resolves senders by name only.
-- The `Use*` calls are `UseAzure`, `UseAwsSes`, `UseMailkit`, `UseDevelopment`, and `UseNoop`. Each one is available on the setup builder (default) and on each named instance.
+- The `Use*` calls are `UseAzure`, `UseAwsSes`, `UseMailkit`, `UseResend`, `UseDevelopment`, and `UseNoop`. Each one is available on the setup builder (default) and on each named instance.
+- Resolve `IBatchEmailSender` (or check `sender is IBatchEmailSender`) only when batch sending is needed. Only `UseResend`, `UseMailkit`, `UseDevelopment`, and `UseNoop` register `IBatchEmailSender` (unkeyed for default, keyed for named). `UseAwsSes` and `UseAzure` do not register it; loop `IEmailSender.SendAsync` for those providers.
 - Give each named sender a non-empty name that is unique in the call, and exactly one provider. A blank name throws `ArgumentException`. A duplicate name, or zero or several providers in one named instance, throws `InvalidOperationException`.
 - Resolve a named sender with `IEmailSenderProvider.GetSender(name)`, which throws `InvalidOperationException` for an unregistered name, or `GetSenderOrNull(name)`, which returns `null`. To validate a name from outside input, check `IEmailSenderProvider.RegisteredNames` first. `IEmailSenderProvider` never returns the default sender, and `RegisteredNames` does not list it.
 - Use `UseDevelopment` or `UseNoop` in development and in tests, gated on `builder.Environment.IsDevelopment()`, so no real email leaves the machine.
 - Read development captures through `IEmailCaptureStore`. Use `WaitForEmailAsync` for one matching email and `WaitForChangeAsync` for a live feed. Avoid polling `Query` or parsing the file.
-- Set both `From` and `Destination` on `SendSingleEmailRequest`; they are `required`. Set `MessageHtml`, `MessageText`, or both. A request with neither body throws `InvalidOperationException` from every sender except `UseNoop`, which discards everything without validation.
+- Set both `From` and `Destination` on `SendSingleEmailRequest`; they are `required`. Set `MessageHtml`, `MessageText`, or both. A request with neither body throws `InvalidOperationException`, and invalid headers, tags, `IdempotencyKey`, or attachment `ContentId` values (blank or containing CR/LF) throw `ArgumentException` from every sender except `UseNoop`.
+- Set `EmailRequestAttachment.ContentId` to the bare CID (for example `"logo"`, referenced in HTML as `<img src="cid:logo">`) for inline embedded images. Enclosing angle brackets (`<logo>`) are normalized automatically.
+- Check the provider capability matrix before relying on `Tags` or `IdempotencyKey`: unsupported providers silently ignore them so portable callers do not break when swapping providers.
 - For branded or RTL HTML email bodies, render a typed Razor template with `Headless.HtmlRendering` (`renderer.RenderEmailAsync<TTemplate, TModel>(...)`, [HTML Rendering](html-rendering.md#composing-with-headlessemails)) to populate both `MessageHtml` and `MessageText`, keeping `Subject` in `Headless.Generator.Resources` catalogs.
 - Check `response.Success` after every `SendAsync`. A provider or transport failure returns a failed `SendSingleEmailResponse` with a non-null `FailureError`. Only cancellation by your token and argument validation throw.
 - Keep an attachment's `File` memory unchanged until `SendAsync` returns. The providers read it during the send, without a copy.
@@ -65,15 +69,38 @@ builder.Services.AddHeadlessEmails(setup =>
 | `Subject` | `string` | Required. |
 | `MessageHtml` | `string?` | Set at least one body. |
 | `MessageText` | `string?` | Set at least one body. |
-| `Attachments` | `IReadOnlyList<EmailRequestAttachment>` | Default empty. Each has `Name`, `File` (`ReadOnlyMemory<byte>`), and an optional `ContentType`. |
+| `ReplyTo` | `IReadOnlyList<EmailRequestAddress>` | Default empty. Supported by all real providers. |
+| `Headers` | `IReadOnlyDictionary<string, string>` | Default empty. Custom RFC 5322 headers (e.g., `List-Unsubscribe`, `In-Reply-To`, `References`). Non-empty keys/values without CR/LF or `:` in keys. Supported by all real providers. |
+| `Tags` | `IReadOnlyDictionary<string, string>` | Default empty. Provider metadata tags. Supported natively by AWS SES, Resend, and Dev; silently ignored by Azure ACS and MailKit. AWS SES and Resend accept ASCII `[A-Za-z0-9_-]`, max 256 chars. |
+| `IdempotencyKey` | `string?` | Default `null`. Deduplication key for retried sends. Supported natively by Resend (`Idempotency-Key` header, max 256 chars) and captured by Dev; silently ignored by AWS SES, Azure ACS, and MailKit. |
+| `Attachments` | `IReadOnlyList<EmailRequestAttachment>` | Default empty. Each has `Name`, `File` (`ReadOnlyMemory<byte>`), optional `ContentType`, and optional `ContentId` for inline CID images (`<img src="cid:logo">`). |
 
 `EmailRequestAddress` takes an optional display name: `new EmailRequestAddress("a@example.com", "Alice")`, or a bare string. When `ContentType` is `null`, the provider derives it from `Name`, falling back to `application/octet-stream`. `EmailAttachmentContentType.Resolve(fileName)` in `Headless.Emails` applies the same rule if you need the value yourself.
 
-`SendSingleEmailResponse` has `Success`, `ProviderMessageId`, `FailureError`, and `FailureKind`:
+### Batch sending
 
-- On success, `ProviderMessageId` holds the backend's id when it returns one: the SES message id, the ACS operation id, or the SMTP server's final response (otherwise `null`), and `FailureKind` is `EmailFailureKind.None`.
-- On failure, `FailureError` is non-null (the compiler knows this after `if (!response.Success)`, so you need no null check) and `FailureKind` classifies the cause (`Unknown`, `Transient`, `RateLimited`, `InvalidRecipient`, `AuthFailure`, `QuotaExceeded`, `MessageRejected`) for retry and routing decisions.
-- Build responses in a test double with `SendSingleEmailResponse.Succeeded(providerMessageId)`, `Failed(reason, failureKind = Unknown)` (a blank reason throws `ArgumentException`), or `FromException(exception, failureKind = Unknown)`. Use `EmailFailureKinds.FromException(exception)` in custom providers to classify pre-send transport faults consistently.
+Resolve `IBatchEmailSender` directly (or `[FromKeyedServices("name")] IBatchEmailSender`, or test `sender is IBatchEmailSender`) to send multiple distinct emails in one call.
+
+`SendBatchEmailRequest` carries `Emails` (`required IReadOnlyList<SendSingleEmailRequest>`, non-empty), optional `IdempotencyKey`, and `ValidationMode` (`EmailBatchValidationMode.Permissive` default for per-item partial success, or `EmailBatchValidationMode.Strict` for all-or-nothing server validation where supported).
+
+`SendBatchEmailResponse` carries `Results` (`IReadOnlyList<SendSingleEmailResponse>`, 1-to-1 in request order), `SuccessCount`, `FailureCount`, `AllSucceeded`, and `AnySucceeded`.
+
+### Provider capability matrix
+
+| Capability | AWS SES | Azure ACS | MailKit | Resend | Dev | Noop |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ReplyTo` | Native | Native | Native | Native | Captured + `.eml` | Ignored |
+| `Headers` | Native (`<= 15` Simple; `> 15` Raw MIME) | Native | Native | Native | Captured + `.eml` | Ignored |
+| Inline `ContentId` | Native (Raw MIME) | Native | Native | Native | Captured + `.eml` | Ignored |
+| `Tags` | Native (`EmailTags`) | Ignored | Ignored | Native (`tags`) | Captured + `X-Headless-Tag` | Ignored |
+| `IdempotencyKey` | Ignored | Ignored | Ignored | Native (`Idempotency-Key`) | Captured + `X-Headless-Idempotency-Key` | Ignored |
+| `IBatchEmailSender` | Not implemented | Not implemented | Pooled single-connection batch | Native (`POST /emails/batch`, no attachments) | Implemented | Implemented |
+
+`SendSingleEmailResponse` has `Success`, `ProviderMessageId`, `FailureError`, `FailureKind`, and `RetryAfter`:
+
+- On success, `ProviderMessageId` holds the backend's id when it returns one: the SES message id, the ACS operation id, the Resend email id, or the SMTP server's final response (otherwise `null`), `FailureKind` is `EmailFailureKind.None`, and `RetryAfter` is `null`.
+- On failure, `FailureError` is non-null (the compiler knows this after `if (!response.Success)`, so you need no null check), `FailureKind` classifies the cause (`Unknown`, `Transient`, `RateLimited`, `InvalidRecipient`, `AuthFailure`, `QuotaExceeded`, `MessageRejected`), and `RetryAfter` (`TimeSpan?`) holds the provider-advised retry delay when returned (for example HTTP `Retry-After` or Resend `ratelimit-reset` on `429` / `503`).
+- Build responses in a test double with `SendSingleEmailResponse.Succeeded(providerMessageId)`, `Failed(reason, failureKind = Unknown, retryAfter = null)` (a blank reason throws `ArgumentException`, a negative delay throws `ArgumentOutOfRangeException`), or `FromException(exception, failureKind = Unknown, retryAfter = null)`. Use `EmailFailureKinds.FromException(exception)` in custom providers to classify pre-send transport faults consistently.
 
 ### Default and named senders
 
@@ -86,7 +113,7 @@ builder.Services.AddHeadlessEmails(setup =>
 });
 ```
 
-`Headless.Emails.Azure`, `Headless.Emails.Dev`, and `Headless.Emails.Mailkit` ship generated `ConfigurationSchema.json` files for `appsettings.json` completion and typo checking under `Headless:Emails:{Provider}` (`*Options.SectionPath`), with strict validation for named `Headless:Emails:{Provider}:{name}` sub-sections; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). Parameterless `Use*()` overloads bind those canonical sections on both default and named builders (named instances read only their own sub-section and never inherit default values), while `IConfiguration` and delegate overloads remain available for custom sections or code configuration.
+`Headless.Emails.Azure`, `Headless.Emails.Dev`, `Headless.Emails.Mailkit`, and `Headless.Emails.Resend` ship generated `ConfigurationSchema.json` files for `appsettings.json` completion and typo checking under `Headless:Emails:{Provider}` (`*Options.SectionPath`), with strict validation for named `Headless:Emails:{Provider}:{name}` sub-sections; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). Parameterless `Use*()` overloads bind those canonical sections on both default and named builders (named instances read only their own sub-section and never inherit default values), while `IConfiguration` and delegate overloads remain available for custom sections or code configuration.
 
 - The default resolves as the unkeyed `IEmailSender`. Every sender is a singleton.
 - A named sender resolves as a keyed `IEmailSender` under its name, and through `IEmailSenderProvider`.
@@ -98,7 +125,8 @@ builder.Services.AddHeadlessEmails(setup =>
 | --- | --- | --- | --- |
 | `Headless.Emails.Azure` | You run on Azure and want managed-identity auth. | You need SMTP portability. | `SendAsync` waits for ACS to reach a terminal status. Managed-domain sends are limited to 5 per minute. The sender display name is ignored. |
 | `Headless.Emails.Aws` | You run on AWS and use SES. | You need SMTP portability. | A send without attachments uses the SES structured API; a send with attachments goes as raw MIME. |
-| `Headless.Emails.Mailkit` | You send through any SMTP server (SendGrid, Gmail, Outlook, on-premises). | You want a provider API with delivery events. | Pooled connections amortize connect and TLS cost. |
+| `Headless.Emails.Mailkit` | You send through any SMTP server (SendGrid, Gmail, Outlook, on-premises). | You want a provider API with delivery events. | Pooled connections amortize connect and TLS cost, including across `IBatchEmailSender` sends. |
+| `Headless.Emails.Resend` | You want Resend's transactional REST API with native `Idempotency-Key`, tags, and batch sending. | You need attachments inside a single batch HTTP call. | Zero third-party SDK dependencies. Resend's batch API rejects attachments; send emails with attachments via `SendAsync`. |
 | `Headless.Emails.Dev` | Local development, CI, tests. | Production. | No delivery. `UseDevelopment` captures in memory and optionally a file. `UseNoop` discards. |
 
 ---
@@ -567,3 +595,109 @@ builder.Services.AddHeadlessEmails(setup =>
 - **Failures.** SMTP command and protocol errors, a rejected credential, a `530` authentication-required reply, and connect, TLS, or timeout faults all return a failed response. A rejected credential also logs at `Critical` level, because it is a configuration error. A connect timeout returns a failure; only cancellation of your own token throws.
 - **After a failure.** The connection is closed instead of returned to the pool, and the next send connects and authenticates again.
 - **Success.** `ProviderMessageId` is the SMTP server's final response. A multi-line response keeps every line, joined with `\r\n`.
+- **Batch sending.** `MailkitEmailSender` implements `IBatchEmailSender` and amortizes one pooled SMTP session across all emails in a batch. If an individual message fails mid-batch, the tainted connection is disposed and remaining messages reconnect cleanly; an authentication failure fails all remaining items in the batch immediately without retrying bad credentials.
+
+---
+
+## Headless.Emails.Resend
+
+The Resend REST API provider (`POST /emails` and `POST /emails/batch`), built directly on `IHttpClientFactory` with source-generated JSON and `Headless.Http.Resilience`.
+
+### Setup
+
+```bash
+dotnet add package Headless.Emails.Resend
+```
+
+`UseResend` has a parameterless overload that binds `Headless:Emails:Resend` (`ResendEmailOptions.SectionPath`) for the default sender and `Headless:Emails:Resend:{name}` for named senders (without inheriting default values), plus `IConfiguration`, `Action<ResendEmailOptions>`, and `Action<ResendEmailOptions, IServiceProvider>` overloads with optional `configureClient` and `configureResilience` delegates.
+
+`Headless.Emails.Resend` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion and typo checking under `Headless:Emails:Resend`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddHeadlessEmails(setup =>
+{
+    setup.UseResend(); // binds Headless:Emails:Resend
+    setup.AddNamed("marketing", i => i.UseResend()); // binds Headless:Emails:Resend:marketing
+});
+
+// Or configure in code:
+// setup.UseResend(options => options.ApiKey = builder.Configuration["Headless:Emails:Resend:ApiKey"]!);
+```
+
+```json
+{
+  "Headless": {
+    "Emails": {
+      "Resend": {
+        "ApiKey": "<secret-in-vault-or-user-secrets>",
+        "BaseUrl": "https://api.resend.com",
+        "marketing": {
+          "ApiKey": "<marketing-secret>"
+        }
+      }
+    }
+  }
+}
+```
+
+**Verify:** start the host. A missing `ApiKey` or a non-HTTPS `BaseUrl` fails the start with `OptionsValidationException` naming `Headless:Emails:Resend` (or `Headless:Emails:Resend:{name}`). Then send one email and assert `response.Success` and `response.ProviderMessageId`.
+
+### Configuration
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `ApiKey` | (required) | Resend API bearer token. Keep in user-secrets or a key vault. |
+| `BaseUrl` | `https://api.resend.com` | HTTPS base URL for the Resend REST API. |
+
+### Design and runtime behavior
+
+- **Single sends.** Sends `POST /emails` with `reply_to`, `headers`, `tags`, base64 `attachments` (including inline `content_id`), and `Idempotency-Key` when `SendSingleEmailRequest.IdempotencyKey` is set (max 256 characters; longer keys fail locally with `EmailFailureKind.MessageRejected`).
+- **Batch sends.** Implements `IBatchEmailSender` via `POST /emails/batch`. Sends `x-batch-validation: permissive` by default (returning per-item partial success in request order) or `strict` when `SendBatchEmailRequest.ValidationMode` is `EmailBatchValidationMode.Strict`.
+- **Batch limits.** Resend's batch API does not support attachments: any batch containing an attachment fails locally with `EmailFailureKind.MessageRejected` without making an HTTP call. Permissive batches over 100 emails are chunked into requests of 100 (deriving `{key}:{chunkIndex}` when `IdempotencyKey` is set); strict batches over 100 emails fail locally to preserve all-or-nothing semantics.
+- **Retries and resilience.** Automatic HTTP retry is disabled by default (`OutboundEffect.Unsafe`) because sends without an `IdempotencyKey` are not idempotent. Pass `configureResilience` to opt in when every caller supplies an idempotency key.
+- **Failures and logging.** Maps Resend error names (`rate_limit_exceeded`, `daily_quota_exceeded`, `monthly_quota_exceeded`, `invalid_api_key`, `service_unavailable`, `concurrent_idempotent_requests`, `invalid_idempotent_request`, `validation_error`) and HTTP status codes to `EmailFailureKind`, and surfaces `Retry-After` (or `ratelimit-reset` on `429`) in `SendSingleEmailResponse.RetryAfter`. Logs only HTTP status code and error name (or exception type), never API keys or recipient addresses.
+
+### Webhook event tracking and verification
+
+Resend publishes email lifecycle webhooks (`email.sent`, `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.complained`, `email.opened`, `email.clicked`, `email.failed`, `email.scheduled`, `email.suppressed`, `email.received`) signed with Standard Webhooks / Svix v1 HMAC-SHA256 (`svix-id`, `svix-timestamp`, `svix-signature`). The `Headless.Emails.Resend.Tracking` namespace provides typed event records and a zero-dependency signature verifier (`ResendWebhookVerifier`).
+
+Pass the exact raw UTF-8 request body string (before re-serialization) to `ResendWebhookVerifier.TryVerifyAndDeserialize`, which verifies the timestamp replay window (default 5 minutes) and constant-time HMAC-SHA256 signature before parsing JSON:
+
+```csharp
+using Headless.Emails.Resend.Tracking;
+
+// Read the raw request body and svix-* headers in your webhook endpoint.
+var ok = ResendWebhookVerifier.TryVerifyAndDeserialize(
+    rawBody,
+    svixId,
+    svixTimestamp,
+    svixSignature,
+    webhookSigningSecret, // whsec_...
+    out var webhookEvent
+);
+
+if (!ok)
+{
+    return Results.Unauthorized();
+}
+
+switch (webhookEvent.EventType)
+{
+    case ResendWebhookEventTypes.EmailBounced:
+        // Correlate with SendSingleEmailResponse.ProviderMessageId via webhookEvent.Data.EmailId
+        // Inspect webhookEvent.Data.Bounce!.Type / SubType / Message
+        break;
+
+    case ResendWebhookEventTypes.EmailComplained:
+    case ResendWebhookEventTypes.EmailSuppressed:
+        // Suppress future sends to webhookEvent.Data.To
+        break;
+
+    case ResendWebhookEventTypes.EmailDelivered:
+        break;
+}
+```
+
+Use `ResendWebhookVerifier.ComputeSignature(...)` in tests to generate valid `svix-signature` headers. Types: `ResendWebhookEvent`, `ResendEmailEventData`, `ResendWebhookHeader`, `ResendWebhookAttachment`, `ResendBounceEvent`, `ResendClickEvent`, `ResendOpenEvent`, `ResendFailedEvent`, `ResendSuppressedEvent`, `ResendWebhookEventTypes`, and `ResendWebhookVerifier`.
