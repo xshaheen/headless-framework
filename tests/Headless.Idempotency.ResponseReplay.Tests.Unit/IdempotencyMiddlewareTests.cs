@@ -176,7 +176,6 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             seen = ctx.GetHttpIdempotencyContext();
             ctx.Response.StatusCode = StatusCodes.Status201Created;
             ctx.Response.Headers.ContentType = "application/json";
-            ctx.Response.Headers.Append("Set-Cookie", "session=abc");
             await ctx.Response.WriteAsync("{\"id\":1}", AbortToken);
         });
 
@@ -202,7 +201,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         var stored = (ReadOnlyMemory<byte>)complete[1]!;
         var snapshot = IdempotencyResponseSnapshot.Decode(stored);
         snapshot.StatusCode.Should().Be(201);
-        snapshot.Headers.Should().ContainKey("Content-Type").And.NotContainKey("Set-Cookie");
+        snapshot.Headers.Should().ContainKey("Content-Type");
         Encoding.UTF8.GetString(snapshot.Body.Span).Should().Be("{\"id\":1}");
     }
 
@@ -302,6 +301,127 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
 
         CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(1);
         CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("no-store")]
+    [InlineData("private")]
+    [InlineData("No-Store")]
+    [InlineData("max-age=0, no-store")]
+    [InlineData("private, max-age=60")]
+    public async Task should_release_instead_of_complete_when_a_2xx_response_forbids_storing_it(string cacheControl)
+    {
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            ctx.Response.Headers.CacheControl = cacheControl;
+            await ctx.Response.WriteAsync("{\"secret\":\"s1\"}", AbortToken);
+        });
+
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(1);
+        CallCount(operations, nameof(IIdempotentOperations.CompleteAsync))
+            .Should()
+            .Be(0, "the body must not be stored");
+    }
+
+    [Fact]
+    public async Task should_release_instead_of_complete_when_a_2xx_response_sets_a_cookie()
+    {
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            ctx.Response.Cookies.Append("refresh", "r1");
+            await ctx.Response.WriteAsync("{\"id\":1}", AbortToken);
+        });
+
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(1);
+        CallCount(operations, nameof(IIdempotentOperations.CompleteAsync))
+            .Should()
+            .Be(0, "a replay would drop the cookie");
+    }
+
+    [Fact]
+    public async Task should_complete_a_2xx_response_with_a_cacheable_cache_control_using_default_predicate()
+    {
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            ctx.Response.Headers.CacheControl = "no-cache, max-age=0";
+            await ctx.Response.WriteAsync("{\"id\":1}", AbortToken);
+        });
+
+        CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(1);
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("no-store", false)]
+    public async Task should_judge_the_endpoint_cache_control_not_a_default_added_when_the_response_started(
+        string? endpointCacheControl,
+        bool stored
+    )
+    {
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+
+            if (endpointCacheControl is not null)
+            {
+                ctx.Response.Headers.CacheControl = endpointCacheControl;
+            }
+
+            await ctx.Response.WriteAsync("{\"id\":1}", AbortToken);
+
+            // The first write starts the response, and UseHeadless()'s no-cache middleware, which wraps this one, fills
+            // a missing Cache-Control from Response.OnStarting.
+            var started = new StartedResponseFeature { StatusCode = StatusCodes.Status200OK };
+            started.Headers.CacheControl = endpointCacheControl ?? "no-cache,no-store,must-revalidate";
+            ctx.Features.Set<IHttpResponseFeature>(started);
+        });
+
+        CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(stored ? 1 : 0);
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(stored ? 0 : 1);
+    }
+
+    [Fact]
+    public async Task should_store_a_no_store_cookie_setting_response_without_its_cookie_when_consumer_predicate_accepts_it()
+    {
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(
+            options: Monitor(new HttpIdempotencyOptions { ShouldCacheResponse = _ => true }),
+            operations: operations
+        );
+
+        await middleware.InvokeAsync(CreateContext(idempotencyKey: "k1"), async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status201Created;
+            ctx.Response.Headers.CacheControl = "no-store";
+            ctx.Response.Headers.Append("Set-Cookie", "session=abc");
+            await ctx.Response.WriteAsync("{\"id\":1}", AbortToken);
+        });
+
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(0);
+        var complete = operations
+            .ReceivedCalls()
+            .Should()
+            .ContainSingle(c => c.GetMethodInfo().Name == nameof(IIdempotentOperations.CompleteAsync))
+            .Which.GetArguments();
+        var snapshot = IdempotencyResponseSnapshot.Decode((ReadOnlyMemory<byte>)complete[1]!);
+        snapshot.StatusCode.Should().Be(201);
+        snapshot.Headers.Should().ContainKey("Cache-Control").And.NotContainKey("Set-Cookie");
     }
 
     [Fact]
