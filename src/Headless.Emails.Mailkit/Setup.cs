@@ -136,6 +136,10 @@ public static class SetupMailkit
                 sp.GetRequiredService<ILogger<MailkitEmailSender>>()
             ));
 
+            services.AddSingleton<IBatchEmailSender>(static sp =>
+                (IBatchEmailSender)sp.GetRequiredService<IEmailSender>()
+            );
+
             return;
         }
 
@@ -158,6 +162,10 @@ public static class SetupMailkit
                 name,
                 sp.GetRequiredService<ILogger<MailkitEmailSender>>()
             )
+        );
+
+        services.AddKeyedSingleton<IBatchEmailSender>(name, (sp, _) =>
+            (IBatchEmailSender)sp.GetRequiredKeyedService<IEmailSender>(name)
         );
     }
 }

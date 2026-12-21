@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using MailKit;
 using MailKit.Net.Smtp;
 using MailKit.Security;
@@ -42,7 +43,7 @@ internal sealed class MailkitEmailSender(
     IOptionsMonitor<MailkitSmtpOptions> options,
     string? optionsName,
     ILogger<MailkitEmailSender> logger
-) : IEmailSender
+) : IEmailSender, IBatchEmailSender
 {
     /// <summary>
     /// Sends an email message over SMTP using a pooled MailKit client.
@@ -54,6 +55,7 @@ internal sealed class MailkitEmailSender(
     /// when the server accepts the message; a failed response when an SMTP command, protocol, or
     /// authentication error, or a connect, TLS, or transport fault (including a connect timeout) occurs.
     /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="request"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">
     /// Both <see cref="SendSingleEmailRequest.MessageText"/> and <see cref="SendSingleEmailRequest.MessageHtml"/>
     /// are <see langword="null"/>, empty, or contain only white space.
@@ -66,7 +68,8 @@ internal sealed class MailkitEmailSender(
         CancellationToken cancellationToken = default
     )
     {
-        request.EnsureHasBody();
+        Argument.IsNotNull(request);
+        request.Validate();
 
         // Read the snapshot for this instance's options name (null = the default/unkeyed sender). Keyed senders
         // must not read CurrentValue, which always binds the default options.
@@ -79,34 +82,8 @@ internal sealed class MailkitEmailSender(
         try
         {
             var connection = await _EnsureConnectedAsync(client, settings, cancellationToken).ConfigureAwait(false);
-
-            // A fresh request per attempt, so the retry filter reads only the failed attempt's MAIL FROM outcome.
-            var attempt = new SenderTrackingSendRequest(mimeMessage);
-
-            try
-            {
-                result = await client.SendAsync(attempt, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-                when (connection == ConnectionReadiness.TrustedWithoutProbe
-                    && !cancellationToken.IsCancellationRequested
-                    && !attempt.SenderAccepted
-                    && _IsDroppedSession(ex)
-                )
-            {
-                // The unprobed connection was dead. The server had not accepted MAIL FROM, so MailKit never sent
-                // DATA and the server holds no part of the message: one retry on a fresh session cannot duplicate
-                // it. A failure after that point is surfaced instead, because the message may already be queued.
-                if (logger.IsEnabled(LogLevel.Debug))
-                {
-                    logger.LogPooledSmtpSessionDroppedOnSend(ex.GetType().Name);
-                }
-
-                await _ConnectAsync(client, settings, cancellationToken).ConfigureAwait(false);
-                result = await client
-                    .SendAsync(new SenderTrackingSendRequest(mimeMessage), cancellationToken)
-                    .ConfigureAwait(false);
-            }
+            result = await _SendOnClientAsync(client, settings, mimeMessage, connection, cancellationToken)
+                .ConfigureAwait(false);
 
             (client as PooledSmtpClient)?.MarkSendCompleted();
             reusable = true;
@@ -118,31 +95,9 @@ internal sealed class MailkitEmailSender(
             // to the general handler below.
             throw;
         }
-        catch (SmtpCommandException ex)
-        {
-            logger.LogSmtpCommandFailed(ex.StatusCode, ex.ErrorCode);
-            return SendSingleEmailResponse.Failed($"SMTP error: {ex.Message}", _ClassifySmtpCommandException(ex));
-        }
-        catch (SmtpProtocolException ex)
-        {
-            logger.LogSmtpProtocolError(ex);
-            return SendSingleEmailResponse.Failed($"Protocol error: {ex.Message}", EmailFailureKind.Unknown);
-        }
-        catch (AuthenticationException ex)
-        {
-            // Per the IEmailSender contract, a credential rejection is returned as a failed response rather
-            // than thrown; it is logged at critical level because it signals a configuration error.
-            logger.LogSmtpAuthenticationFailed(ex);
-            return SendSingleEmailResponse.Failed($"Authentication error: {ex.Message}", EmailFailureKind.AuthFailure);
-        }
         catch (Exception ex)
         {
-            // Connect/TLS/transport faults (IOException, SocketException, TLS handshake failures, and connect
-            // timeouts surfaced as a non-caller cancellation) are returned as a failed response per the
-            // IEmailSender return-not-throw contract. Log the exception type only — its message can carry
-            // host/connection detail that does not belong in log sinks.
-            logger.LogSmtpSendFailed(ex.GetType().Name);
-            return SendSingleEmailResponse.FromException(ex, EmailFailureKinds.FromException(ex));
+            return _HandleSendException(ex);
         }
         finally
         {
@@ -158,6 +113,197 @@ internal sealed class MailkitEmailSender(
             }
         }
 
+        return _CreateSucceededResponse(result);
+    }
+
+    /// <summary>
+    /// Sends a batch of email messages over SMTP, amortizing a single pooled SMTP connection across the batch.
+    /// </summary>
+    public async ValueTask<SendBatchEmailResponse> SendBatchAsync(
+        SendBatchEmailRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(request);
+        request.Validate();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var settings = options.Get(optionsName);
+        var results = new SendSingleEmailResponse[request.Emails.Count];
+
+        SmtpClient? client = null;
+        var sessionEstablished = false;
+        var reusable = false;
+
+        try
+        {
+            for (var i = 0; i < request.Emails.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                using var mimeMessage = await request
+                    .Emails[i]
+                    .ConvertToMimeMessageAsync(cancellationToken)
+                    .ConfigureAwait(false);
+
+                reusable = false;
+
+                try
+                {
+                    ConnectionReadiness connection;
+
+                    if (client is null)
+                    {
+                        client = pool.Get();
+                        connection = await _EnsureConnectedAsync(client, settings, cancellationToken)
+                            .ConfigureAwait(false);
+                        sessionEstablished = true;
+                    }
+                    else if (!sessionEstablished)
+                    {
+                        connection = await _EnsureConnectedAsync(client, settings, cancellationToken)
+                            .ConfigureAwait(false);
+                        sessionEstablished = true;
+                    }
+                    else
+                    {
+                        // The previous message in this batch just succeeded on this client.
+                        connection = ConnectionReadiness.Fresh;
+                    }
+
+                    var result = await _SendOnClientAsync(client, settings, mimeMessage, connection, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    (client as PooledSmtpClient)?.MarkSendCompleted();
+                    reusable = true;
+                    results[i] = _CreateSucceededResponse(result);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (AuthenticationException ex)
+                {
+                    var failure = _HandleSendException(ex);
+
+                    for (var j = i; j < results.Length; j++)
+                    {
+                        results[j] = failure;
+                    }
+
+                    if (client is not null)
+                    {
+                        await client.DisposeAsync().ConfigureAwait(false);
+                        client = null;
+                        sessionEstablished = false;
+                    }
+
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    results[i] = _HandleSendException(ex);
+
+                    // A failed send can leave the SMTP transaction mid-flight or the socket half-closed; dispose
+                    // this client and connect afresh for any remaining emails in the batch.
+                    if (client is not null)
+                    {
+                        await client.DisposeAsync().ConfigureAwait(false);
+                        client = null;
+                        sessionEstablished = false;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (client is not null)
+            {
+                if (reusable)
+                {
+                    pool.Return(client);
+                }
+                else
+                {
+                    await client.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+        }
+
+        return SendBatchEmailResponse.FromResults(results);
+    }
+
+    private async Task<SendResult> _SendOnClientAsync(
+        SmtpClient client,
+        MailkitSmtpOptions settings,
+        MimeKit.MimeMessage mimeMessage,
+        ConnectionReadiness connection,
+        CancellationToken cancellationToken
+    )
+    {
+        // A fresh request per attempt, so the retry filter reads only the failed attempt's MAIL FROM outcome.
+        var attempt = new SenderTrackingSendRequest(mimeMessage);
+
+        try
+        {
+            return await client.SendAsync(attempt, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+            when (connection == ConnectionReadiness.TrustedWithoutProbe
+                && !cancellationToken.IsCancellationRequested
+                && !attempt.SenderAccepted
+                && _IsDroppedSession(ex)
+            )
+        {
+            // The unprobed connection was dead. The server had not accepted MAIL FROM, so MailKit never sent
+            // DATA and the server holds no part of the message: one retry on a fresh session cannot duplicate
+            // it. A failure after that point is surfaced instead, because the message may already be queued.
+            if (logger.IsEnabled(LogLevel.Debug))
+            {
+                logger.LogPooledSmtpSessionDroppedOnSend(ex.GetType().Name);
+            }
+
+            await _ConnectAsync(client, settings, cancellationToken).ConfigureAwait(false);
+
+            return await client
+                .SendAsync(new SenderTrackingSendRequest(mimeMessage), cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private SendSingleEmailResponse _HandleSendException(Exception exception)
+    {
+        switch (exception)
+        {
+            case SmtpCommandException ex:
+                logger.LogSmtpCommandFailed(ex.StatusCode, ex.ErrorCode);
+                return SendSingleEmailResponse.Failed($"SMTP error: {ex.Message}", _ClassifySmtpCommandException(ex));
+
+            case SmtpProtocolException ex:
+                logger.LogSmtpProtocolError(ex);
+                return SendSingleEmailResponse.Failed($"Protocol error: {ex.Message}", EmailFailureKind.Unknown);
+
+            case AuthenticationException ex:
+                // Per the IEmailSender contract, a credential rejection is returned as a failed response rather
+                // than thrown; it is logged at critical level because it signals a configuration error.
+                logger.LogSmtpAuthenticationFailed(ex);
+                return SendSingleEmailResponse.Failed(
+                    $"Authentication error: {ex.Message}",
+                    EmailFailureKind.AuthFailure
+                );
+
+            default:
+                // Connect/TLS/transport faults (IOException, SocketException, TLS handshake failures, and connect
+                // timeouts surfaced as a non-caller cancellation) are returned as a failed response per the
+                // IEmailSender return-not-throw contract. Log the exception type only — its message can carry
+                // host/connection detail that does not belong in log sinks.
+                logger.LogSmtpSendFailed(exception.GetType().Name);
+                return SendSingleEmailResponse.FromException(exception, EmailFailureKinds.FromException(exception));
+        }
+    }
+
+    private static SendSingleEmailResponse _CreateSucceededResponse(SendResult result)
+    {
         // The SMTP server's final free-form response, typically embedding the queue id. MailKit joins the lines
         // of a multi-line response with CRLF.
         var serverResponse = result.ResponseText;

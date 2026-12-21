@@ -2,6 +2,7 @@
 
 using Azure;
 using Azure.Communication.Email;
+using Headless.Checks;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Emails.Azure;
@@ -51,8 +52,10 @@ internal sealed class AzureCommunicationEmailSender(EmailClient client, ILogger<
         CancellationToken cancellationToken = default
     )
     {
-        // Reject a body-less request identically to the other providers (AWS/Mailkit/Dev all call this first).
-        request.EnsureHasBody();
+        Argument.IsNotNull(request);
+        // Validate identically to the other providers (body, headers, tags, idempotency key, inline CID).
+        // ACS ignores Tags and IdempotencyKey (no native support).
+        request.Validate();
 
         var message = AzureCommunicationEmailMessageMapper.ToEmailMessage(request);
 

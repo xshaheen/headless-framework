@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Frozen;
+
 namespace Headless.Emails;
 
 /// <summary>
@@ -7,8 +9,8 @@ namespace Headless.Emails;
 /// </summary>
 /// <remarks>
 /// At least one of <see cref="MessageHtml"/> or <see cref="MessageText"/> must be set. All providers call
-/// <see cref="EnsureHasBody"/> before sending and throw <see cref="InvalidOperationException"/> when both are
-/// <see langword="null"/> or white space, so a body-less request is rejected identically regardless of backend.
+/// <see cref="Validate"/> (which calls <see cref="EnsureHasBody"/>) before sending, so a body-less or malformed
+/// request is rejected identically regardless of backend (except <c>UseNoop</c>, which discards without validation).
 /// </remarks>
 [PublicAPI]
 public sealed record SendSingleEmailRequest
@@ -34,7 +36,35 @@ public sealed record SendSingleEmailRequest
     /// </summary>
     public string? MessageText { get; init; }
 
-    /// <summary>Gets the attachments to include in the email. Defaults to an empty list.</summary>
+    /// <summary>
+    /// Gets the reply-to email addresses for the message. Supported by all real providers. Defaults to an empty list.
+    /// </summary>
+    public IReadOnlyList<EmailRequestAddress> ReplyTo { get; init; } = [];
+
+    /// <summary>
+    /// Gets custom RFC 5322 headers to include on the outgoing email (for example <c>List-Unsubscribe</c>,
+    /// <c>In-Reply-To</c>, or <c>References</c>). Header names and values must be non-empty and must not contain
+    /// CR or LF characters. Supported by all real providers. Defaults to an empty dictionary.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Headers { get; init; } = FrozenDictionary<string, string>.Empty;
+
+    /// <summary>
+    /// Gets provider-level metadata tags (name/value pairs) attached to the send for analytics, event correlation,
+    /// or webhook filtering. Supported natively by AWS SES, Resend, and Dev; silently ignored by Azure Communication
+    /// Services and MailKit SMTP. Tag names and values for AWS SES and Resend may contain only ASCII letters, digits,
+    /// underscores, and hyphens (max 256 characters). Defaults to an empty dictionary.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Tags { get; init; } = FrozenDictionary<string, string>.Empty;
+
+    /// <summary>
+    /// Gets an optional caller-supplied idempotency key so retried jobs or message handlers avoid duplicate sends
+    /// on providers that support native request deduplication. Supported natively by Resend (<c>Idempotency-Key</c>
+    /// header, 1–256 characters) and captured by Dev; silently ignored by AWS SES, Azure Communication Services,
+    /// and MailKit SMTP.
+    /// </summary>
+    public string? IdempotencyKey { get; init; }
+
+    /// <summary>Gets the attachments (regular and inline CID) to include in the email. Defaults to an empty list.</summary>
     public IReadOnlyList<EmailRequestAttachment> Attachments { get; init; } = [];
 
     /// <summary>
@@ -52,6 +82,175 @@ public sealed record SendSingleEmailRequest
         {
             throw new InvalidOperationException("At least one of MessageHtml or MessageText must be provided.");
         }
+    }
+
+    /// <summary>
+    /// Validates the request invariants shared across all email providers: body presence, header names and values
+    /// (non-empty and free of CR/LF header-injection characters), tag names and values, optional
+    /// <see cref="IdempotencyKey"/>, and optional inline attachment <see cref="EmailRequestAttachment.ContentId"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// Both <see cref="MessageHtml"/> and <see cref="MessageText"/> are <see langword="null"/>, empty, or
+    /// contain only white space.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// A header, tag, <see cref="IdempotencyKey"/>, or attachment <see cref="EmailRequestAttachment.ContentId"/>
+    /// is empty/whitespace or contains prohibited control characters (<c>\r</c>, <c>\n</c>, or <c>:</c> in a
+    /// header name).
+    /// </exception>
+    public void Validate()
+    {
+        _Validate(this);
+    }
+
+    private static void _Validate(SendSingleEmailRequest request)
+    {
+        request.EnsureHasBody();
+
+        if (request.Headers is not null)
+        {
+            foreach (var (name, value) in request.Headers)
+            {
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    throw new ArgumentException("Email header name must not be null or white space.", nameof(request));
+                }
+
+                if (_ContainsLineBreak(name) || name.Contains(':', StringComparison.Ordinal))
+                {
+                    throw new ArgumentException(
+                        $"Email header name '{name}' must not contain CR, LF, or ':' characters.",
+                        nameof(request)
+                    );
+                }
+
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    throw new ArgumentException(
+                        $"Email header '{name}' value must not be null or white space.",
+                        nameof(request)
+                    );
+                }
+
+                if (_ContainsLineBreak(value))
+                {
+                    throw new ArgumentException(
+                        $"Email header '{name}' value must not contain CR or LF characters.",
+                        nameof(request)
+                    );
+                }
+            }
+        }
+
+        if (request.Tags is not null)
+        {
+            foreach (var (name, value) in request.Tags)
+            {
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    throw new ArgumentException("Email tag name must not be null or white space.", nameof(request));
+                }
+
+                if (_ContainsLineBreak(name))
+                {
+                    throw new ArgumentException(
+                        "Email tag name must not contain CR or LF characters.",
+                        nameof(request)
+                    );
+                }
+
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    throw new ArgumentException(
+                        $"Email tag '{name}' value must not be null or white space.",
+                        nameof(request)
+                    );
+                }
+
+                if (_ContainsLineBreak(value))
+                {
+                    throw new ArgumentException(
+                        $"Email tag '{name}' value must not contain CR or LF characters.",
+                        nameof(request)
+                    );
+                }
+            }
+        }
+
+        if (request.IdempotencyKey is not null)
+        {
+            ValidateIdempotencyKey(request.IdempotencyKey);
+        }
+
+        if (request.Attachments is not null)
+        {
+            foreach (var attachment in request.Attachments)
+            {
+                if (attachment is null)
+                {
+                    throw new ArgumentNullException(
+                        nameof(request),
+                        "Email attachments must not contain null entries."
+                    );
+                }
+
+                if (attachment.ContentId is null)
+                {
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(attachment.ContentId))
+                {
+                    throw new ArgumentException(
+                        "Attachment ContentId must not be empty or white space when specified.",
+                        nameof(request)
+                    );
+                }
+
+                if (_ContainsLineBreak(attachment.ContentId))
+                {
+                    throw new ArgumentException(
+                        "Attachment ContentId must not contain CR or LF characters.",
+                        nameof(request)
+                    );
+                }
+
+                var trimmed = attachment.ContentId.AsSpan().Trim();
+                if (trimmed.Length >= 2 && trimmed[0] == '<' && trimmed[^1] == '>')
+                {
+                    trimmed = trimmed[1..^1].Trim();
+                }
+
+                if (trimmed.IsEmpty)
+                {
+                    throw new ArgumentException(
+                        "Attachment ContentId must not be empty when angle brackets are removed.",
+                        nameof(request)
+                    );
+                }
+            }
+        }
+    }
+
+    internal static void ValidateIdempotencyKey(string idempotencyKey)
+    {
+        if (string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            throw new ArgumentException(
+                "IdempotencyKey must not be empty or white space when specified.",
+                nameof(idempotencyKey)
+            );
+        }
+
+        if (_ContainsLineBreak(idempotencyKey))
+        {
+            throw new ArgumentException("IdempotencyKey must not contain CR or LF characters.", nameof(idempotencyKey));
+        }
+    }
+
+    private static bool _ContainsLineBreak(string value)
+    {
+        return value.AsSpan().IndexOfAny('\r', '\n') >= 0;
     }
 }
 
@@ -111,12 +310,12 @@ public sealed record EmailRequestDestination
 }
 
 /// <summary>
-/// Represents a binary file attachment in an outgoing email.
+/// Represents a binary or inline file attachment in an outgoing email.
 /// </summary>
 [PublicAPI]
 public sealed record EmailRequestAttachment
 {
-    /// <summary>Gets the file name displayed to the recipient, for example <c>invoice.pdf</c>.</summary>
+    /// <summary>Gets the file name displayed to the recipient, for example <c>invoice.pdf</c> or <c>logo.png</c>.</summary>
     public required string Name { get; init; }
 
     /// <summary>Gets the raw file content bytes.</summary>
@@ -128,4 +327,12 @@ public sealed record EmailRequestAttachment
     /// <see cref="Name"/> extension.
     /// </summary>
     public string? ContentType { get; init; }
+
+    /// <summary>
+    /// Gets the inline Content-ID (CID) used to embed this attachment in <see cref="SendSingleEmailRequest.MessageHtml"/>
+    /// via a <c>cid:</c> reference (for example <c>"logo"</c> referenced as <c>&lt;img src="cid:logo"&gt;</c>).
+    /// Supply the bare identifier without enclosing angle brackets. When <see langword="null"/>, the attachment is
+    /// sent as a standard file attachment. Supported by all real providers.
+    /// </summary>
+    public string? ContentId { get; init; }
 }

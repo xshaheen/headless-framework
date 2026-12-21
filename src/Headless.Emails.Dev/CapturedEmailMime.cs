@@ -12,6 +12,20 @@ internal static class CapturedEmailMime
     {
         Argument.IsNotNull(destination);
 
+        var validHeaders = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, value) in email.Headers)
+        {
+            if (
+                !string.IsNullOrWhiteSpace(name)
+                && !string.IsNullOrWhiteSpace(value)
+                && name.AsSpan().IndexOfAny('\r', '\n', ':') < 0
+                && value.AsSpan().IndexOfAny('\r', '\n') < 0
+            )
+            {
+                validHeaders[name] = value;
+            }
+        }
+
         var request = new SendSingleEmailRequest
         {
             From = _Exportable(email.From),
@@ -21,6 +35,8 @@ internal static class CapturedEmailMime
                 CcAddresses = [.. email.Cc.Select(_Exportable)],
                 BccAddresses = [.. email.Bcc.Select(_Exportable)],
             },
+            ReplyTo = [.. email.ReplyTo.Select(_Exportable)],
+            Headers = validHeaders,
             Subject = email.Subject,
             MessageHtml = email.HtmlBody,
             MessageText = email.TextBody,
@@ -33,6 +49,7 @@ internal static class CapturedEmailMime
                         Name = string.IsNullOrWhiteSpace(a.FileName) ? "attachment" : a.FileName,
                         File = a.Content!.Value,
                         ContentType = _ValidContentTypeOrNull(a.ContentType),
+                        ContentId = _ValidContentIdOrNull(a.ContentId),
                     }),
             ],
         };
@@ -45,6 +62,27 @@ internal static class CapturedEmailMime
         if (email.SenderName.Length > 0)
         {
             message.Headers.Add("X-Headless-Sender", email.SenderName);
+        }
+
+        if (
+            email.IdempotencyKey is { Length: > 0 } idempotencyKey
+            && idempotencyKey.AsSpan().IndexOfAny('\r', '\n') < 0
+        )
+        {
+            message.Headers.Add("X-Headless-Idempotency-Key", idempotencyKey);
+        }
+
+        foreach (var (tagName, tagValue) in email.Tags)
+        {
+            if (
+                !string.IsNullOrWhiteSpace(tagName)
+                && !string.IsNullOrWhiteSpace(tagValue)
+                && tagName.AsSpan().IndexOfAny('\r', '\n') < 0
+                && tagValue.AsSpan().IndexOfAny('\r', '\n') < 0
+            )
+            {
+                message.Headers.Add("X-Headless-Tag", $"{tagName}={tagValue}");
+            }
         }
 
         if (email.TraceId is not null)
@@ -108,5 +146,12 @@ internal static class CapturedEmailMime
     private static string? _ValidContentTypeOrNull(string? contentType)
     {
         return contentType is { Length: > 0 } && ContentType.TryParse(contentType, out _) ? contentType : null;
+    }
+
+    private static string? _ValidContentIdOrNull(string? contentId)
+    {
+        return contentId is { Length: > 0 } && contentId.AsSpan().IndexOfAny('\r', '\n') < 0
+            ? EmailAttachmentContentId.Normalize(contentId)
+            : null;
     }
 }
