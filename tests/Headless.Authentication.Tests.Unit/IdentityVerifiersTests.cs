@@ -22,6 +22,10 @@ public sealed class IdentityVerifiersTests : TestBase
     private sealed class TestIdentityDbContext(DbContextOptions<TestIdentityDbContext> options)
         : IdentityDbContext<TestIdentityUser, TestIdentityRole, Guid>(options);
 
+    // Separate DbContext type so EF Core's static model cache never shares a SchemaVersion < 3 model with passkey tests.
+    private sealed class TestPasskeyIdentityDbContext(DbContextOptions<TestPasskeyIdentityDbContext> options)
+        : IdentityDbContext<TestIdentityUser, TestIdentityRole, Guid>(options);
+
     private sealed class TestAuthenticatorTokenProvider : IUserTwoFactorTokenProvider<TestIdentityUser>
     {
         public Task<bool> CanGenerateTwoFactorTokenAsync(
@@ -223,10 +227,10 @@ public sealed class IdentityVerifiersTests : TestBase
         services.AddLogging();
         services.AddDataProtection();
         services.AddSingleton<TimeProvider>(clock);
-        services.AddDbContext<TestIdentityDbContext>(o => o.UseSqlite(connection));
+        services.AddDbContext<TestPasskeyIdentityDbContext>(o => o.UseSqlite(connection));
         services
             .AddIdentityCore<TestIdentityUser>(o => o.Stores.SchemaVersion = IdentitySchemaVersions.Version3)
-            .AddEntityFrameworkStores<TestIdentityDbContext>();
+            .AddEntityFrameworkStores<TestPasskeyIdentityDbContext>();
 
         services.AddScoped<IPasskeyHandler<TestIdentityUser>>(_ => new StubPasskeyHandler(_ =>
             PasskeyAssertionResult.Success(verifiedPasskey!, targetUser!)
@@ -236,7 +240,7 @@ public sealed class IdentityVerifiersTests : TestBase
 
         await using var sp = services.BuildServiceProvider();
         await using var scope = sp.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<TestIdentityDbContext>();
+        var db = scope.ServiceProvider.GetRequiredService<TestPasskeyIdentityDbContext>();
         await db.Database.EnsureCreatedAsync(AbortToken);
 
         var userManager = scope.ServiceProvider.GetRequiredService<UserManager<TestIdentityUser>>();
