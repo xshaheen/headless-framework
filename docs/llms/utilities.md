@@ -1160,7 +1160,9 @@ builder.Services.ConfigureProductionGuard(builder.Configuration.GetSection("Prod
 
 ```csharp
 services.Configure<AppOptions, AppOptionsValidator>(configuration.GetSection("App"));
-// Or bind by section path when chaining on OptionsBuilder<TOptions>:
+// Or bind directly by section path from DI's IConfiguration:
+services.Configure<AppOptions, AppOptionsValidator>("App");
+// Or chain on OptionsBuilder<TOptions>:
 services.AddOptions<AppOptions, AppOptionsValidator>().BindSection("App");
 ```
 

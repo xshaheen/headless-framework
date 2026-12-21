@@ -431,6 +431,73 @@ public sealed class ConfigurationSchemaGeneratorTests : IDisposable
     }
 
     [Fact]
+    public void should_discover_class_level_and_assembly_level_configuration_schema_attributes()
+    {
+        const string source = """
+            using Headless.ConfigurationSchema;
+
+            [assembly: ConfigurationSchema("Headless:Mixed:External", typeof(Mixed.ExternalOptions))]
+
+            namespace Mixed;
+
+            /// <summary>Class-level schema options.</summary>
+            [ConfigurationSchema("Headless:Mixed:Direct", AllowNamedSections = true, ExclusionPaths = ["Secret"])]
+            public sealed class DirectOptions
+            {
+                /// <summary>Gets or sets the endpoint.</summary>
+                public string Endpoint { get; set; } = "https://direct.test";
+
+                /// <summary>Excluded runtime property.</summary>
+                public string? Secret { get; set; }
+            }
+
+            /// <summary>Assembly-level schema options.</summary>
+            public sealed class ExternalOptions
+            {
+                /// <summary>Gets or sets the timeout seconds.</summary>
+                public int TimeoutSeconds { get; set; } = 30;
+            }
+            """;
+
+        var (dllPath, refs) = _CompileAssembly("MixedAttrProvider", source);
+        var json = ConfigurationSchemaGenerator.Generate(dllPath, refs, refs);
+        json.Should().NotBeNull();
+
+        using var doc = JsonDocument.Parse(json!);
+        var mixed = doc
+            .RootElement.GetProperty("properties")
+            .GetProperty("Headless")
+            .GetProperty("properties")
+            .GetProperty("Mixed")
+            .GetProperty("properties");
+
+        var direct = mixed.GetProperty("Direct");
+        direct
+            .GetProperty("properties")
+            .GetProperty("Endpoint")
+            .GetProperty("default")
+            .GetString()
+            .Should()
+            .Be("https://direct.test");
+        direct.GetProperty("properties").TryGetProperty("Secret", out _).Should().BeFalse();
+        direct
+            .GetProperty("additionalProperties")
+            .GetProperty("$ref")
+            .GetString()
+            .Should()
+            .Be("#/definitions/Mixed.DirectOptions");
+
+        var external = mixed.GetProperty("External");
+        external
+            .GetProperty("properties")
+            .GetProperty("TimeoutSeconds")
+            .GetProperty("default")
+            .GetInt32()
+            .Should()
+            .Be(30);
+    }
+
+    [Fact]
     public void should_emit_scalar_date_uri_guid_version_binary_and_xml_doc_elements()
     {
         const string source = """

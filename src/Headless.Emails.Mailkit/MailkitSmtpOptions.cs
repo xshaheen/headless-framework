@@ -2,10 +2,7 @@
 
 using FluentValidation;
 using Headless.ConfigurationSchema;
-using Headless.Emails.Mailkit;
 using MailKit.Security;
-
-[assembly: ConfigurationSchema(MailkitSmtpOptions.SectionPath, typeof(MailkitSmtpOptions), AllowNamedSections = true)]
 
 namespace Headless.Emails.Mailkit;
 
@@ -19,6 +16,7 @@ namespace Headless.Emails.Mailkit;
 /// <see langword="init"/>.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class MailkitSmtpOptions
 {
     /// <summary>

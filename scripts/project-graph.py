@@ -64,6 +64,8 @@ class Project:
     # test compiles, or imports, such as eng/DashboardSpa.targets. A change to one changes what the project builds
     # or tests, but no directory match finds it.
     linked_inputs: set[str] = field(default_factory=set)
+    # Explicit <EnableConfigurationSchema>true|false</EnableConfigurationSchema> override in the project file.
+    enable_configuration_schema: bool | None = None
 
     @property
     def directory(self) -> PurePosixPath:
@@ -118,6 +120,13 @@ def load_graph() -> dict[str, Project]:
             if tag == "Import" and not element.get("Sdk"):
                 _add_linked_input(project, _project_relative(element.get("Project")))
                 continue
+            if tag == "EnableConfigurationSchema" and not element.get("Condition") and element.text:
+                val = element.text.strip().lower()
+                if val == "true":
+                    project.enable_configuration_schema = True
+                elif val == "false":
+                    project.enable_configuration_schema = False
+                continue
             if tag != "ProjectReference":
                 continue
             include = element.get("Include")
@@ -154,6 +163,7 @@ RESOURCES_GENERATOR = "src/Headless.Generator.Resources/Headless.Generator.Resou
 CONFIGURATION_SCHEMA_TARGETS = "eng/ConfigurationSchema.targets"
 CONFIGURATION_SCHEMA_GENERATOR = "src/Headless.ConfigurationSchema.Generator/Headless.ConfigurationSchema.Generator.csproj"
 CONFIGURATION_SCHEMA_LINKED_FILES = {
+    "eng/ConfigurationSchema.targets",
     "eng/ConfigurationSchemaAttribute.cs",
     "eng/ConfigurationSchema.Package.targets",
 }
@@ -177,12 +187,22 @@ def _add_implicit_resources_generator_references(projects: dict[str, Project]) -
 
 
 def _add_implicit_configuration_schema_references(projects: dict[str, Project]) -> None:
-    """Mirror eng/ConfigurationSchema.targets, which links the attribute/package targets and privately
-    references Headless.ConfigurationSchema.Generator for every project that imports it."""
+    """Mirror src/Directory.Build.targets and eng/ConfigurationSchema.targets for every src project that has
+    ConfigurationSchema.json, sets <EnableConfigurationSchema>true</EnableConfigurationSchema>, or explicitly
+    imports eng/ConfigurationSchema.targets."""
     if CONFIGURATION_SCHEMA_GENERATOR not in projects:
         return
+    patterns = ["src/*/ConfigurationSchema.json"]
+    schemas = git_lines("ls-files", "--", *patterns) + git_lines("ls-files", "--others", "--exclude-standard", "--", *patterns)
+    schema_dirs = {PurePosixPath(path).parent for path in schemas}
     for key, project in projects.items():
-        if key == CONFIGURATION_SCHEMA_GENERATOR or CONFIGURATION_SCHEMA_TARGETS not in project.linked_inputs:
+        if key == CONFIGURATION_SCHEMA_GENERATOR:
+            continue
+        if project.enable_configuration_schema is False:
+            continue
+        has_schema_file = project.kind == "src" and project.directory in schema_dirs
+        has_explicit_import = CONFIGURATION_SCHEMA_TARGETS in project.linked_inputs
+        if not (has_schema_file or project.enable_configuration_schema is True or has_explicit_import):
             continue
         project.references.add(CONFIGURATION_SCHEMA_GENERATOR)
         project.private_analyzer_references.add(CONFIGURATION_SCHEMA_GENERATOR)

@@ -5,31 +5,33 @@
 namespace Headless.ConfigurationSchema;
 
 /// <summary>
-/// Declares a configuration options type bound under a canonical section path so build tooling can
-/// generate and verify <c>ConfigurationSchema.json</c> for IDE and agent completion.
+/// Internal fallback copy of <c>ConfigurationSchemaAttribute</c> for standalone MSBuild test probes
+/// that do not reference <c>Headless.Hosting</c>. Headless packages use the public attribute in
+/// <c>Headless.Hosting</c> so sibling <c>InternalsVisibleTo</c> pairs never hit CS0436.
 /// </summary>
-[global::System.AttributeUsage(global::System.AttributeTargets.Assembly, AllowMultiple = true)]
-internal sealed class ConfigurationSchemaAttribute(string path, global::System.Type type) : global::System.Attribute
+[global::System.AttributeUsage(
+    global::System.AttributeTargets.Class | global::System.AttributeTargets.Assembly,
+    AllowMultiple = true,
+    Inherited = false
+)]
+internal sealed class ConfigurationSchemaAttribute : global::System.Attribute
 {
-    /// <summary>
-    /// Gets the colon-delimited configuration section path (for example <c>Headless:Emails:Mailkit</c>).
-    /// </summary>
-    public string Path { get; } = path;
+    public ConfigurationSchemaAttribute(string path)
+    {
+        Path = path;
+    }
 
-    /// <summary>
-    /// Gets the options CLR type bound to <see cref="Path"/>.
-    /// </summary>
-    public global::System.Type Type { get; } = type;
+    public ConfigurationSchemaAttribute(string path, global::System.Type type)
+    {
+        Path = path;
+        Type = type;
+    }
 
-    /// <summary>
-    /// Gets or sets optional relative colon-delimited property paths to omit from the generated schema
-    /// (for example runtime-only properties such as <c>ConnectionMultiplexer</c>).
-    /// </summary>
+    public string Path { get; }
+
+    public global::System.Type? Type { get; }
+
     public string[]? ExclusionPaths { get; init; }
 
-    /// <summary>
-    /// Gets or sets a value indicating whether named child sub-sections (for example
-    /// <c>Headless:Emails:Mailkit:{name}</c>) are allowed alongside the default section properties.
-    /// </summary>
     public bool AllowNamedSections { get; init; }
 }

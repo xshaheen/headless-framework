@@ -28,8 +28,7 @@ public static class SetupMailkit
         {
             setup.RegisterDefaultProvider(services =>
                 AddEmailsCore(services, name: null, static (s, n) =>
-                    s.AddOptions<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(n)
-                        .BindSection(MailkitSmtpOptions.SectionPath)
+                    s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(MailkitSmtpOptions.SectionPath, n)
                 )
             );
 
@@ -184,7 +183,7 @@ public static class SetupMailkitNamed
 
             instance.RegisterProvider(services =>
                 SetupMailkit.AddEmailsCore(services, name, (s, n) =>
-                    s.AddOptions<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(n).BindSection(sectionPath)
+                    s.Configure<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(sectionPath, n)
                 )
             );
 

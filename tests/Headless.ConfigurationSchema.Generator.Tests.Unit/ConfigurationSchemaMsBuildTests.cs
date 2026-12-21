@@ -55,6 +55,7 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
                 <IsPackable>true</IsPackable>
                 <PackageId>SamplePkg</PackageId>
                 <Version>1.0.0</Version>
+                <IncludeInternalConfigurationSchemaAttribute>true</IncludeInternalConfigurationSchemaAttribute>
                 <ConfigurationSchemaGeneratorProjectPath>{generatorProjectPath}</ConfigurationSchemaGeneratorProjectPath>
               </PropertyGroup>
               <Import Project="{targetsPath}" />
@@ -69,11 +70,10 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
             """
             using Headless.ConfigurationSchema;
 
-            [assembly: ConfigurationSchema("Headless:SamplePkg", typeof(SamplePkg.SampleOptions), AllowNamedSections = true)]
-
             namespace SamplePkg;
 
             /// <summary>Sample package options.</summary>
+            [ConfigurationSchema("Headless:SamplePkg", AllowNamedSections = true)]
             public sealed class SampleOptions
             {
                 /// <summary>Gets or sets the endpoint URL.</summary>
@@ -401,6 +401,7 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
                 <Nullable>enable</Nullable>
                 <ImplicitUsings>enable</ImplicitUsings>
                 <GenerateDocumentationFile>true</GenerateDocumentationFile>
+                <IncludeInternalConfigurationSchemaAttribute>true</IncludeInternalConfigurationSchemaAttribute>
                 <ConfigurationSchemaGeneratorProjectPath>{generatorProjectPath}</ConfigurationSchemaGeneratorProjectPath>
               </PropertyGroup>
               <Import Project="{targetsPath}" />
@@ -415,11 +416,10 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
             """
             using Headless.ConfigurationSchema;
 
-            [assembly: ConfigurationSchema("Headless:Removed", typeof(RemovedDeclPkg.RemovedOptions))]
-
             namespace RemovedDeclPkg;
 
             /// <summary>Options to be removed.</summary>
+            [ConfigurationSchema("Headless:Removed")]
             public sealed class RemovedOptions
             {
                 /// <summary>Gets or sets the key.</summary>
@@ -679,16 +679,7 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
 
         var packDir = Path.Combine(projectDir, "nupkg");
         var packResult = await _RunDotNetAsync(
-            [
-                "pack",
-                csprojPath,
-                "-c",
-                "Release",
-                "-nologo",
-                "-o",
-                packDir,
-                "/p:ConfigurationSchemaGeneratorEnabled=false",
-            ],
+            ["pack", csprojPath, "-c", "Release", "-nologo", "-o", packDir, "/p:EnableConfigurationSchema=false"],
             projectDir,
             TestContext.Current.CancellationToken
         );

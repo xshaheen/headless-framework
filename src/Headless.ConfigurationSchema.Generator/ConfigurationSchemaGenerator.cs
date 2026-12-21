@@ -186,8 +186,7 @@ internal static class ConfigurationSchemaGenerator
 
         foreach (var attribute in assemblySymbol.GetAttributes())
         {
-            var attributeName = attribute.AttributeClass?.ToDisplayString();
-            if (!string.Equals(attributeName, ConfigurationSchemaAttributeMetadataName, StringComparison.Ordinal))
+            if (!_IsConfigurationSchemaAttribute(attribute))
             {
                 continue;
             }
@@ -199,49 +198,132 @@ internal static class ConfigurationSchemaGenerator
             )
             {
                 throw new InvalidOperationException(
-                    $"Attribute '{ConfigurationSchemaAttributeMetadataName}' must provide a section path and an options type."
+                    $"Assembly-level '{ConfigurationSchemaAttributeMetadataName}' must provide a section path and an options type."
                 );
             }
 
-            if (string.IsNullOrWhiteSpace(sectionPath))
+            declarations.Add(_CreateDeclaration(sectionPath, optionsType, attribute));
+        }
+
+        _CollectTypeDeclarations(assemblySymbol.GlobalNamespace, declarations);
+
+        declarations.Sort(
+            static (a, b) =>
+            {
+                var pathCmp = StringComparer.Ordinal.Compare(a.SectionPath, b.SectionPath);
+                return pathCmp != 0
+                    ? pathCmp
+                    : StringComparer.Ordinal.Compare(a.OptionsType.ToDisplayString(), b.OptionsType.ToDisplayString());
+            }
+        );
+
+        return declarations;
+    }
+
+    private static void _CollectTypeDeclarations(
+        INamespaceSymbol namespaceSymbol,
+        List<ConfigurationSchemaDeclaration> declarations
+    )
+    {
+        foreach (var type in namespaceSymbol.GetTypeMembers())
+        {
+            _CollectNestedTypeDeclarations(type, declarations);
+        }
+
+        foreach (var childNamespace in namespaceSymbol.GetNamespaceMembers())
+        {
+            _CollectTypeDeclarations(childNamespace, declarations);
+        }
+    }
+
+    private static void _CollectNestedTypeDeclarations(
+        INamedTypeSymbol typeSymbol,
+        List<ConfigurationSchemaDeclaration> declarations
+    )
+    {
+        foreach (var attribute in typeSymbol.GetAttributes())
+        {
+            if (!_IsConfigurationSchemaAttribute(attribute))
+            {
+                continue;
+            }
+
+            string? sectionPath;
+            INamedTypeSymbol optionsType;
+
+            if (attribute.ConstructorArguments.Length == 1)
+            {
+                sectionPath = attribute.ConstructorArguments[0].Value as string;
+                optionsType = typeSymbol;
+            }
+            else if (
+                attribute.ConstructorArguments.Length == 2
+                && attribute.ConstructorArguments[1].Value is INamedTypeSymbol explicitType
+            )
+            {
+                sectionPath = attribute.ConstructorArguments[0].Value as string;
+                optionsType = explicitType;
+            }
+            else
             {
                 throw new InvalidOperationException(
-                    $"Configuration schema section path for '{optionsType.ToDisplayString()}' must not be empty."
+                    $"Attribute '{ConfigurationSchemaAttributeMetadataName}' on '{typeSymbol.ToDisplayString()}' must provide a section path."
                 );
             }
 
-            var allowNamedSections = false;
-            var exclusions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            declarations.Add(_CreateDeclaration(sectionPath, optionsType, attribute));
+        }
 
-            foreach (var namedArg in attribute.NamedArguments)
-            {
-                if (
-                    string.Equals(namedArg.Key, "AllowNamedSections", StringComparison.Ordinal)
-                    && namedArg.Value.Value is bool allowNamed
-                )
-                {
-                    allowNamedSections = allowNamed;
-                }
-                else if (
-                    string.Equals(namedArg.Key, "ExclusionPaths", StringComparison.Ordinal) && !namedArg.Value.IsNull
-                )
-                {
-                    foreach (var item in namedArg.Value.Values)
-                    {
-                        if (item.Value is string excluded && !string.IsNullOrWhiteSpace(excluded))
-                        {
-                            exclusions.Add(excluded.Trim());
-                        }
-                    }
-                }
-            }
+        foreach (var nestedType in typeSymbol.GetTypeMembers())
+        {
+            _CollectNestedTypeDeclarations(nestedType, declarations);
+        }
+    }
 
-            declarations.Add(
-                new ConfigurationSchemaDeclaration(sectionPath.Trim(), optionsType, exclusions, allowNamedSections)
+    private static bool _IsConfigurationSchemaAttribute(AttributeData attribute)
+    {
+        var attributeName = attribute.AttributeClass?.ToDisplayString();
+        return string.Equals(attributeName, ConfigurationSchemaAttributeMetadataName, StringComparison.Ordinal);
+    }
+
+    private static ConfigurationSchemaDeclaration _CreateDeclaration(
+        string? sectionPath,
+        INamedTypeSymbol optionsType,
+        AttributeData attribute
+    )
+    {
+        if (string.IsNullOrWhiteSpace(sectionPath))
+        {
+            throw new InvalidOperationException(
+                $"Configuration schema section path for '{optionsType.ToDisplayString()}' must not be empty."
             );
         }
 
-        return declarations;
+        var allowNamedSections = false;
+        var exclusions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var namedArg in attribute.NamedArguments)
+        {
+            if (
+                string.Equals(namedArg.Key, "AllowNamedSections", StringComparison.Ordinal)
+                && namedArg.Value.Value is bool allowNamed
+            )
+            {
+                allowNamedSections = allowNamed;
+            }
+            else if (string.Equals(namedArg.Key, "ExclusionPaths", StringComparison.Ordinal) && !namedArg.Value.IsNull)
+            {
+                foreach (var item in namedArg.Value.Values)
+                {
+                    if (item.Value is string excluded && !string.IsNullOrWhiteSpace(excluded))
+                    {
+                        exclusions.Add(excluded.Trim());
+                    }
+                }
+            }
+        }
+
+        return new ConfigurationSchemaDeclaration(sectionPath.Trim(), optionsType, exclusions, allowNamedSections);
     }
 
     private static string _SerializeDeterministically(JsonObject root)
