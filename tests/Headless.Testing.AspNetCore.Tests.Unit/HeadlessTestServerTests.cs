@@ -7,6 +7,7 @@ using Headless.MultiTenancy;
 using Headless.Testing;
 using Headless.Testing.AspNetCore;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -317,6 +318,29 @@ public sealed class HeadlessTestServerTests : TestBase
         // then
         client.BaseAddress.Should().Be(options.BaseAddress);
         seen.Should().Be("::1");
+    }
+
+    [Fact]
+    public async Task should_send_requests_from_given_remote_ip_using_web_application_factory_extension()
+    {
+        // given
+        await using var baseFactory = new WebApplicationFactory<Program>();
+        await using var factory = baseFactory.WithWebHostBuilder(builder =>
+            builder.ConfigureServices(services => services.AddSingleton(TimeProvider.System))
+        );
+        var options = new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("http://direct.localhost"),
+            AllowAutoRedirect = false,
+        };
+
+        // when
+        using var client = factory.CreateClient(System.Net.IPAddress.Parse("198.51.100.42"), options);
+        var seen = await client.GetStringAsync("/remote-ip", AbortToken);
+
+        // then
+        client.BaseAddress.Should().Be(options.BaseAddress);
+        seen.Should().Be("198.51.100.42");
     }
 
     [Fact]

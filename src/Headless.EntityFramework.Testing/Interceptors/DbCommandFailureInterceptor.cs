@@ -26,6 +26,10 @@ namespace Headless.EntityFramework.Testing;
 /// <see cref="DbFaultPoint.BeforeExecution"/>. After execution, a matching reader is disposed before the exception is
 /// thrown so the connection is free for the rollback that follows.
 /// </param>
+/// <param name="armed">
+/// Whether the interceptor starts armed. Pass <see langword="false"/> to attach the interceptor during shared-host
+/// setup and call <see cref="Arm"/> right before the command under test. Defaults to <see langword="true"/>.
+/// </param>
 /// <exception cref="ArgumentNullException"><paramref name="exceptionFactory"/> is <see langword="null"/>.</exception>
 /// <exception cref="ArgumentOutOfRangeException">
 /// <paramref name="maxFailures"/> is less than 1 or <paramref name="skipMatches"/> is negative.
@@ -37,7 +41,8 @@ public sealed class DbCommandFailureInterceptor(
     DbCommandKinds kinds = DbCommandKinds.NonQuery,
     int maxFailures = 1,
     int skipMatches = 0,
-    DbFaultPoint faultPoint = DbFaultPoint.BeforeExecution
+    DbFaultPoint faultPoint = DbFaultPoint.BeforeExecution,
+    bool armed = true
 ) : DbCommandInterceptor
 {
     private readonly Func<DbCommand, Exception> _exceptionFactory = Argument.IsNotNull(exceptionFactory);
@@ -46,6 +51,7 @@ public sealed class DbCommandFailureInterceptor(
     private readonly int _maxFailures = Argument.IsPositive(maxFailures);
     private readonly int _skipMatches = Argument.IsPositiveOrZero(skipMatches);
     private readonly DbFaultPoint _faultPoint = Argument.IsInEnum(faultPoint);
+    private int _armed = armed ? 1 : 0;
     private int _matchedCount;
     private int _failureCount;
 
@@ -67,7 +73,10 @@ public sealed class DbCommandFailureInterceptor(
         Argument.IsNotNull(exceptionFactory);
     }
 
-    /// <summary>Gets how many matching commands have been observed since creation or the last <see cref="Reset"/>.</summary>
+    /// <summary>Gets whether the interceptor is currently armed to match and fail commands.</summary>
+    public bool IsArmed => Volatile.Read(ref _armed) != 0;
+
+    /// <summary>Gets how many armed matching commands have been observed since creation or the last <see cref="Reset"/>.</summary>
     public int MatchedCount => Volatile.Read(ref _matchedCount);
 
     /// <summary>Gets how many matching commands have been failed since creation or the last <see cref="Reset"/>.</summary>
@@ -75,6 +84,12 @@ public sealed class DbCommandFailureInterceptor(
 
     /// <summary>Gets whether at least one matching command has been failed.</summary>
     public bool Fired => FailureCount > 0;
+
+    /// <summary>Arms the interceptor so subsequent matching commands are counted and failed.</summary>
+    public void Arm() => Volatile.Write(ref _armed, 1);
+
+    /// <summary>Disarms the interceptor so subsequent commands pass through without affecting counts.</summary>
+    public void Disarm() => Volatile.Write(ref _armed, 0);
 
     /// <summary>Resets <see cref="MatchedCount"/> and <see cref="FailureCount"/> to zero so the interceptor can fail again.</summary>
     public void Reset()
@@ -241,7 +256,12 @@ public sealed class DbCommandFailureInterceptor(
 
     private Exception? _NextFault(DbCommand command, DbCommandKinds kind, DbFaultPoint point)
     {
-        if (point != _faultPoint || (_kinds & kind) == DbCommandKinds.None || (_match is not null && !_match(command)))
+        if (
+            Volatile.Read(ref _armed) == 0
+            || point != _faultPoint
+            || (_kinds & kind) == DbCommandKinds.None
+            || (_match is not null && !_match(command))
+        )
         {
             return null;
         }

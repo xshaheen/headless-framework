@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.ComponentModel;
+using System.Reflection;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Testing;
@@ -8,6 +9,7 @@ using Headless.Messaging.Testing.Internal;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Tests;
 
@@ -232,7 +234,115 @@ public sealed class ResetStorageWaitScopeTests : TestBase
         await act.Should().ThrowAsync<InvalidEnumArgumentException>();
     }
 
-    private static Task<MessagingTestHarness> _CreateHarnessAsync()
+    [Fact]
+    public async Task should_skip_list_messages_queries_when_scoped_to_this_host_with_no_tracked_work()
+    {
+        // given: even with rows another host left in storage, this host has tracked zero work
+        var counter = new MonitoringCallCounter();
+        await using var harness = await _CreateHarnessAsync(counter);
+        await _StoreAbandonedRowsAsync(harness);
+        var tracker = harness.GetRequiredService<HostStorageWork>();
+        tracker.IsEmpty.Should().BeTrue();
+        tracker.HasWork(MessageType.Publish).Should().BeFalse();
+        tracker.HasWork(MessageType.Subscribe).Should().BeFalse();
+        counter.Reset();
+
+        // when
+        await harness.ResetAsync(
+            new MessagingHarnessResetOptions { StorageWait = StorageWaitScope.ThisHost },
+            AbortToken
+        );
+
+        // then
+        counter.ListMessagesCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_query_storage_unconditionally_when_scoped_to_all_even_with_no_tracked_work()
+    {
+        // given
+        var counter = new MonitoringCallCounter();
+        await using var harness = await _CreateHarnessAsync(counter);
+        harness.GetRequiredService<HostStorageWork>().IsEmpty.Should().BeTrue();
+        counter.Reset();
+
+        // when
+        await harness.ResetAsync(new MessagingHarnessResetOptions { StorageWait = StorageWaitScope.All }, AbortToken);
+
+        // then
+        counter.ListMessagesCalls.Should().BePositive();
+    }
+
+    [Fact]
+    public async Task should_poll_storage_when_this_host_tracks_publish_receive_or_uncommitted_in_doubt_work()
+    {
+        // given: an active publish/receive causes storage polling until settled
+        var counter = new MonitoringCallCounter();
+        await using var harness = await _CreateHarnessAsync(counter);
+        var tracker = harness.GetRequiredService<HostStorageWork>();
+        var consumer = harness.GetRequiredService<GatedConsumer>();
+
+        await harness.Publisher.PublishAsync(new GammaEvent("G-poll"), cancellationToken: AbortToken);
+        await consumer.Started.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        tracker.IsEmpty.Should().BeFalse();
+        tracker.HasWork(MessageType.Subscribe).Should().BeTrue();
+        counter.Reset();
+
+        var resetTask = harness.ResetAsync(
+            new MessagingHarnessResetOptions { StorageWait = StorageWaitScope.ThisHost },
+            AbortToken
+        );
+        consumer.Release();
+        await resetTask;
+
+        counter.ListMessagesCalls.Should().BePositive();
+
+        // and: an InDoubt unit-of-work failure keeps the row tracked so the next scoped reset still polls storage.
+        Func<UnitOfWorkFailure, ValueTask>? onFailed = null;
+        var inDoubtUnit = Substitute.For<IUnitOfWork>();
+        inDoubtUnit
+            .OnFailed(Arg.Do<Func<UnitOfWorkFailure, ValueTask>>(cb => onFailed = cb))
+            .Returns(Substitute.For<IDisposable>());
+        inDoubtUnit.OnCompleted(Arg.Any<Func<ValueTask>>()).Returns(Substitute.For<IDisposable>());
+
+        var inDoubtId = Guid.NewGuid();
+        tracker.OnWorkTaken(MessageType.Publish, inDoubtId, inDoubtUnit);
+        onFailed.Should().NotBeNull();
+        await onFailed!(new UnitOfWorkFailure(UnitOfWorkFailureReason.InDoubt, new IOException("simulated")));
+
+        tracker.IsEmpty.Should().BeFalse();
+        tracker.HasWork(MessageType.Publish).Should().BeTrue();
+        counter.Reset();
+
+        await harness.ResetAsync(
+            new MessagingHarnessResetOptions { StorageWait = StorageWaitScope.ThisHost },
+            AbortToken
+        );
+
+        counter.ListMessagesCalls.Should().BePositive();
+        tracker.Holds(MessageType.Publish, inDoubtId).Should().BeFalse();
+        tracker.IsEmpty.Should().BeTrue();
+
+        // and: an uncommitted enlisted publish tracks work until its unit of work rolls back.
+        await using var plainHarness = await _CreateHarnessAsync();
+        var plainTracker = plainHarness.GetRequiredService<HostStorageWork>();
+        var factory = plainHarness.GetRequiredService<IUnitOfWorkFactory>();
+        await using (var unit = await factory.BeginAsync(AbortToken))
+        {
+            var receipt = await unit.Outbox.PublishAsync(new AlphaEvent("uncommitted"), cancellationToken: AbortToken);
+            plainTracker.IsEmpty.Should().BeFalse();
+            plainTracker.HasWork(MessageType.Publish).Should().BeTrue();
+            plainTracker.Holds(MessageType.Publish, receipt.StorageId.GetValueOrDefault()).Should().BeTrue();
+
+            await unit.RollbackAsync();
+        }
+
+        plainTracker.IsEmpty.Should().BeTrue();
+        plainTracker.HasWork(MessageType.Publish).Should().BeFalse();
+    }
+
+    private static Task<MessagingTestHarness> _CreateHarnessAsync(MonitoringCallCounter? counter = null)
     {
         return MessagingTestHarness.CreateAsync(services =>
         {
@@ -252,6 +362,23 @@ public sealed class ResetStorageWaitScopeTests : TestBase
                 messaging.Message<DeltaEvent>("delta-messageName", MessageLanes.Bus);
                 messaging.AddModule<SharedHostModule>();
             });
+
+            if (counter is not null)
+            {
+                var descriptor = services.Last(static d => d.ServiceType == typeof(IDataStorage));
+                services.Remove(descriptor);
+                services.AddSingleton(sp =>
+                {
+                    var inner =
+                        descriptor.ImplementationInstance as IDataStorage
+                        ?? (
+                            descriptor.ImplementationFactory is not null
+                                ? (IDataStorage)descriptor.ImplementationFactory(sp)
+                                : (IDataStorage)ActivatorUtilities.CreateInstance(sp, descriptor.ImplementationType!)
+                        );
+                    return CountingDataStorageProxy.Wrap(inner, counter);
+                });
+            }
         });
     }
 
@@ -288,5 +415,75 @@ public sealed class ResetStorageWaitScopeTests : TestBase
             },
             value: null
         );
+    }
+
+    private sealed class MonitoringCallCounter
+    {
+        private int _listMessagesCalls;
+
+        public int ListMessagesCalls => Volatile.Read(ref _listMessagesCalls);
+
+        public void RecordListMessages() => Interlocked.Increment(ref _listMessagesCalls);
+
+        public void Reset() => Volatile.Write(ref _listMessagesCalls, 0);
+    }
+
+#pragma warning disable CA1852 // False positive: DispatchProxy dynamically generates a subclass of TProxy at runtime
+    private class CountingDataStorageProxy : DispatchProxy
+#pragma warning restore CA1852
+    {
+        private IDataStorage _inner = null!;
+        private MonitoringCallCounter _counter = null!;
+
+        public static IDataStorage Wrap(IDataStorage inner, MonitoringCallCounter counter)
+        {
+            var proxy = Create<IDataStorage, CountingDataStorageProxy>();
+            var typed = (CountingDataStorageProxy)(object)proxy;
+            typed._inner = inner;
+            typed._counter = counter;
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            var result = targetMethod!.Invoke(_inner, args);
+
+            if (
+                string.Equals(targetMethod.Name, nameof(IDataStorage.GetMonitoringApi), StringComparison.Ordinal)
+                && result is IMonitoringApi monitoring
+            )
+            {
+                return CountingMonitoringApiProxy.Wrap(monitoring, _counter);
+            }
+
+            return result;
+        }
+    }
+
+#pragma warning disable CA1852 // False positive: DispatchProxy dynamically generates a subclass of TProxy at runtime
+    private class CountingMonitoringApiProxy : DispatchProxy
+#pragma warning restore CA1852
+    {
+        private IMonitoringApi _inner = null!;
+        private MonitoringCallCounter _counter = null!;
+
+        public static IMonitoringApi Wrap(IMonitoringApi inner, MonitoringCallCounter counter)
+        {
+            var proxy = Create<IMonitoringApi, CountingMonitoringApiProxy>();
+            var typed = (CountingMonitoringApiProxy)(object)proxy;
+            typed._inner = inner;
+            typed._counter = counter;
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (string.Equals(targetMethod!.Name, nameof(IMonitoringApi.ListMessagesAsync), StringComparison.Ordinal))
+            {
+                _counter.RecordListMessages();
+            }
+
+            return targetMethod.Invoke(_inner, args);
+        }
     }
 }

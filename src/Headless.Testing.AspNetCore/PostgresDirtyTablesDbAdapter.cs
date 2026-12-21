@@ -7,11 +7,12 @@ using Respawn.Graph;
 namespace Headless.Testing.AspNetCore;
 
 /// <summary>
-/// Builds the PostgreSQL reset as one <c>DO</c> block that truncates only the tables holding rows. Every other
-/// statement (table and relationship discovery, reseeding) is <see cref="DbAdapter.Postgres"/>'s own, so both adapters
-/// reset the same set of tables.
+/// Builds the PostgreSQL reset as one <c>DO</c> block that clears only the tables holding rows, either via
+/// <c>LOCK TABLE ... ACCESS EXCLUSIVE</c> + <c>TRUNCATE ... CASCADE</c> or via replica-mode <c>DELETE</c>
+/// (<c>SET LOCAL session_replication_role = replica</c>). Every other statement (table and relationship discovery,
+/// reseeding) is <see cref="DbAdapter.Postgres"/>'s own, so all adapters reset the same set of tables.
 /// </summary>
-internal sealed class PostgresDirtyTablesDbAdapter : IDbAdapter
+internal sealed class PostgresDirtyTablesDbAdapter(bool useReplicaDelete = false) : IDbAdapter
 {
     private const char _Quote = '"';
 
@@ -49,11 +50,50 @@ internal sealed class PostgresDirtyTablesDbAdapter : IDbAdapter
             return _Postgres.BuildDeleteCommandText(builder, options);
         }
 
-        var tables = builder.ToDelete.Select(static table => table.GetFullName(_Quote)).ToList();
-        var cyclicalParents = builder
-            .CyclicalTableRelationships.Select(static relationship => relationship.ParentTable.GetFullName(_Quote))
-            .ToList();
+        List<string> tables = [.. builder.ToDelete.Select(static table => table.GetFullName(_Quote))];
 
+        return useReplicaDelete
+            ? _BuildReplicaDeleteScript(tables)
+            : _BuildTruncateScript(
+                tables,
+                [
+                    .. builder.CyclicalTableRelationships.Select(static relationship =>
+                        relationship.ParentTable.GetFullName(_Quote)
+                    ),
+                ]
+            );
+    }
+
+    private static string _BuildReplicaDeleteScript(List<string> tables)
+    {
+        var sql = new StringBuilder();
+        sql.Append("DO ").AppendLine(_BodyTag);
+        sql.AppendLine("BEGIN");
+
+        // See every row before deleting; a role restricted by RLS fails loudly instead of skipping hidden rows.
+        sql.AppendLine("    SET LOCAL row_security = off;");
+
+        // Replica role disables FK and user triggers for this transaction so deletes clear tables in any order
+        // (including FK cycles) without taking ACCESS EXCLUSIVE table locks.
+        sql.AppendLine("    SET LOCAL session_replication_role = replica;");
+
+        foreach (var table in tables)
+        {
+            sql.Append("    IF EXISTS (SELECT 1 FROM ")
+                .Append(table)
+                .Append(") THEN DELETE FROM ")
+                .Append(table)
+                .AppendLine("; END IF;");
+        }
+
+        sql.AppendLine("END");
+        sql.Append(_BodyTag).AppendLine(";");
+
+        return sql.ToString();
+    }
+
+    private static string _BuildTruncateScript(List<string> tables, List<string> cyclicalParents)
+    {
         var sql = new StringBuilder();
         sql.Append("DO ").AppendLine(_BodyTag);
         sql.AppendLine("DECLARE dirty text[];");

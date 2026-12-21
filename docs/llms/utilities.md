@@ -888,7 +888,7 @@ The host never creates a resource. It verifies each one, as the provisioner's `S
 | `GateReadiness` | The host starts. The `warmup` readiness check stays `Unhealthy`, naming the resource, until it appears. | `RabbitMQ` and any transport topology, `AzureBlob`, `S3Bucket`, `BlobS3Bucket`, `TusDirectory`, and a custom provisioner that does not override it |
 | `None` | Nothing at startup. Only `resources verify` checks it. | `MaxMind`, export-only schema contributions |
 
-To change a kind's check, call `services.ConfigureResourceProvisioning(o => o.StartupChecks["RabbitMQ"] = ResourceStartupCheck.None)`. The schema checks read each schema's history once per host. A history row this host does not register logs `SchemaRunnerUnknownStep`.
+To change a kind's check, call `services.ConfigureResourceProvisioning(o => o.StartupChecks["RabbitMQ"] = ResourceStartupCheck.None)`. To disable every resource startup check without listing internal kind names (such as in a database-free host test), call `services.DisableResourceStartupChecks()`, which sets `ResourceProvisioningOptions.DefaultStartupCheck = ResourceStartupCheck.None`, clears earlier per-kind overrides, and short-circuits before resolving any provisioners or sources; later `ConfigureResourceProvisioning` calls can still opt individual kinds back in. The schema checks read each schema's history once per host. A history row this host does not register logs `SchemaRunnerUnknownStep`.
 
 #### Resource kinds
 
