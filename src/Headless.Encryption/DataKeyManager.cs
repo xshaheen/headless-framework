@@ -28,7 +28,6 @@ internal sealed class DataKeyManager(
         foreach (var kind in Enum.GetValues<DataKeyKind>())
         {
             cache.ForgetActive(scope, kind);
-            cache.ForgetVersions(scope, kind);
 
             using var _ = await ring.GetOrCreateActiveAsync(scope, kind, reopenShreddedScope: true, cancellationToken)
                 .ConfigureAwait(false);
@@ -44,7 +43,6 @@ internal sealed class DataKeyManager(
         var next = keys.Where(k => k.Kind == kind).Select(static k => k.Version).DefaultIfEmpty(0).Max() + 1;
 
         cache.ForgetActive(scope, kind);
-        cache.ForgetVersions(scope, kind);
 
         using (
             var created = await ring.TryCreateAsync(scope, kind, next, reopenShreddedScope: false, cancellationToken)
@@ -178,7 +176,6 @@ internal sealed class DataKeyManager(
             }
 
             cache.Forget(retired.KeyId);
-            cache.ForgetVersions(scope, kind);
             logger.LogDataKeyRetired(kind, retired.KeyId, version, scope);
 
             // Not cancellable: the version is already gone, so a guard skipped by a late cancellation would keep pointing

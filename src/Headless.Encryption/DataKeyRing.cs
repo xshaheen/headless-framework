@@ -172,8 +172,8 @@ internal sealed class DataKeyRing(
 
     /// <summary>
     /// Leases every stored version of a scope's key of <paramref name="kind" />, newest first; empty when the scope has
-    /// none. Non-empty version lists are cached for <see cref="EncryptionOptions.KeyCacheDuration" /> and invalidated
-    /// on local rotation, retirement, shred, or <see cref="IDataKeyCacheInvalidator.Clear" />.
+    /// none. The version list is read from the store on every call, so a rotation, retirement, or shred on another host
+    /// shows at once; only the unwrapped keys are cached.
     /// </summary>
     public async ValueTask<IReadOnlyList<DataKeyLease>> LeaseVersionsAsync(
         string scope,
@@ -181,11 +181,6 @@ internal sealed class DataKeyRing(
         CancellationToken cancellationToken
     )
     {
-        if (cache.GetVersions(scope, kind) is { } cachedIds && _TryAcquireAll(cachedIds) is { } cachedLeases)
-        {
-            return cachedLeases;
-        }
-
         var generation = cache.Generation;
         var stored = await store.ListScopeAsync(scope, cancellationToken).ConfigureAwait(false);
         var ordered = stored.Where(k => k.Kind == kind).OrderByDescending(static k => k.Version).ToList();
@@ -221,41 +216,10 @@ internal sealed class DataKeyRing(
             throw;
         }
 
-        // Only cache when every version was leased (none were shredded/evicted mid-load) and the scope has at least
-        // one key; an empty scope stays uncached so a newly provisioned tenant on another host is visible immediately.
+        // Warm the active key only when every version was leased, none skipped as shredded or evicted mid-load.
         if (leases.Count > 0 && leases.Count == ordered.Count)
         {
-            var keyIds = new Guid[leases.Count];
-
-            for (var i = 0; i < leases.Count; i++)
-            {
-                keyIds[i] = leases[i].KeyId;
-            }
-
-            cache.SetVersions(scope, kind, keyIds, generation);
             cache.SetActive(scope, kind, leases[0].KeyId, leases[0].Version, generation);
-        }
-
-        return leases;
-    }
-
-    private List<DataKeyLease>? _TryAcquireAll(Guid[] keyIds)
-    {
-        var leases = new List<DataKeyLease>(keyIds.Length);
-
-        foreach (var keyId in keyIds)
-        {
-            if (cache.TryAcquire(keyId) is not { } lease)
-            {
-                foreach (var acquired in leases)
-                {
-                    acquired.Dispose();
-                }
-
-                return null;
-            }
-
-            leases.Add(lease);
         }
 
         return leases;
@@ -392,7 +356,6 @@ internal sealed class DataKeyRing(
             }
 
             logger.LogDataKeyCreated(kind, keyId, version, scope);
-            cache.ForgetVersions(scope, kind);
 
             // The cache now owns the array and clears it on eviction, or at once when a shred on this host began after the generation was read.
             var lease = cache.Add(stored, key, generation);
