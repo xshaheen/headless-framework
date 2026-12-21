@@ -172,6 +172,42 @@ public sealed class ConsulNodeDiscoveryProviderTests : TestBase
         handler.LastBody.Should().Contain("\"TCP\":\"node.internal:5000\"").And.NotContain("\"HTTP\"");
     }
 
+    [Fact]
+    public async Task should_query_matching_services_concurrently_when_getting_nodes()
+    {
+        // given
+        using var handler = new ConcurrentCatalogHandler(serviceCount: 3, releaseWhenInFlightReaches: 3);
+        using var consul = _CreateConsulClient(handler, out var httpClient);
+        using var http = httpClient;
+        using var provider = _CreateProvider(new ConsulDiscoveryOptions { NodeName = "test-node" }, consul);
+
+        // when
+        var nodes = await provider.GetNodesAsync(cancellationToken: AbortToken);
+
+        // then
+        nodes.Should().HaveCount(3);
+        nodes.Select(static n => n.Name).Should().Equal("svc-0", "svc-1", "svc-2");
+        handler.MaxInFlight.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task should_bound_concurrent_service_queries_when_getting_nodes()
+    {
+        // given
+        using var handler = new ConcurrentCatalogHandler(serviceCount: 16, releaseWhenInFlightReaches: 8);
+        using var consul = _CreateConsulClient(handler, out var httpClient);
+        using var http = httpClient;
+        using var provider = _CreateProvider(new ConsulDiscoveryOptions { NodeName = "test-node" }, consul);
+
+        // when
+        var nodes = await provider.GetNodesAsync(cancellationToken: AbortToken);
+
+        // then
+        nodes.Should().HaveCount(16);
+        nodes.Select(static n => n.Name).Should().Equal(Enumerable.Range(0, 16).Select(static i => $"svc-{i}"));
+        handler.MaxInFlight.Should().BeInRange(2, 8);
+    }
+
     private static ConsulNodeDiscoveryProvider _CreateProvider()
     {
         return new(
@@ -190,7 +226,7 @@ public sealed class ConsulNodeDiscoveryProviderTests : TestBase
         return new(NullLoggerFactory.Instance, options, consul);
     }
 
-    private static ConsulClient _CreateConsulClient(CatalogHandler handler, out HttpClient httpClient)
+    private static ConsulClient _CreateConsulClient(HttpMessageHandler handler, out HttpClient httpClient)
     {
         httpClient = new HttpClient(handler, disposeHandler: false);
         // ConsulClient refuses an HttpClient that does not accept JSON.
@@ -199,6 +235,78 @@ public sealed class ConsulNodeDiscoveryProviderTests : TestBase
         );
         var configuration = new ConsulClientConfiguration { Address = new Uri("http://consul.test:8500") };
         return new ConsulClient(configuration, httpClient);
+    }
+
+    private sealed class ConcurrentCatalogHandler(int serviceCount, int releaseWhenInFlightReaches) : HttpMessageHandler
+    {
+        private readonly TaskCompletionSource _waveReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _inFlight;
+        private int _maxInFlight;
+
+        public int MaxInFlight => Volatile.Read(ref _maxInFlight);
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            var path = request.RequestUri!.AbsolutePath;
+
+            if (string.Equals(path, "/v1/catalog/services", StringComparison.Ordinal))
+            {
+                var entries = string.Join(
+                    ',',
+                    Enumerable
+                        .Range(0, serviceCount)
+                        .Select(static i => $"\"svc-{i}\":[\"Headless\",\"Messaging\"]")
+                        .Append("\"web\":[\"http\"]")
+                );
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{" + entries + "}", Encoding.UTF8, "application/json"),
+                };
+            }
+
+            var current = Interlocked.Increment(ref _inFlight);
+            _UpdateMax(current);
+
+            try
+            {
+                if (current >= releaseWhenInFlightReaches)
+                {
+                    _waveReady.TrySetResult();
+                }
+
+                await _waveReady.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+
+                var serviceName = path["/v1/catalog/service/".Length..];
+                var json = $$"""
+                    [{"Node":"n1","Address":"10.0.0.5","ServiceID":"{{serviceName}}-1","ServiceName":"{{serviceName}}","ServiceAddress":"10.0.0.5","ServicePort":8080,"ServiceTags":["Headless","Messaging"]}]
+                    """;
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(json, Encoding.UTF8, "application/json"),
+                };
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _inFlight);
+            }
+        }
+
+        private void _UpdateMax(int candidate)
+        {
+            int observed;
+            while ((observed = Volatile.Read(ref _maxInFlight)) < candidate)
+            {
+                if (Interlocked.CompareExchange(ref _maxInFlight, candidate, observed) == observed)
+                {
+                    break;
+                }
+            }
+        }
     }
 
     private sealed class CatalogHandler : HttpMessageHandler

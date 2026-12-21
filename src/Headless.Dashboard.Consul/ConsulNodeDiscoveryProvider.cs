@@ -15,6 +15,7 @@ namespace Headless.Dashboard.Consul;
 public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDisposable
 {
     private const string _MessagingTag = "messaging";
+    private const int _MaxConcurrentServiceQueries = 8;
 
     private readonly ILogger<ConsulNodeDiscoveryProvider> _logger;
     private readonly ConsulDiscoveryOptions _options;
@@ -92,36 +93,60 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
     {
         try
         {
-            var nodes = new List<Node>();
-
             var services = await _consul.Catalog.Services(cancellationToken).ConfigureAwait(false);
 
+            // The catalog listing already carries each service's tags, so a service without the messaging tag
+            // is skipped here instead of costing one round trip that returns nothing. Consul's own tag filter
+            // ignores case, and nodes register the tag as "Messaging", so this match ignores case too.
+            var matchingServices = new List<string>();
             foreach (var service in services.Response)
             {
-                // The catalog listing already carries each service's tags, so a service without the messaging tag
-                // is skipped here instead of costing one round trip that returns nothing. Consul's own tag filter
-                // ignores case, and nodes register the tag as "Messaging", so this match ignores case too.
-                if (!service.Value.Contains(_MessagingTag, StringComparer.OrdinalIgnoreCase))
+                if (service.Value.Contains(_MessagingTag, StringComparer.OrdinalIgnoreCase))
                 {
-                    continue;
+                    matchingServices.Add(service.Key);
                 }
+            }
 
-                var serviceInfo = await _consul
-                    .Catalog.Service(service.Key, _MessagingTag, cancellationToken)
-                    .ConfigureAwait(false);
+            if (matchingServices.Count == 0)
+            {
+                return [];
+            }
 
-                var node = serviceInfo
-                    .Response.Select(info => new Node
+            var serviceNodes = new List<Node>[matchingServices.Count];
+
+            await Parallel
+                .ForEachAsync(
+                    Enumerable.Range(0, matchingServices.Count),
+                    new ParallelOptions
                     {
-                        Id = info.ServiceID,
-                        Name = info.ServiceName,
-                        Address = _options.Scheme + "://" + info.ServiceAddress,
-                        Port = info.ServicePort,
-                        Tags = string.Join(", ", info.ServiceTags),
-                    })
-                    .ToList();
+                        MaxDegreeOfParallelism = Math.Min(_MaxConcurrentServiceQueries, matchingServices.Count),
+                        CancellationToken = cancellationToken,
+                    },
+                    async (index, ct) =>
+                    {
+                        var serviceInfo = await _consul
+                            .Catalog.Service(matchingServices[index], _MessagingTag, ct)
+                            .ConfigureAwait(false);
 
-                nodes.AddRange(node);
+                        serviceNodes[index] =
+                        [
+                            .. serviceInfo.Response.Select(info => new Node
+                            {
+                                Id = info.ServiceID,
+                                Name = info.ServiceName,
+                                Address = _options.Scheme + "://" + info.ServiceAddress,
+                                Port = info.ServicePort,
+                                Tags = string.Join(", ", info.ServiceTags),
+                            }),
+                        ];
+                    }
+                )
+                .ConfigureAwait(false);
+
+            var nodes = new List<Node>();
+            foreach (var batch in serviceNodes)
+            {
+                nodes.AddRange(batch);
             }
 
             return nodes;
