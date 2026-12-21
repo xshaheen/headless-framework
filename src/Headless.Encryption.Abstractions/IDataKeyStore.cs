@@ -126,18 +126,39 @@ public interface IDataKeyStore
     Task<IReadOnlyList<string>> ListShreddedScopesAsync(CancellationToken cancellationToken);
 
     /// <summary>
+    /// Reads the store's current UTC instant, the same clock that stamps <see cref="StoredDataKey.CreatedAt" /> and
+    /// evaluates retirement-window eligibility in <see cref="DeleteSupersededVersionAsync" />.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The store's current UTC instant.</returns>
+    Task<DateTimeOffset> GetUtcNowAsync(CancellationToken cancellationToken);
+
+    /// <summary>
     /// Deletes version <paramref name="version" /> of a scope's key of <paramref name="kind" />, only while a newer
-    /// version of that scope and kind exists, so the active version is never deleted.
+    /// version of that scope and kind exists and at least <paramref name="minimumSupersededAge" /> has elapsed since
+    /// the rotation that superseded it, measured atomically by the store's clock.
     /// </summary>
     /// <param name="scope">The scope, compared ordinally.</param>
     /// <param name="kind">The kind of key.</param>
     /// <param name="version">The version to delete.</param>
+    /// <param name="minimumSupersededAge">
+    /// The minimum age the superseding version must reach, by the store's clock, before <paramref name="version" />
+    /// may be deleted. Pass <see cref="TimeSpan.Zero" /> to require only that a newer version exists.
+    /// </param>
     /// <param name="cancellationToken">Cancels the write.</param>
-    /// <returns><see langword="true" /> when the version was deleted.</returns>
-    Task<bool> DeleteSupersededVersionAsync(
+    /// <returns>
+    /// <see cref="DataKeyDeleteSupersededStatus.Deleted" /> when the version was deleted;
+    /// <see cref="DataKeyDeleteSupersededStatus.NotSuperseded" /> when the version was absent or not superseded; or
+    /// <see cref="DataKeyDeleteSupersededStatus.TooEarly" /> with the store-clock
+    /// <see cref="DataKeyDeleteSupersededResult.EarliestRetryAt" /> when the superseding version is still younger than
+    /// <paramref name="minimumSupersededAge" />.
+    /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="minimumSupersededAge" /> is negative.</exception>
+    Task<DataKeyDeleteSupersededResult> DeleteSupersededVersionAsync(
         string scope,
         DataKeyKind kind,
         int version,
+        TimeSpan minimumSupersededAge,
         CancellationToken cancellationToken
     );
 }

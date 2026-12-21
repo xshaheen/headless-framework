@@ -16,7 +16,8 @@ namespace Headless.Encryption;
 /// it may take a scoped <c>DbContext</c>.
 /// </para>
 /// <para>
-/// <see cref="IDataKeyManager.RetireAsync" /> first sums <see cref="CountBlockingAsync" /> over every guard and throws
+/// Once <c>EncryptionOptions.KeyCacheDuration</c> has elapsed since the rotation that superseded the version,
+/// <see cref="IDataKeyManager.RetireAsync" /> sums <see cref="CountBlockingAsync" /> over every guard and throws
 /// <see cref="LookupKeyInUseException" /> when the sum is above zero. Only then does it delete the version, and then it
 /// calls <see cref="RetiredAsync" /> on every guard.
 /// </para>

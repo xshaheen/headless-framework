@@ -4,6 +4,7 @@ using System.Globalization;
 using Headless.Checks;
 using Headless.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Encryption;
 
@@ -11,7 +12,11 @@ namespace Headless.Encryption;
 /// The <c>keys</c> verb of <c>RunHeadlessAsync</c>: lists a scope's key versions, rotates a scope's key, or retires an old
 /// lookup-key version through <see cref="IDataKeyManager" />, so an operator never calls the key store by hand.
 /// </summary>
-internal sealed class EncryptionKeysCommand(IDataKeyManager manager, IDataKeyStore store) : IHostCommand
+internal sealed class EncryptionKeysCommand(
+    IDataKeyManager manager,
+    IDataKeyStore store,
+    IOptions<EncryptionOptions> options
+) : IHostCommand
 {
     private const string _Host = "host";
     private const string _Scope = "scope";
@@ -112,24 +117,48 @@ internal sealed class EncryptionKeysCommand(IDataKeyManager manager, IDataKeySto
         var guards = context.Services.GetServices<ILookupKeyRetirementGuard>().ToList();
         var rows = new List<HostCommandRow>();
 
+        var now = await store.GetUtcNowAsync(cancellationToken).ConfigureAwait(false);
+        var keyCacheDuration = options.Value.KeyCacheDuration;
+
         foreach (var group in keys.GroupBy(static k => k.Kind).OrderBy(static g => g.Key))
         {
-            var active = group.Max(static k => k.Version);
+            var ordered = group.OrderBy(static k => k.Version).ToList();
+            var active = ordered[^1].Version;
 
-            foreach (var key in group.OrderBy(static k => k.Version))
+            foreach (var key in ordered)
             {
                 var note = "";
 
-                if (key.Kind == DataKeyKind.Lookup && key.Version != active && guards.Count > 0)
+                if (key.Kind == DataKeyKind.Lookup && key.Version != active)
                 {
-                    var blocking = await DataKeyManager
-                        .CountBlockingAsync(guards, scope, key.Version, cancellationToken)
-                        .ConfigureAwait(false);
+                    var superseding = DataKeyManager.FindSupersedingVersion(ordered, key.Version)!;
+                    var earliestRetryAt = DataKeyManager.GetEarliestRetryAt(superseding, keyCacheDuration);
+                    var waiting = now < earliestRetryAt;
 
-                    note =
-                        blocking == 0
-                            ? "Unused; can be retired."
-                            : string.Create(CultureInfo.InvariantCulture, $"Used by {blocking} stored index(es).");
+                    if (guards.Count > 0)
+                    {
+                        var blocking = await DataKeyManager
+                            .CountBlockingAsync(guards, scope, key.Version, cancellationToken)
+                            .ConfigureAwait(false);
+
+                        note = (blocking > 0, waiting) switch
+                        {
+                            (true, true) => string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"Used by {blocking} stored index(es); can retire at {earliestRetryAt:O}."
+                            ),
+                            (true, false) => string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"Used by {blocking} stored index(es)."
+                            ),
+                            (false, true) => $"Unused; can retire at {earliestRetryAt:O}.",
+                            (false, false) => "Unused; can be retired.",
+                        };
+                    }
+                    else if (waiting)
+                    {
+                        note = $"Can retire at {earliestRetryAt:O}.";
+                    }
                 }
 
                 rows.Add(
@@ -214,6 +243,12 @@ internal sealed class EncryptionKeysCommand(IDataKeyManager manager, IDataKeySto
             retired = await manager
                 .RetireAsync(scope, DataKeyKind.Lookup, version, cancellationToken)
                 .ConfigureAwait(false);
+        }
+        catch (LookupKeyRetirementTooEarlyException exception)
+        {
+            await context.WriteErrorAsync(exception.Message + "\n", cancellationToken).ConfigureAwait(false);
+
+            return HostCommandExitCodes.Failure;
         }
         catch (LookupKeyInUseException exception)
         {

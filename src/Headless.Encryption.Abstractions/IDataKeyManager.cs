@@ -67,10 +67,13 @@ public interface IDataKeyManager
     /// </summary>
     /// <remarks>
     /// Retire only after the application's rehash job has rewritten every blind index of the version and
-    /// <c>EncryptionOptions.KeyCacheDuration</c> has passed since the rotation: until then, a host whose cached active key
-    /// is still the old version keeps writing hashes under it. A row still hashed under a retired version no longer
-    /// matches any query. Register an <see cref="ILookupKeyRetirementGuard" /> so the call refuses while rows still use
-    /// the version, instead of relying on the operator to check first.
+    /// <c>EncryptionOptions.KeyCacheDuration</c> has passed since the rotation that superseded it: until then, a host
+    /// whose cached active key is still the old version keeps writing hashes under it. The manager and key store
+    /// enforce that wait on the store's clock from the superseding version's creation time and throw
+    /// <see cref="LookupKeyRetirementTooEarlyException" /> before the deadline, so a skewed host clock cannot bypass
+    /// it; the wait alone cannot exclude writes already in flight when the window ends. A row still hashed under a
+    /// retired version no longer matches any query. Register an <see cref="ILookupKeyRetirementGuard" /> so the call
+    /// refuses while rows still use the version, instead of relying on the operator to check first.
     /// </remarks>
     /// <param name="scope">The scope, such as a tenant id, or <see cref="FieldContext.HostScope" />.</param>
     /// <param name="kind">The kind of key; only <see cref="DataKeyKind.Lookup" /> is accepted.</param>
@@ -85,6 +88,11 @@ public interface IDataKeyManager
     /// <exception cref="InvalidOperationException">
     /// <paramref name="version" /> is the active version, or an <see cref="ILookupKeyRetirementGuard" /> returned a
     /// negative count.
+    /// </exception>
+    /// <exception cref="LookupKeyRetirementTooEarlyException">
+    /// <c>EncryptionOptions.KeyCacheDuration</c> has not yet elapsed since the rotation that superseded
+    /// <paramref name="version" />; nothing was deleted, and
+    /// <see cref="LookupKeyRetirementTooEarlyException.EarliestRetryAt" /> reports when to retry.
     /// </exception>
     /// <exception cref="LookupKeyInUseException">
     /// An <see cref="ILookupKeyRetirementGuard" /> counts stored blind indexes that still use the version; nothing was deleted.
