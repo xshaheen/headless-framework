@@ -399,6 +399,8 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().BeNull();
         var first = await writer.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
 
+        // The reader's candidate lookups are warm at version 1 before the writer rotates.
+        (await reader.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken)).Should().Equal(first);
         await writer.Manager.RotateAsync(scope, DataKeyKind.Lookup, AbortToken);
         var second = await writer.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
         (await reader.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken)).Should().Be(2);
@@ -413,7 +415,6 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
 
         (await writer.Manager.RetireAsync(scope, DataKeyKind.Lookup, 1, AbortToken)).Should().BeTrue();
         (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().BeNull();
-        reader.Clock.Advance(TimeSpan.FromMinutes(5));
         var remaining = await reader.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
 
         remaining.Should().ContainSingle().Which.Hash.Should().Equal(second.Hash);
