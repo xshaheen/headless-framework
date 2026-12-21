@@ -33,8 +33,9 @@ public static class HeadlessDbContextExtensions
     }
 
     /// <summary>
-    /// Saves the context's changes and turns a violation of the unique key, unique index, or foreign key named
-    /// <paramref name="constraintName" /> into a <see cref="ConflictException" /> carrying <paramref name="conflict" />.
+    /// Saves the context's changes and turns a violation of the unique key, unique index, foreign key, CHECK constraint,
+    /// or PostgreSQL exclusion constraint named <paramref name="constraintName" /> into a
+    /// <see cref="ConflictException" /> carrying <paramref name="conflict" />.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -45,17 +46,19 @@ public static class HeadlessDbContextExtensions
     /// <para>
     /// Name a foreign key to answer a delete of a row that other rows still reference, such as a category in use, with
     /// your own conflict: the key refuses the delete even when a referencing row was added after the handler's check.
+    /// Name a PostgreSQL <c>EXCLUDE</c> constraint to answer an overlapping reservation the same way.
     /// </para>
     /// <para>
     /// Any other failure, a violation of another constraint included, propagates unchanged. See
     /// <see cref="RelationalFaults.IsUniqueViolation(Exception, out string?)" /> and
-    /// <see cref="RelationalFaults.IsReferenceViolation(Exception, out string?)" /> for which engines report the name.
+    /// <see cref="RelationalFaults.IsReferenceViolation(Exception, out string?)" /> for which engines report the name;
+    /// <see cref="RelationalFaults.IsExclusionViolation(Exception, out string?)" /> reads PostgreSQL's.
     /// </para>
     /// </remarks>
     /// <param name="context">The context to save.</param>
     /// <param name="constraintName">
-    /// The violated key or unique index, as the database names it (for an EF index, its <c>GetDatabaseName()</c>; for a
-    /// foreign key, its <c>GetConstraintName()</c>), compared ordinally.
+    /// The violated key, unique index, or constraint, as the database names it (for an EF index, its
+    /// <c>GetDatabaseName()</c>; for a foreign key, its <c>GetConstraintName()</c>), compared ordinally.
     /// </param>
     /// <param name="conflict">The error the conflict carries.</param>
     /// <param name="cancellationToken">The token to cancel the save.</param>
@@ -80,8 +83,8 @@ public static class HeadlessDbContextExtensions
     }
 
     /// <summary>
-    /// Saves the context's changes and turns a unique-key or foreign-key violation of a constraint in
-    /// <paramref name="conflicts" /> into a <see cref="ConflictException" /> carrying that constraint's error.
+    /// Saves the context's changes and turns a unique-key, foreign-key, CHECK, or exclusion violation of a constraint
+    /// in <paramref name="conflicts" /> into a <see cref="ConflictException" /> carrying that constraint's error.
     /// </summary>
     /// <remarks>
     /// The dictionary's comparer matches the name the database reports; build it with <see cref="StringComparer.Ordinal" />
@@ -115,8 +118,9 @@ public static class HeadlessDbContextExtensions
     }
 
     /// <summary>
-    /// Saves the context's changes and turns a unique-key, foreign-key, or CHECK constraint violation for which
-    /// <paramref name="describe" /> returns an <see cref="ErrorDescriptor" /> into a <see cref="ConflictException" />.
+    /// Saves the context's changes and turns a unique-key, foreign-key, CHECK, or exclusion constraint violation for
+    /// which <paramref name="describe" /> returns an <see cref="ErrorDescriptor" /> into a
+    /// <see cref="ConflictException" />.
     /// </summary>
     /// <remarks>
     /// Use this overload when the conflict error is built from the failed save itself, such as naming the duplicate
@@ -133,7 +137,8 @@ public static class HeadlessDbContextExtensions
     /// <param name="cancellationToken">The token to cancel the save.</param>
     /// <returns>The number of state entries written to the database.</returns>
     /// <exception cref="ConflictException">
-    /// The save violated a unique, foreign-key, or CHECK constraint and <paramref name="describe" /> returned an error.
+    /// The save violated a unique, foreign-key, CHECK, or exclusion constraint and <paramref name="describe" />
+    /// returned an error.
     /// </exception>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
     public static async Task<int> SaveChangesOrConflictAsync(
@@ -192,6 +197,17 @@ public static class HeadlessDbContextExtensions
             violation = new ConstraintViolation(
                 constraintName,
                 ConstraintViolationKind.Check,
+                exception is DbUpdateException dbUpdate ? dbUpdate.Entries : []
+            );
+
+            return true;
+        }
+
+        if (RelationalFaults.IsExclusionViolation(exception, out constraintName))
+        {
+            violation = new ConstraintViolation(
+                constraintName,
+                ConstraintViolationKind.Exclusion,
                 exception is DbUpdateException dbUpdate ? dbUpdate.Entries : []
             );
 
