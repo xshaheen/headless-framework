@@ -135,6 +135,62 @@ public sealed class AzureCommunicationEmailMessageMapperTests
         message.Attachments[0].ContentType.Should().Be("application/octet-stream");
     }
 
+    [Fact]
+    public void should_map_reply_to_headers_explicit_content_type_and_inline_content_id()
+    {
+        // given
+        var request = new SendSingleEmailRequest
+        {
+            From = "sender@example.com",
+            Destination = new EmailRequestDestination { ToAddresses = [new EmailRequestAddress("to@example.com")] },
+            ReplyTo =
+            [
+                new EmailRequestAddress("reply1@example.com", "Support"),
+                new EmailRequestAddress("reply2@example.com"),
+            ],
+            Headers = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["List-Unsubscribe"] = "<mailto:unsub@example.com>",
+                ["X-Custom"] = "value-1",
+            },
+            Tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["category"] = "transactional" },
+            IdempotencyKey = "idem-azure-1",
+            Subject = "Inline CID",
+            MessageHtml = "<img src=\"cid:logo\" />",
+            Attachments =
+            [
+                new EmailRequestAttachment
+                {
+                    Name = "logo.bin",
+                    File = new byte[] { 1, 2, 3 },
+                    ContentType = "image/png",
+                    ContentId = "<logo>",
+                },
+                new EmailRequestAttachment { Name = "doc.pdf", File = new byte[] { 4, 5, 6 } },
+            ],
+        };
+
+        // when
+        var message = AzureCommunicationEmailMessageMapper.ToEmailMessage(request);
+
+        // then
+        message.ReplyTo.Should().HaveCount(2);
+        message.ReplyTo[0].Address.Should().Be("reply1@example.com");
+        message.ReplyTo[0].DisplayName.Should().Be("Support");
+        message.ReplyTo[1].Address.Should().Be("reply2@example.com");
+
+        message
+            .Headers.Should()
+            .Contain(new KeyValuePair<string, string>("List-Unsubscribe", "<mailto:unsub@example.com>"));
+        message.Headers.Should().Contain(new KeyValuePair<string, string>("X-Custom", "value-1"));
+
+        message.Attachments.Should().HaveCount(2);
+        message.Attachments[0].ContentType.Should().Be("image/png");
+        message.Attachments[0].ContentId.Should().Be("logo");
+        message.Attachments[1].ContentType.Should().Be("application/pdf");
+        message.Attachments[1].ContentId.Should().BeNull();
+    }
+
     private static SendSingleEmailRequest _RequestWithBody(string? html, string? text)
     {
         return new SendSingleEmailRequest
