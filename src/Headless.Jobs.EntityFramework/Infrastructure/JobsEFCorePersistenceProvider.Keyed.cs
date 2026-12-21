@@ -133,6 +133,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     JobScheduleDisposition.Conflict
                 );
             }
+
+            // Replacing a keyed generation clears the superseded generation's checkpoints in the same transaction.
+            await DeleteOwnerCheckpointsAsync(context, JobValueOwnerKind.TimeJob, [current.Id], cancellationToken)
+                .ConfigureAwait(false);
         }
 
         job.BusinessKey = key.Value;

@@ -79,6 +79,9 @@ internal static class MappingExtensions
             RunCondition = e.RunCondition,
             JoinId = e.JoinId,
             JoinPolicy = e.JoinPolicy,
+            StepName = e.StepName,
+            ResultName = e.ResultName,
+            ResultVersion = e.ResultVersion,
             OnNodeDeath = e.OnNodeDeath,
             // The run fences its settling writes on the generation its claim granted each node, so the lease must
             // survive the reload, children included.

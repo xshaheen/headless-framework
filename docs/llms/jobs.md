@@ -18,6 +18,7 @@ Use `Headless.Jobs` for every background job in an app built on Headless. Do not
 | `Headless.Jobs.EntityFramework` | The durable EF Core store | Jobs must survive a restart or run on several nodes |
 | `Headless.Jobs.EntityFramework.PostgreSql` / `.SqlServer` | Native atomic claims and a one-call setup on your application `DbContext` | The database is PostgreSQL or SQL Server (the usual case) |
 | `Headless.Jobs.Dashboard` | The Jobs module of the unified dashboard | Operators need to see and act on runs |
+| `Headless.Jobs.Testing` | In-process `JobWorkflowTestHarness` with controllable clock, step stubs, and invocation counts | Unit-testing workflows without external infrastructure |
 | `Headless.Jobs.Abstractions` | The contracts | Only in a library that targets the Jobs interfaces without the scheduler |
 
 The default path:
@@ -63,8 +64,11 @@ The default path:
 | Deduplicate repeated enqueues for a while | `JobOptions.IdempotencyKey` plus `IdempotencyTtl` | A keyed schedule |
 | One deadline per business key, replaceable | `ScheduleKeyedAsync`, `ReplaceKeyedAsync`, `CancelKeyedAsync` | An idempotency key |
 | Run step B after A succeeds or fails | `JobWorkflow` with `Then` and `Catch` | Scheduling B from inside A |
+| Pass durable typed data between workflow steps | `JobStepKey<T>`, `Named(key)`, `SetResult`, `GetStepResultAsync`, or typed `FanOut(key, ...)` + `GetJoinBranchResultsAsync` | Stashing results in an ad-hoc table or mutating arguments |
+| Resume a long job across retries or crashes | `JobCheckpointKey<T>`, `SaveCheckpointAsync`, `GetCheckpointAsync` | Storing progress in static or in-memory state |
 | Bring back a failed run | `RequeueAsync` or `RequeueOccurrenceAsync` | Re-enqueueing a copy |
-| Stop without retrying | `throw new TerminateExecutionException(...)` | Swallowing the exception and returning |
+| Fail a run permanently without retrying | `context.Fail("reason")` | Swallowing the exception or letting retries burn |
+| Stop a run with an explicit status (e.g., `Skipped`) without retrying | `throw new TerminateExecutionException(...)` | Swallowing the exception and returning |
 
 ## Headless.Jobs
 
@@ -148,10 +152,12 @@ builder.Services.AddHeadlessJobs(options =>
         scheduler.DeadNodeReconcileInterval = null; // durable store; null → coordination DeadRetentionWindow / 2 (15s)
         scheduler.StartMode = JobsStartMode.Immediate; // or Manual
         scheduler.MaxChainDepth = 10; // default: 10; range 1..JobWorkflow.MaxStructuralDepth (64)
+        scheduler.MaxWorkflowNodes = 512; // default: 512; total nodes allowed per workflow enqueue
         scheduler.NodeId = "my-node"; // in-memory store only; the durable store uses the coordination owner tag
     });
 
     options.ConfigureStorage(storage => storage.Schema = "background"); // default: "headless"
+    options.SetMaxJobValueBytes(64 * 1024); // default: 64 KiB before compression; caps step results and checkpoints
     options.SetExceptionHandler<MyJobExceptionHandler>();
     options.UseGZipCompression(); // compress stored arguments; decompression capped at 64 MiB
     options.SeedOwner("billing"); // default: "default"; distinct per app that shares the Jobs store

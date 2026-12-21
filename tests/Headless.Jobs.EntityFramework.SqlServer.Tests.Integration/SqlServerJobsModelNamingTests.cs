@@ -36,6 +36,7 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
             .Contain([
                 "IX_TimeJobs_ParentId",
                 "IX_TimeJobs_WorkflowId",
+                "IX_TimeJobs_WorkflowId_ResultName",
                 "IX_TimeJobs_ActiveLease",
                 "IX_TimeJobs_Status_ExecutionTime",
                 "IX_TimeJobs_TenantId_Status_ExecutionTime",
@@ -121,6 +122,19 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
                 "IX_WorkflowInstances_PurgeAfter",
                 "IX_WorkflowInstances_ChangedAt_Id",
             ]);
+    }
+
+    [Fact]
+    public void job_values_table_uses_pascal_case_names()
+    {
+        var entity = _Model.FindEntityType(typeof(JobValueEntity))!;
+
+        entity.GetTableName().Should().Be("JobValues");
+        entity.ColumnName(nameof(JobValueEntity.OwnerKind)).Should().Be("OwnerKind");
+        entity.ColumnName(nameof(JobValueEntity.OwnerId)).Should().Be("OwnerId");
+        entity.ColumnName(nameof(JobValueEntity.ValueKind)).Should().Be("ValueKind");
+        entity.ColumnName(nameof(JobValueEntity.SavedAt)).Should().Be("SavedAt");
+        entity.FindPrimaryKey()!.GetName().Should().Be("PK_JobValues");
     }
 
     [Fact]

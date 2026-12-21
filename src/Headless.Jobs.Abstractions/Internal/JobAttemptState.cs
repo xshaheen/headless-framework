@@ -1,0 +1,314 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Checks;
+
+namespace Headless.Jobs.Internal;
+
+/// <summary>
+/// Per-attempt state shared between a <see cref="JobContext"/> and any <see cref="JobContext{TArgs}"/> created from
+/// it via the base copy constructor. Owns the buffered step output, fatal verdict, serialized write gate, and
+/// invalidation latch that stops a stale captured context from mutating state after the attempt ends.
+/// </summary>
+internal sealed class JobAttemptState : IDisposable
+{
+    /// <summary>
+    /// Fatal non-retryable verdict recorded on an attempt before throwing, so retry predicates are skipped even when
+    /// user middleware catches or replaces the exception.
+    /// </summary>
+    internal sealed record FatalFailure(string Reason, string FailureFingerprint, Exception Exception);
+
+    private readonly Lock _stateLock = new();
+    private readonly SemaphoreSlim _writeGate = new(1, 1);
+    private readonly Func<object?, Type, byte[]>? _serializeValue;
+    private readonly Action? _onLeaseLost;
+    private bool _invalidated;
+    private bool _disposed;
+    private JobPendingStepResult? _bufferedResult;
+    private FatalFailure? _fatalVerdict;
+
+    internal JobAttemptState(
+        Guid jobId,
+        JobType jobType,
+        Guid? workflowId,
+        long? claimGeneration,
+        string? resultName,
+        string? resultVersion,
+        int maxValueBytes,
+        Func<object?, Type, byte[]> serializeValue,
+        Action? onLeaseLost = null
+    )
+    {
+        JobId = jobId;
+        JobType = jobType;
+        WorkflowId = workflowId;
+        ClaimGeneration = claimGeneration;
+        ResultName = resultName;
+        ResultVersion = resultVersion;
+        MaxValueBytes = Argument.IsPositive(maxValueBytes);
+        _serializeValue = Argument.IsNotNull(serializeValue);
+        _onLeaseLost = onLeaseLost;
+    }
+
+    internal Guid JobId { get; }
+
+    internal JobType JobType { get; }
+
+    internal Guid? WorkflowId { get; }
+
+    internal long? ClaimGeneration { get; }
+
+    internal string? ResultName { get; }
+
+    internal string? ResultVersion { get; }
+
+    internal int MaxValueBytes { get; }
+
+    internal bool IsInvalidated
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _invalidated;
+            }
+        }
+    }
+
+    internal FatalFailure? FatalVerdict
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _fatalVerdict;
+            }
+        }
+    }
+
+    internal JobPendingStepResult? BufferedResult
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _bufferedResult;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Buffers the serialized step output for this attempt, enforcing workflow-step eligibility, bound key match,
+    /// single-assignment, and uncompressed byte-size limits. Validation failures record a fatal non-retryable verdict
+    /// before throwing so catching middleware cannot convert an invalid output into a success or retry.
+    /// </summary>
+    internal void SetResult<T>(JobStepKey<T> key, T value)
+    {
+        Argument.IsNotNull(key);
+
+        lock (_stateLock)
+        {
+            _EnsureActiveLocked();
+
+            if (WorkflowId is null || JobType != JobType.TimeJob)
+            {
+                throw _RecordInvalidOutputLocked("Step results can only be set inside a forward workflow step.");
+            }
+
+            if (ResultName is null || ResultVersion is null)
+            {
+                throw _RecordInvalidOutputLocked(
+                    $"This workflow step is not bound to an output key and cannot set result '{key.Name}'."
+                );
+            }
+
+            if (
+                !string.Equals(ResultName, key.Name, StringComparison.Ordinal)
+                || !string.Equals(ResultVersion, key.Version, StringComparison.Ordinal)
+            )
+            {
+                throw _RecordInvalidOutputLocked(
+                    $"This workflow step is bound to output '{ResultName}' (version '{ResultVersion}'), not '{key.Name}' (version '{key.Version}')."
+                );
+            }
+
+            if (_bufferedResult is not null)
+            {
+                throw _RecordInvalidOutputLocked($"Step result '{key.Name}' has already been set for this attempt.");
+            }
+        }
+
+        byte[] payload;
+        try
+        {
+            payload = _serializeValue!(value, typeof(T));
+        }
+        catch (Exception ex)
+            when (ex
+                    is InvalidOperationException
+                        or InvalidDataException
+                        or JsonException
+                        or NotSupportedException
+                        or ArgumentException
+            )
+        {
+            lock (_stateLock)
+            {
+                _EnsureActiveLocked();
+                throw _RecordInvalidOutputLocked(ex.Message, ex);
+            }
+        }
+
+        lock (_stateLock)
+        {
+            _EnsureActiveLocked();
+
+            if (_bufferedResult is not null)
+            {
+                throw _RecordInvalidOutputLocked($"Step result '{key.Name}' has already been set for this attempt.");
+            }
+
+            _bufferedResult = new JobPendingStepResult
+            {
+                Name = key.Name,
+                Version = key.Version,
+                Payload = payload,
+            };
+        }
+    }
+
+    /// <summary>
+    /// Records an intentional non-retryable fatal failure verdict on this attempt before throwing.
+    /// </summary>
+    internal JobFailedException RecordIntentionalFailure(string reason)
+    {
+        Argument.IsNotNullOrWhiteSpace(reason);
+
+        lock (_stateLock)
+        {
+            _EnsureActiveLocked();
+
+            var exception = new JobFailedException(reason);
+            _fatalVerdict ??= new FatalFailure(reason, JobFailureFingerprints.IntentionalFailure, exception);
+            return exception;
+        }
+    }
+
+    /// <summary>
+    /// Runs an asynchronous attempt-scoped write (such as <c>SaveCheckpointAsync</c>) strictly serialized under the
+    /// attempt write gate, refusing stale captured contexts both before and after acquiring the gate.
+    /// </summary>
+    internal async Task ExecuteSerializedWriteAsync(
+        Func<CancellationToken, Task<bool>> write,
+        CancellationToken cancellationToken
+    )
+    {
+        EnsureActive();
+
+        var entered = false;
+        try
+        {
+            await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            entered = true;
+
+            EnsureActive();
+
+            var saved = await write(cancellationToken).ConfigureAwait(false);
+            if (!saved)
+            {
+                _onLeaseLost?.Invoke();
+                throw new OperationCanceledException("The job attempt lost its lease fence while saving a checkpoint.");
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            throw _StaleContextException();
+        }
+        finally
+        {
+            if (entered)
+            {
+                try
+                {
+                    _writeGate.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Disposed concurrently during shutdown; nothing to release.
+                }
+            }
+        }
+    }
+
+    internal byte[] SerializeValue<T>(T value)
+    {
+        EnsureActive();
+        return _serializeValue!(value, typeof(T));
+    }
+
+    internal void EnsureActive()
+    {
+        lock (_stateLock)
+        {
+            _EnsureActiveLocked();
+        }
+    }
+
+    /// <summary>
+    /// Marks this attempt context inactive and waits for any in-flight serialized write to finish so a later
+    /// in-process attempt cannot race with a stale captured context.
+    /// </summary>
+    internal async ValueTask InvalidateAsync()
+    {
+        lock (_stateLock)
+        {
+            if (_invalidated)
+            {
+                return;
+            }
+
+            _invalidated = true;
+        }
+
+        // Wait for any in-flight serialized write from this attempt to finish before another attempt starts.
+        await _writeGate.WaitAsync().ConfigureAwait(false);
+        _writeGate.Release();
+    }
+
+    public void Dispose()
+    {
+        lock (_stateLock)
+        {
+            _invalidated = true;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+        }
+
+        _writeGate.Dispose();
+    }
+
+    private void _EnsureActiveLocked()
+    {
+        if (_invalidated || _disposed)
+        {
+            throw _StaleContextException();
+        }
+    }
+
+    private InvalidOperationException _RecordInvalidOutputLocked(string message, Exception? inner = null)
+    {
+        var exception = inner is null
+            ? new InvalidOperationException(message)
+            : new InvalidOperationException(message, inner);
+
+        _fatalVerdict ??= new FatalFailure(message, JobFailureFingerprints.InvalidStepOutput, exception);
+
+        return exception;
+    }
+
+    private static InvalidOperationException _StaleContextException() =>
+        new("This job attempt context is no longer active; do not reuse a JobContext after its attempt ends.");
+}

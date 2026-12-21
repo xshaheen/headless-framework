@@ -510,6 +510,7 @@ Distributed background job scheduling with cron expressions, delayed execution, 
 | [Headless.Jobs.EntityFramework](src/Headless.Jobs.EntityFramework/README.md) | EF Core job state persistence; uses optional `Headless.Caching.ICache` for cron-expression caching |
 | [Headless.Jobs.EntityFramework.PostgreSql](src/Headless.Jobs.EntityFramework.PostgreSql/README.md) | PostgreSQL atomic claims with `FOR UPDATE SKIP LOCKED` |
 | [Headless.Jobs.EntityFramework.SqlServer](src/Headless.Jobs.EntityFramework.SqlServer/README.md) | SQL Server atomic claims with `UPDLOCK`, `READPAST`, and `ROWLOCK` |
+| [Headless.Jobs.Testing](src/Headless.Jobs.Testing/README.md) | In-process workflow test harness with controllable clock, step stubs, and invocation counts |
 
 ### Reliability
 

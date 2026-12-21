@@ -248,30 +248,95 @@ var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
 - **Per-step options.** Each step carries `JobOptions` (description, retries, retry intervals, node-death policy) and an optional execution time. Priority comes from the job's declaration.
 - **Build.** `Build()` returns an immutable `JobWorkflow`. Each `EnqueueAsync` writes a fresh instance and tree, so enqueueing one built workflow twice gives two independent instances.
 - **Atomic write.** `EnqueueAsync(JobWorkflow, ct)` writes the instance, the root, every descendant, and the hidden completion row in one transaction and returns the workflow/root id. Through `unit.Jobs` all of them commit with the unit. Through the injected scheduler they commit in the store's own transaction, so a failure leaves no partial workflow.
-- **Depth.** `SchedulerOptionsBuilder.MaxChainDepth` (default 10) bounds the longest root-to-leaf path. `EnqueueAsync` rejects a deeper workflow before writing, naming the limit. `JobWorkflow.MaxStructuralDepth` (64) is the hard bound, and `MaxChainDepth` cannot exceed it.
-- **No keyed control.** A workflow has no keyed identity, signals, waits, or compensation.
+- **Depth and node count.** `SchedulerOptionsBuilder.MaxChainDepth` (default 10) bounds the longest root-to-leaf path, and `SchedulerOptionsBuilder.MaxWorkflowNodes` (default 512) bounds total nodes per workflow. `EnqueueAsync` rejects a deeper or larger workflow before writing, naming the limit. `JobWorkflow.MaxStructuralDepth` (64) is the hard depth bound, and `MaxChainDepth` cannot exceed it.
+- **No keyed control.** A workflow has no keyed identity.
 
-#### Fan out and join
+#### Step results and checkpoints
 
-Run steps in parallel after one node succeeds, then continue once they all end. `FanOut(...)` adds the parallel branches, and `Join(...)` adds the step that runs after them. A fan-out without a join throws `InvalidOperationException` at `Build()`.
+Declare typed output contracts with `JobStepKey<T>(name, version)` and per-job checkpoint contracts with `JobCheckpointKey<T>(name, version)`. Bind a step to an output key with `.Named(key)` (or assign an independent display label with `.Named("label")`; `.Named(key)` defaults the label to `key.Name` when unset). Each output name is unique across scalar producers and fan-out groups in one workflow.
 
 ```csharp
 using Headless.Jobs;
 
-// After ProcessOrder succeeds, reserve stock and charge the card in parallel, then ship once both succeed.
+public sealed record ReserveStockArgs(string OrderId);
+public sealed record ChargeCardArgs(string OrderId);
+public sealed record StockHold(string HoldId);
+public sealed record BatchCursor(int LastProcessedIndex);
+
+public static class OrderWorkflowKeys
+{
+    public static readonly JobStepKey<StockHold> StockHold = new("orders.stock-hold", "v1");
+    public static readonly JobCheckpointKey<BatchCursor> Cursor = new("orders.cursor", "v1");
+}
+
+[Job("orders.reserve-stock")]
+public sealed class ReserveStockJob : IJob<ReserveStockArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<ReserveStockArgs> context, CancellationToken ct)
+    {
+        context.SetResult(OrderWorkflowKeys.StockHold, new StockHold($"hold-{context.Request.OrderId}"));
+        return ValueTask.CompletedTask;
+    }
+}
+
+[Job("orders.charge-card")]
+public sealed class ChargeCardJob : IJob<ChargeCardArgs>
+{
+    public async ValueTask ExecuteAsync(JobContext<ChargeCardArgs> context, CancellationToken ct)
+    {
+        var hold = await context.GetStepResultAsync(OrderWorkflowKeys.StockHold, ct);
+        if (!hold.TryGetValue(out var reservation))
+        {
+            context.Fail("Cannot charge card without a stock hold.");
+        }
+
+        // Persist resumable progress across retries or crash reclaims; cleared automatically on success.
+        var cursor = await context.GetCheckpointAsync(OrderWorkflowKeys.Cursor, ct);
+        var nextIndex = cursor.TryGetValue(out var saved) ? saved.LastProcessedIndex + 1 : 0;
+        await context.SaveCheckpointAsync(OrderWorkflowKeys.Cursor, new BatchCursor(nextIndex), ct);
+    }
+}
+```
+
+- **Buffer and atomic commit.** `context.SetResult(key, value)` serializes once into the current attempt buffer (shared with `JobContext<TArgs>` via the base copy constructor) and persists atomically only on a fresh fenced `Succeeded` or `DueDone` transition. A replayed settlement writes nothing. Calling `SetResult` on an unbound step, with a mismatched key, twice in one attempt, or with a payload over `SetMaxJobValueBytes` (default 64 KiB before compression) records a non-retryable fatal verdict (`JobFailureFingerprints.InvalidStepOutput`).
+- **Strict-predecessor reads.** `context.GetStepResultAsync(key, ct)` returns `JobStepResult<T>` (`Availability`: `Missing`, `Incompatible`, or `Available`; `Value`; `Status`; `TryGetValue`). Unknown names, cross-tenant lookups, self reads, and non-predecessor reads return `Missing` with `Status == null`. A stored JSON `null` returns `Available` with `Value == null`. Version mismatches return `Incompatible` without deserializing.
+- **Checkpoints on any job.** `GetCheckpointAsync(key, ct)` returns `JobValue<T>` (`Availability`, `Value`, `SavedAt`, `TryGetValue`), and `SaveCheckpointAsync(key, value, ct)` writes in its own generation-fenced transaction (serialized per attempt; stale captured contexts throw). Checkpoints work on standalone time jobs, workflow steps, and cron occurrences, survive retry, reclaim, and requeue, and clear atomically on success, owner deletion, keyed supersede, or an in-place update that changes `Function`, `ContractVersion`, or `Request`. Up to 32 checkpoint keys are stored per row.
+
+#### Fan out and join
+
+Run steps in parallel after one node succeeds, then continue once they all end. `FanOut(...)` adds the parallel branches, and `Join(...)` adds the step that runs after them. Pass a `JobStepKey<T>` to `FanOut(key, branches => ...)` to bind one output contract to every branch; branch labels (`b => b.Named("...")`) stay independent of the group key. A fan-out without a join throws `InvalidOperationException` at `Build()`.
+
+```csharp
+using Headless.Jobs;
+
+public sealed record PriceLineArgs(string Sku);
+public sealed record LineTotal(string Sku, decimal Amount);
+public sealed record SummarizeOrderArgs(string OrderId);
+
+public static class PricingKeys
+{
+    public static readonly JobStepKey<LineTotal> LineTotals = new("orders.line-total", "v1");
+}
+
+// After ProcessOrder succeeds, price every line in parallel, then summarize once all succeed.
 var workflow = JobWorkflow.Start(new ProcessOrder(orderId));
-var ship = workflow
-    .Root.FanOut(branches => branches.Add(new ReserveStock(orderId)).Add(new ChargeCard(orderId)))
-    .Join(new ShipOrder(orderId));
-ship.Catch(new CancelOrder(orderId)); // runs when a branch did not succeed
+var summarize = workflow
+    .Root.FanOut(
+        PricingKeys.LineTotals,
+        branches => branches
+            .Add(new PriceLineArgs("SKU-1"), b => b.Named("line-1"))
+            .Add(new PriceLineArgs("SKU-2"), b => b.Named("line-2"))
+    )
+    .Join(new SummarizeOrderArgs(orderId), JoinPolicy.AllSucceeded);
+summarize.Catch(new CancelOrder(orderId)); // runs when a branch did not succeed
 
 await scheduler.EnqueueAsync(workflow.Build(), ct);
 ```
 
-- **Branches.** `Add(payload, options?)` or `Add<TJob>(options?)` adds one branch. Each branch is a single step: it takes no `Then`, `Catch`, or nested fan-out. Branches run on any node, each under its own claim, and each keeps its own retries.
+- **Branches.** `Add(payload, options?)`, `Add(payload, configure)`, `Add(payload, options, configure)`, and their `<TJob>` counterparts add one branch. Each branch is a single step: it takes no `Then`, `Catch`, or nested fan-out. Branches run on any node, each under its own claim, and each keeps its own retries.
 - **Width.** `SchedulerOptionsBuilder.MaxFanOutWidth` (default 100) bounds the branches of one fan-out. `EnqueueAsync` rejects a wider fan-out before writing, naming the limit. Depth counts the branches as one level.
 - **Join policy.** `Join(payload, policy, options?)` takes a `JoinPolicy`. `JoinPolicy.AllSucceeded` (the default) runs the join only when every branch succeeded. When a branch ends `Failed`, `Cancelled`, or `Skipped`, the join ends `Failed` without running its handler, so its `Catch` runs. `JoinPolicy.AllCompleted` runs the join whatever the branches' outcomes.
-- **Read the outcomes.** Inside the join's handler, `context.GetJoinBranchesAsync(ct)` returns one `JobJoinBranch` (`Id`, `Function`, `Status`) per branch. Calling it from a job that is not a join throws `InvalidOperationException`. Use it under `AllCompleted` to decide what to do with partial results.
+- **Read the outcomes and branch results.** Inside the join's handler, `context.GetJoinBranchesAsync(ct)` returns one `JobJoinBranch` (`Id`, `Function`, `Status`) per branch. For a typed `FanOut(key, ...)`, the join and any strict descendant of the join call `context.GetJoinBranchResultsAsync(key, ct)` to read `IReadOnlyList<JobJoinBranchResult<T>>` (`Id`, `Function`, `Label`, `Status`, `Availability`, `Value`, `TryGetValue`) ordered by branch id in one bounded read. Inside a branch of a typed `FanOut(key, ...)`, a scalar `GetStepResultAsync(key, ct)` resolves to that branch's own row; everywhere else, scalar reads of a group key return `Missing` with `Status == null`.
 - **When the join runs.** The join waits until no branch is still pending or running. A branch's terminal write makes the join due at once, and the scheduler's fallback claim covers a missed wake. If the join is claimed while a branch still runs, it goes back to `Idle` without spending a retry. A cancel requested on the join ends it `Cancelled` before its handler runs.
 - **Timing.** Branches and the join take the fan-out node's execution time when they have none of their own, so each is claimed on its own once its parent succeeded. A branch with its own time waits for it.
 - **Cancellation.** Cancelling the fan-out node before it runs skips the branches and the join. Cancelling it after it succeeded, while its join has not ended, cancels the whole group: `CancelAsync(fanOutId)` returns `true`, each branch or join still waiting ends `Cancelled`, each one already running gets a cooperative cancel, and the join never runs its handler. The join's continuations follow its `Cancelled` status, so an `OnSuccess` step after the join is skipped. Once the join ended, the cancel returns `false`. Cancelling one branch ends that branch only: the join then sees it `Cancelled`.

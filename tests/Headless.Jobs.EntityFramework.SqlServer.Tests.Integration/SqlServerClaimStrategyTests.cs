@@ -278,6 +278,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                 // too and SQL Server refuses to drop a schema that still owns it.
                 + "DROP TABLE IF EXISTS [mapped_jobs].[TimeJobIdempotencyReservations];"
                 + "DROP TABLE IF EXISTS [mapped_jobs].[WorkflowInstances];"
+                + "DROP TABLE IF EXISTS [mapped_jobs].[JobValues];"
                 + "IF EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'mapped_jobs') DROP SCHEMA [mapped_jobs];";
             await command.ExecuteNonQueryAsync(cleanup.Token);
         }

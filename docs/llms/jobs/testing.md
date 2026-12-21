@@ -1,11 +1,64 @@
 ---
 domain: Jobs (Background Jobs)
-packages:
+packages: Jobs.Testing
 ---
 
 # Test code that uses jobs
 
-> Part of [Jobs](../jobs.md). Unit-test a job handler, run a test host that schedules without executing, and know what integration hosts do with Jobs at startup.
+> Part of [Jobs](../jobs.md). Unit-test a job handler, drive workflows deterministically with `JobWorkflowTestHarness`, run a test host that schedules without executing, and know what integration hosts do with Jobs at startup.
+
+## Headless.Jobs.Testing
+
+`JobWorkflowTestHarness` runs the real in-memory scheduler, middleware pipeline, retry pipeline, step results, and checkpoints under a controllable `FakeTimeProvider` with a bounded `RunUntilIdleAsync` and zero wall-clock waits.
+
+```bash
+dotnet add package Headless.Jobs.Testing
+```
+
+```csharp
+using Headless.Jobs;
+using Headless.Jobs.Testing;
+
+public static class WorkflowHarnessExample
+{
+    private static readonly JobStepKey<string> _ReserveKey = new("orders.reserve", "v1");
+
+    public static async Task VerifyWorkflowAsync(CancellationToken ct)
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveStock>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ChargeCard>("orders.charge", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        harness.Stub(_ReserveKey, (_, _) => ValueTask.FromResult("hold-42"));
+        harness.Stub(
+            "charge",
+            async (ctx, token) =>
+            {
+                var hold = await ctx.GetStepResultAsync(_ReserveKey, token);
+                if (!hold.TryGetValue(out var holdId))
+                {
+                    ctx.Fail("Missing stock hold.");
+                }
+            }
+        );
+
+        var builder = JobWorkflow.Start(new ReserveStock("ord-1")).Named("checkout");
+        builder.Root.Named(_ReserveKey).Then(new ChargeCard("ord-1")).Named("charge");
+
+        var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), ct);
+        await harness.RunUntilIdleAsync(cancellationToken: ct);
+
+        var run = await harness.GetWorkflowAsync(workflowId, ct);
+        // Assert run.Status == JobWorkflowStatus.Succeeded and harness.InvocationCount(_ReserveKey) == 1.
+    }
+}
+```
+
+- **Real attempts, real `JobContext`.** Stubs execute through an innermost execute middleware, so tenancy, culture, serialization, retries, checkpoints, and step-result commits all follow real scheduler semantics.
+- **Stubbing and counts.** Stub by typed `JobStepKey<T>`, by step label, by `(label, branchId)` for a specific fan-out branch, by row `Guid`, or by function name. Inspect `harness.Invocations` and `harness.InvocationCount(...)`.
+- **Clock and crash recovery.** Use `harness.AdvanceClockAsync(delta)` to wake delayed retries or trigger stalled-lease reclamation after `harness.SimulateCrash(context)`.
 
 ## Unit-test a handler
 

@@ -64,6 +64,7 @@ public sealed class JobWorkflowBuilder
         }
 
         _EnsureFanOutsJoined(Root);
+        _EnsureUniqueOutputNames(Root, new HashSet<string>(StringComparer.Ordinal));
         var depth = _MaxDepth(Root);
 
         if (depth > JobWorkflow.MaxStructuralDepth)
@@ -121,6 +122,36 @@ public sealed class JobWorkflowBuilder
         }
     }
 
+    private static void _EnsureUniqueOutputNames(JobWorkflowNodeBuilder node, HashSet<string> usedOutputNames)
+    {
+        if (node.ResultName is { } outputName && !usedOutputNames.Add(outputName))
+        {
+            throw new InvalidOperationException(
+                $"Duplicate workflow output name '{outputName}'; each output name must identify either one producer step or one fan-out group."
+            );
+        }
+
+        if (node.Branches.Count > 0 && node.Branches[0].ResultName is { } groupOutputName)
+        {
+            if (!usedOutputNames.Add(groupOutputName))
+            {
+                throw new InvalidOperationException(
+                    $"Duplicate workflow output name '{groupOutputName}'; each output name must identify either one producer step or one fan-out group."
+                );
+            }
+        }
+
+        if (node.OnSuccessNode is not null)
+        {
+            _EnsureUniqueOutputNames(node.OnSuccessNode, usedOutputNames);
+        }
+
+        if (node.OnFailureNode is not null)
+        {
+            _EnsureUniqueOutputNames(node.OnFailureNode, usedOutputNames);
+        }
+    }
+
     private static JobWorkflowNode _Freeze(JobWorkflowNodeBuilder node)
     {
         var onSuccess = node.OnSuccessNode is null ? null : _Freeze(node.OnSuccessNode);
@@ -136,7 +167,10 @@ public sealed class JobWorkflowBuilder
             onSuccess,
             onFailure,
             branches,
-            node.JoinPolicy
+            node.JoinPolicy,
+            node.StepName,
+            node.ResultName,
+            node.ResultVersion
         );
     }
 }

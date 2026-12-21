@@ -62,6 +62,7 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
         "CronJobOccurrenceAttempts",
         "CronJobOccurrences",
         "CronJobs",
+        "JobValues",
         "TimeJobAttempts",
         "TimeJobIdempotencyReservations",
         "TimeJobs",

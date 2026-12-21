@@ -72,7 +72,8 @@ internal sealed class JobsRetryPipeline
         bool canDefer,
         Func<int, CancellationToken, ValueTask> attempt,
         Func<int, Exception, TimeSpan, CancellationToken, ValueTask> onRetry,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Func<bool>? isFatal = null
     )
     {
         var resilienceContext = ResilienceContextPool.Shared.Get(cancellationToken);
@@ -82,7 +83,8 @@ internal sealed class JobsRetryPipeline
             _registry.GetFailurePolicy(job.FunctionName),
             canDefer,
             attempt,
-            onRetry
+            onRetry,
+            isFatal
         );
         resilienceContext.Properties.Set(_ExecutionKey, execution);
         try
@@ -122,7 +124,7 @@ internal sealed class JobsRetryPipeline
         // an ordinary failure: the fail rules see it and the budget retries it.
         var exception = args.Outcome.Exception;
         if (
-            exception is null or TerminateExecutionException
+            exception is null or TerminateExecutionException or JobFailedException
             || (exception is OperationCanceledException && args.Context.CancellationToken.IsCancellationRequested)
         )
         {
@@ -130,6 +132,11 @@ internal sealed class JobsRetryPipeline
         }
 
         var execution = args.Context.Properties.GetValue(_ExecutionKey, null!);
+        if (execution.IsFatal?.Invoke() == true)
+        {
+            return ValueTask.FromResult(false);
+        }
+
         if (execution.Policy.ShouldFail(exception, out var ruleException))
         {
             if (ruleException is not null)
@@ -218,7 +225,8 @@ internal sealed class JobsRetryPipeline
         FailurePolicyDefinition policy,
         bool canDefer,
         Func<int, CancellationToken, ValueTask> attempt,
-        Func<int, Exception, TimeSpan, CancellationToken, ValueTask> onRetry
+        Func<int, Exception, TimeSpan, CancellationToken, ValueTask> onRetry,
+        Func<bool>? isFatal
     )
     {
         public JobExecutionState Job { get; } = job;
@@ -232,6 +240,8 @@ internal sealed class JobsRetryPipeline
         public Func<int, CancellationToken, ValueTask> Attempt { get; } = attempt;
 
         public Func<int, Exception, TimeSpan, CancellationToken, ValueTask> OnRetry { get; } = onRetry;
+
+        public Func<bool>? IsFatal { get; } = isFatal;
 
         public JobsRetryDeferral? Deferral { get; set; }
     }

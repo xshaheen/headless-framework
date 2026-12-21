@@ -1,5 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.CodeAnalysis;
+using Headless.Checks;
+using Headless.Jobs.Internal;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Jobs;
@@ -60,11 +63,36 @@ public class JobContext
         UICulture = other.UICulture;
         ProgressSink = other.ProgressSink;
         JoinPolicy = other.JoinPolicy;
+        WorkflowId = other.WorkflowId;
+        StepName = other.StepName;
+        ResultName = other.ResultName;
+        ResultVersion = other.ResultVersion;
+        AttemptState = other.AttemptState;
     }
 
     internal AsyncServiceScope ServiceScope { get; set; }
 
     internal IJobProgressSink? ProgressSink { get; set; }
+
+    internal JobAttemptState? AttemptState { get; set; }
+
+    /// <summary>
+    /// Identifier of the workflow instance this step belongs to, or <see langword="null"/> for standalone jobs and cron
+    /// occurrences.
+    /// </summary>
+    public Guid? WorkflowId { get; internal set; }
+
+    /// <summary>
+    /// Optional display label assigned to this workflow step (or defaulted from its bound output key), or
+    /// <see langword="null"/> when unlabeled.
+    /// </summary>
+    public string? StepName { get; internal set; }
+
+    /// <summary>Bound output key name for this workflow step, or <see langword="null"/> when unbound.</summary>
+    public string? ResultName { get; internal set; }
+
+    /// <summary>Bound output key schema version for this workflow step, or <see langword="null"/> when unbound.</summary>
+    public string? ResultVersion { get; internal set; }
 
     /// <summary>Payload schema version selected before deserialization.</summary>
     public string ContractVersion { get; internal set; } = JobContract.InitialVersion;
@@ -209,6 +237,197 @@ public class JobContext
     {
         var progress = new JobProgress(percent, message);
         ProgressSink?.Report(progress);
+    }
+
+    /// <summary>
+    /// Records the durable output for this workflow step in the current attempt buffer. The value is serialized once
+    /// here and persisted atomically only if this attempt reaches a fresh fenced <see cref="JobStatus.Succeeded"/> or
+    /// <see cref="JobStatus.DueDone"/> transition; any other exit (including scope-disposal failure) discards it.
+    /// </summary>
+    /// <typeparam name="T">The output type declared by <paramref name="key"/>.</typeparam>
+    /// <param name="key">The step output key bound to this workflow node or its typed fan-out.</param>
+    /// <param name="value">
+    /// The output value to persist. A <see langword="null"/> value is stored as JSON <see langword="null"/> and reads back as
+    /// <see cref="JobValueAvailability.Available"/>, distinct from a missing value.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Called outside a forward workflow step, on an unbound step, with a mismatched key, more than once per attempt,
+    /// with a payload exceeding the configured max value bytes, or on a stale attempt context. Invalid-output calls
+    /// record a fatal non-retryable verdict on the attempt.
+    /// </exception>
+    public void SetResult<T>(JobStepKey<T> key, T value)
+    {
+        Argument.IsNotNull(key);
+
+        if (AttemptState is null)
+        {
+            throw new InvalidOperationException("Step results can only be set inside a forward workflow step.");
+        }
+
+        AttemptState.SetResult(key, value);
+    }
+
+    /// <summary>
+    /// Reads the durable output of a predecessor workflow step identified by <paramref name="key"/> (or this branch's
+    /// own row when executing inside a branch of a typed <c>FanOut(key, ...)</c>).
+    /// </summary>
+    /// <typeparam name="T">The expected step output type.</typeparam>
+    /// <param name="key">The step output key to read.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>
+    /// A <see cref="JobStepResult{T}"/> with <see cref="JobValueAvailability.Available"/>,
+    /// <see cref="JobValueAvailability.Incompatible"/> (without deserializing), or
+    /// <see cref="JobValueAvailability.Missing"/>. Unknown or unauthorized names return
+    /// <see cref="JobValueAvailability.Missing"/> with a <see langword="null"/> <see cref="JobStepResult{T}.Status"/>.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Called outside a workflow step context or on a stale attempt context.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    public Task<JobStepResult<T>> GetStepResultAsync<T>(
+        JobStepKey<T> key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(key);
+        AttemptState?.EnsureActive();
+
+        if (WorkflowId is not { } workflowId || Type != JobType.TimeJob)
+        {
+            throw new InvalidOperationException("Workflow step results can only be read inside a workflow step.");
+        }
+
+        return ServiceScope
+            .ServiceProvider.GetRequiredService<IInternalJobManager>()
+            .ReadStepResultAsync(workflowId, Id, TenantId, key, cancellationToken);
+    }
+
+    /// <summary>
+    /// Reads every branch's status and optional typed output for the typed fan-out group identified by
+    /// <paramref name="key"/> in one bounded read, ordered by branch identifier.
+    /// </summary>
+    /// <typeparam name="T">The expected branch output type.</typeparam>
+    /// <param name="key">The fan-out output key bound via <see cref="JobWorkflowNodeBuilder.FanOut{T}"/>.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>
+    /// The branch results ordered by branch identifier when called from the join or its descendants; empty when
+    /// <paramref name="key"/> is unknown, refers to a scalar step, or the caller is not authorized to read the group.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Called outside a workflow step context or on a stale attempt context.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    public Task<IReadOnlyList<JobJoinBranchResult<T>>> GetJoinBranchResultsAsync<T>(
+        JobStepKey<T> key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(key);
+        AttemptState?.EnsureActive();
+
+        if (WorkflowId is not { } workflowId || Type != JobType.TimeJob)
+        {
+            throw new InvalidOperationException("Fan-out branch results can only be read inside a workflow step.");
+        }
+
+        return ServiceScope
+            .ServiceProvider.GetRequiredService<IInternalJobManager>()
+            .ReadJoinBranchResultsAsync(workflowId, Id, TenantId, key, cancellationToken);
+    }
+
+    /// <summary>
+    /// Reads a durable checkpoint previously saved for this logical job row via <see cref="SaveCheckpointAsync{T}"/>.
+    /// </summary>
+    /// <typeparam name="T">The expected checkpoint type.</typeparam>
+    /// <param name="key">The checkpoint key to read.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>
+    /// A <see cref="JobValue{T}"/> indicating whether the checkpoint is <see cref="JobValueAvailability.Available"/>,
+    /// <see cref="JobValueAvailability.Incompatible"/> (without deserializing), or
+    /// <see cref="JobValueAvailability.Missing"/>.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Called on a context without an active scheduler execution or on a stale attempt context.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    public Task<JobValue<T>> GetCheckpointAsync<T>(
+        JobCheckpointKey<T> key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(key);
+
+        if (AttemptState is null)
+        {
+            throw new InvalidOperationException("Checkpoints require an active scheduled job execution context.");
+        }
+
+        AttemptState.EnsureActive();
+
+        var ownerKind =
+            Type == JobType.CronJobOccurrence ? JobValueOwnerKind.CronJobOccurrence : JobValueOwnerKind.TimeJob;
+
+        return ServiceScope
+            .ServiceProvider.GetRequiredService<IInternalJobManager>()
+            .GetCheckpointAsync(ownerKind, Id, key, cancellationToken);
+    }
+
+    /// <summary>
+    /// Durably replaces the checkpoint identified by <paramref name="key"/> for this logical job row in its own fenced
+    /// transaction. Call serially and await each save; throws when the attempt loses its lease fence or context.
+    /// </summary>
+    /// <typeparam name="T">The checkpoint value type.</typeparam>
+    /// <param name="key">The checkpoint key to save.</param>
+    /// <param name="value">
+    /// The checkpoint value to store. A <see langword="null"/> value is stored as JSON <see langword="null"/> and reads back as
+    /// <see cref="JobValueAvailability.Available"/>.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the save.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Called outside an active execution, on a stale attempt context, when the serialized value exceeds the configured
+    /// max value bytes, or when the per-row checkpoint key limit is exceeded.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> is cancelled, or the attempt lost its lease fence while saving.
+    /// </exception>
+    public Task SaveCheckpointAsync<T>(JobCheckpointKey<T> key, T value, CancellationToken cancellationToken = default)
+    {
+        Argument.IsNotNull(key);
+
+        if (AttemptState is not { } attemptState || attemptState.ClaimGeneration is not { } generation)
+        {
+            throw new InvalidOperationException("Checkpoints require an active scheduled job execution context.");
+        }
+
+        var payload = attemptState.SerializeValue(value);
+        var ownerKind =
+            Type == JobType.CronJobOccurrence ? JobValueOwnerKind.CronJobOccurrence : JobValueOwnerKind.TimeJob;
+        var manager = ServiceScope.ServiceProvider.GetRequiredService<IInternalJobManager>();
+
+        return attemptState.ExecuteSerializedWriteAsync(
+            ct => manager.SaveCheckpointAsync(ownerKind, Id, generation, key.Name, key.Version, payload, ct),
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Records an intentional non-retryable fatal failure verdict on this attempt and throws
+    /// <see cref="JobFailedException"/>. Exception retry predicates are skipped even if middleware catches the
+    /// exception or attempts to complete normally; accepted cancellation and lost lease fences still take precedence.
+    /// </summary>
+    /// <param name="reason">Non-blank failure reason; details are sanitized and bounded when persisted.</param>
+    /// <exception cref="ArgumentException"><paramref name="reason"/> is <see langword="null"/>, empty, or whitespace.</exception>
+    /// <exception cref="JobFailedException">Always thrown to abort the handler.</exception>
+    [DoesNotReturn]
+    public void Fail(string reason)
+    {
+        Argument.IsNotNullOrWhiteSpace(reason);
+
+        if (AttemptState is not null)
+        {
+            throw AttemptState.RecordIntentionalFailure(reason);
+        }
+
+        throw new JobFailedException(reason);
     }
 
     internal void SetServiceScope(AsyncServiceScope serviceScope)
