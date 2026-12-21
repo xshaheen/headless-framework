@@ -57,31 +57,98 @@ public sealed class TwilioSetupTests
     }
 
     [Fact]
-    public void should_configure_infinite_handler_lifetime_and_pooled_connection_lifetime_for_default_client()
+    public void should_bound_connection_lifetime_and_disable_redirects_on_default_primary_handler()
     {
+        // given
         using var provider = _BuildProvider(setup =>
             setup.UseTwilio(_Config(("Sid", _ValidSid), ("AuthToken", "token"), ("From", "+15551234567")))
         );
 
-        var factoryOptions = provider
-            .GetRequiredService<IOptionsMonitor<HttpClientFactoryOptions>>()
-            .Get(SetupTwilio.HttpClientName);
+        // when
+        using var primaryHandler = _BuildPrimaryHandler(provider, out var factoryOptions);
 
+        // then
         factoryOptions.HandlerLifetime.Should().Be(Timeout.InfiniteTimeSpan);
+        var sockets = primaryHandler.Should().BeOfType<SocketsHttpHandler>().Subject;
+        sockets.PooledConnectionLifetime.Should().Be(TimeSpan.FromMinutes(2));
+        sockets.AllowAutoRedirect.Should().BeFalse();
+    }
 
-        var builder = provider.GetRequiredService<HttpMessageHandlerBuilder>();
-        builder.Name = SetupTwilio.HttpClientName;
-        foreach (var action in factoryOptions.HttpMessageHandlerBuilderActions)
+    [Fact]
+    public void should_keep_host_primary_handler_registered_before_twilio_and_bound_its_lifetime()
+    {
+        // given
+        var hostHandler = new SocketsHttpHandler
         {
-            action(builder);
-        }
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(7),
+        };
+        using var provider = _BuildProvider(
+            setup => setup.UseTwilio(_Config(("Sid", _ValidSid), ("AuthToken", "token"), ("From", "+15551234567"))),
+            beforeSms: services =>
+                services
+                    .AddHttpClient(SetupTwilio.GetHttpClientName(null))
+                    .ConfigurePrimaryHttpMessageHandler(() => hostHandler)
+        );
 
-        using var primaryHandler = builder.PrimaryHandler;
-        primaryHandler
-            .Should()
-            .BeOfType<SocketsHttpHandler>()
-            .Which.PooledConnectionLifetime.Should()
-            .Be(TimeSpan.FromMinutes(2));
+        // when
+        using var primaryHandler = _BuildPrimaryHandler(provider, out _);
+
+        // then
+        primaryHandler.Should().BeSameAs(hostHandler);
+        hostHandler.ConnectTimeout.Should().Be(TimeSpan.FromSeconds(7));
+        hostHandler.AllowAutoRedirect.Should().BeFalse();
+        hostHandler.PooledConnectionLifetime.Should().Be(TimeSpan.FromMinutes(2));
+    }
+
+    [Fact]
+    public void should_keep_host_primary_handler_registered_after_twilio_and_never_follow_redirects()
+    {
+        // given
+        var hostHandler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = true,
+            ConnectTimeout = TimeSpan.FromSeconds(7),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        };
+        using var provider = _BuildProvider(
+            setup => setup.UseTwilio(_Config(("Sid", _ValidSid), ("AuthToken", "token"), ("From", "+15551234567"))),
+            afterSms: services =>
+                services
+                    .AddHttpClient(SetupTwilio.GetHttpClientName(null))
+                    .ConfigurePrimaryHttpMessageHandler(() => hostHandler)
+        );
+
+        // when
+        using var primaryHandler = _BuildPrimaryHandler(provider, out _);
+
+        // then
+        primaryHandler.Should().BeSameAs(hostHandler);
+        hostHandler.ConnectTimeout.Should().Be(TimeSpan.FromSeconds(7));
+        hostHandler.PooledConnectionLifetime.Should().Be(TimeSpan.FromMinutes(5));
+        hostHandler.AllowAutoRedirect.Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_disable_redirects_on_host_http_client_handler()
+    {
+        // given
+        var hostHandler = new HttpClientHandler { AllowAutoRedirect = true, MaxConnectionsPerServer = 3 };
+        using var provider = _BuildProvider(
+            setup => setup.UseTwilio(_Config(("Sid", _ValidSid), ("AuthToken", "token"), ("From", "+15551234567"))),
+            afterSms: services =>
+                services
+                    .AddHttpClient(SetupTwilio.GetHttpClientName(null))
+                    .ConfigurePrimaryHttpMessageHandler(() => hostHandler)
+        );
+
+        // when
+        using var primaryHandler = _BuildPrimaryHandler(provider, out _);
+
+        // then
+        primaryHandler.Should().BeSameAs(hostHandler);
+        hostHandler.MaxConnectionsPerServer.Should().Be(3);
+        hostHandler.AllowAutoRedirect.Should().BeFalse();
     }
 
     [Fact]
@@ -323,12 +390,39 @@ public sealed class TwilioSetupTests
         _ = provider.GetRequiredService<IOptions<TwilioSmsOptions>>().Value;
     }
 
-    private static ServiceProvider _BuildProvider(Action<HeadlessSmsSetupBuilder> configure)
+    private static ServiceProvider _BuildProvider(
+        Action<HeadlessSmsSetupBuilder> configure,
+        Action<IServiceCollection>? beforeSms = null,
+        Action<IServiceCollection>? afterSms = null
+    )
     {
         var services = new ServiceCollection();
+        beforeSms?.Invoke(services);
         services.AddHeadlessSms(configure);
+        afterSms?.Invoke(services);
 
         return services.BuildServiceProvider();
+    }
+
+    // Runs the named client's builder actions the way IHttpClientFactory does, without sending a request.
+    private static HttpMessageHandler _BuildPrimaryHandler(
+        ServiceProvider provider,
+        out HttpClientFactoryOptions factoryOptions
+    )
+    {
+        factoryOptions = provider
+            .GetRequiredService<IOptionsMonitor<HttpClientFactoryOptions>>()
+            .Get(SetupTwilio.HttpClientName);
+
+        var builder = provider.GetRequiredService<HttpMessageHandlerBuilder>();
+        builder.Name = SetupTwilio.HttpClientName;
+
+        foreach (var action in factoryOptions.HttpMessageHandlerBuilderActions)
+        {
+            action(builder);
+        }
+
+        return builder.PrimaryHandler;
     }
 
     private static IConfiguration _Config(params (string Key, string Value)[] values)
