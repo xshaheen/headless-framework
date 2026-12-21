@@ -65,6 +65,8 @@ public sealed class InMemoryStepValuesConformanceTests : TestBase
                     jobs.ConfigureScheduler(scheduler =>
                     {
                         scheduler.FallbackIntervalChecker = TimeSpan.FromMilliseconds(50);
+                        // Ensure the 6-branch barrier conformance test never starves on low-vCPU runners.
+                        scheduler.MaxConcurrency = Math.Max(Environment.ProcessorCount, 8);
                     });
                 });
             })

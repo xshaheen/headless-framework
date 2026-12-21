@@ -261,6 +261,8 @@ public abstract class JobsStepValuesConformanceTests<TFixture>(TFixture fixture)
                 jobs.ConfigureScheduler(scheduler =>
                 {
                     scheduler.FallbackIntervalChecker = TimeSpan.FromMilliseconds(150);
+                    // Ensure the 6-branch barrier conformance test never starves on low-vCPU runners.
+                    scheduler.MaxConcurrency = Math.Max(Environment.ProcessorCount, 8);
                 });
             },
             runBackgroundServices: true,
