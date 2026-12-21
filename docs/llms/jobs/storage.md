@@ -9,7 +9,7 @@ packages: Jobs.EntityFramework, Jobs.EntityFramework.PostgreSql, Jobs.EntityFram
 
 ## Choose a store
 
-Without a store package, `AddHeadlessJobs` keeps jobs in memory: one process, lost on restart, and cron rows reseeded only by `AddDeployStepsOnStartup`. Use the EF store for anything durable or multi-node.
+Without a store package, `AddHeadlessJobs` keeps jobs in memory: one process, lost on restart, and cron rows reseeded only by `AddDeployStepsOnStartup`. Use the EF store for anything durable or multi-node. A `Production` host that keeps the in-memory store fails to start on the `Jobs.InMemoryPersistence` [production guard](../utilities.md#production-guard) rule until you configure a store or acknowledge the rule.
 
 | Store | Use when | Avoid when | Trade-off |
 | --- | --- | --- | --- |
