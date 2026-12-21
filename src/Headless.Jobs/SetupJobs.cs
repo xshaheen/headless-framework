@@ -247,6 +247,18 @@ public static class SetupJobs
             IJobPersistenceProvider<TTimeJob, TCronJob>,
             JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
         >();
+        // A durable provider adds its registration after this default instead of removing it, so the rule asks which
+        // registration resolves when the host starts, not whether the in-memory one was ever added.
+        services.AddProductionGuardRule(
+            ProductionGuardRules.JobsInMemoryPersistence,
+            "Jobs keep their schedule and run history in this process's memory, so a restart loses every pending job and each replica runs its own copy. Configure a durable operational store in Production.",
+            static services =>
+                services
+                    .LastOrDefault(descriptor =>
+                        descriptor.ServiceType == typeof(IJobPersistenceProvider<TTimeJob, TCronJob>)
+                    )
+                    ?.ImplementationType == typeof(JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>)
+        );
         // TryAdd, so a dashboard registered before AddHeadlessJobs keeps its own sender.
         services.TryAddSingleton<IJobsNotificationHubSender, NoOpJobsNotificationHubSender>();
         // The dashboard module takes no entity type arguments; this seam carries the host's types to it. One instance
