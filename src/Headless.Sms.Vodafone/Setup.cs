@@ -23,6 +23,27 @@ public static class SetupVodafone
 
     extension(HeadlessSmsSetupBuilder setup)
     {
+        /// <summary>
+        /// Selects Vodafone Egypt, binding and validating <see cref="VodafoneSmsOptions"/> from the
+        /// <see cref="VodafoneSmsOptions.SectionPath"/> (<c>Headless:Sms:Vodafone</c>) configuration section.
+        /// </summary>
+        /// <returns>The same builder, for chaining.</returns>
+        public HeadlessSmsSetupBuilder UseVodafone()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddVodafoneSmsCore(
+                    services,
+                    name: null,
+                    static (s, n) =>
+                        s.Configure<VodafoneSmsOptions, VodafoneSmsOptionsValidator>(VodafoneSmsOptions.SectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return setup;
+        }
+
         /// <summary>Selects Vodafone Egypt, binding and validating <see cref="VodafoneSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass
@@ -154,6 +175,30 @@ public static class SetupVodafoneNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Vodafone Egypt for this named instance, binding and validating <see cref="VodafoneSmsOptions"/>
+        /// from the <c>Headless:Sms:Vodafone:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder, for chaining.</returns>
+        public HeadlessSmsInstanceBuilder UseVodafone()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(VodafoneSmsOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupVodafone.AddVodafoneSmsCore(
+                    services,
+                    name,
+                    (s, n) => s.Configure<VodafoneSmsOptions, VodafoneSmsOptionsValidator>(sectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>Uses Vodafone Egypt for this named instance, binding and validating <see cref="VodafoneSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass

@@ -12,4 +12,10 @@
     <ProjectReference Include="..\..\src\Headless.PushNotifications.WebPush\Headless.PushNotifications.WebPush.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None
+      Include="..\..\src\Headless.PushNotifications.WebPush\ConfigurationSchema.json"
+      Link="ConfigurationSchema.json"
+    />
+  </ItemGroup>
 </Project>

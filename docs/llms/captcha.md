@@ -199,7 +199,7 @@ Google reCAPTCHA v2 (visible challenge) and v3 (invisible score) verification, p
 dotnet add package Headless.Captcha.ReCaptcha
 ```
 
-`UseReCaptchaV2` and `UseReCaptchaV3` each take `IConfiguration`, `Action<ReCaptchaOptions>`, or `Action<ReCaptchaOptions, IServiceProvider>`, on the setup builder (default) or a named instance. Bind from `Headless:Captcha:ReCaptchaV2` or `Headless:Captcha:ReCaptchaV3`.
+`UseReCaptchaV2` and `UseReCaptchaV3` each have a parameterless overload that binds `Headless:Captcha:ReCaptcha` (`ReCaptchaOptions.SectionPath`) for the default verifier and `Headless:Captcha:ReCaptcha:{name}` in isolation for named instances, plus `IConfiguration`, `Action<ReCaptchaOptions>`, and `Action<ReCaptchaOptions, IServiceProvider>` overloads. `Headless.Captcha.ReCaptcha` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion and typo checking; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 ```csharp
 using Headless.Captcha;
@@ -276,7 +276,7 @@ Cloudflare Turnstile verification, with `idempotency_key` and `cdata`, plus Razo
 dotnet add package Headless.Captcha.Turnstile
 ```
 
-`UseTurnstile` takes `IConfiguration`, `Action<TurnstileOptions>`, or `Action<TurnstileOptions, IServiceProvider>`, on the setup builder (default) or a named instance. Bind from `Headless:Captcha:Turnstile`.
+`UseTurnstile` has a parameterless overload that binds `Headless:Captcha:Turnstile` (`TurnstileOptions.SectionPath`) for the default verifier and `Headless:Captcha:Turnstile:{name}` in isolation for named instances, plus `IConfiguration`, `Action<TurnstileOptions>`, and `Action<TurnstileOptions, IServiceProvider>` overloads. `Headless.Captcha.Turnstile` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion and typo checking; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 ```csharp
 using Headless.Captcha;
@@ -385,7 +385,7 @@ Minimal API and MVC filters that verify a CAPTCHA token before the endpoint bind
 dotnet add package Headless.Captcha.AspNetCore
 ```
 
-Register a provider with `AddHeadlessCaptcha`, then the filter options with `AddHeadlessCaptchaAspNetCore`. It takes no argument, `IConfiguration`, `Action<CaptchaAspNetCoreOptions>`, or `Action<CaptchaAspNetCoreOptions, IServiceProvider>`. Bind from `Headless:Captcha:AspNetCore`.
+Register a provider with `AddHeadlessCaptcha`, then the filter options with `AddHeadlessCaptchaAspNetCore`. It takes no argument (binds `Headless:Captcha:AspNetCore` / `CaptchaAspNetCoreOptions.SectionPath` when `IConfiguration` is registered, or uses defaults), `IConfiguration`, `Action<CaptchaAspNetCoreOptions>`, or `Action<CaptchaAspNetCoreOptions, IServiceProvider>`. `Headless.Captcha.AspNetCore` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 ```csharp
 using Headless.Captcha;

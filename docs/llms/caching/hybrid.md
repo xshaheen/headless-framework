@@ -105,6 +105,8 @@ A named hybrid binds named tiers the same way: `setup.AddNamed("hot", i => i.Use
 
 ### Configuration
 
+Canonical section `Headless:Caching:Hybrid` (`HybridCacheOptions.SectionPath`; named instances bind `Headless:Caching:Hybrid:{name}` via parameterless `UseHybrid()`). Ships a generated `ConfigurationSchema.json` for IDE completion.
+
 | Option | Default | Description |
 | --- | --- | --- |
 | `KeyPrefix` | `""` | Prefix for all cache keys. |

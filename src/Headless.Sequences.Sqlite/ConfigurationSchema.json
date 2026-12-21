@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Sequences": {
+          "type": "object",
+          "properties": {
+            "Sqlite": {
+              "type": "object",
+              "description": "Connection, command, and table options for the SQLite sequence provider.",
+              "properties": {
+                "CommandTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the database command timeout. The default is 30 seconds.",
+                  "default": "00:00:30"
+                },
+                "ConnectionString": {
+                  "type": "string",
+                  "description": "Gets or sets the database connection string. Fast-mode operations open dedicated connections with it, and a gap-free allocation is accepted only on a unit whose connection reaches the same database. Required.",
+                  "default": ""
+                },
+                "Schema": {
+                  "type": "string",
+                  "description": "Gets or sets the schema that holds the counter table. The default is HeadlessStorageDefaults.Schema (headless), the schema every Headless feature shares.",
+                  "default": "headless"
+                },
+                "TableName": {
+                  "type": "string",
+                  "description": "Gets or sets the name of the counter table. The default is sequences on PostgreSQL, Sequences on SQL Server.",
+                  "default": "sequences"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

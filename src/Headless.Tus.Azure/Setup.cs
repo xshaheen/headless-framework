@@ -27,6 +27,26 @@ public static class SetupTusAzure
     extension(HeadlessTusSetupBuilder setup)
     {
         /// <summary>
+        /// Uses <see cref="TusAzureStore"/> as the host's tus store, binding <see cref="TusAzureStoreOptions"/> from
+        /// the <see cref="TusAzureStoreOptions.SectionPath"/> (<c>Headless:Tus:Azure</c>) configuration section and
+        /// validating it at startup.
+        /// </summary>
+        /// <returns>The builder for chaining.</returns>
+        /// <remarks><inheritdoc cref="UseAzure(HeadlessTusSetupBuilder, IConfiguration)" path="/remarks"/></remarks>
+        public HeadlessTusSetupBuilder UseAzure()
+        {
+            setup.RegisterStore<TusAzureStore>(static services =>
+            {
+                services.Configure<TusAzureStoreOptions, TusAzureStoreOptionsValidator>(
+                    TusAzureStoreOptions.SectionPath
+                );
+                _AddStoreCore(services);
+            });
+
+            return setup;
+        }
+
+        /// <summary>
         /// Uses <see cref="TusAzureStore"/> as the host's tus store, with options bound from
         /// <paramref name="configuration"/> and validated at startup.
         /// </summary>

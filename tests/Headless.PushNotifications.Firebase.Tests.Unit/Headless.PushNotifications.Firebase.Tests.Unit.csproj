@@ -11,4 +11,10 @@
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
     <ProjectReference Include="..\Headless.PushNotifications.Tests.Harness\Headless.PushNotifications.Tests.Harness.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None
+      Include="..\..\src\Headless.PushNotifications.Firebase\ConfigurationSchema.json"
+      Link="ConfigurationSchema.json"
+    />
+  </ItemGroup>
 </Project>

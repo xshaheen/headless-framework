@@ -4,6 +4,7 @@ using System.Net;
 using System.Security.Cryptography;
 using FluentValidation;
 using FluentValidation.Results;
+using Headless.ConfigurationSchema;
 using Headless.PushNotifications.Apns.Internal;
 
 namespace Headless.PushNotifications.Apns;
@@ -18,8 +19,16 @@ namespace Headless.PushNotifications.Apns;
 /// Configuring neither or both fails startup validation.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class ApnsOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for APNs options (<c>Headless:PushNotifications:Apns</c>).
+    /// Default registrations bind this section; named registrations bind
+    /// <c>Headless:PushNotifications:Apns:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:PushNotifications:Apns";
+
     /// <summary>
     /// Gets or sets the 10-character APNs signing key identifier used in token authentication mode, shown next
     /// to the key in the Apple Developer account.

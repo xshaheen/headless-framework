@@ -24,12 +24,27 @@ public sealed record SchemaStep
     /// </param>
     /// <param name="description">A human-readable summary recorded in the history table.</param>
     /// <param name="sql">The idempotent DDL batch.</param>
-    /// <exception cref="ArgumentException">Any argument is null, empty, or whitespace.</exception>
-    public SchemaStep(string version, string description, string sql)
+    /// <param name="supersededChecksums">
+    /// The checksums (<see cref="SchemaRunnerChecksum.ForSql"/>) of other texts of this step that a release shipped,
+    /// for a step that was edited after it shipped and then restored to its first released text. A history row that
+    /// records one of them verifies as this step, because the database ran a released text of it; the runner never
+    /// re-runs it. Repair the objects such a text created with a new step. Omit for a step that shipped one text.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="version"/>, <paramref name="description"/>, or <paramref name="sql"/> is null, empty, or
+    /// whitespace, or <paramref name="supersededChecksums"/> holds a null or whitespace checksum.
+    /// </exception>
+    public SchemaStep(string version, string description, string sql, IReadOnlyList<string>? supersededChecksums = null)
     {
         Version = Argument.IsNotNullOrWhiteSpace(version);
         Description = Argument.IsNotNullOrWhiteSpace(description);
         Sql = Argument.IsNotNullOrWhiteSpace(sql);
+        SupersededChecksums = supersededChecksums ?? [];
+        Argument.IsTrue(
+            SupersededChecksums.All(static checksum => !string.IsNullOrWhiteSpace(checksum)),
+            "A superseded checksum cannot be null or whitespace.",
+            nameof(supersededChecksums)
+        );
     }
 
     /// <summary>The step's version, unique within its feature.</summary>
@@ -40,6 +55,12 @@ public sealed record SchemaStep
 
     /// <summary>The idempotent DDL batch.</summary>
     public string Sql { get; }
+
+    /// <summary>
+    /// The checksums of other released texts of this step that a history row may record and still verify as this
+    /// step. Empty for a step that shipped one text.
+    /// </summary>
+    public IReadOnlyList<string> SupersededChecksums { get; }
 }
 
 /// <summary>

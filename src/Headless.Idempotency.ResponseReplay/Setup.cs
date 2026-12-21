@@ -25,6 +25,25 @@ public static class SetupHttpIdempotency
     extension(IServiceCollection services)
     {
         /// <summary>
+        /// Registers the idempotency middleware and binds <see cref="HttpIdempotencyOptions"/> from the canonical
+        /// <see cref="HttpIdempotencyOptions.SectionPath"/> (<c>Headless:Idempotency:ResponseReplay</c>) configuration
+        /// section. Options are validated via FluentValidation with <c>ValidateOnStart()</c>.
+        /// </summary>
+        /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
+        /// <remarks>Call <c>UseHeadlessHttpIdempotency()</c> on the application builder to activate the middleware.</remarks>
+        /// <exception cref="OptionsValidationException">
+        /// Thrown at host startup (during <c>ValidateOnStart()</c>) when
+        /// <see cref="HttpIdempotencyOptions"/> fails FluentValidation rules.
+        /// </exception>
+        public IServiceCollection AddHeadlessHttpIdempotency()
+        {
+            services.Configure<HttpIdempotencyOptions, HttpIdempotencyOptionsValidator>(
+                HttpIdempotencyOptions.SectionPath
+            );
+            return services._AddIdempotencyCore();
+        }
+
+        /// <summary>
         /// Registers the idempotency middleware and binds <see cref="HttpIdempotencyOptions"/> from
         /// the supplied <see cref="IConfiguration"/> section. Options are validated via
         /// FluentValidation with <c>ValidateOnStart()</c>.

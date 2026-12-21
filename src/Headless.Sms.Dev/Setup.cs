@@ -8,6 +8,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace Headless.Sms;
 
@@ -21,13 +22,21 @@ public static class SetupDevSms
     extension(HeadlessSmsSetupBuilder setup)
     {
         /// <summary>
-        /// Registers the development sender as the default provider with default options. It captures each
-        /// message in <see cref="ISmsCaptureStore"/> and writes no file.
+        /// Registers the development sender as the default provider, binding <see cref="DevSmsOptions"/> from the
+        /// <see cref="DevSmsOptions.SectionPath"/> (<c>Headless:Sms:Dev</c>) configuration section when
+        /// <see cref="IConfiguration"/> is registered in DI, or using default options otherwise. It captures each
+        /// message in <see cref="ISmsCaptureStore"/> and writes no file unless configured.
         /// </summary>
         /// <returns>The builder instance.</returns>
         public HeadlessSmsSetupBuilder UseDevelopment()
         {
-            return setup.UseDevelopment(static _ => { });
+            setup.RegisterDefaultProvider(services =>
+                DevSmsRegistration.AddCore(services, name: null, static (s, n) =>
+                    DevSmsRegistration.ConfigureFromSectionIfPresent(s, DevSmsOptions.SectionPath, n)
+                )
+            );
+
+            return setup;
         }
 
         /// <summary>
@@ -137,13 +146,24 @@ public static class SetupDevSmsNamed
     extension(HeadlessSmsInstanceBuilder instance)
     {
         /// <summary>
-        /// Registers the development sender for this named instance with default options. It captures each
-        /// message in <see cref="ISmsCaptureStore"/> under the instance name and writes no file.
+        /// Registers the development sender for this named instance, binding <see cref="DevSmsOptions"/> from the
+        /// <c>Headless:Sms:Dev:{name}</c> configuration section when <see cref="IConfiguration"/> is registered in
+        /// DI, or using default options otherwise. Named instances read only their own sub-section and never
+        /// inherit values from the default section.
         /// </summary>
         /// <returns>The instance builder instance.</returns>
         public HeadlessSmsInstanceBuilder UseDevelopment()
         {
-            return instance.UseDevelopment(static _ => { });
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(DevSmsOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                DevSmsRegistration.AddCore(services, name, (s, n) =>
+                    DevSmsRegistration.ConfigureFromSectionIfPresent(s, sectionPath, n)
+                )
+            );
+
+            return instance;
         }
 
         /// <summary>
@@ -296,6 +316,20 @@ internal sealed record DevSmsRegistration(string? Name)
         );
     }
 
+    public static void ConfigureFromSectionIfPresent(IServiceCollection services, string sectionPath, string? name)
+    {
+        services.Configure<DevSmsOptions, DevSmsOptionsValidator>(
+            (options, sp) => sp.GetService<IConfiguration>()?.GetSection(sectionPath).Bind(options),
+            name
+        );
+        services.TrackOptionsConfigurationSection<DevSmsOptions>(sectionPath, name);
+        services.AddSingleton<IOptionsChangeTokenSource<DevSmsOptions>>(sp =>
+            sp.GetService<IConfiguration>() is { } configuration
+                ? new ConfigurationChangeTokenSource<DevSmsOptions>(name, configuration.GetSection(sectionPath))
+                : new NullChangeTokenSource(name)
+        );
+    }
+
     private static DevSmsSender _CreateSender(IServiceProvider sp, string? name)
     {
         return new DevSmsSender(
@@ -304,5 +338,14 @@ internal sealed record DevSmsRegistration(string? Name)
             name ?? string.Empty,
             sp.GetService<ICorrelationIdProvider>()
         );
+    }
+
+    private sealed class NullChangeTokenSource(string? name) : IOptionsChangeTokenSource<DevSmsOptions>
+    {
+        private static readonly CancellationChangeToken _NeverChanging = new(CancellationToken.None);
+
+        public string? Name { get; } = name ?? Options.DefaultName;
+
+        public IChangeToken GetChangeToken() => _NeverChanging;
     }
 }

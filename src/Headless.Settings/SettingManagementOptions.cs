@@ -1,12 +1,17 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Settings;
 
 /// <summary>Options controlling the runtime behaviour of the settings management system.</summary>
+[ConfigurationSchema(SectionPath)]
 public sealed class SettingManagementOptions
 {
+    /// <summary>The canonical configuration section path for setting management options (<c>Headless:Settings</c>).</summary>
+    public const string SectionPath = "Headless:Settings";
+
     /// <summary>
     /// Gets or sets whether <see cref="Headless.Settings.IDynamicSettingDefinitionStore"/> is active and should serve definitions
     /// from the database. Default: <see langword="false"/>.

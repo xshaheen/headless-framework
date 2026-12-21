@@ -1,0 +1,34 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Fencing": {
+          "type": "object",
+          "properties": {
+            "SqlServer": {
+              "type": "object",
+              "description": "Connection and command options for the SQL Server fencing provider.",
+              "properties": {
+                "CommandTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the timeout of every command this provider runs. Default: 30 seconds. A fence read waits for whichever transaction holds the lease row, so this also bounds how long a grant waits behind an open fence.",
+                  "default": "00:00:30"
+                },
+                "ConnectionString": {
+                  "type": "string",
+                  "description": "Gets or sets the connection string of the database that holds the leases. Autonomous calls and sweeps open their own connections with it, and an enlisted call is accepted only on a unit whose connection reaches the same database, so name the database explicitly. Required.",
+                  "default": ""
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

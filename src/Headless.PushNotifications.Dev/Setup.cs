@@ -8,6 +8,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace Headless.PushNotifications;
 
@@ -21,13 +22,26 @@ public static class SetupDevPushNotifications
     extension(HeadlessPushNotificationsSetupBuilder setup)
     {
         /// <summary>
-        /// Selects the development provider with default options. It captures each notification in
-        /// <see cref="IPushNotificationCaptureStore"/> instead of sending it. Intended for development only.
+        /// Selects the development provider, binding <see cref="DevPushNotificationOptions"/> from the
+        /// <see cref="DevPushNotificationOptions.SectionPath"/> (<c>Headless:PushNotifications:Dev</c>)
+        /// configuration section when <see cref="IConfiguration"/> is registered in DI, or using default options
+        /// otherwise. It captures each notification in <see cref="IPushNotificationCaptureStore"/> instead of
+        /// sending it. Intended for development only.
         /// </summary>
         /// <returns>The same builder for chaining.</returns>
         public HeadlessPushNotificationsSetupBuilder UseDevelopment()
         {
-            return setup.UseDevelopment(static _ => { });
+            setup.RegisterDefaultProvider(services =>
+                DevPushNotificationRegistration.AddCore(services, name: null, static (s, n) =>
+                    DevPushNotificationRegistration.ConfigureFromSectionIfPresent(
+                        s,
+                        DevPushNotificationOptions.SectionPath,
+                        n
+                    )
+                )
+            );
+
+            return setup;
         }
 
         /// <summary>
@@ -118,13 +132,24 @@ public static class SetupDevPushNotificationsNamed
     extension(HeadlessPushNotificationsInstanceBuilder instance)
     {
         /// <summary>
-        /// Uses the development provider with default options for this named instance. It captures each notification
-        /// in <see cref="IPushNotificationCaptureStore"/> under the instance name instead of sending it.
+        /// Uses the development provider for this named instance, binding <see cref="DevPushNotificationOptions"/>
+        /// from the <c>Headless:PushNotifications:Dev:{name}</c> configuration section when
+        /// <see cref="IConfiguration"/> is registered in DI, or using default options otherwise. Named instances
+        /// read only their own sub-section and never inherit values from the default section.
         /// </summary>
         /// <returns>The instance builder for chaining.</returns>
         public HeadlessPushNotificationsInstanceBuilder UseDevelopment()
         {
-            return instance.UseDevelopment(static _ => { });
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(DevPushNotificationOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                DevPushNotificationRegistration.AddCore(services, name, (s, n) =>
+                    DevPushNotificationRegistration.ConfigureFromSectionIfPresent(s, sectionPath, n)
+                )
+            );
+
+            return instance;
         }
 
         /// <summary>
@@ -255,6 +280,23 @@ internal sealed record DevPushNotificationRegistration(string? Name)
         services.AddKeyedSingleton<IPushNotificationService>(name, (sp, _) => _CreateService(sp, name));
     }
 
+    public static void ConfigureFromSectionIfPresent(IServiceCollection services, string sectionPath, string? name)
+    {
+        services.Configure<DevPushNotificationOptions, DevPushNotificationOptionsValidator>(
+            (options, sp) => sp.GetService<IConfiguration>()?.GetSection(sectionPath).Bind(options),
+            name
+        );
+        services.TrackOptionsConfigurationSection<DevPushNotificationOptions>(sectionPath, name);
+        services.AddSingleton<IOptionsChangeTokenSource<DevPushNotificationOptions>>(sp =>
+            sp.GetService<IConfiguration>() is { } configuration
+                ? new ConfigurationChangeTokenSource<DevPushNotificationOptions>(
+                    name,
+                    configuration.GetSection(sectionPath)
+                )
+                : new NullChangeTokenSource(name)
+        );
+    }
+
     private static DevPushNotificationService _CreateService(IServiceProvider sp, string? name)
     {
         return new DevPushNotificationService(
@@ -262,5 +304,14 @@ internal sealed record DevPushNotificationRegistration(string? Name)
             name ?? string.Empty,
             sp.GetService<ICorrelationIdProvider>()
         );
+    }
+
+    private sealed class NullChangeTokenSource(string? name) : IOptionsChangeTokenSource<DevPushNotificationOptions>
+    {
+        private static readonly CancellationChangeToken _NeverChanging = new(CancellationToken.None);
+
+        public string? Name { get; } = name ?? Options.DefaultName;
+
+        public IChangeToken GetChangeToken() => _NeverChanging;
     }
 }

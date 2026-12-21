@@ -1,13 +1,21 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Caching;
 
 /// <summary>Configuration options for <see cref="InMemoryCache"/>.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = [nameof(SizeCalculator)])]
 public sealed class InMemoryCacheOptions : CacheOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for in-memory cache options (<c>Headless:Caching:InMemory</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Caching:InMemory:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Caching:InMemory";
+
     /// <summary>
     /// Gets or sets the maximum number of items the cache may hold before triggering LRU eviction.
     /// <see langword="null"/> disables the item-count cap. Default: 10 000.

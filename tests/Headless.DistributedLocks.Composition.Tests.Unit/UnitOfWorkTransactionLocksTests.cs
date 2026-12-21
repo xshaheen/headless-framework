@@ -35,7 +35,11 @@ public sealed class UnitOfWorkTransactionLocksTests : TestBase
         var act = () => unit.TransactionLocks;
 
         // then
-        act.Should().Throw<InvalidOperationException>().WithMessage("*UsePostgreSql*UseSqlServer*");
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage(
+                "*AddHeadlessPostgreSqlTransactionLocks*AddHeadlessSqlServerTransactionLocks*UsePostgreSql*UseSqlServer*"
+            );
     }
 
     [Fact]

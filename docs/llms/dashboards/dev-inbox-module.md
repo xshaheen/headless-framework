@@ -17,7 +17,7 @@ The module reads the in-memory capture stores that `UseDevelopment()` registers 
 dotnet add package Headless.DevInbox.Dashboard
 ```
 
-Register the development providers and the module only when the host runs in Development. Call `AddDevInbox()` on the dashboard builder.
+Register the development providers and the module only when the host runs in Development. Call `AddDevInbox()` on the dashboard builder; when `IConfiguration` is registered, it binds `Headless:DevInbox:Dashboard` (`DevInboxDashboardOptions.SectionPath`). `Headless.DevInbox.Dashboard` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion).
 
 ```csharp
 using Headless.Dashboard;

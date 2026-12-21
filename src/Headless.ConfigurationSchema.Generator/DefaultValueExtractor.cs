@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.Loader;
 
@@ -40,6 +41,8 @@ internal sealed class DefaultValueExtractor : IDisposable
                 _IndexAssemblyPath(dll, skipRefAssemblies: false);
             }
         }
+
+        _IndexSharedFrameworkAssemblies("Microsoft.AspNetCore.App");
 
         if (fallbackReferencePaths is not null)
         {
@@ -102,6 +105,62 @@ internal sealed class DefaultValueExtractor : IDisposable
         var normalized = fullPath.Replace('\\', '/');
         return normalized.Contains("/ref/", StringComparison.OrdinalIgnoreCase)
             || normalized.Contains("/refint/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void _IndexSharedFrameworkAssemblies(string frameworkName)
+    {
+        var coreLibLocation = typeof(object).Assembly.Location;
+        if (string.IsNullOrEmpty(coreLibLocation))
+        {
+            return;
+        }
+
+        // CoreLib lives under <dotnet-root>/shared/Microsoft.NETCore.App/<version>/System.Private.CoreLib.dll.
+        var runtimeVersionDir = Path.GetDirectoryName(coreLibLocation);
+        var netCoreAppDir = runtimeVersionDir is not null ? Path.GetDirectoryName(runtimeVersionDir) : null;
+        var sharedDir = netCoreAppDir is not null ? Path.GetDirectoryName(netCoreAppDir) : null;
+        if (string.IsNullOrEmpty(sharedDir))
+        {
+            return;
+        }
+
+        var frameworkDir = Path.Combine(sharedDir, frameworkName);
+        if (!Directory.Exists(frameworkDir))
+        {
+            return;
+        }
+
+        var runtimeVersionName = Path.GetFileName(runtimeVersionDir);
+        var candidateDir = !string.IsNullOrEmpty(runtimeVersionName)
+            ? Path.Combine(frameworkDir, runtimeVersionName)
+            : null;
+
+        if (candidateDir is null || !Directory.Exists(candidateDir))
+        {
+            var majorPrefix = Environment.Version.Major.ToString(CultureInfo.InvariantCulture) + ".";
+            candidateDir = Directory
+                .EnumerateDirectories(frameworkDir)
+                .Where(d => Path.GetFileName(d).StartsWith(majorPrefix, StringComparison.Ordinal))
+                .OrderByDescending(static d => _ParseFrameworkVersion(Path.GetFileName(d)))
+                .FirstOrDefault();
+        }
+
+        if (candidateDir is null || !Directory.Exists(candidateDir))
+        {
+            return;
+        }
+
+        foreach (var dll in Directory.EnumerateFiles(candidateDir, "*.dll"))
+        {
+            _IndexAssemblyPath(dll, skipRefAssemblies: true);
+        }
+    }
+
+    private static Version _ParseFrameworkVersion(string directoryName)
+    {
+        var dashIndex = directoryName.IndexOf('-', StringComparison.Ordinal);
+        var versionPart = dashIndex >= 0 ? directoryName[..dashIndex] : directoryName;
+        return Version.TryParse(versionPart, out var parsed) ? parsed : new Version(0, 0);
     }
 
     private IReadOnlyDictionary<string, object?> _ExtractDefaults(string metadataTypeName, string assemblyName)

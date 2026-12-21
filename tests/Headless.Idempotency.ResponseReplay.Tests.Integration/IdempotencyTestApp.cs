@@ -134,7 +134,6 @@ internal static class IdempotencyTestApp
             ctx.Response.StatusCode = StatusCodes.Status201Created;
             ctx.Response.Headers.Location = "/echo/1";
             ctx.Response.Headers.ContentType = "application/json";
-            ctx.Response.Headers.Append("Set-Cookie", "session=abc; HttpOnly");
             ctx.Response.Headers.Append("traceparent", "00-deadbeef-1-00");
             await ctx.Response.WriteAsync($"{{\"invocation\":\"{invocationId}\",\"echo\":\"{body}\"}}");
         });

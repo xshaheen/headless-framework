@@ -1,13 +1,22 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Cloudflare;
 
 /// <summary>Options of the cache purger of one Cloudflare zone.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class CloudflareCachePurgerOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Cloudflare cache purge options (<c>Headless:Cloudflare:CachePurge</c>).
+    /// Default zone registrations bind this section; named zone registrations bind
+    /// <c>Headless:Cloudflare:CachePurge:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Cloudflare:CachePurge";
+
     /// <summary>Gets or sets the zone ID: the 32 lowercase hex characters on the zone's Overview page.</summary>
     public string ZoneId { get; set; } = "";
 

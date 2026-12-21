@@ -17,6 +17,29 @@ public static class SetupRedisBlob
 {
     extension(HeadlessBlobsSetupBuilder setup)
     {
+        /// <summary>
+        /// Uses Redis as the default (unkeyed) <see cref="IBlobStorage"/>, binding
+        /// <see cref="RedisBlobStorageOptions"/> from the <see cref="RedisBlobStorageOptions.SectionPath"/>
+        /// (<c>Headless:Blobs:Redis</c>) configuration section.
+        /// </summary>
+        /// <remarks>
+        /// Configuration binding cannot set <see cref="RedisBlobStorageOptions.ConnectionMultiplexer"/> (an interface
+        /// instance), so it comes from the registered <see cref="IConnectionMultiplexer"/>. Without one, options
+        /// validation fails at startup.
+        /// </remarks>
+        public HeadlessBlobsSetupBuilder UseRedis()
+        {
+            setup.RegisterDefaultProvider(services =>
+            {
+                services.Configure<RedisBlobStorageOptions, RedisBlobStorageOptionsValidator>(
+                    RedisBlobStorageOptions.SectionPath
+                );
+                _AddBlobsDefaultCore(services);
+            });
+
+            return setup;
+        }
+
         /// <summary>Uses Redis as the default (unkeyed) <see cref="IBlobStorage"/>.</summary>
         public HeadlessBlobsSetupBuilder UseRedis(Action<RedisBlobStorageOptions> setupAction)
         {
@@ -151,6 +174,30 @@ public static class SetupRedisBlobNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Redis for this named instance, binding <see cref="RedisBlobStorageOptions"/> from the
+        /// <c>Headless:Blobs:Redis:{name}</c> configuration section. Named instances read only their own sub-section
+        /// and never inherit values from the default section.
+        /// </summary>
+        /// <remarks>
+        /// Configuration binding cannot set <see cref="RedisBlobStorageOptions.ConnectionMultiplexer"/> (an interface
+        /// instance), so it comes from the registered <see cref="IConnectionMultiplexer"/>. Without one, options
+        /// validation fails at startup.
+        /// </remarks>
+        public HeadlessBlobInstanceBuilder UseRedis()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(RedisBlobStorageOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<RedisBlobStorageOptions, RedisBlobStorageOptionsValidator>(sectionPath, name);
+                SetupRedisBlob.AddBlobsNamedCore(services, name);
+            });
+
+            return instance;
+        }
+
         /// <summary>Uses Redis for this named instance, resolvable as a keyed <see cref="IBlobStorage"/> or through <see cref="IBlobStorageProvider"/>.</summary>
         public HeadlessBlobInstanceBuilder UseRedis(Action<RedisBlobStorageOptions> setupAction)
         {

@@ -1,0 +1,13 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Contracts and base component types for typed HTML rendering in Headless Framework.</Description>
+    <PackageTags>headless;html;rendering;razor;email;print;dotnet</PackageTags>
+    <RootNamespace>Headless.HtmlRendering</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,343 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Cloudflare.CloudflareAccessOptions": {
+      "type": "object",
+      "description": "Configures the Cloudflare Access authentication scheme: which Cloudflare Zero Trust team issues the tokens, which Access applications they must be issued for, and where the scheme may read them.",
+      "properties": {
+        "AllowCookieFallback": {
+          "type": "boolean",
+          "description": "Gets or sets whether to read the token from the CF_Authorization cookie when the request has no Cf-Access-Jwt-Assertion header. Defaults to false: Cloudflare's edge always sends the header, so only a request that bypassed the edge needs the cookie.",
+          "default": false
+        },
+        "AllowServiceTokens": {
+          "type": "boolean",
+          "description": "Gets or sets whether a service token (a machine credential whose token has an empty sub and a common_name) authenticates. Defaults to false, so a policy written for people never admits a machine by accident. A service token authenticates with CloudflareAccessDefaults.IdentityTypeClaimType set to CloudflareAccessDefaults.ServiceTokenIdentityType.",
+          "default": false
+        },
+        "AllowedAudiences": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Gets or sets the Application Audience (AUD) tags of the Access applications whose tokens this scheme accepts, from each application's Overview page. A token must carry at least one of them. At least one is required."
+        },
+        "ClaimsIssuer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the issuer that should be used for any claims that are created"
+        },
+        "ClockSkew": {
+          "type": "string",
+          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "description": "Gets or sets how far the token's expiry may lag behind this host's clock. Defaults to CloudflareAccessOptions.DefaultClockSkew; at most 15 minutes.",
+          "default": "00:02:00"
+        },
+        "ForwardAuthenticate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "If set, this specifies the target scheme that this scheme should forward AuthenticateAsync calls to. For example Context.AuthenticateAsync(\"ThisScheme\") => Context.AuthenticateAsync(\"ForwardAuthenticateValue\"); Set the target to the current scheme to disable forwarding and allow normal processing."
+        },
+        "ForwardChallenge": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "If set, this specifies the target scheme that this scheme should forward ChallengeAsync calls to. For example Context.ChallengeAsync(\"ThisScheme\") => Context.ChallengeAsync(\"ForwardChallengeValue\"); Set the target to the current scheme to disable forwarding and allow normal processing."
+        },
+        "ForwardDefault": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "If set, this specifies a default scheme that authentication handlers should forward all authentication operations to by default. The default forwarding logic will check the most specific ForwardAuthenticate/Challenge/Forbid/SignIn/SignOut setting first, followed by checking the ForwardDefaultSelector, followed by ForwardDefault. The first non null result will be used as the target scheme to forward to."
+        },
+        "ForwardForbid": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "If set, this specifies the target scheme that this scheme should forward ForbidAsync calls to. For example Context.ForbidAsync(\"ThisScheme\") => Context.ForbidAsync(\"ForwardForbidValue\"); Set the target to the current scheme to disable forwarding and allow normal processing."
+        },
+        "ForwardSignIn": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "If set, this specifies the target scheme that this scheme should forward SignInAsync calls to. For example Context.SignInAsync(\"ThisScheme\") => Context.SignInAsync(\"ForwardSignInValue\"); Set the target to the current scheme to disable forwarding and allow normal processing."
+        },
+        "ForwardSignOut": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "If set, this specifies the target scheme that this scheme should forward SignOutAsync calls to. For example Context.SignOutAsync(\"ThisScheme\") => Context.SignOutAsync(\"ForwardSignOutValue\"); Set the target to the current scheme to disable forwarding and allow normal processing."
+        },
+        "JwksAutomaticRefreshInterval": {
+          "type": "string",
+          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "description": "Gets or sets how long the scheme uses the signing keys it fetched before it fetches them again. A token signed with a key the scheme has not seen fetches them at once, so this only bounds how long a removed key is still trusted. Defaults to CloudflareAccessOptions.DefaultJwksAutomaticRefreshInterval; between 5 minutes and 30 days.",
+          "default": "12:00:00"
+        },
+        "JwksRefreshCooldown": {
+          "type": "string",
+          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "description": "Gets or sets the shortest time between two fetches of the signing keys, successful or not, so a burst of tokens with unknown keys sends one request to Cloudflare, not one each. Defaults to CloudflareAccessOptions.DefaultJwksRefreshCooldown; between 1 second and 1 hour, and at most JwksAutomaticRefreshInterval.",
+          "default": "00:00:30"
+        },
+        "MaxTokenLength": {
+          "type": "integer",
+          "description": "Gets or sets the longest token, in characters, the scheme reads. A longer one fails before it is parsed. Defaults to CloudflareAccessOptions.DefaultMaxTokenLength; at most 262,144.",
+          "default": 16384
+        },
+        "MetadataAddress": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the URL of the team's signing keys. When null, the default, the scheme reads https://{TeamDomain}/cdn-cgi/access/certs. Set it only to point a test at a stub; it must be https, or http on a loopback host."
+        },
+        "NameClaimType": {
+          "type": "string",
+          "description": "Gets or sets the claim type the identity's name is written as and read from: the user's email, or their sub when the token has no email, or the service token's common_name. Defaults to ClaimTypes.Name.",
+          "default": "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name"
+        },
+        "RoleClaimType": {
+          "type": "string",
+          "description": "Gets or sets the claim type IsInRole reads. Access tokens carry no roles, so an application that maps roles adds them under this type, for example in an IClaimsTransformation. Defaults to ClaimTypes.Role.",
+          "default": "http://schemas.microsoft.com/ws/2008/06/identity/claims/role"
+        },
+        "TeamDomain": {
+          "type": "string",
+          "description": "Gets or sets the team domain of the Cloudflare Zero Trust organization, a lower-case host name such as myteam.cloudflareaccess.com, without a scheme, port, or path. Tokens must be issued by https://{TeamDomain}. Required.",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Cloudflare": {
+          "type": "object",
+          "properties": {
+            "Access": {
+              "type": "object",
+              "description": "Configures the Cloudflare Access authentication scheme: which Cloudflare Zero Trust team issues the tokens, which Access applications they must be issued for, and where the scheme may read them.",
+              "properties": {
+                "AllowCookieFallback": {
+                  "type": "boolean",
+                  "description": "Gets or sets whether to read the token from the CF_Authorization cookie when the request has no Cf-Access-Jwt-Assertion header. Defaults to false: Cloudflare's edge always sends the header, so only a request that bypassed the edge needs the cookie.",
+                  "default": false
+                },
+                "AllowServiceTokens": {
+                  "type": "boolean",
+                  "description": "Gets or sets whether a service token (a machine credential whose token has an empty sub and a common_name) authenticates. Defaults to false, so a policy written for people never admits a machine by accident. A service token authenticates with CloudflareAccessDefaults.IdentityTypeClaimType set to CloudflareAccessDefaults.ServiceTokenIdentityType.",
+                  "default": false
+                },
+                "AllowedAudiences": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Gets or sets the Application Audience (AUD) tags of the Access applications whose tokens this scheme accepts, from each application's Overview page. A token must carry at least one of them. At least one is required."
+                },
+                "ClaimsIssuer": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the issuer that should be used for any claims that are created"
+                },
+                "ClockSkew": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets how far the token's expiry may lag behind this host's clock. Defaults to CloudflareAccessOptions.DefaultClockSkew; at most 15 minutes.",
+                  "default": "00:02:00"
+                },
+                "ForwardAuthenticate": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "If set, this specifies the target scheme that this scheme should forward AuthenticateAsync calls to. For example Context.AuthenticateAsync(\"ThisScheme\") => Context.AuthenticateAsync(\"ForwardAuthenticateValue\"); Set the target to the current scheme to disable forwarding and allow normal processing."
+                },
+                "ForwardChallenge": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "If set, this specifies the target scheme that this scheme should forward ChallengeAsync calls to. For example Context.ChallengeAsync(\"ThisScheme\") => Context.ChallengeAsync(\"ForwardChallengeValue\"); Set the target to the current scheme to disable forwarding and allow normal processing."
+                },
+                "ForwardDefault": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "If set, this specifies a default scheme that authentication handlers should forward all authentication operations to by default. The default forwarding logic will check the most specific ForwardAuthenticate/Challenge/Forbid/SignIn/SignOut setting first, followed by checking the ForwardDefaultSelector, followed by ForwardDefault. The first non null result will be used as the target scheme to forward to."
+                },
+                "ForwardForbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "If set, this specifies the target scheme that this scheme should forward ForbidAsync calls to. For example Context.ForbidAsync(\"ThisScheme\") => Context.ForbidAsync(\"ForwardForbidValue\"); Set the target to the current scheme to disable forwarding and allow normal processing."
+                },
+                "ForwardSignIn": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "If set, this specifies the target scheme that this scheme should forward SignInAsync calls to. For example Context.SignInAsync(\"ThisScheme\") => Context.SignInAsync(\"ForwardSignInValue\"); Set the target to the current scheme to disable forwarding and allow normal processing."
+                },
+                "ForwardSignOut": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "If set, this specifies the target scheme that this scheme should forward SignOutAsync calls to. For example Context.SignOutAsync(\"ThisScheme\") => Context.SignOutAsync(\"ForwardSignOutValue\"); Set the target to the current scheme to disable forwarding and allow normal processing."
+                },
+                "JwksAutomaticRefreshInterval": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets how long the scheme uses the signing keys it fetched before it fetches them again. A token signed with a key the scheme has not seen fetches them at once, so this only bounds how long a removed key is still trusted. Defaults to CloudflareAccessOptions.DefaultJwksAutomaticRefreshInterval; between 5 minutes and 30 days.",
+                  "default": "12:00:00"
+                },
+                "JwksRefreshCooldown": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the shortest time between two fetches of the signing keys, successful or not, so a burst of tokens with unknown keys sends one request to Cloudflare, not one each. Defaults to CloudflareAccessOptions.DefaultJwksRefreshCooldown; between 1 second and 1 hour, and at most JwksAutomaticRefreshInterval.",
+                  "default": "00:00:30"
+                },
+                "MaxTokenLength": {
+                  "type": "integer",
+                  "description": "Gets or sets the longest token, in characters, the scheme reads. A longer one fails before it is parsed. Defaults to CloudflareAccessOptions.DefaultMaxTokenLength; at most 262,144.",
+                  "default": 16384
+                },
+                "MetadataAddress": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the URL of the team's signing keys. When null, the default, the scheme reads https://{TeamDomain}/cdn-cgi/access/certs. Set it only to point a test at a stub; it must be https, or http on a loopback host."
+                },
+                "NameClaimType": {
+                  "type": "string",
+                  "description": "Gets or sets the claim type the identity's name is written as and read from: the user's email, or their sub when the token has no email, or the service token's common_name. Defaults to ClaimTypes.Name.",
+                  "default": "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name"
+                },
+                "RoleClaimType": {
+                  "type": "string",
+                  "description": "Gets or sets the claim type IsInRole reads. Access tokens carry no roles, so an application that maps roles adds them under this type, for example in an IClaimsTransformation. Defaults to ClaimTypes.Role.",
+                  "default": "http://schemas.microsoft.com/ws/2008/06/identity/claims/role"
+                },
+                "TeamDomain": {
+                  "type": "string",
+                  "description": "Gets or sets the team domain of the Cloudflare Zero Trust organization, a lower-case host name such as myteam.cloudflareaccess.com, without a scheme, port, or path. Tokens must be issued by https://{TeamDomain}. Required.",
+                  "default": ""
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Cloudflare.CloudflareAccessOptions"
+              }
+            },
+            "Geolocation": {
+              "type": "object",
+              "description": "How ICloudflareIpLocation combines Cloudflare's visitor location with a registered IIpGeolocator.",
+              "properties": {
+                "FallbackMode": {
+                  "type": "string",
+                  "enum": [
+                    "CloudflareOnly",
+                    "FallbackWhenUnavailable",
+                    "EnrichWithGeolocator"
+                  ],
+                  "description": "When to also ask IIpGeolocator. Defaults to CloudflareGeolocationFallbackMode.EnrichWithGeolocator. With no IIpGeolocator registered, every mode reads Cloudflare alone.",
+                  "default": "EnrichWithGeolocator"
+                }
+              },
+              "additionalProperties": false
+            },
+            "Proxy": {
+              "type": "object",
+              "description": "How UseCloudflareProxy() decides that a request came from Cloudflare, and what it does with one that did not.",
+              "properties": {
+                "AdditionalTrustedProxies": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The networks, in CIDR notation, of proxies trusted like a Cloudflare edge, such as a load balancer between Cloudflare and the app that keeps the Cloudflare headers. 0.0.0.0/0 and ::/0 are rejected."
+                },
+                "BypassNetworks": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The networks, in CIDR notation, whose requests Origin Lock lets through unverified, such as a load balancer's health probes. Their requests still carry no Cloudflare data. 0.0.0.0/0 and ::/0 are rejected."
+                },
+                "EnableLogEnrichment": {
+                  "type": "boolean",
+                  "description": "Whether to add CfRay and CfColo to every log entry written during a verified request. Defaults to true. Entries are enriched only when the host's logging enables enrichment.",
+                  "default": true
+                },
+                "ExcludedPaths": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The path prefixes Origin Lock lets through, matched by whole segments: /health matches /health and /health/live, not /health-admin. Each starts with /, and / alone is rejected. null, the default, means CloudflareProxyOptions.DefaultExcludedPaths; an empty list excludes nothing."
+                },
+                "OriginSecretHeader": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The request header a Cloudflare Transform Rule adds with one of OriginSecrets, such as X-Origin-Secret. Set it and OriginSecrets together, or neither. The middleware removes the header from every request, so later code never sees the secret."
+                },
+                "OriginSecrets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The secrets the Transform Rule may send, each at least 32 UTF-8 bytes. Any one of them verifies the request, so a rotation adds the new secret, moves the rule to it, and then removes the old one."
+                },
+                "RejectUnverifiedRequests": {
+                  "type": "boolean",
+                  "description": "Whether to answer 403 to every request that is not verified (Origin Lock), except ExcludedPaths and peers in BypassNetworks. Defaults to false: an unverified request passes with its own peer address and no Cloudflare data.",
+                  "default": false
+                },
+                "TrustLoopbackProxy": {
+                  "type": "boolean",
+                  "description": "Whether a loopback peer is trusted like a Cloudflare edge, for a tunnel daemon (cloudflared) or a sidecar on the same host. Defaults to false.",
+                  "default": false
+                },
+                "TrustTrueClientIpHeader": {
+                  "type": "boolean",
+                  "description": "Whether to take the client address from True-Client-IP when a verified request has no CF-Connecting-IP. Defaults to false. Cloudflare adds it only with the Enterprise \"True-Client-IP Header\" setting on; turn this on only then, because otherwise the header is whatever the client sent.",
+                  "default": false
+                },
+                "UseRayIdAsCorrelationId": {
+                  "type": "boolean",
+                  "description": "Whether a verified request with no CorrelationId request header logs its Ray ID as CorrelationId. Defaults to false.",
+                  "default": false
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

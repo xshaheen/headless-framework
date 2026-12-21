@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Dashboard;
 
@@ -24,8 +25,12 @@ namespace Headless.Dashboard;
 /// </para>
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class DashboardForwardingOptions
 {
+    /// <summary>The canonical configuration section path for dashboard forwarding options (<c>Headless:Dashboard:Forwarding</c>).</summary>
+    public const string SectionPath = "Headless:Dashboard:Forwarding";
+
     /// <summary>The least length of <see cref="Key"/>.</summary>
     public const int MinimumKeyLength = 32;
 

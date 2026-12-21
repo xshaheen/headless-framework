@@ -73,6 +73,61 @@ public static class CloudflareAccessAuthenticationExtensions
 
         /// <summary>
         /// Adds the Cloudflare Access scheme as <see cref="CloudflareAccessDefaults.AuthenticationScheme"/>, binding
+        /// <see cref="CloudflareAccessOptions"/> from the <see cref="CloudflareAccessOptions.SectionPath"/>
+        /// (<c>Headless:Cloudflare:Access</c>) configuration section.
+        /// </summary>
+        /// <returns>The builder for chaining.</returns>
+        public AuthenticationBuilder AddCloudflareAccess()
+        {
+            Argument.IsNotNull(builder);
+
+            builder
+                .Services.AddOptions<CloudflareAccessOptions>(CloudflareAccessDefaults.AuthenticationScheme)
+                .BindSection(CloudflareAccessOptions.SectionPath);
+
+            return _AddCloudflareAccess(
+                builder,
+                CloudflareAccessDefaults.AuthenticationScheme,
+                displayName: null,
+                configureOptions: null
+            );
+        }
+
+        /// <summary>
+        /// Adds the Cloudflare Access scheme under <paramref name="authenticationScheme"/>, binding
+        /// <see cref="CloudflareAccessOptions"/> from the <c>Headless:Cloudflare:Access:{authenticationScheme}</c>
+        /// configuration section. Named schemes read only their own sub-section and never inherit values from the
+        /// default section.
+        /// </summary>
+        /// <param name="authenticationScheme">The scheme name, one per Cloudflare Zero Trust team.</param>
+        /// <returns>The builder for chaining.</returns>
+        /// <exception cref="ArgumentException"><paramref name="authenticationScheme"/> is empty or white space.</exception>
+        public AuthenticationBuilder AddCloudflareAccess(string authenticationScheme) =>
+            builder.AddCloudflareAccess(authenticationScheme, displayName: null);
+
+        /// <summary>
+        /// Adds the Cloudflare Access scheme under <paramref name="authenticationScheme"/> and
+        /// <paramref name="displayName"/>, binding <see cref="CloudflareAccessOptions"/> from the
+        /// <c>Headless:Cloudflare:Access:{authenticationScheme}</c> configuration section. Named schemes read only their
+        /// own sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <param name="authenticationScheme">The scheme name, one per Cloudflare Zero Trust team.</param>
+        /// <param name="displayName">The scheme's display name, or <see langword="null"/> for <see cref="CloudflareAccessDefaults.DisplayName"/>.</param>
+        /// <returns>The builder for chaining.</returns>
+        /// <exception cref="ArgumentException"><paramref name="authenticationScheme"/> is empty or white space.</exception>
+        public AuthenticationBuilder AddCloudflareAccess(string authenticationScheme, string? displayName)
+        {
+            Argument.IsNotNull(builder);
+            Argument.IsNotNullOrWhiteSpace(authenticationScheme);
+
+            var sectionPath = ConfigurationPath.Combine(CloudflareAccessOptions.SectionPath, authenticationScheme);
+            builder.Services.AddOptions<CloudflareAccessOptions>(authenticationScheme).BindSection(sectionPath);
+
+            return _AddCloudflareAccess(builder, authenticationScheme, displayName, configureOptions: null);
+        }
+
+        /// <summary>
+        /// Adds the Cloudflare Access scheme as <see cref="CloudflareAccessDefaults.AuthenticationScheme"/>, binding
         /// <see cref="CloudflareAccessOptions"/> from configuration.
         /// </summary>
         /// <param name="configuration">The configuration section to bind, such as <c>Cloudflare:Access</c>.</param>

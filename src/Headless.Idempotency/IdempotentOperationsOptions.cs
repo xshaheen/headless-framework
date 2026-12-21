@@ -1,13 +1,20 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Idempotency;
 
 /// <summary>Defaults for admissions and the schedule of the retention purge.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class IdempotentOperationsOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for idempotency options (<c>Headless:Idempotency</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Idempotency";
+
     /// <summary>
     /// Gets or sets how long a record replays after completion when the caller does not pass a retention. Default:
     /// 24 hours.

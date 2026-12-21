@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Npgsql;
 
 namespace Headless.Coordination.PostgreSql;
@@ -12,8 +13,15 @@ namespace Headless.Coordination.PostgreSql;
 /// configured through <see cref="CoordinationStorageOptions" />.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(DataSource)])]
 public sealed class PostgreSqlCoordinationOptions : RelationalCoordinationOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for PostgreSQL coordination options
+    /// (<c>Headless:Coordination:PostgreSql</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Coordination:PostgreSql";
+
     /// <summary>
     /// Gets or sets a pre-configured <see cref="NpgsqlDataSource"/>. Takes precedence over
     /// <see cref="RelationalCoordinationOptions.ConnectionString"/> when set. Use this to share a data source with

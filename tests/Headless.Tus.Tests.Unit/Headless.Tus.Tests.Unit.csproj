@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
@@ -19,5 +20,18 @@
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
     <!-- The file-system store needs no container, so its conformance suites run here. -->
     <ProjectReference Include="..\Headless.Tus.Tests.Harness\Headless.Tus.Tests.Harness.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\src\Headless.Tus\ConfigurationSchema.json" Link="ConfigurationSchema.Tus.json" />
+    <None Include="..\..\src\Headless.Tus.Azure\ConfigurationSchema.json" Link="ConfigurationSchema.Tus.Azure.json" />
+    <None
+      Include="..\..\src\Headless.Tus.CloudflareR2\ConfigurationSchema.json"
+      Link="ConfigurationSchema.Tus.CloudflareR2.json"
+    />
+    <None
+      Include="..\..\src\Headless.Tus.FileSystem\ConfigurationSchema.json"
+      Link="ConfigurationSchema.Tus.FileSystem.json"
+    />
+    <None Include="..\..\src\Headless.Tus.S3\ConfigurationSchema.json" Link="ConfigurationSchema.Tus.S3.json" />
   </ItemGroup>
 </Project>

@@ -2,6 +2,7 @@
 
 using FluentValidation;
 using Headless.Checks;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Hosting;
 
@@ -11,8 +12,12 @@ namespace Headless.Hosting;
 /// or bind it from configuration.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class ProductionGuardOptions
 {
+    /// <summary>The canonical configuration section path for production guard options (<c>ProductionGuard</c>).</summary>
+    public const string SectionPath = "ProductionGuard";
+
     /// <summary>
     /// The IDs from <see cref="ProductionGuardRules" /> that never fail a Production start, compared ordinally. An ID no
     /// registered rule uses is ignored, so one configuration can serve hosts that register different providers.

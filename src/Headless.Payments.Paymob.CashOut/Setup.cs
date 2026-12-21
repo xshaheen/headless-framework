@@ -15,6 +15,26 @@ public static class SetupPaymobCashOut
     internal const string HttpClientName = "Headless:PaymobCashOut";
 
     /// <summary>
+    /// Registers Paymob CashOut services by binding <see cref="PaymobCashOutOptions"/> from the
+    /// <see cref="PaymobCashOutOptions.SectionPath"/> (<c>Headless:Payments:Paymob:CashOut</c>) configuration section.
+    /// </summary>
+    /// <param name="services">The <see cref="IServiceCollection"/> to add the services to.</param>
+    /// <returns>The <see cref="IServiceCollection"/> so that additional calls can be chained.</returns>
+    /// <remarks>
+    /// Registers <c>IPaymobCashOutAuthenticator</c> as a singleton (token cache is process-scoped) and
+    /// <c>IPaymobCashOutBroker</c> as scoped. Options are validated on startup.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
+    public static IServiceCollection AddPaymobCashOut(this IServiceCollection services)
+    {
+        Argument.IsNotNull(services);
+
+        services.Configure<PaymobCashOutOptions, PaymobCashOutOptionsValidator>(PaymobCashOutOptions.SectionPath);
+
+        return _AddCore(services);
+    }
+
+    /// <summary>
     /// Registers Paymob CashOut services using an inline configuration delegate.
     /// </summary>
     /// <param name="services">The <see cref="IServiceCollection"/> to add the services to.</param>

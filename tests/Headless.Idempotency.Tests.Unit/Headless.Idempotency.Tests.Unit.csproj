@@ -4,10 +4,32 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Idempotency\Headless.Idempotency.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Idempotency.PostgreSql\Headless.Idempotency.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Idempotency.SqlServer\Headless.Idempotency.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Idempotency.Sqlite\Headless.Idempotency.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None
+      Include="..\..\src\Headless.Idempotency\ConfigurationSchema.json"
+      Link="Schemas\Headless.Idempotency.ConfigurationSchema.json"
+    />
+    <None
+      Include="..\..\src\Headless.Idempotency.PostgreSql\ConfigurationSchema.json"
+      Link="Schemas\Headless.Idempotency.PostgreSql.ConfigurationSchema.json"
+    />
+    <None
+      Include="..\..\src\Headless.Idempotency.SqlServer\ConfigurationSchema.json"
+      Link="Schemas\Headless.Idempotency.SqlServer.ConfigurationSchema.json"
+    />
+    <None
+      Include="..\..\src\Headless.Idempotency.Sqlite\ConfigurationSchema.json"
+      Link="Schemas\Headless.Idempotency.Sqlite.ConfigurationSchema.json"
+    />
   </ItemGroup>
 </Project>

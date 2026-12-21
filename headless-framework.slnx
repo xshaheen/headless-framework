@@ -198,6 +198,7 @@
         <Project Path="tests\Headless.SchemaRunner.Sqlite.Tests.Integration\Headless.SchemaRunner.Sqlite.Tests.Integration.csproj" />
         <Project Path="tests\Headless.SchemaRunner.Tests.Harness\Headless.SchemaRunner.Tests.Harness.csproj" />
         <Project Path="tests\Headless.Storage.SharedSchema.Tests.Integration\Headless.Storage.SharedSchema.Tests.Integration.csproj" />
+        <Project Path="tests\Headless.Storage.SharedSchema.Tests.Unit\Headless.Storage.SharedSchema.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/DistributedLocks/">
         <Project Path="src\Headless.DistributedLocks.Abstractions\Headless.DistributedLocks.Abstractions.csproj" />
@@ -298,6 +299,15 @@
         <Project Path="tests/Headless.Generator.Primitives.Tests.Unit/Headless.Generator.Primitives.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Generator.Resources.Tests.Unit/Headless.Generator.Resources.Tests.Unit.csproj" />
         <Project Path="tests/Headless.SourceGenerators.Tests.Harness/Headless.SourceGenerators.Tests.Harness.csproj" />
+    </Folder>
+    <Folder Name="/HtmlRendering/">
+        <Project Path="src/Headless.HtmlRendering.Abstractions/Headless.HtmlRendering.Abstractions.csproj" />
+        <Project Path="src/Headless.HtmlRendering/Headless.HtmlRendering.csproj" />
+        <Project Path="src/Headless.HtmlRendering.Testing/Headless.HtmlRendering.Testing.csproj" />
+    </Folder>
+    <Folder Name="/HtmlRendering/Tests/">
+        <Project Path="tests/Headless.HtmlRendering.Tests.Harness/Headless.HtmlRendering.Tests.Harness.csproj" />
+        <Project Path="tests/Headless.HtmlRendering.Tests.Unit/Headless.HtmlRendering.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/Identities/">
         <Project Path="src\Headless.Identity.Storage.EntityFramework\Headless.Identity.Storage.EntityFramework.csproj" />

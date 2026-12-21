@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Dashboard;
 
 namespace Headless.Sequences;
@@ -10,8 +11,12 @@ namespace Headless.Sequences;
 /// read-only, so only <see cref="DashboardModuleOptions.ViewPolicy"/> guards a route.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class SequencesDashboardOptions : DashboardModuleOptions
 {
+    /// <summary>The canonical configuration section path for Sequences dashboard module options (<c>Headless:Sequences:Dashboard</c>).</summary>
+    public const string SectionPath = "Headless:Sequences:Dashboard";
+
     /// <summary>The id the Sequences module serves under: its URL segment and API group.</summary>
     public const string ModuleId = "sequences";
 }

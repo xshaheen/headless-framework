@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Dashboard": {
+          "type": "object",
+          "properties": {
+            "K8s": {
+              "type": "object",
+              "description": "Configuration for Kubernetes-based node discovery used by the Messaging Dashboard. Controls which Kubernetes services are listed as peer nodes and how the Kubernetes client connects to the cluster.",
+              "properties": {
+                "Scheme": {
+                  "type": "string",
+                  "description": "URL scheme (http or https) of the address the dashboard calls each discovered service at. Default: http.",
+                  "default": "http"
+                },
+                "ShowOnlyExplicitVisibleNodes": {
+                  "type": "boolean",
+                  "description": "If this is set to TRUE will make all nodes hidden by default. Only kubernetes services with label \"headless.messaging.visibility:show\" will be listed in the nodes section.",
+                  "default": true
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

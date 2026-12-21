@@ -1,18 +1,23 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.MultiTenancy;
 
 /// <summary>
-/// Seed data for the configuration-backed <see cref="ITenantStore"/>, typically bound from a
-/// section such as <c>Headless:MultiTenancy:Tenants</c>. Bound once via the options system at startup:
-/// a configuration change after startup does not affect already-resolved tenants — reload
-/// requires a process restart.
+/// Seed data for the configuration-backed <see cref="ITenantStore"/>, bound from the canonical
+/// <see cref="SectionPath"/> (<c>Headless:MultiTenancy</c>) section containing the <see cref="Tenants"/> array.
+/// Bound once via the options system at startup: a configuration change after startup does not affect
+/// already-resolved tenants — reload requires a process restart.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class ConfigurationTenantStoreOptions
 {
+    /// <summary>The canonical configuration section path for configuration-backed tenant store options (<c>Headless:MultiTenancy</c>).</summary>
+    public const string SectionPath = "Headless:MultiTenancy";
+
     /// <summary>
     /// The seeded tenants. Identifiers are normalized (trimmed, lowercased) by the store at startup;
     /// two seeds whose identifiers normalize to the same value fail startup.

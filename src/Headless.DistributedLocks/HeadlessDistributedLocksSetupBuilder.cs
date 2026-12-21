@@ -31,6 +31,19 @@ public sealed class HeadlessDistributedLocksSetupBuilder
     internal List<Action<IServiceCollection>> CrossCuttingExtensions { get; } = [];
 
     /// <summary>
+    /// Binds <see cref="DistributedLockOptions"/> from the canonical <see cref="DistributedLockOptions.SectionPath"/>
+    /// (<c>Headless:DistributedLocks</c>) configuration section and registers FluentValidation-backed startup
+    /// validation. Returns the same builder for chaining.
+    /// </summary>
+    /// <returns>The same <see cref="HeadlessDistributedLocksSetupBuilder"/> for chaining.</returns>
+    public HeadlessDistributedLocksSetupBuilder ConfigureOptions()
+    {
+        Services.AddOptions<DistributedLockOptions>().BindSection(DistributedLockOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>
     /// Binds <see cref="DistributedLockOptions"/> from the supplied <paramref name="configuration"/>
     /// section and registers FluentValidation-backed startup validation.
     /// Returns the same builder for chaining.
@@ -111,6 +124,19 @@ public sealed class HeadlessDistributedLocksSetupBuilder
         // No validator here: the selected provider attaches the one that knows its dialect, so the same
         // schema string is checked against PostgreSQL or SQL Server identifier rules, never both.
         Services.Configure(configure);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <see cref="DistributedLocksStorageOptions"/> from the canonical
+    /// <see cref="DistributedLocksStorageOptions.SectionPath"/> (<c>Headless:DistributedLocks:Storage</c>)
+    /// configuration section.
+    /// </summary>
+    /// <returns>The same <see cref="HeadlessDistributedLocksSetupBuilder"/> for chaining.</returns>
+    public HeadlessDistributedLocksSetupBuilder ConfigureStorage()
+    {
+        Services.AddOptions<DistributedLocksStorageOptions>().BindSection(DistributedLocksStorageOptions.SectionPath);
 
         return this;
     }

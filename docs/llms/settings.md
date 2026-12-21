@@ -417,7 +417,7 @@ Encrypted settings take their configuration from [Encryption](encryption.md). Se
 
 #### SettingManagementOptions
 
-Set them with `setup.ConfigureManagement(options => …)` (or its `(options, IServiceProvider)` overload) inside `AddHeadlessSettings`, or with `services.Configure<SettingManagementOptions>(...)`:
+Set them with `setup.ConfigureManagement()` (binding `Headless:Settings`), `setup.ConfigureManagement(IConfiguration)`, `setup.ConfigureManagement(options => …)`, or its `(options, IServiceProvider)` overload inside `AddHeadlessSettings`, or with `services.Configure<SettingManagementOptions>(...)`:
 
 | Option | Default | Notes |
 | --- | --- | --- |
@@ -433,7 +433,7 @@ The validator rejects an empty lock key and a zero or negative expiry.
 
 #### SettingsStorageOptions
 
-Set schema and table names with `setup.ConfigureStorage(o => …)`, or bind them with `setup.ConfigureStorage(configurationSection)`:
+Set schema and table names with `setup.ConfigureStorage()` (binding `Headless:Settings:Storage`), `setup.ConfigureStorage(o => …)`, or `setup.ConfigureStorage(configurationSection)`:
 
 ```csharp
 services.AddHeadlessSettings(setup =>
@@ -576,7 +576,7 @@ builder.Services.AddHeadlessSettings(setup =>
 
 ### Configuration
 
-`UsePostgreSql()` reads the connection registered by `AddPostgreSqlSql`, so one connection string serves every feature (see [Shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)). The other overloads take a connection string, an `IConfiguration` section, an `Action<PostgreSqlSettingsOptions>`, or an `Action<PostgreSqlSettingsOptions, IServiceProvider>`:
+`UsePostgreSql()` binds `Headless:Settings:Storage:PostgreSql` when present and falls back to the connection registered by `AddPostgreSqlSql`, so one connection string serves every feature (see [Shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)). The other overloads take a connection string, an `IConfiguration` section, an `Action<PostgreSqlSettingsOptions>`, or an `Action<PostgreSqlSettingsOptions, IServiceProvider>`:
 
 ```csharp
 builder.Services.AddHeadlessSettings(setup =>
@@ -632,7 +632,7 @@ builder.Services.AddHeadlessSettings(setup =>
 
 ### Configuration
 
-`UseSqlServer()` reads the connection registered by `AddSqlServerSql`. The other overloads take a connection string, an `IConfiguration` section, an `Action<SqlServerSettingsOptions>`, or an `Action<SqlServerSettingsOptions, IServiceProvider>`:
+`UseSqlServer()` binds `Headless:Settings:Storage:SqlServer` when present and falls back to the connection registered by `AddSqlServerSql`. The other overloads take a connection string, an `IConfiguration` section, an `Action<SqlServerSettingsOptions>`, or an `Action<SqlServerSettingsOptions, IServiceProvider>`:
 
 ```csharp
 builder.Services.AddHeadlessSettings(setup =>

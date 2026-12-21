@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Jobs": {
+          "type": "object",
+          "properties": {
+            "Dashboard": {
+              "type": "object",
+              "description": "Settings of the Jobs dashboard module: the view and operate policies every dashboard module carries, and how the module reads changes and traces from the Jobs store.",
+              "properties": {
+                "ChangeOverlapWindow": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets how far back each change read reads again, so a write that committed after a later one is still seen. Defaults to 5 seconds; make it longer than the commit delay of the Jobs store's slowest single write.",
+                  "default": "00:00:05"
+                },
+                "ChangePageSize": {
+                  "type": "integer",
+                  "description": "Gets or sets the most changed rows one change read returns. Defaults to 200; a larger burst is read over several polls.",
+                  "default": 200
+                },
+                "OperatePolicy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the host authorization policy a user must pass to run this module's commands and other state-changing requests. When null or empty, ViewPolicy applies when it is set, else the shell's operate policy."
+                },
+                "TraceLimit": {
+                  "type": "integer",
+                  "description": "Gets or sets the most runs the trace page lists for one correlation id, oldest first. Defaults to 500; when more runs carry the id, the page shows the count as 500+ and links to the runs list filtered by it.",
+                  "default": 500
+                },
+                "ViewPolicy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the host authorization policy a user must pass to see this module and read from it. When null or empty, the shell's view policy applies."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

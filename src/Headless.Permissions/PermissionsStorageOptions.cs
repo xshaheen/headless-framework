@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Hosting;
 
 namespace Headless.Permissions;
@@ -10,8 +11,12 @@ namespace Headless.Permissions;
 /// provider is registered (EF Core, PostgreSQL raw-DDL, or SQL Server raw-DDL).
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class PermissionsStorageOptions
 {
+    /// <summary>The canonical configuration section path for permissions storage options (<c>Headless:Permissions:Storage</c>).</summary>
+    public const string SectionPath = "Headless:Permissions:Storage";
+
     /// <summary>
     /// Database schema that contains all permissions tables. Defaults to
     /// <see cref="HeadlessStorageDefaults.Schema"/> (<c>"headless"</c>), the schema every Headless feature shares.
@@ -126,28 +131,6 @@ public sealed class PermissionsStorageOptions
     public string ResolvePermissionGroupDefinitionsTableName(StorageNamingStyle style)
     {
         return HeadlessStorageNaming.Resolve(PermissionGroupDefinitionsTableName, style, "PermissionGroupDefinitions");
-    }
-
-    /// <summary>
-    /// Copies every property to <paramref name="target"/>. Centralizes the property list so
-    /// adding a new property to this type only requires extending this single method — the
-    /// setup pipeline picks it up automatically instead of silently dropping it.
-    /// </summary>
-    internal void CopyTo(PermissionsStorageOptions target)
-    {
-        target.Schema = Schema;
-        target.PermissionGrantsTableName = PermissionGrantsTableName;
-        target.PermissionDefinitionsTableName = PermissionDefinitionsTableName;
-        target.PermissionGroupDefinitionsTableName = PermissionGroupDefinitionsTableName;
-        target.PermissionGrantsNameMaxLength = PermissionGrantsNameMaxLength;
-        target.PermissionGrantsProviderNameMaxLength = PermissionGrantsProviderNameMaxLength;
-        target.PermissionGrantsProviderKeyMaxLength = PermissionGrantsProviderKeyMaxLength;
-        target.PermissionGrantsTenantIdMaxLength = PermissionGrantsTenantIdMaxLength;
-        target.PermissionDefinitionsNameMaxLength = PermissionDefinitionsNameMaxLength;
-        target.PermissionDefinitionsDisplayNameMaxLength = PermissionDefinitionsDisplayNameMaxLength;
-        target.PermissionDefinitionsProvidersMaxLength = PermissionDefinitionsProvidersMaxLength;
-        target.PermissionGroupDefinitionsNameMaxLength = PermissionGroupDefinitionsNameMaxLength;
-        target.PermissionGroupDefinitionsDisplayNameMaxLength = PermissionGroupDefinitionsDisplayNameMaxLength;
     }
 }
 

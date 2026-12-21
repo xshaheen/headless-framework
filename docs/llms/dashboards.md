@@ -134,8 +134,8 @@ app.MapPost("/account/sign-out", async (HttpContext context) =>
 | `SetBasePath(path)` | `/headless` | The path under the host's `PathBase`. The root fails validation at startup. |
 | `SetTraceLinkTemplate(template)` | none | A link to the host's tracing tool with `{traceId}`. An object that carries a W3C trace id then offers `Open in tracing tool`. A template without `{traceId}` fails validation. |
 | `ConfigureContentSecurityPolicy(configure)` | | Adds sources to the document's policy; see [Serving and Content Security Policy](#serving-and-content-security-policy). |
-| `Contributions(configure)` / `Contributions(IConfiguration)` | | Disables or reorders module contributions by id. |
-| `ConfigureForwarding(configure)` | | Configures cross-node forwarding. Pair with a discovery package: `Headless.Dashboard.Consul` (`UseConsulDiscovery`), `Headless.Dashboard.K8s` (`UseK8sDiscovery`), or `Headless.Dashboard.Coordination` (`UseCoordinationDiscovery`, which publishes `AdvertisedAddress` into `CoordinationOptions.Endpoints["headless.dashboard"]` and reads live members from `INodeMembership`; each peer is named by its Coordination node id, the host name unless `HostIdentityOptions.HostName` overrides it, so the name stays the same across restarts). |
+| `Contributions()` / `Contributions(configure)` / `Contributions(IConfiguration)` | | Disables or reorders module contributions by id. Parameterless `Contributions()` binds `Headless:Dashboard:Contributions` (`ContributionOverrides.SectionPath`). |
+| `ConfigureForwarding()` / `ConfigureForwarding(configure)` / `ConfigureForwarding(IConfiguration)` | | Configures cross-node forwarding. Parameterless `ConfigureForwarding()` binds `Headless:Dashboard:Forwarding` (`DashboardForwardingOptions.SectionPath`). Pair with a discovery package: `Headless.Dashboard.Consul` (`UseConsulDiscovery()` binds `Headless:Dashboard:Consul` when `IConfiguration` is registered), `Headless.Dashboard.K8s` (`UseK8sDiscovery()` binds `Headless:Dashboard:K8s` when `IConfiguration` is registered), or `Headless.Dashboard.Coordination` (`UseCoordinationDiscovery()` binds `Headless:Dashboard:Coordination`, publishing `AdvertisedAddress` into `CoordinationOptions.Endpoints["headless.dashboard"]` and reading live members from `INodeMembership`; each peer is named by its Coordination node id, the host name unless `HostIdentityOptions.HostName` overrides it, so the name stays the same across restarts). |
 | `AddModule<TModule, TOptions>(id)` | | Adds a module. Module packages call it from their own `Add{Module}` extension. |
 | `Services` | | The host's `IServiceCollection`, for a module package's registrations. |
 
@@ -191,7 +191,7 @@ Correlation flows on its own: a message a running job publishes takes the run's 
 
 Options validate at startup; invalid host options fail with `OptionsValidationException`.
 
-`WithHostAuthentication(Action<DashboardHostAuthenticationOptions>? configure = null)` sets a `DashboardHostAuthenticationOptions`. A dashboard a host writes reads the same type from `AuthConfig.Host`.
+`WithHostAuthentication(Action<DashboardHostAuthenticationOptions>? configure = null)` sets a `DashboardHostAuthenticationOptions`. A dashboard a host writes reads the same type from `AuthConfig.Host`; `AddDashboardAuthentication(name)` binds `Headless:Dashboard:Authentication:{name}` (`AuthConfig.SectionPath`) in isolation. `Headless.Dashboard` and the discovery and module packages (`Headless.Dashboard.Consul`, `Headless.Dashboard.Coordination`, `Headless.Dashboard.K8s`, `Headless.Cluster.Dashboard`, `Headless.DevInbox.Dashboard`, `Headless.Jobs.Dashboard`, `Headless.Leases.Dashboard`, `Headless.RateLimiting.Dashboard`, `Headless.Sequences.Dashboard`) ship generated `ConfigurationSchema.json` files for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 | Option | Default | Description |
 | --- | --- | --- |

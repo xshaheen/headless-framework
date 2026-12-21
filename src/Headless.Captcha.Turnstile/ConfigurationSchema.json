@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Captcha.TurnstileOptions": {
+      "type": "object",
+      "description": "Configuration for a Cloudflare Turnstile provider instance. The VerifyBaseUrl is the base address for both the siteverify endpoint and the client API script, so it can be repointed at a test stub.",
+      "properties": {
+        "ExpectedAction": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The widget action a token must carry. A token solved for another action fails with the error code action-mismatch. Defaults to null, which skips the check."
+        },
+        "ExpectedHostName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The host name a token must have been solved on, compared ignoring case. A token solved on another host fails with the error code hostname-mismatch. Defaults to null, which skips the check."
+        },
+        "SiteKey": {
+          "type": "string",
+          "description": "The Turnstile site key rendered into the client widget."
+        },
+        "SiteSecret": {
+          "type": "string",
+          "description": "The Turnstile secret key used for server-side verification."
+        },
+        "VerifyBaseUrl": {
+          "type": "string",
+          "description": "The base URL of the Cloudflare Turnstile API. External endpoints require HTTPS; HTTP is accepted only for loopback development and test servers. Defaults to the public Cloudflare endpoint.",
+          "default": "https://challenges.cloudflare.com/"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Captcha": {
+          "type": "object",
+          "properties": {
+            "Turnstile": {
+              "type": "object",
+              "description": "Configuration for a Cloudflare Turnstile provider instance. The VerifyBaseUrl is the base address for both the siteverify endpoint and the client API script, so it can be repointed at a test stub.",
+              "properties": {
+                "ExpectedAction": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The widget action a token must carry. A token solved for another action fails with the error code action-mismatch. Defaults to null, which skips the check."
+                },
+                "ExpectedHostName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The host name a token must have been solved on, compared ignoring case. A token solved on another host fails with the error code hostname-mismatch. Defaults to null, which skips the check."
+                },
+                "SiteKey": {
+                  "type": "string",
+                  "description": "The Turnstile site key rendered into the client widget."
+                },
+                "SiteSecret": {
+                  "type": "string",
+                  "description": "The Turnstile secret key used for server-side verification."
+                },
+                "VerifyBaseUrl": {
+                  "type": "string",
+                  "description": "The base URL of the Cloudflare Turnstile API. External endpoints require HTTPS; HTTP is accepted only for loopback development and test servers. Defaults to the public Cloudflare endpoint.",
+                  "default": "https://challenges.cloudflare.com/"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Captcha.TurnstileOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

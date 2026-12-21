@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.ConfigurationSchema;
 using Headless.Hosting;
 
 namespace Headless.DistributedLocks;
@@ -10,8 +11,15 @@ namespace Headless.DistributedLocks;
 /// dialect rules used to validate it. Providers that create no schema-bound object (Redis, in-memory) ignore it.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class DistributedLocksStorageOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for distributed-lock storage options
+    /// (<c>Headless:DistributedLocks:Storage</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:DistributedLocks:Storage";
+
     /// <summary>
     /// Gets or sets the database schema that holds the fencing sequence the relational providers use to stamp
     /// each exclusive acquisition with a strictly-increasing token. Must be a valid identifier for the selected

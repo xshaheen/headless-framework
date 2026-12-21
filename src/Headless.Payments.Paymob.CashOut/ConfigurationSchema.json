@@ -1,0 +1,54 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Payments": {
+          "type": "object",
+          "properties": {
+            "Paymob": {
+              "type": "object",
+              "properties": {
+                "CashOut": {
+                  "type": "object",
+                  "description": "Configuration options for the Paymob CashOut integration.",
+                  "properties": {
+                    "ApiBaseUrl": {
+                      "type": "string",
+                      "description": "The base URL of the Paymob CashOut API (e.g., https://accept.paymob.com/v1/). External endpoints require HTTPS; HTTP is accepted only for loopback development and test servers."
+                    },
+                    "ClientId": {
+                      "type": "string",
+                      "description": "The OAuth client ID used in the Basic authentication header of token requests. Obtain this from the Paymob CashOut dashboard."
+                    },
+                    "ClientSecret": {
+                      "type": "string",
+                      "description": "The OAuth client secret used in the Basic authentication header of token requests."
+                    },
+                    "Password": {
+                      "type": "string",
+                      "description": "The merchant password used in the OAuth password-grant request."
+                    },
+                    "TokenRefreshBuffer": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Controls how long the cached access token is considered valid before a refresh is triggered. Must be positive and at most 60 minutes. Defaults to 10 minutes.",
+                      "default": "00:10:00"
+                    },
+                    "UserName": {
+                      "type": "string",
+                      "description": "The merchant username used in the OAuth password-grant request."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

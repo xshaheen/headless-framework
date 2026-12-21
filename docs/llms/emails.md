@@ -45,6 +45,7 @@ builder.Services.AddHeadlessEmails(setup =>
 - Use `UseDevelopment` or `UseNoop` in development and in tests, gated on `builder.Environment.IsDevelopment()`, so no real email leaves the machine.
 - Read development captures through `IEmailCaptureStore`. Use `WaitForEmailAsync` for one matching email and `WaitForChangeAsync` for a live feed. Avoid polling `Query` or parsing the file.
 - Set both `From` and `Destination` on `SendSingleEmailRequest`; they are `required`. Set `MessageHtml`, `MessageText`, or both. A request with neither body throws `InvalidOperationException` from every sender except `UseNoop`, which discards everything without validation.
+- For branded or RTL HTML email bodies, render a typed Razor template with `Headless.HtmlRendering` ([HTML Rendering](html-rendering.md#composing-with-headlessemails)) and assign its output to `MessageHtml`, keeping `Subject` and `MessageText` in `Headless.Generator.Resources` catalogs.
 - Check `response.Success` after every `SendAsync`. A provider or transport failure returns a failed `SendSingleEmailResponse` with a non-null `FailureError`. Only cancellation by your token and argument validation throw.
 - Keep an attachment's `File` memory unchanged until `SendAsync` returns. The providers read it during the send, without a copy.
 - With `Headless.Emails.Azure`, verify and link the sender domain in the Communication Services resource. An unverified sender returns a failed response at send time. Nothing checks it earlier.
@@ -80,10 +81,12 @@ builder.Services.AddHeadlessEmails(setup =>
 builder.Services.AddHeadlessEmails(setup =>
 {
     setup.UseAwsSes(awsOptions); // default (optional)
-    setup.AddNamed("marketing", i => i.UseMailkit(smtpSection)); // keyed "marketing"
-    setup.AddNamed("alerts", i => i.UseAzure(acsSection)); // keyed "alerts"
+    setup.AddNamed("marketing", i => i.UseMailkit()); // keyed "marketing", binds Headless:Emails:Mailkit:marketing
+    setup.AddNamed("alerts", i => i.UseAzure()); // keyed "alerts", binds Headless:Emails:Azure:alerts
 });
 ```
+
+`Headless.Emails.Azure`, `Headless.Emails.Dev`, and `Headless.Emails.Mailkit` ship generated `ConfigurationSchema.json` files for `appsettings.json` completion and typo checking under `Headless:Emails:{Provider}` (`*Options.SectionPath`), with strict validation for named `Headless:Emails:{Provider}:{name}` sub-sections; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). Parameterless `Use*()` overloads bind those canonical sections on both default and named builders (named instances read only their own sub-section and never inherit default values), while `IConfiguration` and delegate overloads remain available for custom sections or code configuration.
 
 - The default resolves as the unkeyed `IEmailSender`. Every sender is a singleton.
 - A named sender resolves as a keyed `IEmailSender` under its name, and through `IEmailSenderProvider`.
@@ -281,7 +284,11 @@ The Azure Communication Services (ACS) Email provider.
 dotnet add package Headless.Emails.Azure
 ```
 
-`UseAzure` takes `IConfiguration`, `Action<AzureCommunicationEmailOptions>`, or `Action<AzureCommunicationEmailOptions, IServiceProvider>`. Configure exactly one authentication mode:
+`UseAzure` has a parameterless overload that binds `Headless:Emails:Azure` (`AzureCommunicationEmailOptions.SectionPath`) for the default sender and `Headless:Emails:Azure:{name}` for named senders (without inheriting default values), plus `IConfiguration`, `Action<AzureCommunicationEmailOptions>`, and `Action<AzureCommunicationEmailOptions, IServiceProvider>` overloads for custom sections or code configuration.
+
+`Headless.Emails.Azure` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion and typo checking under `Headless:Emails:Azure`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
+
+Configure exactly one authentication mode:
 
 | Mode | Set | Bindable from configuration |
 | --- | --- | --- |
@@ -294,29 +301,38 @@ using Azure.Identity;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Connection string, or endpoint + access key, from configuration:
-builder.Services.AddHeadlessEmails(setup => setup.UseAzure(builder.Configuration.GetSection("AzureEmail")));
+// Connection string, or endpoint + access key, from Headless:Emails:Azure:
+builder.Services.AddHeadlessEmails(setup =>
+{
+    setup.UseAzure(); // binds Headless:Emails:Azure
+    setup.AddNamed("alerts", i => i.UseAzure()); // binds Headless:Emails:Azure:alerts
+});
 
-// Managed identity (needs the Azure.Identity package):
+// Or bind a custom section / use managed identity (needs the Azure.Identity package):
+// setup.UseAzure(builder.Configuration.GetSection("AzureEmail"));
 // setup.UseAzure(options =>
 // {
 //     options.Endpoint = new Uri("https://my-resource.communication.azure.com/");
 //     options.TokenCredential = new DefaultAzureCredential();
 // });
-
-// As a named sender, keyed "alerts":
-// setup.AddNamed("alerts", i => i.UseAzure(builder.Configuration.GetSection("AlertsEmail")));
 ```
 
 ```json
 {
-  "AzureEmail": {
-    "ConnectionString": "endpoint=https://my-resource.communication.azure.com/;accesskey=<key>"
+  "Headless": {
+    "Emails": {
+      "Azure": {
+        "ConnectionString": "endpoint=https://my-resource.communication.azure.com/;accesskey=<key>",
+        "alerts": {
+          "ConnectionString": "endpoint=https://alerts-resource.communication.azure.com/;accesskey=<key>"
+        }
+      }
+    }
   }
 }
 ```
 
-**Verify:** start the host. No mode, or more than one, fails the start with `OptionsValidationException`. A bare `BuildServiceProvider()` in a test skips that check, so the misconfiguration surfaces only when `IEmailSender` is first resolved. Send one email and assert `response.Success` to prove the domain and credentials.
+**Verify:** start the host. No mode, or more than one, fails the start with `OptionsValidationException` naming `Headless:Emails:Azure` (or `Headless:Emails:Azure:{name}` for a named sender). A bare `BuildServiceProvider()` in a test skips that check, so the misconfiguration surfaces only when `IEmailSender` is first resolved. Send one email and assert `response.Success` to prove the domain and credentials.
 
 ### Design and runtime behavior
 
@@ -357,7 +373,9 @@ if (builder.Environment.IsDevelopment())
 }
 ```
 
-`UseDevelopment` has the usual overloads: `()`, `(string filePath)`, `(IConfiguration)`, `(Action<DevEmailOptions>)`, and `(Action<DevEmailOptions, IServiceProvider>)`. Each one is on the setup builder and on a named instance.
+`UseDevelopment` has the usual overloads: `()`, `(string filePath)`, `(IConfiguration)`, `(Action<DevEmailOptions>)`, and `(Action<DevEmailOptions, IServiceProvider>)`. Each one is on the setup builder and on a named instance. Parameterless `UseDevelopment()` binds `Headless:Emails:Dev` (`DevEmailOptions.SectionPath`) for the default sender and `Headless:Emails:Dev:{name}` for named senders (without inheriting default values) when `IConfiguration` is registered, and uses defaults otherwise.
+
+`Headless.Emails.Dev` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion and typo checking under `Headless:Emails:Dev`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 When `FilePath` is set, each email is appended to the file:
 

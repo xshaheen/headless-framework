@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Encryption;
@@ -20,14 +21,45 @@ public sealed class HeadlessEncryptionSetupBuilder
 
     internal IServiceCollection Services { get; }
 
-    // Composed in call order rather than last-write-wins, so setup split across several calls keeps every part.
-    internal Action<EncryptionOptions>? OptionsConfigurator { get; private set; }
+    // Composed in call order rather than last-write-wins, and deferred until AddHeadlessEncryption commits so
+    // KeepPreviousKeyEncryptionKey rejects ConfigureOptions calls without leaking registrations into Services.
+    internal IList<Action<IServiceCollection>> OptionsConfigurators { get; } = [];
 
     internal IList<IEncryptionProviderOptionsExtension> KeyStores { get; } = [];
 
     internal IList<IEncryptionProviderOptionsExtension> KeyEncryptionKeyProviders { get; } = [];
 
     internal IList<IEncryptionProviderOptionsExtension> PreviousKeyEncryptionKeyProviders { get; } = [];
+
+    /// <summary>
+    /// Binds <see cref="EncryptionOptions" /> from the canonical <see cref="EncryptionOptions.SectionPath" />
+    /// (<c>Headless:Encryption</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder to support method chaining.</returns>
+    public HeadlessEncryptionSetupBuilder ConfigureOptions()
+    {
+        OptionsConfigurators.Add(static services =>
+            services.AddOptions<EncryptionOptions>().BindSection(EncryptionOptions.SectionPath)
+        );
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <see cref="EncryptionOptions" /> from <paramref name="configuration" />. Repeated calls run in call order,
+    /// so a later call overrides an earlier one.
+    /// </summary>
+    /// <param name="configuration">The configuration section to bind from.</param>
+    /// <returns>This builder to support method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration" /> is <see langword="null" />.</exception>
+    public HeadlessEncryptionSetupBuilder ConfigureOptions(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        OptionsConfigurators.Add(services => services.BindOptions<EncryptionOptions>(configuration));
+
+        return this;
+    }
 
     /// <summary>
     /// Configures <see cref="EncryptionOptions" />. Repeated calls run in call order against the same instance, so a
@@ -40,14 +72,22 @@ public sealed class HeadlessEncryptionSetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        var previous = OptionsConfigurator;
-        OptionsConfigurator = previous is null
-            ? configure
-            : options =>
-            {
-                previous(options);
-                configure(options);
-            };
+        OptionsConfigurators.Add(services => services.Configure(configure));
+
+        return this;
+    }
+
+    /// <summary>
+    /// Configures <see cref="EncryptionOptions" /> with access to the resolved <see cref="IServiceProvider" />.
+    /// </summary>
+    /// <param name="configure">A callback that mutates the options using resolved services.</param>
+    /// <returns>This builder to support method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure" /> is <see langword="null" />.</exception>
+    public HeadlessEncryptionSetupBuilder ConfigureOptions(Action<EncryptionOptions, IServiceProvider> configure)
+    {
+        Argument.IsNotNull(configure);
+
+        OptionsConfigurators.Add(services => services.Configure(configure));
 
         return this;
     }
@@ -81,7 +121,7 @@ public sealed class HeadlessEncryptionSetupBuilder
 
         if (
             previous.KeyStores.Count > 0
-            || previous.OptionsConfigurator is not null
+            || previous.OptionsConfigurators.Count > 0
             || previous.PreviousKeyEncryptionKeyProviders.Count > 0
         )
         {

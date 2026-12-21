@@ -98,7 +98,7 @@ Names follow the database's convention: snake_case on PostgreSQL, PascalCase on 
 
 Precedence, per feature:
 
-- **Connection.** An explicit overload (`UsePostgreSql(connectionString)`, `UsePostgreSql(IConfiguration)`, or an options callback that sets `ConnectionString`) wins for that feature and ignores the shared registration. The parameterless overload uses only the shared connection.
+- **Connection.** An explicit overload (`UsePostgreSql(connectionString)`, `UsePostgreSql(IConfiguration)`, or an options callback that sets `ConnectionString`) wins for that feature and ignores the shared registration. On Coordination, DistributedLocks, Fencing, Idempotency, and Sequences, the parameterless overload first binds the feature's canonical `Headless:<Feature>:<Provider>` section when present and falls back to the shared `Add*Sql` connection when `ConnectionString` is not configured there; other modules' parameterless overloads use the shared connection directly.
 - **Schema.** `ConfigureStorage(storage => storage.Schema = "…")` on a feature's setup builder moves that feature's objects only. Sequences has no `ConfigureStorage`. Set `Schema` on `PostgreSqlSequencesOptions` or `SqlServerSequencesOptions` instead.
 
 The parameterless overloads read the connection string when the feature's options are first resolved, so `AddPostgreSqlSql` can come before or after the feature. Resolution throws `InvalidOperationException` when no `ISqlConnectionFactory` is registered, or when the registered factory belongs to another provider, such as `UsePostgreSql()` with `AddSqlServerSql`.
@@ -268,7 +268,7 @@ builder.Services.AddHeadlessSchemaContribution(sp =>
 
 | Member | Contract |
 | --- | --- |
-| `SchemaStep(version, description, sql)` | One idempotent DDL batch: `IF NOT EXISTS` on every create and catalog checks around every alter, because the runner re-runs a step once after a race and the exported script must be safe to run twice. A step never creates the schema. The runner creates it with the history table. Versions are unique within the feature. |
+| `SchemaStep(version, description, sql, supersededChecksums)` | One idempotent DDL batch: `IF NOT EXISTS` on every create and catalog checks around every alter, because the runner re-runs a step once after a race and the exported script must be safe to run twice. A step never creates the schema. The runner creates it with the history table. Versions are unique within the feature. `supersededChecksums` is optional; see the recovery below. |
 | `SchemaContribution(feature, dialect, createConnection, schema, steps, exportOnly, hostStateTables, objects)` | The ordered steps of one feature in one schema of one database. `createConnection` returns an unopened connection. The runner opens and disposes it. `feature` is recorded in the history table, so renaming it orphans the history. |
 | `SchemaContribution.FeatureId(feature, (configured, default)…)` | The history identity of a feature whose object names are configurable: `feature` alone when every name is its default, else `feature:name`, so two hosts that name the objects differently in one schema keep separate histories. Put every configurable object name in it. |
 | `objects:` with `SchemaObject.Table(name)` and `SchemaObject.Sequence(name)` | The tables and sequences the steps create, in creation order, named from the same options as the steps. `resources purge` deletes the tables' rows and `resources delete` drops the objects, both in reverse order, so a foreign key never blocks them. A list out of creation order can fail on a foreign key. Indexes, constraints, and triggers go with their table. Purge keeps sequences, so a generation never repeats. Omit `objects` only when the contribution cannot be cleared or torn down. Purge and delete then report it as `Unsupported`. |
@@ -276,6 +276,8 @@ builder.Services.AddHeadlessSchemaContribution(sp =>
 | `exportOnly: true` | The contribution appears in `ExportScript` and `resources provision`, and the host never verifies it. Use it when the store applies that database's steps with a runner of its own. |
 
 **Never edit a released step.** The history records a checksum of each applied step's SQL, so a changed step fails every start that already applied it, naming the feature and version. To change a released schema, add a step with a new version. A step that no released version has shipped can still change in place, because no database has recorded it.
+
+**Recover from a released step that changed.** When a release shipped an edited step, databases now hold either checksum. Restore the step's original SQL, and pass the edited text's checksum in `supersededChecksums`, computed with `SchemaRunnerChecksum.ForSql(editedSql)`. The runner then accepts either history row as applied, and keeps the recorded row as it is. Add a new step that moves both kinds of database to the intended schema, guarded so it changes nothing where the edited text already ran.
 
 **Verify:** `dotnet MyApp.dll resources list` shows `PostgreSql/<schema>/Widgets`, and `resources provision` followed by `resources verify -n PostgreSql/<schema>/Widgets` reports `Ok`.
 

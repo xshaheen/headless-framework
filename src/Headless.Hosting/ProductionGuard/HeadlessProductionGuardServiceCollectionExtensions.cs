@@ -60,6 +60,23 @@ public static class HeadlessProductionGuardServiceCollectionExtensions
             return services._AddProductionGuardRule(ruleId, reason, isTriggered);
         }
 
+        /// <summary>
+        /// Acknowledges production guard rules bound from the <see cref="ProductionGuardOptions.SectionPath" />
+        /// (<c>ProductionGuard</c>) configuration section, so a deployment accepts a rule without a code change.
+        /// </summary>
+        /// <returns>The same <see cref="IServiceCollection" /> for chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="services" /> is null.</exception>
+        [RequiresUnreferencedCode(HostingTrimmingMessages.ConfigurationBinding)]
+        [RequiresDynamicCode(HostingTrimmingMessages.ConfigurationBindingDynamicCode)]
+        public IServiceCollection ConfigureProductionGuard()
+        {
+            Argument.IsNotNull(services);
+
+            return services.Configure<ProductionGuardOptions, ProductionGuardOptionsValidator>(
+                ProductionGuardOptions.SectionPath
+            );
+        }
+
         /// <summary>Acknowledges production guard rules, so a <c>Production</c> host starts with them triggered.</summary>
         /// <param name="configure">Adds rule IDs, for example <c>options.AllowInProduction(ProductionGuardRules.FencingInMemory)</c>.</param>
         /// <returns>The same <see cref="IServiceCollection" /> for chaining.</returns>

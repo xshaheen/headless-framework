@@ -31,6 +31,12 @@ public static class SqlErrorCodes
         /// <summary>check_violation.</summary>
         public const string CheckViolation = "23514";
 
+        /// <summary>
+        /// exclusion_violation: an <c>EXCLUDE</c> constraint refused a row that conflicts with an existing one, such as
+        /// two overlapping ranges for the same key.
+        /// </summary>
+        public const string ExclusionViolation = "23P01";
+
         /// <summary>string_data_right_truncation: a value is longer than its column allows.</summary>
         public const string StringDataRightTruncation = "22001";
 

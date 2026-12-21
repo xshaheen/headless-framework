@@ -2,6 +2,7 @@
 
 using Headless.Testing.Tests;
 using Headless.Tus;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -252,7 +253,12 @@ public sealed class SetupHeadlessTusTests : TestBase
         var noFactory = () => services.AddHeadlessTus(tus => tus.UseStore((Func<IServiceProvider, TusDiskStore>)null!));
         var noStoreAction = () => services.AddHeadlessTus(tus => tus.RegisterStore<TusDiskStore>(null!));
         var noExtension = () => services.AddHeadlessTus(tus => tus.RegisterCrossCuttingExtension(null!));
-        var noCleanup = () => services.AddHeadlessTus(tus => tus.ConfigureExpiredUploadsCleanup(null!));
+        var noCleanupAction = () =>
+            services.AddHeadlessTus(tus =>
+                tus.ConfigureExpiredUploadsCleanup((Action<TusExpiredUploadsCleanupOptions>)null!)
+            );
+        var noCleanupConfig = () =>
+            services.AddHeadlessTus(tus => tus.ConfigureExpiredUploadsCleanup((IConfiguration)null!));
 
         // then
         noConfigure.Should().Throw<ArgumentNullException>();
@@ -260,7 +266,8 @@ public sealed class SetupHeadlessTusTests : TestBase
         noFactory.Should().Throw<ArgumentNullException>();
         noStoreAction.Should().Throw<ArgumentNullException>();
         noExtension.Should().Throw<ArgumentNullException>();
-        noCleanup.Should().Throw<ArgumentNullException>();
+        noCleanupAction.Should().Throw<ArgumentNullException>();
+        noCleanupConfig.Should().Throw<ArgumentNullException>();
     }
 
     private sealed record StoreDirectory(string Path);

@@ -23,6 +23,30 @@ public static class SetupVictoryLink
 
     extension(HeadlessSmsSetupBuilder setup)
     {
+        /// <summary>
+        /// Selects VictoryLink, binding and validating <see cref="VictoryLinkSmsOptions"/> from the
+        /// <see cref="VictoryLinkSmsOptions.SectionPath"/> (<c>Headless:Sms:VictoryLink</c>) configuration section.
+        /// </summary>
+        /// <returns>The same builder, for chaining.</returns>
+        public HeadlessSmsSetupBuilder UseVictoryLink()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddVictoryLinkSmsCore(
+                    services,
+                    name: null,
+                    static (s, n) =>
+                        s.Configure<VictoryLinkSmsOptions, VictoryLinkSmsOptionsValidator>(
+                            VictoryLinkSmsOptions.SectionPath,
+                            n
+                        ),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return setup;
+        }
+
         /// <summary>Selects VictoryLink, binding and validating <see cref="VictoryLinkSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass
@@ -154,6 +178,30 @@ public static class SetupVictoryLinkNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses VictoryLink for this named instance, binding and validating <see cref="VictoryLinkSmsOptions"/>
+        /// from the <c>Headless:Sms:VictoryLink:{name}</c> configuration section. Named instances read only their
+        /// own sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder, for chaining.</returns>
+        public HeadlessSmsInstanceBuilder UseVictoryLink()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(VictoryLinkSmsOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupVictoryLink.AddVictoryLinkSmsCore(
+                    services,
+                    name,
+                    (s, n) => s.Configure<VictoryLinkSmsOptions, VictoryLinkSmsOptionsValidator>(sectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>Uses VictoryLink for this named instance, binding and validating <see cref="VictoryLinkSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass

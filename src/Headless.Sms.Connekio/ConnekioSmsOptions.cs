@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Sms.Connekio;
 
@@ -11,8 +12,15 @@ namespace Headless.Sms.Connekio;
 /// number of recipients in the request.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class ConnekioSmsOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Connekio SMS options (<c>Headless:Sms:Connekio</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Sms:Connekio:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Sms:Connekio";
+
     /// <summary>The Connekio endpoint for sending a single SMS. Defaults to the Connekio production URL.</summary>
     public string SingleSmsEndpoint { get; set; } = "https://api.connekio.com/sms/single";
 

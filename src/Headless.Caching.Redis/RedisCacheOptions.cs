@@ -1,14 +1,22 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using StackExchange.Redis;
 
 namespace Headless.Caching;
 
 /// <summary>Configuration options for <see cref="RedisCache"/>.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = [nameof(ConnectionMultiplexer)])]
 public sealed class RedisCacheOptions : CacheOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Redis cache options (<c>Headless:Caching:Redis</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Caching:Redis:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Caching:Redis";
+
     /// <summary>
     /// Gets or sets the StackExchange.Redis connection multiplexer used for all cache operations. Left unset, it
     /// resolves to the <see cref="IConnectionMultiplexer"/> registered in the service collection, the same one the

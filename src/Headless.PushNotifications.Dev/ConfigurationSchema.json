@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.PushNotifications.Dev.DevPushNotificationOptions": {
+      "type": "object",
+      "description": "Configures a development push notification service registered with UseDevelopment.",
+      "properties": {
+        "CaptureCapacity": {
+          "type": "integer",
+          "description": "Gets or sets how many notifications IPushNotificationCaptureStore keeps before it drops the oldest. The default is 500.",
+          "default": 500
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "PushNotifications": {
+          "type": "object",
+          "properties": {
+            "Dev": {
+              "type": "object",
+              "description": "Configures a development push notification service registered with UseDevelopment.",
+              "properties": {
+                "CaptureCapacity": {
+                  "type": "integer",
+                  "description": "Gets or sets how many notifications IPushNotificationCaptureStore keeps before it drops the oldest. The default is 500.",
+                  "default": 500
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.PushNotifications.Dev.DevPushNotificationOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

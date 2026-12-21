@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Serializer;
 using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
@@ -16,8 +17,19 @@ namespace Headless.Blobs.Redis;
 /// storage, prefer the AWS S3, Azure, or file-system providers instead.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(
+    SectionPath,
+    AllowNamedSections = true,
+    ExclusionPaths = [nameof(ConnectionMultiplexer), nameof(LoggerFactory), nameof(Serializer)]
+)]
 public sealed class RedisBlobStorageOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Redis blob storage options (<c>Headless:Blobs:Redis</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Blobs:Redis:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Blobs:Redis";
+
     /// <summary>
     /// The Redis connection multiplexer to use. Left unset, it resolves to the <see cref="IConnectionMultiplexer"/>
     /// registered in the service collection.

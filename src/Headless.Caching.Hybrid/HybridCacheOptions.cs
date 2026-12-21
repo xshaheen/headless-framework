@@ -1,13 +1,21 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Caching;
 
 /// <summary>Configuration options for the hybrid cache.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class HybridCacheOptions : CacheOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for hybrid cache options (<c>Headless:Caching:Hybrid</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Caching:Hybrid:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Caching:Hybrid";
+
     /// <summary>
     /// Default local (L1) cache TTL. If null, uses the same expiration as the distributed (L2) cache.
     /// </summary>

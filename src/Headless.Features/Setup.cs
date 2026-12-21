@@ -170,8 +170,6 @@ public static class SetupFeatures
             static name => new FeaturesStorageProviderRegistration(name)
         );
 
-        serviceCollection.Configure<FeaturesStorageOptions>(options => setup.StorageOptions.CopyTo(options));
-
         foreach (var extension in setup.Extensions)
         {
             extension.AddServices(serviceCollection);

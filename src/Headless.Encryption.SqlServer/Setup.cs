@@ -9,6 +9,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace Headless.Encryption;
 
@@ -19,19 +20,52 @@ public static class SetupEncryptionSqlServer
     extension(HeadlessEncryptionSetupBuilder setup)
     {
         /// <summary>
-        /// Stores the wrapped data keys in the database of the connection registered by <c>AddSqlServerSql</c>, so the keys
-        /// live beside the data they protect.
+        /// Stores the wrapped data keys in SQL Server, binding <see cref="SqlServerEncryptionKeyStoreOptions" /> from
+        /// the canonical <see cref="SqlServerEncryptionKeyStoreOptions.SectionPath" />
+        /// (<c>Headless:Encryption:SqlServer</c>) section when present, and falling back to the connection registered
+        /// by <c>AddSqlServerSql</c> when no connection string is configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddSqlServerSql</c> was not called or
-        /// registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddSqlServerSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessEncryptionSetupBuilder UseSqlServer()
         {
-            return setup.UseSqlServer(
-                (options, services) => options.ConnectionString = services.GetSqlServerConnectionString()
+            setup.RegisterKeyStore(
+                new SqlServerKeyStoreOptionsExtension(
+                    static (options, services) =>
+                    {
+                        var section = services
+                            .GetService<IConfiguration>()
+                            ?.GetSection(SqlServerEncryptionKeyStoreOptions.SectionPath);
+                        var hasSection = section is not null && section.Exists();
+                        if (hasSection)
+                        {
+                            section!.Bind(options);
+                        }
+
+                        var hasConnectionStringKey =
+                            section?.GetSection(nameof(SqlServerEncryptionKeyStoreOptions.ConnectionString)).Value
+                            is not null;
+
+                        if (!hasConnectionStringKey && string.IsNullOrWhiteSpace(options.ConnectionString))
+                        {
+                            if (services.GetService<ISqlConnectionFactory>() is SqlServerConnectionFactory factory)
+                            {
+                                options.ConnectionString = factory.GetConnectionString();
+                            }
+                            else if (!hasSection || services.GetService<ISqlConnectionFactory>() is not null)
+                            {
+                                options.ConnectionString = services.GetSqlServerConnectionString();
+                            }
+                        }
+                    },
+                    SqlServerEncryptionKeyStoreOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>Stores the wrapped data keys in SQL Server, in the database named by <paramref name="connectionString" />.</summary>
@@ -102,6 +136,7 @@ public static class SetupEncryptionSqlServer
         private readonly IConfiguration? _configuration;
         private readonly Action<SqlServerEncryptionKeyStoreOptions>? _configure;
         private readonly Action<SqlServerEncryptionKeyStoreOptions, IServiceProvider>? _configureWithServices;
+        private readonly string? _sectionPath;
 
         public SqlServerKeyStoreOptionsExtension(IConfiguration configuration)
         {
@@ -113,9 +148,13 @@ public static class SetupEncryptionSqlServer
             _configure = configure;
         }
 
-        public SqlServerKeyStoreOptionsExtension(Action<SqlServerEncryptionKeyStoreOptions, IServiceProvider> configure)
+        public SqlServerKeyStoreOptionsExtension(
+            Action<SqlServerEncryptionKeyStoreOptions, IServiceProvider> configure,
+            string? sectionPath = null
+        )
         {
             _configureWithServices = configure;
+            _sectionPath = sectionPath;
         }
 
         public void AddServices(IServiceCollection services)
@@ -137,6 +176,20 @@ public static class SetupEncryptionSqlServer
                 services.Configure<SqlServerEncryptionKeyStoreOptions, SqlServerEncryptionKeyStoreOptionsValidator>(
                     _configureWithServices
                 );
+
+                if (_sectionPath is not null)
+                {
+                    var sectionPath = _sectionPath;
+                    services.TrackOptionsConfigurationSection<SqlServerEncryptionKeyStoreOptions>(sectionPath);
+                    services.AddSingleton<IOptionsChangeTokenSource<SqlServerEncryptionKeyStoreOptions>>(sp =>
+                        sp.GetService<IConfiguration>() is { } configuration
+                            ? new ConfigurationChangeTokenSource<SqlServerEncryptionKeyStoreOptions>(
+                                Options.DefaultName,
+                                configuration.GetSection(sectionPath)
+                            )
+                            : new NullChangeTokenSource()
+                    );
+                }
             }
 
             // The contribution factory reads options at first resolution, so configured names reach the steps.
@@ -150,6 +203,28 @@ public static class SetupEncryptionSqlServer
                 sp.GetRequiredService<IOptions<SqlServerEncryptionKeyStoreOptions>>().Value,
                 sp.GetRequiredService<TimeProvider>()
             ));
+        }
+    }
+
+    private sealed class NullChangeTokenSource
+        : IOptionsChangeTokenSource<SqlServerEncryptionKeyStoreOptions>,
+            IChangeToken
+    {
+        public string Name => Options.DefaultName;
+
+        public bool HasChanged => false;
+
+        public bool ActiveChangeCallbacks => false;
+
+        public IChangeToken GetChangeToken() => this;
+
+        public IDisposable RegisterChangeCallback(Action<object?> callback, object? state) => EmptyDisposable.Instance;
+
+        private sealed class EmptyDisposable : IDisposable
+        {
+            public static readonly EmptyDisposable Instance = new();
+
+            public void Dispose() { }
         }
     }
 }

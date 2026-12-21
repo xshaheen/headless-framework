@@ -15,9 +15,27 @@ public static class SetupConfigurationTenantCatalogStore
     {
         /// <summary>
         /// Configures the configuration-backed tenant store, binding <see cref="ConfigurationTenantStoreOptions"/>
-        /// from <paramref name="configuration"/> once at startup (for example a scoped
-        /// <c>Headless:MultiTenancy:Tenants</c> section obtained via <c>IConfiguration.GetSection(...)</c>).
-        /// Reload requires a process restart — there is no change-token re-binding.
+        /// from the canonical <see cref="ConfigurationTenantStoreOptions.SectionPath"/> (<c>Headless:MultiTenancy</c>)
+        /// configuration section once at startup. Reload requires a process restart — there is no change-token
+        /// re-binding.
+        /// </summary>
+        /// <returns>The same <see cref="HeadlessTenancyCatalogSetupBuilder"/> to allow chaining.</returns>
+        public HeadlessTenancyCatalogSetupBuilder UseConfiguration()
+        {
+            Argument.IsNotNull(setup);
+
+            setup.RegisterExtension(
+                new ConfigurationTenantStoreOptionsExtension(ConfigurationTenantStoreOptions.SectionPath)
+            );
+
+            return setup;
+        }
+
+        /// <summary>
+        /// Configures the configuration-backed tenant store, binding <see cref="ConfigurationTenantStoreOptions"/>
+        /// from <paramref name="configuration"/> once at startup (for example the <c>Headless:MultiTenancy</c> section
+        /// containing the <c>Tenants</c> array). Reload requires a process restart — there is no change-token
+        /// re-binding.
         /// </summary>
         /// <param name="configuration">The configuration to bind.</param>
         /// <returns>The same <see cref="HeadlessTenancyCatalogSetupBuilder"/> to allow chaining.</returns>
@@ -72,9 +90,15 @@ public static class SetupConfigurationTenantCatalogStore
     /// </summary>
     private sealed class ConfigurationTenantStoreOptionsExtension : ITenantCatalogStorageOptionsExtension
     {
+        private readonly string? _sectionPath;
         private readonly IConfiguration? _configuration;
         private readonly Action<ConfigurationTenantStoreOptions>? _configure;
         private readonly Action<ConfigurationTenantStoreOptions, IServiceProvider>? _configureWithServices;
+
+        public ConfigurationTenantStoreOptionsExtension(string sectionPath)
+        {
+            _sectionPath = sectionPath;
+        }
 
         public ConfigurationTenantStoreOptionsExtension(IConfiguration configuration)
         {
@@ -95,7 +119,13 @@ public static class SetupConfigurationTenantCatalogStore
 
         public void AddServices(IServiceCollection services)
         {
-            if (_configuration is not null)
+            if (_sectionPath is not null)
+            {
+                services.Configure<ConfigurationTenantStoreOptions, ConfigurationTenantStoreOptionsValidator>(
+                    _sectionPath
+                );
+            }
+            else if (_configuration is not null)
             {
                 services.Configure<ConfigurationTenantStoreOptions, ConfigurationTenantStoreOptionsValidator>(
                     _configuration
