@@ -33,6 +33,7 @@ internal static class FrameworkMappedExceptions
         typeof(ConflictException),
         typeof(TooManyRequestsException),
         typeof(IfMatchRequiredException),
+        typeof(IfMatchInvalidException),
         typeof(PreconditionFailedException),
         typeof(ValidationException),
         typeof(EntityNotFoundException),

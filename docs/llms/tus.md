@@ -662,6 +662,8 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 
 Every refusal is a tus response with a plain-text body and `Tus-Resumable`. A refused HEAD also carries `Cache-Control: no-store`. The layer writes no `ProblemDetails`.
 
+The body of a [validation](#validation) refusal (each endpoint rule in the table, a declared length over `MaxSize`, and each first-bytes check refusal) is worded in the request's UI culture: Egyptian Arabic for `ar-EG`, formal Arabic for `ar` and its other regional cultures, English otherwise. Register `UseRequestLocalization` before `MapHeadlessTus` so `Accept-Language` sets that culture. The status does not change with the culture, so branch on the status, never on the body. Other refusals are in English, and the messages your validators and authorizers return are passed through unchanged.
+
 | Status | When |
 | --- | --- |
 | `400` | Missing required metadata; an empty upload where none is allowed; a `headless-` metadata key; an owner key over 256 characters; metadata over the store's limit; a first write too short for the first-bytes check; an `Upload-Length` below the bytes a deferred-length upload already holds (the length stays deferred, so the client can declare the right one); a validator failure with no status. |
@@ -724,7 +726,7 @@ Upload endpoints record their metrics under the `Headless.Tus` meter (`TusDiagno
 | --- | --- | --- | --- | --- |
 | `headless.tus.uploads.created` | Counter | `{upload}` | `headless.tus.endpoint` | An upload the endpoint created. |
 | `headless.tus.uploads.finished` | Counter | `{upload}` | `headless.tus.endpoint` | An upload whose last byte the endpoint stored, whether by `PATCH`, in its creating request, or as an empty upload. |
-| `headless.tus.uploads.refused` | Counter | `{request}` | `headless.tus.endpoint`, `headless.tus.refusal.stage` (`create`, `write`, `capacity`) | A request refused by the endpoint's [validation](#validation) rules or a validator at `create`, by the first-bytes check or a lowered `MaxSize` at `write`, or by a store with no room left for the upload at `capacity` ([Free-space floor](#free-space-floor)). tusdotnet's own refusal of a declared length over `MaxSize` is not counted. |
+| `headless.tus.uploads.refused` | Counter | `{request}` | `headless.tus.endpoint`, `headless.tus.refusal.stage` (`create`, `write`, `capacity`) | A request refused by the endpoint's [validation](#validation) rules or a validator at `create`, by the first-bytes check or a lowered `MaxSize` at `write`, or by a store with no room left for the upload at `capacity` ([Free-space floor](#free-space-floor)). A creating request that declares a length over `MaxSize` counts at `create`; a write that declares one does not. |
 | `headless.tus.uploads.removed` | Counter | `{upload}` | `headless.tus.removal.reason` (`client_deleted`, `refused`, `expired`) | An upload its client deleted, one the endpoint removed after refusing its content, or the uploads a [cleanup](#expired-upload-cleanup) pass removed: unfinished ones past `Expiration` and finished ones past their retention deadline alike. `TusUpload.DeleteAsync` is not counted. |
 | `headless.tus.bytes.received` | Counter | `By` | `headless.tus.endpoint` | Upload bytes the store took from a request. |
 | `headless.tus.request.duration` | Histogram | `s` | `headless.tus.endpoint`, `http.request.method`, `http.response.status_code` | One request to a mapped endpoint, from routing to the end of the response. A method an endpoint does not serve is `_OTHER`, and an exception that escapes is `500`. |
