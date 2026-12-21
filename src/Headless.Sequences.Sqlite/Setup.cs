@@ -19,19 +19,32 @@ public static class SetupSequencesSqlite
     extension(HeadlessSequencesSetupBuilder setup)
     {
         /// <summary>
-        /// Configures SQLite storage with the connection registered by <c>AddSqliteSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures SQLite storage by binding <see cref="SqliteSequencesOptions"/> from the canonical
+        /// <see cref="SqliteSequencesOptions.SectionPath"/> (<c>Headless:Sequences:Sqlite</c>) section when present,
+        /// and falling back to the connection registered by <c>AddSqliteSql</c> when no connection string is
+        /// configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddSqliteSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddSqliteSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessSequencesSetupBuilder UseSqlite()
         {
-            return setup.UseSqlite(
-                (options, services) => options.ConnectionString = services.GetSqliteConnectionString()
+            setup.RegisterExtension(
+                new SqliteSequencesOptionsExtension(
+                    static (options, services) =>
+                        services.BindSectionOrSharedSqliteConnection(
+                            options,
+                            SqliteSequencesOptions.SectionPath,
+                            static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString
+                        ),
+                    SqliteSequencesOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>Stores counters in SQLite, in the database named by <paramref name="connectionString" />.</summary>
@@ -112,6 +125,7 @@ public static class SetupSequencesSqlite
         private readonly IConfiguration? _configuration;
         private readonly Action<SqliteSequencesOptions>? _configure;
         private readonly Action<SqliteSequencesOptions, IServiceProvider>? _configureWithServices;
+        private readonly string? _sectionPath;
 
         public SqliteSequencesOptionsExtension(IConfiguration configuration)
         {
@@ -123,9 +137,13 @@ public static class SetupSequencesSqlite
             _configure = configure;
         }
 
-        public SqliteSequencesOptionsExtension(Action<SqliteSequencesOptions, IServiceProvider> configure)
+        public SqliteSequencesOptionsExtension(
+            Action<SqliteSequencesOptions, IServiceProvider> configure,
+            string? sectionPath = null
+        )
         {
             _configureWithServices = configure;
+            _sectionPath = sectionPath;
         }
 
         public void AddServices(IServiceCollection services)
@@ -141,6 +159,11 @@ public static class SetupSequencesSqlite
             else
             {
                 services.Configure<SqliteSequencesOptions, SqliteSequencesOptionsValidator>(_configureWithServices);
+
+                if (_sectionPath is not null)
+                {
+                    services.TrackOptionsConfigurationSection<SqliteSequencesOptions>(_sectionPath);
+                }
             }
 
             // The contribution factory reads options at first resolution, so configured names reach the steps.

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Fencing.PostgreSql;
 
@@ -10,7 +11,14 @@ namespace Headless.Fencing.PostgreSql;
 /// shared by every fencing provider and configured through <see cref="FencingStorageOptions" />.
 /// </remarks>
 [PublicAPI]
-public sealed class PostgreSqlFencingOptions : RelationalFencingOptions;
+[ConfigurationSchema(SectionPath)]
+public sealed class PostgreSqlFencingOptions : RelationalFencingOptions
+{
+    /// <summary>
+    /// The canonical configuration section path for PostgreSQL fencing options (<c>Headless:Fencing:PostgreSql</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Fencing:PostgreSql";
+}
 
 internal sealed class PostgreSqlFencingOptionsValidator()
     : RelationalFencingOptionsValidator<PostgreSqlFencingOptions>("PostgreSQL");

@@ -2,13 +2,21 @@
 
 using FluentValidation;
 using Headless.Caching;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Idempotency.Caching;
 
 /// <summary>Where the cache-backed idempotency provider keeps its entries.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class CacheIdempotencyOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for cache-backed idempotency options
+    /// (<c>Headless:Idempotency:Caching</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Idempotency:Caching";
+
     /// <summary>
     /// Gets or sets the prefix of every cache key this provider writes: one entry per record plus the generation
     /// counter. Default: <c>headless:idempotency:</c>. Give applications that share one cache distinct prefixes, or

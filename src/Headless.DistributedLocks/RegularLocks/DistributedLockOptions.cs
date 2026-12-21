@@ -1,12 +1,21 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.DistributedLocks;
 
+/// <summary>Shared guardrail and timing options for distributed locks.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class DistributedLockOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for shared distributed-lock options
+    /// (<c>Headless:DistributedLocks</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:DistributedLocks";
+
     /// <summary>Default value for <see cref="KeyPrefix"/>. Exposed so tests/diagnostics can
     /// reference the same literal without duplicating the string.</summary>
     public const string DefaultKeyPrefix = "distributed-lock:";

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Coordination.SqlServer;
 
@@ -10,7 +11,15 @@ namespace Headless.Coordination.SqlServer;
 /// tables is configured through <see cref="CoordinationStorageOptions" />.
 /// </remarks>
 [PublicAPI]
-public sealed class SqlServerCoordinationOptions : RelationalCoordinationOptions;
+[ConfigurationSchema(SectionPath)]
+public sealed class SqlServerCoordinationOptions : RelationalCoordinationOptions
+{
+    /// <summary>
+    /// The canonical configuration section path for SQL Server coordination options
+    /// (<c>Headless:Coordination:SqlServer</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Coordination:SqlServer";
+}
 
 internal sealed class SqlServerCoordinationOptionsValidator
     : RelationalCoordinationOptionsValidator<SqlServerCoordinationOptions>

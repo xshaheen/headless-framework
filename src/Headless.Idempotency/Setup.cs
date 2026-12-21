@@ -42,11 +42,6 @@ public static class SetupHeadlessIdempotency
 
             services.AddOptions<IdempotentOperationsOptions, IdempotentOperationsOptionsValidator>();
 
-            if (setup.OptionsConfigurator is not null)
-            {
-                services.Configure(setup.OptionsConfigurator);
-            }
-
             // Registered without a validator: the provider attaches the one that knows its identifier rules.
             services.AddOptions<IdempotencyStorageOptions>();
 

@@ -5,6 +5,7 @@ using Headless.Coordination.Sqlite;
 using Headless.Sql;
 using Headless.Sql.Sqlite;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Extension = Headless.Coordination.RelationalCoordinationProviderExtension<
     Headless.Coordination.Sqlite.SqliteCoordinationOptions,
     Headless.Coordination.Sqlite.SqliteCoordinationOptionsValidator,
@@ -23,19 +24,33 @@ public static class SetupCoordinationSqlite
     extension(HeadlessCoordinationSetupBuilder setup)
     {
         /// <summary>
-        /// Configures SQLite storage with the connection registered by <c>AddSqliteSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures SQLite storage by binding <see cref="SqliteCoordinationOptions"/> from the canonical
+        /// <see cref="SqliteCoordinationOptions.SectionPath"/> (<c>Headless:Coordination:Sqlite</c>) section when
+        /// present, and falling back to the connection registered by <c>AddSqliteSql</c> when no connection string is
+        /// configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddSqliteSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddSqliteSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessCoordinationSetupBuilder UseSqlite()
         {
-            return setup.UseSqlite(
-                (options, services) => options.ConnectionString = services.GetSqliteConnectionString()
+            setup.RegisterExtension(
+                new Extension(
+                    _Provider,
+                    static (options, services) =>
+                        services.BindSectionOrSharedSqliteConnection(
+                            options,
+                            SqliteCoordinationOptions.SectionPath,
+                            static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString
+                        ),
+                    SqliteCoordinationOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>

@@ -26,19 +26,32 @@ public static class SetupDistributedLocksSqlServer
     extension(HeadlessDistributedLocksSetupBuilder setup)
     {
         /// <summary>
-        /// Configures SQL Server storage with the connection registered by <c>AddSqlServerSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures SQL Server storage by binding <see cref="SqlServerDistributedLockOptions"/> from the canonical
+        /// <see cref="SqlServerDistributedLockOptions.SectionPath"/> (<c>Headless:DistributedLocks:SqlServer</c>)
+        /// section when present, and falling back to the connection registered by <c>AddSqlServerSql</c> when no
+        /// connection string is configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddSqlServerSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddSqlServerSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessDistributedLocksSetupBuilder UseSqlServer()
         {
-            return setup.UseSqlServer(
-                (options, services) => options.ConnectionString = services.GetSqlServerConnectionString()
+            setup.RegisterExtension(
+                new SqlServerDistributedLocksOptionsExtension(
+                    static (options, services) =>
+                        services.BindSectionOrSharedSqlServerConnection(
+                            options,
+                            SqlServerDistributedLockOptions.SectionPath,
+                            static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString
+                        ),
+                    SqlServerDistributedLockOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>
@@ -120,6 +133,7 @@ public static class SetupDistributedLocksSqlServer
         private readonly IConfiguration? _configuration;
         private readonly Action<SqlServerDistributedLockOptions>? _configure;
         private readonly Action<SqlServerDistributedLockOptions, IServiceProvider>? _configureWithServices;
+        private readonly string? _sectionPath;
 
         public SqlServerDistributedLocksOptionsExtension(IConfiguration configuration)
         {
@@ -132,10 +146,12 @@ public static class SetupDistributedLocksSqlServer
         }
 
         public SqlServerDistributedLocksOptionsExtension(
-            Action<SqlServerDistributedLockOptions, IServiceProvider> configure
+            Action<SqlServerDistributedLockOptions, IServiceProvider> configure,
+            string? sectionPath = null
         )
         {
             _configureWithServices = configure;
+            _sectionPath = sectionPath;
         }
 
         public void AddServices(IServiceCollection services)
@@ -157,6 +173,11 @@ public static class SetupDistributedLocksSqlServer
                 services.Configure<SqlServerDistributedLockOptions, SqlServerDistributedLockOptionsValidator>(
                     _configureWithServices
                 );
+
+                if (_sectionPath is not null)
+                {
+                    services.TrackOptionsConfigurationSection<SqlServerDistributedLockOptions>(_sectionPath);
+                }
             }
 
             _AddSqlServerDistributedLocksCore(services);

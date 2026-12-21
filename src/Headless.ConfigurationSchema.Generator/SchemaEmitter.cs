@@ -123,6 +123,7 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
         try
         {
             var properties = _CollectBindableProperties(typeSymbol);
+            var constructorBoundPropertyNames = _GetConstructorBoundPropertyNames(typeSymbol);
             var defaults = _GetDefaultsForHierarchy(typeSymbol);
             var propertiesNode = new JsonObject();
 
@@ -141,7 +142,13 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
                     continue;
                 }
 
-                var propertySchema = _BuildPropertyNode(property, exclusionPaths, relativePath, defaults);
+                var propertySchema = _BuildPropertyNode(
+                    property,
+                    exclusionPaths,
+                    relativePath,
+                    defaults,
+                    constructorBoundPropertyNames
+                );
                 if (propertySchema is not null)
                 {
                     propertiesNode[property.Name] = propertySchema;
@@ -151,6 +158,7 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
             if (propertiesNode.Count > 0)
             {
                 node["properties"] = propertiesNode;
+                node["additionalProperties"] = false;
             }
 
             return node;
@@ -165,15 +173,18 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
         IPropertySymbol property,
         IReadOnlySet<string> exclusionPaths,
         string relativePath,
-        IReadOnlyDictionary<string, object?> defaults
+        IReadOnlyDictionary<string, object?> defaults,
+        HashSet<string> constructorBoundPropertyNames
     )
     {
         var isSettable = property.SetMethod is { DeclaredAccessibility: Accessibility.Public };
+        var isConstructorBound = constructorBoundPropertyNames.Contains(property.Name);
         var isNullable = _IsNullable(property.Type);
         var unwrappedType = _UnwrapNullable(property.Type);
 
-        // Computed or getter-only scalar/enum properties cannot be bound by ConfigurationBinder.
-        if (!isSettable && !_CanBindWithoutSetter(unwrappedType))
+        // Computed or getter-only scalar/enum properties cannot be bound by ConfigurationBinder
+        // unless a public parameterized constructor binds them by name.
+        if (!isSettable && !isConstructorBound && !_CanBindWithoutSetter(unwrappedType))
         {
             return null;
         }
@@ -573,6 +584,45 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
 
         return properties;
     }
+
+    private static HashSet<string> _GetConstructorBoundPropertyNames(INamedTypeSymbol typeSymbol)
+    {
+        var publicConstructors = typeSymbol
+            .InstanceConstructors.Where(static ctor => ctor.DeclaredAccessibility == Accessibility.Public)
+            .ToList();
+
+        if (publicConstructors.Exists(static ctor => ctor.Parameters.Length == 0))
+        {
+            return _EmptyPropertyNames;
+        }
+
+        // Exclude single-parameter copy constructors (e.g. record copy constructors) so only
+        // ConfigurationBinder-eligible parameterized constructors contribute bindable parameter names.
+        var parameterized = publicConstructors
+            .Where(ctor =>
+                ctor.Parameters.Length > 0
+                && !(
+                    ctor.Parameters.Length == 1
+                    && SymbolEqualityComparer.Default.Equals(ctor.Parameters[0].Type, typeSymbol)
+                )
+            )
+            .ToList();
+
+        if (parameterized.Count != 1)
+        {
+            return _EmptyPropertyNames;
+        }
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var parameter in parameterized[0].Parameters)
+        {
+            names.Add(parameter.Name);
+        }
+
+        return names;
+    }
+
+    private static readonly HashSet<string> _EmptyPropertyNames = new(StringComparer.OrdinalIgnoreCase);
 
     private IReadOnlyDictionary<string, object?> _GetDefaultsForHierarchy(INamedTypeSymbol typeSymbol)
     {

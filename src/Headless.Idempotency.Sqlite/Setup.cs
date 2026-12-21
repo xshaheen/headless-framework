@@ -24,19 +24,33 @@ public static class SetupIdempotencySqlite
     extension(HeadlessIdempotencySetupBuilder setup)
     {
         /// <summary>
-        /// Configures SQLite storage with the connection registered by <c>AddSqliteSql</c>, so one
-        /// connection string serves every feature that shares the database.
+        /// Configures SQLite storage by binding <see cref="SqliteIdempotencyOptions"/> from the canonical
+        /// <see cref="SqliteIdempotencyOptions.SectionPath"/> (<c>Headless:Idempotency:Sqlite</c>) section when
+        /// present, and falling back to the connection registered by <c>AddSqliteSql</c> when no connection string is
+        /// configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddSqliteSql</c> was not
-        /// called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present
+        /// and <c>AddSqliteSql</c> was not called or registered another provider's connection.
         /// </remarks>
         public HeadlessIdempotencySetupBuilder UseSqlite()
         {
-            return setup.UseSqlite(
-                (options, services) => options.ConnectionString = services.GetSqliteConnectionString()
+            setup.RegisterExtension(
+                new Extension(
+                    _Provider,
+                    static (options, services) =>
+                        services.BindSectionOrSharedSqliteConnection(
+                            options,
+                            SqliteIdempotencyOptions.SectionPath,
+                            static o => !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) => o.ConnectionString = connectionString
+                        ),
+                    SqliteIdempotencyOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>

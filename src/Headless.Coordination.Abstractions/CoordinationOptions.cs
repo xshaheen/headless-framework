@@ -10,6 +10,11 @@ namespace Headless.Coordination;
 [PublicAPI]
 public sealed class CoordinationOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for shared coordination options (<c>Headless:Coordination</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Coordination";
+
     /// <summary>Default store key prefix applied to all coordination entries.</summary>
     public const string DefaultKeyPrefix = "coordination:";
 

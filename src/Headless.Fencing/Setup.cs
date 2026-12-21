@@ -42,11 +42,6 @@ public static class SetupFencing
 
             services.AddOptions<FencingOptions, FencingOptionsValidator>();
 
-            if (setup.OptionsConfigurator is not null)
-            {
-                services.Configure(setup.OptionsConfigurator);
-            }
-
             // Registered without a validator: the provider attaches the one that knows its identifier rules.
             services.AddOptions<FencingStorageOptions>();
 

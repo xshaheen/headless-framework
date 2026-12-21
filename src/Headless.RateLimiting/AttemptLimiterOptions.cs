@@ -1,13 +1,20 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.RateLimiting;
 
 /// <summary>Options for <see cref="IAttemptLimiter"/>.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class AttemptLimiterOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for attempt limiter options (<c>Headless:RateLimiting</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:RateLimiting";
+
     /// <summary>The smallest accepted <see cref="SubjectKey"/>, in bytes, matching the HMAC-SHA256 output size.</summary>
     public const int MinSubjectKeyBytes = 32;
 

@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Idempotency": {
+          "type": "object",
+          "description": "Defaults for admissions and the schedule of the retention purge.",
+          "properties": {
+            "DefaultLeaseDuration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how long an admitted attempt owns its key, unless renewed, when the caller does not pass a lease duration. A crashed attempt blocks its key this long before the next admission can take it over. Must fall within MinimumLeaseDuration and MaximumLeaseDuration. Default: 2 minutes.",
+              "default": "00:02:00"
+            },
+            "DefaultRetention": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how long a record replays after completion when the caller does not pass a retention. Default: 24 hours.",
+              "default": "1.00:00:00"
+            },
+            "MaximumLeaseDuration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets the longest lease duration an admission or renewal accepts. It bounds how long a crashed attempt blocks its key. Default: 1 day.",
+              "default": "1.00:00:00"
+            },
+            "MinimumLeaseDuration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets the shortest lease duration an admission or renewal accepts. Default: 1 second.",
+              "default": "00:00:01"
+            },
+            "PurgeBatchSize": {
+              "type": "integer",
+              "description": "Gets or sets the most records one purge statement deletes, which bounds how long it holds locks. A purge run repeats batches until one comes back short. Default: 1000.",
+              "default": 1000
+            },
+            "PurgeInterval": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how often the retention purge deletes records past their retention whose lease is no longer live. null disables the purge, for hosts that run it elsewhere or keep records forever. Default: 1 hour.",
+              "default": "01:00:00"
+            },
+            "Storage": {
+              "type": "object",
+              "description": "Storage-layer naming shared by every idempotency provider. Idempotency owns this setting so the record table lands in the same schema whichever database backs it; a provider package contributes only the dialect rules used to validate it.",
+              "properties": {
+                "Schema": {
+                  "type": "string",
+                  "description": "Gets or sets the database schema that holds the record table. Must be a valid identifier for the selected provider; validated on startup. Default: HeadlessStorageDefaults.Schema (\"headless\"), the schema every Headless feature shares.",
+                  "default": "headless"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

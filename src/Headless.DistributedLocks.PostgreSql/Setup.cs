@@ -26,15 +26,17 @@ public static class SetupDistributedLocksPostgreSql
     extension(HeadlessDistributedLocksSetupBuilder setup)
     {
         /// <summary>
-        /// Configures PostgreSQL storage on the application's connection: the container's
-        /// <see cref="NpgsqlDataSource"/> when one is registered, otherwise the connection registered by
-        /// <c>AddPostgreSqlSql</c>, so locks share the pool every other feature on that database uses.
+        /// Configures PostgreSQL storage by binding <see cref="PostgreSqlDistributedLockOptions"/> from the canonical
+        /// <see cref="PostgreSqlDistributedLockOptions.SectionPath"/> (<c>Headless:DistributedLocks:PostgreSql</c>)
+        /// section when present, and falling back to the container's <see cref="NpgsqlDataSource"/> or the connection
+        /// registered by <c>AddPostgreSqlSql</c> when no connection string is configured there.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
         /// <para>
-        /// Neither path builds a provider-owned pool or applies <see cref="PostgreSqlDistributedLockOptions.KeepAlive"/>:
-        /// set <c>Keepalive</c> on the application's connection string or data source to have a silently dropped lock
+        /// When falling back to the application's data source or shared connection, neither path builds a
+        /// provider-owned pool or applies <see cref="PostgreSqlDistributedLockOptions.KeepAlive"/>: set
+        /// <c>Keepalive</c> on the application's connection string or data source to have a silently dropped lock
         /// holder surface faster. The active connection monitor detects a dead holder either way.
         /// </para>
         /// <para>
@@ -43,36 +45,55 @@ public static class SetupDistributedLocksPostgreSql
         /// fails at startup, naming the setting, when the source the lock ends up with multiplexes.
         /// </para>
         /// <para>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when no <see cref="NpgsqlDataSource"/> is
-        /// registered and <c>AddPostgreSqlSql</c> was not called or registered another provider's connection.
+        /// Options resolution throws <see cref="InvalidOperationException"/> when no configuration section is present,
+        /// no <see cref="NpgsqlDataSource"/> is registered, and <c>AddPostgreSqlSql</c> was not called or registered
+        /// another provider's connection.
         /// </para>
         /// </remarks>
         public HeadlessDistributedLocksSetupBuilder UsePostgreSql()
         {
-            return setup.UsePostgreSql(
-                static (options, services) =>
-                {
-                    // The application's own data source wins, so locks draw from the pool (and the settings) the
-                    // application already configured instead of opening a second one against the same server. A
-                    // multiplexing one cannot hold a session lock, so the shared connection string serves instead when
-                    // one is registered; with none, the multiplexing source stays and validation names the setting.
-                    if (services.GetService<NpgsqlDataSource>() is { } dataSource)
-                    {
-                        if (
-                            !PostgresDataSourceFactory.IsMultiplexing(dataSource.ConnectionString)
-                            || services.GetService<ISqlConnectionFactory>() is not NpgsqlConnectionFactory
-                        )
-                        {
-                            options.DataSource = dataSource;
+            setup.RegisterExtension(
+                new PostgreSqlDistributedLocksOptionsExtension(
+                    static (options, services) =>
+                        services.BindSectionOrSharedPostgreSqlConnection(
+                            options,
+                            PostgreSqlDistributedLockOptions.SectionPath,
+                            static o => o.DataSource is not null || !string.IsNullOrWhiteSpace(o.ConnectionString),
+                            static (o, connectionString) =>
+                            {
+                                o.ConnectionString = connectionString;
+                                o.UseSharedConnectionPool = true;
+                            },
+                            static (o, sp) =>
+                            {
+                                // The application's own data source wins, so locks draw from the pool (and the
+                                // settings) the application already configured instead of opening a second one against
+                                // the same server. A multiplexing one cannot hold a session lock, so the shared
+                                // connection string serves instead when one is registered; with none, the multiplexing
+                                // source stays and validation names the setting.
+                                if (sp.GetService<NpgsqlDataSource>() is not { } dataSource)
+                                {
+                                    return false;
+                                }
 
-                            return;
-                        }
-                    }
+                                if (
+                                    PostgresDataSourceFactory.IsMultiplexing(dataSource.ConnectionString)
+                                    && sp.GetService<ISqlConnectionFactory>() is NpgsqlConnectionFactory
+                                )
+                                {
+                                    return false;
+                                }
 
-                    options.ConnectionString = services.GetPostgreSqlConnectionString();
-                    options.UseSharedConnectionPool = true;
-                }
+                                o.DataSource = dataSource;
+
+                                return true;
+                            }
+                        ),
+                    PostgreSqlDistributedLockOptions.SectionPath
+                )
             );
+
+            return setup;
         }
 
         /// <summary>
@@ -168,6 +189,7 @@ public static class SetupDistributedLocksPostgreSql
         private readonly IConfiguration? _configuration;
         private readonly Action<PostgreSqlDistributedLockOptions>? _configure;
         private readonly Action<PostgreSqlDistributedLockOptions, IServiceProvider>? _configureWithServices;
+        private readonly string? _sectionPath;
 
         public PostgreSqlDistributedLocksOptionsExtension(IConfiguration configuration)
         {
@@ -180,10 +202,12 @@ public static class SetupDistributedLocksPostgreSql
         }
 
         public PostgreSqlDistributedLocksOptionsExtension(
-            Action<PostgreSqlDistributedLockOptions, IServiceProvider> configure
+            Action<PostgreSqlDistributedLockOptions, IServiceProvider> configure,
+            string? sectionPath = null
         )
         {
             _configureWithServices = configure;
+            _sectionPath = sectionPath;
         }
 
         public void AddServices(IServiceCollection services)
@@ -205,6 +229,11 @@ public static class SetupDistributedLocksPostgreSql
                 services.Configure<PostgreSqlDistributedLockOptions, PostgreSqlDistributedLockOptionsValidator>(
                     _configureWithServices
                 );
+
+                if (_sectionPath is not null)
+                {
+                    services.TrackOptionsConfigurationSection<PostgreSqlDistributedLockOptions>(_sectionPath);
+                }
             }
 
             _AddPostgreSqlDistributedLocksCore(services);
