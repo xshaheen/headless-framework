@@ -49,11 +49,7 @@ internal sealed class RedisTransport(
         }
         catch (Exception ex)
         {
-            var wrapperEx = new PublisherSentFailedException(ex.Message, ex);
-
-            return RedisBrokerFailures.IsUnreachable(ex)
-                ? OperateResult.BrokerUnreachable(wrapperEx)
-                : OperateResult.Failed(wrapperEx);
+            return RedisBrokerFailures.SendFailed(ex);
         }
     }
 

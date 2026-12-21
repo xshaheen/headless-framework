@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Data.Common;
 using Headless.Hosting;
 using Headless.Messaging;
@@ -1013,6 +1014,76 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         (await _WaitForPublishedRowAsync("test-message", messageId, row => row.StatusName == StatusName.Succeeded))
             .Should()
             .NotBeNull("the outbox row ends Succeeded once its send is confirmed");
+    }
+
+    /// <summary>
+    /// Gets the payload length, in characters, of a message this leaf's broker refuses for its size, or
+    /// <see langword="null"/> when the leaf has no size limit the scenario can reach. A leaf that returns a value
+    /// configures its transport so a body that size is over the limit.
+    /// </summary>
+    protected virtual int? OversizedPayloadLength => null;
+
+    [Fact]
+    [Guarantee("MSG-RETRY-11")]
+    public virtual async Task should_end_an_oversized_publish_failed_after_one_attempt_while_healthy_messages_flow()
+    {
+        Assert.SkipUnless(
+            OversizedPayloadLength is not null,
+            "This leaf configures no body-size limit that a publish can reach."
+        );
+
+        // given — a host that records every terminal publish
+        var terminals = new ConcurrentQueue<TerminalMessageInfo>();
+        await StopHostAsync();
+        await StartHostAsync(setup =>
+            setup.Options.RetryPolicy.OnTerminal = (info, _) =>
+            {
+                terminals.Enqueue(info);
+                return Task.CompletedTask;
+            }
+        );
+        await EnsureTestSubscriberReadyAsync(timeout: _RecoveryTimeout);
+
+        var subscriber = _GetFreshSubscriber();
+        var before = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "BeforeOversized" };
+        var oversized = new TestMessage
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Name = "Oversized",
+            Payload = new string('x', OversizedPayloadLength!.Value),
+        };
+        var after = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "AfterOversized" };
+        var oversizedId = $"oversized-{oversized.Id}";
+
+        // when
+        await PublishOnLaneAsync(before, "test-message", $"before-{before.Id}", DeliveryMode.Durable);
+        await PublishOnLaneAsync(oversized, "test-message", oversizedId, DeliveryMode.Durable);
+        await PublishOnLaneAsync(after, "test-message", $"after-{after.Id}", DeliveryMode.Durable);
+
+        // then — the messages beside it are delivered
+        (await subscriber.WaitForCountAsync(2, _DeliveryTimeout, AbortToken))
+            .Should()
+            .BeTrue("a refused message does not hold up the healthy ones beside it");
+
+        // and the refused row ended Failed after its one send, with no retry scheduled
+        var refused = await _WaitForPublishedRowAsync("test-message", oversizedId, row =>
+            row is { StatusName: StatusName.Failed, NextRetryAt: null }
+        );
+        refused.Should().NotBeNull("a publish the broker refuses for good ends Failed with no retry scheduled");
+        refused!.Retries.Should().Be(0, "a permanent refusal spends no retry");
+
+        (await subscriber.WaitForCountAsync(3, _NoDuplicateWindow, AbortToken))
+            .Should()
+            .BeFalse("the oversized message never reaches the consumer");
+        subscriber.ReceivedMessages.Select(received => received.Id).Should().BeEquivalentTo([before.Id, after.Id]);
+
+        var terminal = terminals
+            .Should()
+            .ContainSingle("OnTerminal fires once for the refused publish and for nothing else")
+            .Subject;
+        terminal.MessageType.Should().Be(MessageType.Publish);
+        terminal.StorageId.Should().Be(refused.StorageId);
+        terminal.Reason.Should().Be(MessageTerminalReason.PermanentFailure);
     }
 
     [Fact]

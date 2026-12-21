@@ -25,6 +25,9 @@ public sealed class KafkaPostgreSqlMessagingIntegrationTests(KafkaPostgreSqlFixt
     // end-to-end scenarios run on the Queue lane instead.
     protected override MessageLane Lane => MessageLane.Queue;
 
+    // The producer refuses a message over its message.max.bytes, 1,000,000 bytes by default, before it reaches the broker.
+    protected override int? OversizedPayloadLength => 2_000_000;
+
     protected override void ConfigureTransport(MessagingSetupBuilder setup)
     {
         setup.UseKafka(kafka =>

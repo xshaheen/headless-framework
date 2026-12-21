@@ -83,9 +83,35 @@ internal sealed class KafkaTransport(ILogger<KafkaTransport> logger, IKafkaProdu
 
             var failure = new PublisherSentFailedException(e.Message, e);
 
-            return IsBrokerUnreachable(e) ? OperateResult.BrokerUnreachable(failure) : OperateResult.Failed(failure);
+            if (IsBrokerUnreachable(e))
+            {
+                return OperateResult.BrokerUnreachable(failure);
+            }
+
+            if (IsMessageTooLarge(e))
+            {
+                return BrokerFailures.MessageTooLarge(e.Message, e);
+            }
+
+            return IsAccessDenied(e) ? OperateResult.Permanent(failure) : OperateResult.Failed(failure);
         }
     }
+
+    // The producer's message.max.bytes check and the broker's limits both report these; the same body fails every time.
+    internal static bool IsMessageTooLarge(Exception exception) =>
+        exception is KafkaException { Error.Code: ErrorCode.MsgSizeTooLarge or ErrorCode.RecordListTooLarge };
+
+    // Credentials the cluster does not allow to produce fail every resend until an operator grants the permission. A
+    // missing topic (UnknownTopicOrPart) is not here: the topic may still be provisioned.
+    internal static bool IsAccessDenied(Exception exception) =>
+        exception
+            is KafkaException
+            {
+                Error.Code: ErrorCode.TopicAuthorizationFailed
+                    or ErrorCode.ClusterAuthorizationFailed
+                    or ErrorCode.TransactionalIdAuthorizationFailed
+                    or ErrorCode.SaslAuthenticationFailed,
+            };
 
     // Delivery that timed out or found no broker counts; a message the broker refused, such as one over the size limit,
     // does not.

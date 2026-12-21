@@ -130,6 +130,13 @@ internal sealed class MessagingRetryEngine<TContext>
             return false;
         }
 
+        // A permanent failure ends the burst even under a user strategy that retries everything: the transport knows
+        // the same message cannot succeed.
+        if (attempt.ForceStop)
+        {
+            return false;
+        }
+
         if (attempt.BypassClassification)
         {
             return true;

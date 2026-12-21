@@ -90,11 +90,7 @@ internal sealed class AzureServiceBusTransport(
         }
         catch (Exception ex)
         {
-            var wrapperEx = new PublisherSentFailedException(ex.Message, ex);
-
-            return AzureServiceBusFailures.IsUnreachable(ex)
-                ? OperateResult.BrokerUnreachable(wrapperEx)
-                : OperateResult.Failed(wrapperEx);
+            return AzureServiceBusFailures.SendFailed(ex);
         }
     }
 

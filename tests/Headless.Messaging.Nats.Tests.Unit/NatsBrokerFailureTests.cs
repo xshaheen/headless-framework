@@ -21,4 +21,12 @@ public sealed class NatsBrokerFailureTests : TestBase
         NatsTransport.IsBrokerUnreachable(new NatsPayloadTooLargeException("too large")).Should().BeFalse();
         NatsTransport.IsBrokerUnreachable(new NatsNoRespondersException()).Should().BeFalse();
     }
+
+    [Fact]
+    public void should_end_a_payload_over_the_server_limit_for_good()
+    {
+        NatsTransport.IsMessageTooLarge(new NatsPayloadTooLargeException("too large")).Should().BeTrue();
+        NatsTransport.IsMessageTooLarge(new NatsConnectionFailedException("lost")).Should().BeFalse();
+        NatsTransport.IsMessageTooLarge(new NatsNoRespondersException()).Should().BeFalse();
+    }
 }

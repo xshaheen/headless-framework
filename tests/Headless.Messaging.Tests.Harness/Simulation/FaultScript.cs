@@ -96,12 +96,21 @@ public enum CloseFaultKind
     Hung,
 }
 
-/// <summary>How a publish to the simulated broker misbehaves, set by <see cref="FaultScript.FailPublishes"/> or <see cref="FaultScript.HangPublishes"/>.</summary>
+/// <summary>
+/// How a publish to the simulated broker misbehaves, set by <see cref="FaultScript.FailPublishes"/>,
+/// <see cref="FaultScript.RejectPublishes"/>, or <see cref="FaultScript.HangPublishes"/>.
+/// </summary>
 [PublicAPI]
 public enum PublishFaultKind
 {
     /// <summary>The broker refuses the publish and reports a failed send; the message is not routed.</summary>
     Fail,
+
+    /// <summary>
+    /// The broker refuses the publish for good, as for a body over its size limit, and the send reports a permanent
+    /// failure; the message is not routed.
+    /// </summary>
+    Reject,
 
     /// <summary>The broker never confirms the publish, so the send ends only when the caller cancels it.</summary>
     Hang,
@@ -207,6 +216,16 @@ public sealed class FaultScript
     public FaultScript FailPublishes(int times)
     {
         return _ArmPublishes(PublishFaultKind.Fail, times);
+    }
+
+    /// <summary>
+    /// Makes the next <paramref name="times"/> publishes fail for good: the broker refuses each one with a permanent
+    /// send result (<see cref="OperateResult.IsPermanent"/>), as for a body over its size limit, so the message is not
+    /// routed and no resend can succeed.
+    /// </summary>
+    public FaultScript RejectPublishes(int times)
+    {
+        return _ArmPublishes(PublishFaultKind.Reject, times);
     }
 
     /// <summary>
