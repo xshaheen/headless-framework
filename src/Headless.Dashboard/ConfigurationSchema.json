@@ -55,12 +55,14 @@
             "SessionIdleTimeout": {
               "type": "string",
               "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-              "description": "Gets or sets how long a session survives without an authenticated dashboard request. A request made after half of this window has passed renews it. Defaults to DashboardHostAuthenticationOptions.DefaultSessionIdleTimeout."
+              "description": "Gets or sets how long a session survives without an authenticated dashboard request. A request made after half of this window has passed renews it. Defaults to DashboardHostAuthenticationOptions.DefaultSessionIdleTimeout.",
+              "default": "00:30:00"
             },
             "SessionLifetime": {
               "type": "string",
               "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-              "description": "Gets or sets the absolute lifetime of a session, counted from sign-in whatever its activity. Defaults to DashboardHostAuthenticationOptions.DefaultSessionLifetime."
+              "description": "Gets or sets the absolute lifetime of a session, counted from sign-in whatever its activity. Defaults to DashboardHostAuthenticationOptions.DefaultSessionLifetime.",
+              "default": "08:00:00"
             },
             "SignInUrl": {
               "type": [
@@ -76,7 +78,8 @@
               ],
               "description": "Gets or sets the host authorization policy a user must pass to open the dashboard and read from it. When null or empty, the host's default policy applies."
             }
-          }
+          },
+          "additionalProperties": false
         },
         "Mode": {
           "type": "string",
@@ -155,12 +158,14 @@
                     "SessionIdleTimeout": {
                       "type": "string",
                       "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                      "description": "Gets or sets how long a session survives without an authenticated dashboard request. A request made after half of this window has passed renews it. Defaults to DashboardHostAuthenticationOptions.DefaultSessionIdleTimeout."
+                      "description": "Gets or sets how long a session survives without an authenticated dashboard request. A request made after half of this window has passed renews it. Defaults to DashboardHostAuthenticationOptions.DefaultSessionIdleTimeout.",
+                      "default": "00:30:00"
                     },
                     "SessionLifetime": {
                       "type": "string",
                       "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                      "description": "Gets or sets the absolute lifetime of a session, counted from sign-in whatever its activity. Defaults to DashboardHostAuthenticationOptions.DefaultSessionLifetime."
+                      "description": "Gets or sets the absolute lifetime of a session, counted from sign-in whatever its activity. Defaults to DashboardHostAuthenticationOptions.DefaultSessionLifetime.",
+                      "default": "08:00:00"
                     },
                     "SignInUrl": {
                       "type": [
@@ -176,7 +181,8 @@
                       ],
                       "description": "Gets or sets the host authorization policy a user must pass to open the dashboard and read from it. When null or empty, the host's default policy applies."
                     }
-                  }
+                  },
+                  "additionalProperties": false
                 },
                 "Mode": {
                   "type": "string",
