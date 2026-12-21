@@ -37,7 +37,7 @@ public static class JobsStepValuesScenarios
         var correlation = Guid.NewGuid().ToString("N");
         var probe = StepValuesTestModule.RegisterRun(correlation);
 
-        var builder = JobWorkflow.Start(new StepValuesArgs(correlation, "produce-one")).Named("sequential-results");
+        var builder = JobWorkflow.Named("sequential-results").Start(new StepValuesArgs(correlation, "produce-one"));
         builder
             .Root.Named(StepOneKey)
             .Then(new StepValuesArgs(correlation, "produce-null"))
@@ -104,7 +104,7 @@ public static class JobsStepValuesScenarios
         var correlation = Guid.NewGuid().ToString("N");
         var probe = StepValuesTestModule.RegisterRun(correlation);
 
-        var builder = JobWorkflow.Start(new StepValuesArgs(correlation, "produce-one")).Named("typed-fanout");
+        var builder = JobWorkflow.Named("typed-fanout").Start(new StepValuesArgs(correlation, "produce-one"));
         builder
             .Root.Named(StepOneKey)
             .FanOut(FanOutGroupKey, branches =>
@@ -217,7 +217,7 @@ public static class JobsStepValuesScenarios
         // 3. Finished workflow deletion removes step results.
         var wfCorrelation = Guid.NewGuid().ToString("N");
         StepValuesTestModule.RegisterRun(wfCorrelation);
-        var wfBuilder = JobWorkflow.Start(new StepValuesArgs(wfCorrelation, "produce-one")).Named("delete-wf");
+        var wfBuilder = JobWorkflow.Named("delete-wf").Start(new StepValuesArgs(wfCorrelation, "produce-one"));
         wfBuilder.Root.Named(StepOneKey).Then(new StepValuesArgs(wfCorrelation, "produce-unset")).Named("reader-step");
         var wfId = await scheduler.EnqueueAsync(wfBuilder.Build(), ct);
         await JobsWorkflowInstanceScenarios.WaitForWorkflowTerminalAsync(scheduler, wfId, _WaitBudget, ct);
@@ -409,7 +409,7 @@ public static class JobsStepValuesScenarios
         var replayCorr = Guid.NewGuid().ToString("N");
         StepValuesTestModule.RegisterRun(replayCorr);
         var replayKey = new JobStepKey<string>("out", "v1");
-        var replayBuilder = JobWorkflow.Start(new StepValuesArgs(replayCorr, "produce-unset")).Named("replay-wf");
+        var replayBuilder = JobWorkflow.Named("replay-wf").Start(new StepValuesArgs(replayCorr, "produce-unset"));
         replayBuilder.Root.Named(replayKey).Then(new StepValuesArgs(replayCorr, "produce-unset")).Named("reader");
         var wfId = await scheduler.EnqueueAsync(replayBuilder.Build(), ct);
         var jobId = wfId;
@@ -595,11 +595,11 @@ public static class JobsStepValuesScenarios
         var probe = StepValuesTestModule.RegisterRun(correlation);
 
         var builder = JobWorkflow
+            .Named("fail-and-catch")
             .Start(
                 new StepValuesArgs(correlation, "fail-with-swallow"),
                 new JobOptions { Retries = 3, RetryIntervals = [0, 0, 0] }
-            )
-            .Named("fail-and-catch");
+            );
         builder.Root.Named("failing-step").Catch(new StepValuesArgs(correlation, "catch-handler")).Named("recovery");
 
         var workflowId = await scheduler.EnqueueAsync(builder.Build(), ct);
@@ -640,6 +640,709 @@ public static class JobsStepValuesScenarios
             ct
         );
         await _WaitForJobStatusAsync(store, observer, cancelThenThrowId, JobStatus.Failed, _WaitBudget, ct);
+    }
+
+    public static async Task StaleWorkerFencedWritesCannotCorruptResultsOrCheckpointsAsync(
+        IServiceProvider services,
+        CancellationToken ct
+    )
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = _Store(services);
+        var timeProvider = services.GetRequiredService<TimeProvider>();
+        var now = timeProvider.GetUtcNow();
+
+        var corr = Guid.NewGuid().ToString("N");
+        StepValuesTestModule.RegisterRun(corr);
+        var key = new JobStepKey<string>("fenced.out", "v1");
+        var wfBuilder = JobWorkflow.Named("fenced-wf").Start(new StepValuesArgs(corr, "produce-unset"));
+        wfBuilder.Root.Named(key).Then(new StepValuesArgs(corr, "produce-unset")).Named("reader");
+        var wfId = await scheduler.EnqueueAsync(wfBuilder.Build(), ct);
+        var rootLoaded = (await store.GetTimeJobByIdAsync(wfId, ct))!;
+        var readerId = rootLoaded.Children.Single().Id;
+
+        // Worker A acquires generation G1 and saves checkpoint v1.
+        var claimA = await store.AcquireImmediateTimeJobsAsync([wfId], ct);
+        claimA.Should().ContainSingle();
+        var genA = claimA[0].Lease.Generation;
+        var ownerA = claimA[0].Lease.Holder;
+
+        (
+            await store.SaveJobCheckpointAsync(
+                JobValueOwnerKind.TimeJob,
+                wfId,
+                genA,
+                "cursor",
+                "v1",
+                Encoding.UTF8.GetBytes("{\"page\":1}"),
+                maxKeysPerRow: 32,
+                ct
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        // Release G1 back to Idle so Worker B acquires a newer generation G2 > G1.
+        var releaseA = new JobExecutionState
+        {
+            JobId = wfId,
+            WorkflowId = wfId,
+            FunctionName = StepValuesTestModule.StepFunction,
+            Type = JobType.TimeJob,
+            ClaimOwner = ownerA,
+            ClaimGeneration = genA,
+        };
+        releaseA.SetProperty(x => x.Status, JobStatus.Idle).SetProperty(x => x.ReleaseLock, value: true);
+        (await store.UpdateTimeJobAsync(releaseA, ct)).Should().Be(1);
+
+        var claimB = await store.AcquireImmediateTimeJobsAsync([wfId], ct);
+        claimB.Should().ContainSingle();
+        var genB = claimB[0].Lease.Generation;
+        var ownerB = claimB[0].Lease.Holder;
+        genB.Should().BeGreaterThan(genA);
+
+        // Worker B advances checkpoint under G2.
+        (
+            await store.SaveJobCheckpointAsync(
+                JobValueOwnerKind.TimeJob,
+                wfId,
+                genB,
+                "cursor",
+                "v1",
+                Encoding.UTF8.GetBytes("{\"page\":2}"),
+                maxKeysPerRow: 32,
+                ct
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        // Stale Worker A tries both checkpoint overwrite AND Succeeded + step result under stale G1 -> both refused.
+        (
+            await store.SaveJobCheckpointAsync(
+                JobValueOwnerKind.TimeJob,
+                wfId,
+                genA,
+                "cursor",
+                "v1",
+                Encoding.UTF8.GetBytes("{\"page\":999}"),
+                maxKeysPerRow: 32,
+                ct
+            )
+        )
+            .Should()
+            .BeFalse("stale generation must not overwrite active worker's checkpoint");
+
+        var staleSettle = new JobExecutionState
+        {
+            JobId = wfId,
+            WorkflowId = wfId,
+            FunctionName = StepValuesTestModule.StepFunction,
+            Type = JobType.TimeJob,
+            ClaimOwner = ownerA,
+            ClaimGeneration = genA,
+        };
+        staleSettle
+            .SetProperty(x => x.Status, JobStatus.Succeeded)
+            .SetProperty(x => x.ExecutedAt, now)
+            .SetProperty(x => x.ElapsedTime, 1L)
+            .SetProperty(
+                x => x.PendingStepResult,
+                new JobPendingStepResult
+                {
+                    Name = key.Name,
+                    Version = key.Version,
+                    Payload = Encoding.UTF8.GetBytes("\"stale-a\""),
+                }
+            );
+        (await store.UpdateTimeJobAsync(staleSettle, ct))
+            .Should()
+            .Be(0, "stale generation must not settle or persist a step result");
+
+        // Verify Worker B's checkpoint is untouched and no step result was written.
+        var cpAfterStale = await store.GetJobCheckpointAsync(JobValueOwnerKind.TimeJob, wfId, "cursor", ct);
+        cpAfterStale.Should().NotBeNull();
+        Encoding.UTF8.GetString(cpAfterStale!.Payload).Should().Be("{\"page\":2}");
+        var stepBeforeB = await store.ReadWorkflowStepResultAsync(
+            wfId,
+            readerId,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            key.Name,
+            ct
+        );
+        stepBeforeB.Authorized.Should().BeTrue();
+        stepBeforeB.Payload.Should().BeNull();
+
+        // Concurrent checkpoint writes under the active generation G2 serialize cleanly without errors or lost keys.
+        var concurrentTasks = Enumerable
+            .Range(0, 6)
+            .Select(i =>
+                store.SaveJobCheckpointAsync(
+                    JobValueOwnerKind.TimeJob,
+                    wfId,
+                    genB,
+                    i % 2 == 0 ? "cursor" : $"shard-{i}",
+                    "v1",
+                    Encoding.UTF8.GetBytes($"{{\"page\":{10 + i}}}"),
+                    maxKeysPerRow: 32,
+                    ct
+                )
+            )
+            .ToArray();
+        var concurrentResults = await Task.WhenAll(concurrentTasks);
+        concurrentResults.Should().OnlyContain(static saved => saved);
+
+        // Worker B settles Succeeded under G2 -> persists step result and clears all checkpoints atomically.
+        var settleB = new JobExecutionState
+        {
+            JobId = wfId,
+            WorkflowId = wfId,
+            FunctionName = StepValuesTestModule.StepFunction,
+            Type = JobType.TimeJob,
+            ClaimOwner = ownerB,
+            ClaimGeneration = genB,
+        };
+        settleB
+            .SetProperty(x => x.Status, JobStatus.Succeeded)
+            .SetProperty(x => x.ExecutedAt, now)
+            .SetProperty(x => x.ElapsedTime, 2L)
+            .SetProperty(
+                x => x.PendingStepResult,
+                new JobPendingStepResult
+                {
+                    Name = key.Name,
+                    Version = key.Version,
+                    Payload = Encoding.UTF8.GetBytes("\"winner-b\""),
+                }
+            );
+        (await store.UpdateTimeJobAsync(settleB, ct)).Should().Be(1);
+
+        // Post-completion stale attempts from G1 are still rejected and cannot resurrect checkpoints or alter result.
+        (
+            await store.SaveJobCheckpointAsync(
+                JobValueOwnerKind.TimeJob,
+                wfId,
+                genA,
+                "cursor",
+                "v1",
+                Encoding.UTF8.GetBytes("{\"page\":0}"),
+                maxKeysPerRow: 32,
+                ct
+            )
+        )
+            .Should()
+            .BeFalse();
+        (await store.UpdateTimeJobAsync(staleSettle, ct)).Should().Be(0);
+
+        (await store.GetJobCheckpointAsync(JobValueOwnerKind.TimeJob, wfId, "cursor", ct)).Should().BeNull();
+        (await store.GetJobCheckpointAsync(JobValueOwnerKind.TimeJob, wfId, "shard-1", ct)).Should().BeNull();
+        var finalRead = await store.ReadWorkflowStepResultAsync(
+            wfId,
+            readerId,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            key.Name,
+            ct
+        );
+        Encoding.UTF8.GetString(finalRead.Payload!).Should().Be("\"winner-b\"");
+    }
+
+    public static async Task ConcurrentBranchCompletionsScheduleJoinExactlyOnceWithAllResultsAsync(
+        IServiceProvider services,
+        CancellationToken ct
+    )
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = _Store(services);
+        var correlation = Guid.NewGuid().ToString("N");
+        const int branchCount = 6;
+        var probe = StepValuesTestModule.RegisterRun(correlation, branchBarrierCount: branchCount);
+
+        var builder = JobWorkflow.Named("concurrent-join-wf").Start(new StepValuesArgs(correlation, "produce-one"));
+        builder
+            .Root.Named(StepOneKey)
+            .FanOut(FanOutGroupKey, branches =>
+            {
+                for (var i = 0; i < branchCount; i++)
+                {
+                    var label = $"b-{i}";
+                    branches.Add(new StepValuesArgs(correlation, $"barrier-branch:{label}:{i + 1}"), b =>
+                        b.Named(label)
+                    );
+                }
+            })
+            .Join(new StepValuesArgs(correlation, "join-count-and-verify"), JoinPolicy.AllSucceeded)
+            .Named("join-once");
+
+        var workflowId = await scheduler.EnqueueAsync(builder.Build(), ct);
+        var completed = await JobsWorkflowInstanceScenarios.WaitForWorkflowTerminalAsync(
+            scheduler,
+            workflowId,
+            _WaitBudget,
+            ct
+        );
+
+        completed.Status.Should().Be(JobWorkflowStatus.Succeeded);
+        probe
+            .JoinExecutionCount.Should()
+            .Be(1, "concurrent branch completions must schedule and run the join exactly once");
+        probe.JoinBranchResults.Should().HaveCount(branchCount);
+        probe.JoinBranchResults.Select(static x => x.Id).Should().BeInAscendingOrder();
+        probe.JoinBranchResults.Should().OnlyContain(static x => x.Availability == JobValueAvailability.Available);
+        probe.JoinBranchResults.Select(static x => x.Value!.Score).Order().Should().Equal([1, 2, 3, 4, 5, 6]);
+
+        var rootRow = (await store.GetTimeJobByIdAsync(workflowId, ct))!;
+        var joinRow = rootRow.Children.Single(static x => x.JoinPolicy is not null);
+        (await store.GetTimeJobAttemptsAsync(joinRow.Id, ct))
+            .Should()
+            .ContainSingle("join row must have exactly one persisted attempt");
+    }
+
+    public static async Task ResultsAndCheckpointsAreIsolatedAcrossInstancesBranchesAndExecutionsAsync(
+        IServiceProvider services,
+        CancellationToken ct
+    )
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = _Store(services);
+        var timeProvider = services.GetRequiredService<TimeProvider>();
+
+        var corrA = Guid.NewGuid().ToString("N");
+        var corrB = Guid.NewGuid().ToString("N");
+        var probeA = StepValuesTestModule.RegisterRun(corrA);
+        var probeB = StepValuesTestModule.RegisterRun(corrB);
+
+        var wfABuilder = JobWorkflow.Named("iso-wf").Start(new StepValuesArgs(corrA, "produce-tagged:A:100"));
+        wfABuilder
+            .Root.Named(StepOneKey)
+            .FanOut(FanOutGroupKey, branches =>
+            {
+                branches.Add(new StepValuesArgs(corrA, "isolated-branch:a1:11"), b => b.Named("a1"));
+                branches.Add(new StepValuesArgs(corrA, "isolated-branch:a2:12"), b => b.Named("a2"));
+            })
+            .Join(new StepValuesArgs(corrA, "join-verify"), JoinPolicy.AllSucceeded)
+            .Named("join-a");
+
+        var wfBBuilder = JobWorkflow.Named("iso-wf").Start(new StepValuesArgs(corrB, "produce-tagged:B:200"));
+        wfBBuilder
+            .Root.Named(StepOneKey)
+            .FanOut(FanOutGroupKey, branches =>
+            {
+                branches.Add(new StepValuesArgs(corrB, "isolated-branch:b1:21"), b => b.Named("b1"));
+                branches.Add(new StepValuesArgs(corrB, "isolated-branch:b2:22"), b => b.Named("b2"));
+            })
+            .Join(new StepValuesArgs(corrB, "join-verify"), JoinPolicy.AllSucceeded)
+            .Named("join-b");
+
+        var wfAId = await scheduler.EnqueueAsync(wfABuilder.Build(), ct);
+        var wfBId = await scheduler.EnqueueAsync(wfBBuilder.Build(), ct);
+
+        await Task.WhenAll(
+            JobsWorkflowInstanceScenarios.WaitForWorkflowTerminalAsync(scheduler, wfAId, _WaitBudget, ct),
+            JobsWorkflowInstanceScenarios.WaitForWorkflowTerminalAsync(scheduler, wfBId, _WaitBudget, ct)
+        );
+
+        probeA
+            .JoinBranchResults.Select(static x => x.Value!.Branch)
+            .Order(StringComparer.Ordinal)
+            .Should()
+            .Equal(["a1", "a2"]);
+        probeB
+            .JoinBranchResults.Select(static x => x.Value!.Branch)
+            .Order(StringComparer.Ordinal)
+            .Should()
+            .Equal(["b1", "b2"]);
+        probeA.ObservedRootTags.Should().OnlyContain(static tag => string.Equals(tag, "A", StringComparison.Ordinal));
+        probeB.ObservedRootTags.Should().OnlyContain(static tag => string.Equals(tag, "B", StringComparison.Ordinal));
+
+        // Direct cross-workflow step result read must be refused.
+        var wfBRoot = (await store.GetTimeJobByIdAsync(wfBId, ct))!;
+        var wfBJoinId = wfBRoot.Children.Single(static x => x.JoinPolicy is not null).Id;
+        var crossWfRead = await store.ReadWorkflowStepResultAsync(
+            wfAId,
+            wfBJoinId,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            StepOneKey.Name,
+            ct
+        );
+        crossWfRead.Authorized.Should().BeFalse();
+
+        // Two cron occurrences of the same definition maintain isolated checkpoints under the same key name.
+        var cronId = Guid.NewGuid();
+        var now = timeProvider.GetUtcNow();
+        await store.InsertCronJobsAsync(
+            [
+                new CronJobEntity
+                {
+                    Id = cronId,
+                    Function = StepValuesTestModule.StepFunction,
+                    ContractVersion = JobContract.InitialVersion,
+                    Expression = "0 0 1 1 *",
+                },
+            ],
+            ct
+        );
+        var occ1Id = Guid.NewGuid();
+        var occ2Id = Guid.NewGuid();
+        await store.InsertCronJobOccurrencesAsync(
+            [
+                new CronJobOccurrenceEntity<CronJobEntity>
+                {
+                    Id = occ1Id,
+                    CronJobId = cronId,
+                    Function = StepValuesTestModule.StepFunction,
+                    ContractVersion = JobContract.InitialVersion,
+                    ExecutionTime = now.UtcDateTime.AddHours(1),
+                },
+                new CronJobOccurrenceEntity<CronJobEntity>
+                {
+                    Id = occ2Id,
+                    CronJobId = cronId,
+                    Function = StepValuesTestModule.StepFunction,
+                    ContractVersion = JobContract.InitialVersion,
+                    ExecutionTime = now.UtcDateTime.AddHours(2),
+                },
+            ],
+            ct
+        );
+
+        var claimedOccs = await store.AcquireImmediateCronOccurrencesAsync([occ1Id, occ2Id], ct);
+        var occ1Gen = claimedOccs.Single(x => x.Id == occ1Id).Lease.Generation;
+        var occ2Gen = claimedOccs.Single(x => x.Id == occ2Id).Lease.Generation;
+
+        (
+            await store.SaveJobCheckpointAsync(
+                JobValueOwnerKind.CronJobOccurrence,
+                occ1Id,
+                occ1Gen,
+                "cursor",
+                "v1",
+                Encoding.UTF8.GetBytes("{\"occ\":1}"),
+                maxKeysPerRow: 32,
+                ct
+            )
+        )
+            .Should()
+            .BeTrue();
+        (
+            await store.SaveJobCheckpointAsync(
+                JobValueOwnerKind.CronJobOccurrence,
+                occ2Id,
+                occ2Gen,
+                "cursor",
+                "v1",
+                Encoding.UTF8.GetBytes("{\"occ\":2}"),
+                maxKeysPerRow: 32,
+                ct
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        Encoding
+            .UTF8.GetString(
+                (await store.GetJobCheckpointAsync(JobValueOwnerKind.CronJobOccurrence, occ1Id, "cursor", ct))!.Payload
+            )
+            .Should()
+            .Be("{\"occ\":1}");
+        Encoding
+            .UTF8.GetString(
+                (await store.GetJobCheckpointAsync(JobValueOwnerKind.CronJobOccurrence, occ2Id, "cursor", ct))!.Payload
+            )
+            .Should()
+            .Be("{\"occ\":2}");
+
+        await store.RemoveCronJobsAsync([cronId], ct);
+    }
+
+    public static async Task RetentionAndCleanupNeverDeleteValuesPrematurelyAsync(
+        IServiceProvider services,
+        CancellationToken ct
+    )
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = _Store(services);
+        var timeProvider = services.GetRequiredService<TimeProvider>();
+        var now = timeProvider.GetUtcNow();
+
+        // 1. Running workflow refuses deletion and preserves already-persisted predecessor step results.
+        var corr = Guid.NewGuid().ToString("N");
+        StepValuesTestModule.RegisterRun(corr);
+        var wfBuilder = JobWorkflow.Named("retain-wf").Start(new StepValuesArgs(corr, "produce-unset"));
+        wfBuilder
+            .Root.Named(StepOneKey)
+            .Then(new StepValuesArgs(corr, "produce-unset"), now.AddHours(2))
+            .Named("pending-step");
+        var wfId = await scheduler.EnqueueAsync(wfBuilder.Build(), ct);
+        var rootRow = (await store.GetTimeJobByIdAsync(wfId, ct))!;
+        var childId = rootRow.Children.Single().Id;
+
+        var claimedRoot = await store.AcquireImmediateTimeJobsAsync([wfId], ct);
+        var settleRoot = new JobExecutionState
+        {
+            JobId = wfId,
+            WorkflowId = wfId,
+            FunctionName = StepValuesTestModule.StepFunction,
+            Type = JobType.TimeJob,
+            ClaimOwner = claimedRoot[0].Lease.Holder,
+            ClaimGeneration = claimedRoot[0].Lease.Generation,
+        };
+        settleRoot
+            .SetProperty(x => x.Status, JobStatus.Succeeded)
+            .SetProperty(x => x.ExecutedAt, now)
+            .SetProperty(
+                x => x.PendingStepResult,
+                new JobPendingStepResult
+                {
+                    Name = StepOneKey.Name,
+                    Version = StepOneKey.Version,
+                    Payload = Encoding.UTF8.GetBytes("{\"code\":\"kept\",\"count\":7}"),
+                }
+            );
+        (await store.UpdateTimeJobAsync(settleRoot, ct)).Should().Be(1);
+
+        // Deleting a running workflow must fail and preserve the root's step result.
+        var actDeleteRunning = () => store.RemoveTimeJobsAsync([wfId], ct);
+        await actDeleteRunning.Should().ThrowAsync<InvalidOperationException>();
+        var afterRefusedDelete = await store.ReadWorkflowStepResultAsync(
+            wfId,
+            childId,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            StepOneKey.Name,
+            ct
+        );
+        afterRefusedDelete.Authorized.Should().BeTrue();
+        afterRefusedDelete.Payload.Should().NotBeNull("refused running-workflow delete must preserve step results");
+
+        // 2. Cancelling the workflow cancels pending steps and STILL preserves predecessor step results until deleted.
+        (await scheduler.CancelWorkflowAsync(wfId, ct)).Should().BeTrue();
+        var afterCancel = await store.ReadWorkflowStepResultAsync(
+            wfId,
+            childId,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            StepOneKey.Name,
+            ct
+        );
+        afterCancel.Authorized.Should().BeTrue();
+        afterCancel.Payload.Should().NotBeNull("cancelling a workflow must preserve predecessor step results");
+
+        // Complete workflow instance, then delete it -> now JobValues is cleaned up atomically.
+        await store.ReleaseWorkflowCompletionAsync(wfId, ct);
+        var peeked = await store.GetEarliestTimeJobsAsync(ct);
+        var completionCandidate = peeked.Jobs.Single(x =>
+            x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function)
+        );
+        var claimedCompletion = await store.QueueTimeJobsAsync([completionCandidate], ct).ToArrayAsync(ct);
+        var completionRow = claimedCompletion.Single();
+        var completed = await store.CompleteWorkflowAsync(
+            JobsLeaseTables.TimeJob(completionRow.Id, completionRow.Lease.Generation),
+            wfId,
+            ct
+        );
+        completed.InstanceTransitioned.Should().BeTrue();
+        completed.FinalStatus.Should().Be(JobWorkflowStatus.Cancelled);
+        (await store.RemoveTimeJobsAsync([wfId], ct)).Should().BePositive();
+        (
+            await store.ReadWorkflowStepResultAsync(
+                wfId,
+                childId,
+                callerTenantId: null,
+                rejectCrossTenant: false,
+                StepOneKey.Name,
+                ct
+            )
+        )
+            .Authorized.Should()
+            .BeFalse();
+
+        // 3. Seed retirement via MigrateDefinedCronJobsAsync preserves an InProgress occurrence's checkpoint while
+        // cleaning up Idle occurrences' checkpoints.
+        var seedOwner = $"retire-owner-{Guid.NewGuid():N}";
+        var seedCronId = Guid.NewGuid();
+        var marker = $"headless.jobs.seed:{seedOwner}:decl:retire-job";
+        await store.MigrateDefinedCronJobsAsync(
+            seedOwner,
+            [
+                new CronSeedDefinition(
+                    Id: seedCronId,
+                    Marker: marker,
+                    Function: StepValuesTestModule.StepFunction,
+                    Expression: "0 0 1 1 *",
+                    OnMissedRun: MissedRunPolicy.Skip,
+                    MissedRunGraceSeconds: 0,
+                    OnOverlap: CronOverlapPolicy.Allow,
+                    EvaluationFingerprint: "fp",
+                    ContractVersion: JobContract.InitialVersion,
+                    TimeZoneId: "UTC",
+                    Retries: 0,
+                    OnNodeDeath: NodeDeathPolicy.Retry
+                ),
+            ],
+            ct
+        );
+
+        var runningOccId = Guid.NewGuid();
+        var idleOccId = Guid.NewGuid();
+        await store.InsertCronJobOccurrencesAsync(
+            [
+                new CronJobOccurrenceEntity<CronJobEntity>
+                {
+                    Id = runningOccId,
+                    CronJobId = seedCronId,
+                    Function = StepValuesTestModule.StepFunction,
+                    ContractVersion = JobContract.InitialVersion,
+                    ExecutionTime = now.UtcDateTime,
+                },
+                new CronJobOccurrenceEntity<CronJobEntity>
+                {
+                    Id = idleOccId,
+                    CronJobId = seedCronId,
+                    Function = StepValuesTestModule.StepFunction,
+                    ContractVersion = JobContract.InitialVersion,
+                    ExecutionTime = now.UtcDateTime.AddMinutes(5),
+                },
+            ],
+            ct
+        );
+
+        var claimedBoth = await store.AcquireImmediateCronOccurrencesAsync([runningOccId, idleOccId], ct);
+        var runningOcc = claimedBoth.Single(x => x.Id == runningOccId);
+        var idleOcc = claimedBoth.Single(x => x.Id == idleOccId);
+
+        (
+            await store.SaveJobCheckpointAsync(
+                JobValueOwnerKind.CronJobOccurrence,
+                runningOccId,
+                runningOcc.Lease.Generation,
+                "cp",
+                "v1",
+                Encoding.UTF8.GetBytes("{\"keep\":true}"),
+                maxKeysPerRow: 32,
+                ct
+            )
+        )
+            .Should()
+            .BeTrue();
+        (
+            await store.SaveJobCheckpointAsync(
+                JobValueOwnerKind.CronJobOccurrence,
+                idleOccId,
+                idleOcc.Lease.Generation,
+                "cp",
+                "v1",
+                Encoding.UTF8.GetBytes("{\"drop\":true}"),
+                maxKeysPerRow: 32,
+                ct
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        // Release idleOcc back to Idle; keep runningOcc InProgress.
+        var releaseIdle = new JobExecutionState
+        {
+            JobId = idleOccId,
+            FunctionName = StepValuesTestModule.StepFunction,
+            Type = JobType.CronJobOccurrence,
+            ClaimOwner = idleOcc.Lease.Holder,
+            ClaimGeneration = idleOcc.Lease.Generation,
+        };
+        releaseIdle.SetProperty(x => x.Status, JobStatus.Idle).SetProperty(x => x.ReleaseLock, value: true);
+        (await store.UpdateCronJobOccurrenceAsync(releaseIdle, ct)).Should().Be(1);
+
+        // Reconcile with empty declared set -> retires definition, deletes idleOcc + its checkpoint, preserves runningOcc + its checkpoint.
+        await store.MigrateDefinedCronJobsAsync(seedOwner, [], ct);
+
+        (await store.GetJobCheckpointAsync(JobValueOwnerKind.CronJobOccurrence, idleOccId, "cp", ct))
+            .Should()
+            .BeNull("deleted pending occurrence must lose its checkpoints");
+        (await store.GetJobCheckpointAsync(JobValueOwnerKind.CronJobOccurrence, runningOccId, "cp", ct))
+            .Should()
+            .NotBeNull("running occurrence under retired seed must keep its checkpoints");
+
+        // Cleanup the retired definition.
+        await store.RemoveCronJobsAsync([seedCronId], ct);
+    }
+
+    public static async Task IdempotentEnqueueAndImmediateFailTerminationAsync(
+        IServiceProvider services,
+        CancellationToken ct
+    )
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = _Store(services);
+        var observer = services.GetService<JobStateObserver>();
+
+        // 1. Concurrent idempotent enqueue calls deduplicate to a single job execution.
+        var idemCorr = Guid.NewGuid().ToString("N");
+        var idemProbe = StepValuesTestModule.RegisterRun(idemCorr);
+        var idemKey = $"idem-{idemCorr}";
+        var idemOptions = new JobOptions
+        {
+            IdempotencyKey = idemKey,
+            IdempotencyTtl = TimeSpan.FromMinutes(10),
+            Retries = 0,
+        };
+
+        var ids = await Task.WhenAll(
+            Enumerable
+                .Range(0, 6)
+                .Select(_ => scheduler.EnqueueAsync(new StepValuesArgs(idemCorr, "count-side-effect"), idemOptions, ct))
+        );
+        ids.Distinct().Should().ContainSingle("concurrent idempotent enqueues must resolve to one job row");
+        await _WaitForJobTerminalSuccessAsync(store, observer, ids[0], _WaitBudget, ct);
+        idemProbe.SideEffectCount.Should().Be(1, "deduplicated job must execute its external side effect once");
+
+        // 2. context.Fail() terminates handler immediately, discards prior SetResult, and blocks post-Fail writes even
+        // when catching code swallows JobFailedException.
+        var failCorr = Guid.NewGuid().ToString("N");
+        var failProbe = StepValuesTestModule.RegisterRun(failCorr);
+        var failWf = JobWorkflow
+            .Named("immediate-fail-wf")
+            .Start(
+                new StepValuesArgs(failCorr, "set-result-then-fail-and-try-post-fail-writes"),
+                new JobOptions { Retries = 2, RetryIntervals = [0, 0] }
+            );
+        failWf.Root.Named(StepOneKey).Then(new StepValuesArgs(failCorr, "produce-unset")).Named("never-runs");
+
+        var failWfId = await scheduler.EnqueueAsync(failWf.Build(), ct);
+        var terminal = await JobsWorkflowInstanceScenarios.WaitForWorkflowTerminalAsync(
+            scheduler,
+            failWfId,
+            _WaitBudget,
+            ct
+        );
+
+        terminal.Status.Should().Be(JobWorkflowStatus.Failed);
+        failProbe.FailStepAttemptCount.Should().Be(1);
+        failProbe.CodeAfterFailRan.Should().BeFalse("code directly after context.Fail() must never run");
+        failProbe.PostFailSetResultBlocked.Should().BeTrue("post-Fail SetResult must be blocked even when swallowed");
+        failProbe
+            .PostFailCheckpointBlocked.Should()
+            .BeTrue("post-Fail SaveCheckpointAsync must be blocked even when swallowed");
+
+        var failRoot = (await store.GetTimeJobByIdAsync(failWfId, ct))!;
+        var failChildId = failRoot.Children.Single().Id;
+        failRoot.Status.Should().Be(JobStatus.Failed);
+        failRoot.FailureFingerprint.Should().Be(JobFailureFingerprints.IntentionalFailure);
+
+        // Prior SetResult must be discarded and no post-Fail checkpoint may exist.
+        var storedResult = await store.ReadWorkflowStepResultAsync(
+            failWfId,
+            failChildId,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            StepOneKey.Name,
+            ct
+        );
+        storedResult.Payload.Should().BeNull("SetResult buffered before context.Fail() must never persist");
+        (await store.GetJobCheckpointAsync(JobValueOwnerKind.TimeJob, failWfId, "post-fail-cp", ct))
+            .Should()
+            .BeNull("post-Fail checkpoint write must never persist");
     }
 
     private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IServiceProvider services) =>
@@ -707,7 +1410,7 @@ public sealed record BranchOutputDto(string Branch, int Score);
 
 public sealed record CheckpointDto(int Cursor);
 
-public sealed class StepValuesRunProbe
+public sealed class StepValuesRunProbe(int branchBarrierCount = 0)
 {
     public JobStepResult<StepOutputDto>? StepOneRead { get; set; }
 
@@ -735,6 +1438,13 @@ public sealed class StepValuesRunProbe
 
     private int _checkpointAttemptCount;
     private int _failStepAttemptCount;
+    private int _joinExecutionCount;
+    private int _sideEffectCount;
+    private int _barrierArrived;
+    private readonly int _barrierTarget = branchBarrierCount;
+    private readonly TaskCompletionSource _barrierReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public ConcurrentBag<string> ObservedRootTags { get; } = [];
 
     public int CheckpointAttemptCount => Volatile.Read(ref _checkpointAttemptCount);
 
@@ -748,7 +1458,36 @@ public sealed class StepValuesRunProbe
 
     public int IncrementFailStepAttemptCount() => Interlocked.Increment(ref _failStepAttemptCount);
 
+    public int JoinExecutionCount => Volatile.Read(ref _joinExecutionCount);
+
+    public int IncrementJoinExecutionCount() => Interlocked.Increment(ref _joinExecutionCount);
+
+    public int SideEffectCount => Volatile.Read(ref _sideEffectCount);
+
+    public int IncrementSideEffectCount() => Interlocked.Increment(ref _sideEffectCount);
+
+    public bool CodeAfterFailRan { get; set; }
+
+    public bool PostFailSetResultBlocked { get; set; }
+
+    public bool PostFailCheckpointBlocked { get; set; }
+
     public bool CatchRan { get; set; }
+
+    public Task ArriveAtBranchBarrierAsync(CancellationToken ct)
+    {
+        if (_barrierTarget <= 1)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (Interlocked.Increment(ref _barrierArrived) >= _barrierTarget)
+        {
+            _barrierReleased.TrySetResult();
+        }
+
+        return _barrierReleased.Task.WaitAsync(ct);
+    }
 }
 
 /// <summary>
@@ -782,9 +1521,9 @@ public sealed class StepValuesTestModule : IJobsModule
 
     private static readonly ConcurrentDictionary<string, StepValuesRunProbe> _Runs = new(StringComparer.Ordinal);
 
-    public static StepValuesRunProbe RegisterRun(string correlation)
+    public static StepValuesRunProbe RegisterRun(string correlation, int branchBarrierCount = 0)
     {
-        var probe = new StepValuesRunProbe();
+        var probe = new StepValuesRunProbe(branchBarrierCount);
         _Runs[correlation] = probe;
         return probe;
     }
@@ -978,6 +1717,128 @@ public sealed class StepValuesTestModule : IJobsModule
                                 throw new InvalidOperationException(
                                     "ordinary error ignoring cancellation stays Failed"
                                 );
+
+                            case "join-count-and-verify":
+                                if (probe is not null)
+                                {
+                                    probe.IncrementJoinExecutionCount();
+                                    probe.JoinBranchResults = await ctx.GetJoinBranchResultsAsync(
+                                            JobsStepValuesScenarios.FanOutGroupKey,
+                                            ct
+                                        )
+                                        .ConfigureAwait(false);
+                                }
+
+                                break;
+
+                            case "count-side-effect":
+                                probe?.IncrementSideEffectCount();
+                                break;
+
+                            case "set-result-then-fail-and-try-post-fail-writes":
+                                probe?.IncrementFailStepAttemptCount();
+                                ctx.SetResult(
+                                    JobsStepValuesScenarios.StepOneKey,
+                                    new StepOutputDto("must-not-persist", 1)
+                                );
+                                try
+                                {
+                                    ctx.Fail("immediate stop");
+                                    probe?.CodeAfterFailRan = true;
+                                }
+                                catch (JobFailedException)
+                                {
+                                    // Simulate middleware or handler catching JobFailedException and attempting further writes.
+                                    try
+                                    {
+                                        ctx.SetResult(
+                                            JobsStepValuesScenarios.StepOneKey,
+                                            new StepOutputDto("post-fail", 2)
+                                        );
+                                    }
+                                    catch (InvalidOperationException)
+                                    {
+                                        probe?.PostFailSetResultBlocked = true;
+                                    }
+
+                                    try
+                                    {
+                                        await ctx.SaveCheckpointAsync(
+                                                new JobCheckpointKey<CheckpointDto>("post-fail-cp", "v1"),
+                                                new CheckpointDto(1),
+                                                ct
+                                            )
+                                            .ConfigureAwait(false);
+                                    }
+                                    catch (InvalidOperationException)
+                                    {
+                                        probe?.PostFailCheckpointBlocked = true;
+                                    }
+                                }
+
+                                break;
+
+                            default:
+                                if (args.Mode.StartsWith("barrier-branch:", StringComparison.Ordinal))
+                                {
+                                    var parts = args.Mode.Split(':');
+                                    var branchLabel = parts[1];
+                                    var score = int.Parse(parts[2], System.Globalization.CultureInfo.InvariantCulture);
+                                    if (probe is not null)
+                                    {
+                                        await probe.ArriveAtBranchBarrierAsync(ct).ConfigureAwait(false);
+                                    }
+
+                                    ctx.SetResult(
+                                        JobsStepValuesScenarios.FanOutGroupKey,
+                                        new BranchOutputDto(branchLabel, score)
+                                    );
+                                }
+                                else if (args.Mode.StartsWith("produce-tagged:", StringComparison.Ordinal))
+                                {
+                                    var parts = args.Mode.Split(':');
+                                    var tag = parts[1];
+                                    var count = int.Parse(parts[2], System.Globalization.CultureInfo.InvariantCulture);
+                                    ctx.SetResult(JobsStepValuesScenarios.StepOneKey, new StepOutputDto(tag, count));
+                                }
+                                else if (args.Mode.StartsWith("isolated-branch:", StringComparison.Ordinal))
+                                {
+                                    var parts = args.Mode.Split(':');
+                                    var branchLabel = parts[1];
+                                    var score = int.Parse(parts[2], System.Globalization.CultureInfo.InvariantCulture);
+
+                                    var rootRes = await ctx.GetStepResultAsync(JobsStepValuesScenarios.StepOneKey, ct)
+                                        .ConfigureAwait(false);
+                                    rootRes.TryGetValue(out var rootVal).Should().BeTrue();
+                                    probe?.ObservedRootTags.Add(rootVal!.Code);
+
+                                    // Save and read a branch-local checkpoint under a shared key name.
+                                    var cpKey = new JobCheckpointKey<CheckpointDto>("branch-cp", "v1");
+                                    (await ctx.GetCheckpointAsync(cpKey, ct).ConfigureAwait(false))
+                                        .Availability.Should()
+                                        .Be(JobValueAvailability.Missing);
+                                    await ctx.SaveCheckpointAsync(cpKey, new CheckpointDto(score), ct)
+                                        .ConfigureAwait(false);
+                                    var cpRead = await ctx.GetCheckpointAsync(cpKey, ct).ConfigureAwait(false);
+                                    cpRead.TryGetValue(out var cpVal).Should().BeTrue();
+                                    cpVal!.Cursor.Should().Be(score);
+
+                                    // Own scalar read of group key resolves only this branch (Missing/InProgress).
+                                    var ownRead = await ctx.GetStepResultAsync(
+                                            JobsStepValuesScenarios.FanOutGroupKey,
+                                            ct
+                                        )
+                                        .ConfigureAwait(false);
+                                    ownRead.Availability.Should().Be(JobValueAvailability.Missing);
+                                    ownRead.Status.Should().Be(JobStatus.InProgress);
+
+                                    ctx.SetResult(
+                                        JobsStepValuesScenarios.FanOutGroupKey,
+                                        new BranchOutputDto(branchLabel, score)
+                                    );
+                                }
+
+                                break;
                         }
                     },
                     MaxConcurrency = 0,

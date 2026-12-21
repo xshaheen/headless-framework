@@ -11,16 +11,18 @@ namespace Headless.Jobs;
 [PublicAPI]
 public sealed class JobWorkflowBuilder
 {
-    private string? _name;
+    private readonly string? _name;
 
     internal JobWorkflowBuilder(
         Type? jobType,
         object? payload,
         Type? payloadType,
         JobOptions? options,
-        DateTimeOffset? executionTime
+        DateTimeOffset? executionTime,
+        string? name = null
     )
     {
+        _name = name;
         Root = new JobWorkflowNodeBuilder(this, jobType, payload, payloadType, options, executionTime);
     }
 
@@ -28,22 +30,6 @@ public sealed class JobWorkflowBuilder
     public JobWorkflowNodeBuilder Root { get; }
 
     internal bool IsBuilt { get; private set; }
-
-    /// <summary>
-    /// Sets the workflow's explicit display name, persisted on the workflow instance. Validated against the same
-    /// identity rules as job contract names (non-blank, 1 to 200 characters, no surrounding whitespace, control
-    /// characters, or unpaired surrogates).
-    /// </summary>
-    /// <param name="name">The workflow name.</param>
-    /// <returns>This builder for fluent chaining.</returns>
-    /// <exception cref="InvalidOperationException">The builder has already been built.</exception>
-    /// <exception cref="ArgumentException"><paramref name="name"/> violates job contract identity rules.</exception>
-    public JobWorkflowBuilder Named(string name)
-    {
-        EnsureNotBuilt();
-        _name = JobContract.ValidateName(name);
-        return this;
-    }
 
     /// <summary>
     /// Validates the authored tree and freezes it into an immutable <see cref="JobWorkflow"/>. Each builder produces a

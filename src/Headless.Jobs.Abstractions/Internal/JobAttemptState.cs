@@ -107,7 +107,7 @@ internal sealed class JobAttemptState : IDisposable
 
         lock (_stateLock)
         {
-            _EnsureActiveLocked();
+            _EnsureMutableLocked();
 
             if (WorkflowId is null || JobType != JobType.TimeJob)
             {
@@ -160,7 +160,7 @@ internal sealed class JobAttemptState : IDisposable
 
         lock (_stateLock)
         {
-            _EnsureActiveLocked();
+            _EnsureMutableLocked();
 
             if (_bufferedResult is not null)
             {
@@ -202,7 +202,7 @@ internal sealed class JobAttemptState : IDisposable
         CancellationToken cancellationToken
     )
     {
-        EnsureActive();
+        EnsureMutable();
 
         var entered = false;
         try
@@ -210,11 +210,16 @@ internal sealed class JobAttemptState : IDisposable
             await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             entered = true;
 
-            EnsureActive();
+            EnsureMutable();
 
             var saved = await write(cancellationToken).ConfigureAwait(false);
             if (!saved)
             {
+                lock (_stateLock)
+                {
+                    _invalidated = true;
+                }
+
                 _onLeaseLost?.Invoke();
                 throw new OperationCanceledException("The job attempt lost its lease fence while saving a checkpoint.");
             }
@@ -241,7 +246,7 @@ internal sealed class JobAttemptState : IDisposable
 
     internal byte[] SerializeValue<T>(T value)
     {
-        EnsureActive();
+        EnsureMutable();
         return _serializeValue!(value, typeof(T));
     }
 
@@ -250,6 +255,14 @@ internal sealed class JobAttemptState : IDisposable
         lock (_stateLock)
         {
             _EnsureActiveLocked();
+        }
+    }
+
+    internal void EnsureMutable()
+    {
+        lock (_stateLock)
+        {
+            _EnsureMutableLocked();
         }
     }
 
@@ -295,6 +308,19 @@ internal sealed class JobAttemptState : IDisposable
         if (_invalidated || _disposed)
         {
             throw _StaleContextException();
+        }
+    }
+
+    private void _EnsureMutableLocked()
+    {
+        _EnsureActiveLocked();
+
+        if (_fatalVerdict is { } fatal)
+        {
+            throw new InvalidOperationException(
+                "Cannot modify step results or checkpoints after a fatal failure verdict has been recorded on this attempt.",
+                fatal.Exception
+            );
         }
     }
 

@@ -16,7 +16,7 @@ public class JobWorkflowInstanceEntity
     /// <summary>Workflow identifier, equal to the root time job's <see cref="BaseJobEntity.Id"/>.</summary>
     public virtual Guid Id { get; set; }
 
-    /// <summary>Workflow display name (explicit via <see cref="JobWorkflowBuilder.Named"/> or the root step's function).</summary>
+    /// <summary>Workflow display name (explicit via <see cref="JobWorkflow.Named"/> or the root step's function).</summary>
     public virtual string Name { get; set; } = null!;
 
     /// <summary>Registered function name of the workflow's root step.</summary>
