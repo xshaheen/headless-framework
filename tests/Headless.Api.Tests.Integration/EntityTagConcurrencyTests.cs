@@ -375,6 +375,39 @@ public sealed class EntityTagConcurrencyTests : TestBase
         (await _ErrorCodeAsync(missingResponse)).Should().Be(GeneralErrors.Codes.IfMatchRequired);
     }
 
+    // A non-numeric tag must get the body an IfMatchValidator rejection writes before the handler runs, so an app
+    // answers it the same way whether or not it configures the validator.
+    [Fact]
+    public async Task should_answer_a_non_numeric_uint32_version_as_an_if_match_validator_rejection_does()
+    {
+        await using var app = await _CreateAppAsync();
+        await using var validatingApp = await _CreateAppAsync(configure: static options =>
+            options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
+        );
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var validatingClient = new HttpClient { BaseAddress = new Uri(validatingApp.Urls.Single()) };
+
+        using var thrownRequest = new HttpRequestMessage(HttpMethod.Put, "/uint-version/42");
+        thrownRequest.Headers.TryAddWithoutValidation("If-Match", "\"version-42\"");
+        using var thrownResponse = await client.SendAsync(thrownRequest, AbortToken);
+        using var rejectedRequest = new HttpRequestMessage(HttpMethod.Put, "/uint-version/42");
+        rejectedRequest.Headers.TryAddWithoutValidation("If-Match", "\"version-42\"");
+        using var rejectedResponse = await validatingClient.SendAsync(rejectedRequest, AbortToken);
+
+        thrownResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        rejectedResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var thrown = await _JsonAsync(thrownResponse);
+        var rejected = await _JsonAsync(rejectedResponse);
+        _PropertyNames(thrown).Should().Equal(_PropertyNames(rejected));
+        thrown.GetProperty("detail").GetString().Should().Be(rejected.GetProperty("detail").GetString());
+        thrown
+            .GetProperty("error")
+            .GetProperty("code")
+            .GetString()
+            .Should()
+            .Be(rejected.GetProperty("error").GetProperty("code").GetString());
+    }
+
     [Theory]
     [InlineData("/orders/42")]
     [InlineData("/metadata-only/42")]
