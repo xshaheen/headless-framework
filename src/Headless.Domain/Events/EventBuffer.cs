@@ -12,11 +12,26 @@ namespace Headless.Domain;
 [PublicAPI]
 public sealed class EventBuffer
 {
+    private readonly IMultiTenant? _owner;
     private List<EventContext<object>>? _events;
+
+    /// <summary>Initializes an event buffer without an entity-level tenant owner.</summary>
+    public EventBuffer() { }
+
+    /// <summary>
+    /// Initializes an event buffer bound to a multi-tenant owner whose non-empty <see cref="IMultiTenant.TenantId"/>
+    /// takes precedence over the ambient tenant when no <see cref="EventEmissionScope"/> is active.
+    /// </summary>
+    /// <param name="owner">The multi-tenant entity that owns this buffer.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="owner"/> is <see langword="null"/>.</exception>
+    public EventBuffer(IMultiTenant owner)
+    {
+        _owner = Argument.IsNotNull(owner);
+    }
 
     /// <summary>Captures a new occurrence using the current emission scope, even when the payload was raised before.</summary>
     /// <param name="payload">The event payload to capture and add.</param>
-    public void Add(object payload) => Add(EventContext.Capture(payload));
+    public void Add(object payload) => Add(EventContext.CaptureForEntity(payload, _owner?.TenantId));
 
     /// <summary>Appends an existing occurrence without changing its identity, lineage, tenant, or payload.</summary>
     /// <typeparam name="TPayload">The event payload type.</typeparam>
