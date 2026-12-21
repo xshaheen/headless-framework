@@ -1,0 +1,22 @@
+{
+  "name": "Tus",
+  "namespace": "Headless.Tus.Internal",
+  "visibility": "internal",
+  "text": {
+    "refusal": {
+      "metadata_key_invalid": "An Upload-Metadata key cannot contain white space or a control character.",
+      "metadata_required": "The upload must carry a value in the metadata field \"{field}\".",
+      "content_type_missing": "The upload must declare its content type in the metadata field \"filetype\".",
+      "content_type_not_allowed": "The content type \"{contentType}\" is not allowed.",
+      "file_extension_missing": "The upload must declare a file name with an extension in the metadata field \"filename\".",
+      "file_extension_not_allowed": "The file extension \"{extension}\" is not allowed.",
+      "empty_upload": "An empty upload is not allowed.",
+      "declared_length_too_large": "The upload declares {length} bytes, which is more than the {maxSize} bytes the endpoint allows.",
+      "stored_length_too_large": "The upload is {length} bytes long, which is more than the {maxSize} bytes the endpoint allows.",
+      "first_bytes_timeout": "The first bytes of the upload did not arrive in time.",
+      "first_write_too_short": "The first write of an upload must carry its first {headLength} bytes, or the whole upload when it is shorter.",
+      "detected_content_not_allowed": "The content of the upload is \"{mediaType}\", which is not allowed.",
+      "content_not_declared_type": "The content of the upload is not of the type it declares."
+    }
+  }
+}
