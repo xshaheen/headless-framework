@@ -6,6 +6,7 @@ using Headless.MultiTenancy;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -14,7 +15,12 @@ public sealed class BlindIndexerTests : TestBase
     private const string _Purpose = "Beneficiary.NationalId";
     private const string _NationalId = "29001011234567";
 
-    private readonly InMemoryDataKeyStore _store = new();
+    private readonly FakeTimeProvider _clock = new(
+        DateTimeOffset.Parse("2026-10-30T00:00:00Z", CultureInfo.InvariantCulture)
+    );
+    private readonly InMemoryDataKeyStore _store;
+
+    public BlindIndexerTests() => _store = new(_clock);
 
     [Fact]
     public async Task should_hash_the_same_value_the_same_way_under_one_purpose_and_scope()
@@ -260,7 +266,7 @@ public sealed class BlindIndexerTests : TestBase
     [Fact]
     public async Task should_match_rows_under_both_versions_after_a_rotation_and_drop_the_old_one_once_retired()
     {
-        using var host = new EncryptionTestHost(_store);
+        using var host = new EncryptionTestHost(_store, clock: _clock);
         var context = _Tenant("charity-a");
         var stored = await host.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
 
@@ -274,6 +280,7 @@ public sealed class BlindIndexerTests : TestBase
         duringRotation[0].Hash.Should().Equal(rehashed.Hash);
         duringRotation[1].Hash.Should().Equal(stored.Hash);
 
+        _clock.Advance(TimeSpan.FromHours(1));
         (await host.Manager.RetireAsync("charity-a", DataKeyKind.Lookup, 1, AbortToken)).Should().BeTrue();
         var afterRetirement = await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
 
@@ -406,9 +413,10 @@ public sealed class BlindIndexerTests : TestBase
     public async Task should_keep_the_value_and_key_material_out_of_logs_and_exceptions()
     {
         using var logs = new RecordingLoggerProvider();
-        using var host = new EncryptionTestHost(_store, logs: logs);
+        using var host = new EncryptionTestHost(_store, logs: logs, clock: _clock);
         await host.BlindIndexer.ComputeAsync(_Tenant("charity-a"), _NationalId, AbortToken);
         await host.Manager.RotateAsync("charity-a", DataKeyKind.Lookup, AbortToken);
+        _clock.Advance(TimeSpan.FromHours(1));
         await host.Manager.RetireAsync("charity-a", DataKeyKind.Lookup, 1, AbortToken);
         await host.Manager.ShredAsync("charity-a", AbortToken);
 

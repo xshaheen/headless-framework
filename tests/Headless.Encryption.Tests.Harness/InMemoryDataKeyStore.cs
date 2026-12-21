@@ -7,8 +7,9 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 /// <summary>A data-key store kept in a list behind a lock, shared by every test host built on it.</summary>
-public sealed class InMemoryDataKeyStore : IDataKeyStore
+public sealed class InMemoryDataKeyStore(TimeProvider? timeProvider = null) : IDataKeyStore
 {
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly Lock _gate = new();
     private readonly List<StoredDataKey> _keys = [];
     private readonly HashSet<string> _shredded = new(StringComparer.Ordinal);
@@ -120,7 +121,7 @@ public sealed class InMemoryDataKeyStore : IDataKeyStore
                     Version = key.Version,
                     KekProvider = key.KekProvider,
                     WrappedKey = key.WrappedKey,
-                    CreatedAt = DateTimeOffset.UtcNow,
+                    CreatedAt = _timeProvider.GetUtcNow(),
                 }
             );
 
@@ -222,29 +223,59 @@ public sealed class InMemoryDataKeyStore : IDataKeyStore
         }
     }
 
-    public Task<bool> DeleteSupersededVersionAsync(
+    public Task<DateTimeOffset> GetUtcNowAsync(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<DateTimeOffset>(cancellationToken);
+        }
+
+        return Task.FromResult(_timeProvider.GetUtcNow());
+    }
+
+    public Task<DataKeyDeleteSupersededResult> DeleteSupersededVersionAsync(
         string scope,
         DataKeyKind kind,
         int version,
+        TimeSpan minimumSupersededAge,
         CancellationToken cancellationToken
     )
     {
+        Argument.IsPositiveOrZero(minimumSupersededAge);
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<DataKeyDeleteSupersededResult>(cancellationToken);
+        }
+
         lock (_gate)
         {
             var sameKind = _keys.FindAll(k =>
                 string.Equals(k.Scope, scope, StringComparison.Ordinal) && k.Kind == kind
             );
 
-            if (!sameKind.Exists(k => k.Version > version))
+            if (!sameKind.Exists(k => k.Version == version))
             {
-                return Task.FromResult(false);
+                return Task.FromResult(DataKeyDeleteSupersededResult.NotSuperseded());
             }
 
-            return Task.FromResult(
-                _keys.RemoveAll(k =>
-                    string.Equals(k.Scope, scope, StringComparison.Ordinal) && k.Kind == kind && k.Version == version
-                ) > 0
+            if (sameKind.Where(k => k.Version > version).MinBy(static k => k.Version) is not { } superseding)
+            {
+                return Task.FromResult(DataKeyDeleteSupersededResult.NotSuperseded());
+            }
+
+            var earliestRetryAt = superseding.CreatedAt.ToUniversalTime() + minimumSupersededAge;
+
+            if (_timeProvider.GetUtcNow() < earliestRetryAt)
+            {
+                return Task.FromResult(DataKeyDeleteSupersededResult.TooEarly(earliestRetryAt));
+            }
+
+            _keys.RemoveAll(k =>
+                string.Equals(k.Scope, scope, StringComparison.Ordinal) && k.Kind == kind && k.Version == version
             );
+
+            return Task.FromResult(DataKeyDeleteSupersededResult.Deleted());
         }
     }
 
