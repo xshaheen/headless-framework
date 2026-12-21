@@ -93,6 +93,30 @@ public sealed partial class EmailDocumentLayout : HtmlComponentBase
 
     private string ResolvedDirection => HtmlRenderingGuards.ValidateDirection(Dir, Direction, nameof(Dir));
 
-    private string TextAlign =>
-        string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase) ? "right" : "left";
+    private EmailDirectionScope ActiveDirectionScope => new(ResolvedDirection);
+
+    private string? TextAlign =>
+        string.Equals(ResolvedDirection, "auto", StringComparison.OrdinalIgnoreCase) ? null
+        : string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase) ? "right"
+        : "left";
+
+    private string BodyDirectionCss =>
+        string.Equals(ResolvedDirection, "auto", StringComparison.OrdinalIgnoreCase)
+            ? string.Empty
+            : $"direction:{ResolvedDirection};";
+
+    private string CellDirectionAndAlignCss =>
+        HtmlRenderingGuards.FormatDirectionAndAlignCss(ResolvedDirection, TextAlign);
+
+    // Pads short preheaders with non-breaking space + ZWNJ pairs (omitting U+200E/U+200F, which spam filters flag
+    // as hidden text) so inbox clients do not pull body text onto the preview line.
+    private string PreheaderPadding
+    {
+        get
+        {
+            var preheaderLength = Preheader?.Length ?? 0;
+            var pairs = Math.Clamp((90 - preheaderLength + 1) / 2, 6, 45);
+            return string.Concat(Enumerable.Repeat("&nbsp;&zwnj;", pairs));
+        }
+    }
 }

@@ -10,7 +10,13 @@
     case 3:
 <h3 dir="@ResolvedDirection" style="@HeadingStyle">@if (ChildContent is not null){@ChildContent}else{@Text}</h3>
         break;
-    default:
+    case 4:
 <h4 dir="@ResolvedDirection" style="@HeadingStyle">@if (ChildContent is not null){@ChildContent}else{@Text}</h4>
+        break;
+    case 5:
+<h5 dir="@ResolvedDirection" style="@HeadingStyle">@if (ChildContent is not null){@ChildContent}else{@Text}</h5>
+        break;
+    default:
+<h6 dir="@ResolvedDirection" style="@HeadingStyle">@if (ChildContent is not null){@ChildContent}else{@Text}</h6>
         break;
 }

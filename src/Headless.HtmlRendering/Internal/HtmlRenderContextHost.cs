@@ -41,13 +41,9 @@ internal sealed class HtmlRenderContextHost : ComponentBase
     protected override void BuildRenderTree(RenderTreeBuilder builder)
     {
         builder.OpenComponent<CascadingValue<HtmlRenderContext>>(0);
-        builder.AddComponentParameter(1, nameof(CascadingValue<HtmlRenderContext>.Value), Context);
-        builder.AddComponentParameter(2, nameof(CascadingValue<HtmlRenderContext>.IsFixed), value: true);
-        builder.AddComponentParameter(
-            3,
-            nameof(CascadingValue<HtmlRenderContext>.ChildContent),
-            (RenderFragment)_RenderTargetComponent
-        );
+        builder.AddComponentParameter(1, nameof(CascadingValue<>.Value), Context);
+        builder.AddComponentParameter(2, nameof(CascadingValue<>.IsFixed), value: true);
+        builder.AddComponentParameter(3, nameof(CascadingValue<>.ChildContent), (RenderFragment)_RenderTargetComponent);
         builder.CloseComponent();
     }
 

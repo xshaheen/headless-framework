@@ -29,9 +29,16 @@ public sealed record EmailLayoutTheme
     /// <summary>Gets the brand accent color used for header accents or call-to-action controls. Defaults to <c>"#2563eb"</c>.</summary>
     public string AccentColor { get; init; } = "#2563eb";
 
+    /// <summary>Gets the text color used on top of <see cref="AccentColor"/> controls such as primary buttons. Defaults to <c>"#ffffff"</c>.</summary>
+    public string AccentTextColor { get; init; } = "#ffffff";
+
     /// <summary>Gets the CSS font stack applied inline to text cells. Includes Arabic-capable system fonts.</summary>
     public string FontFamily { get; init; } =
         "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans Arabic', Tahoma, Arial, sans-serif";
+
+    /// <summary>Gets the CSS monospace font stack applied to <see cref="EmailCodeBlock"/> and <see cref="EmailCodeInline"/>.</summary>
+    public string MonospaceFontFamily { get; init; } =
+        "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace";
 
     /// <summary>Gets the maximum width of the centered email card in pixels. Defaults to <c>600</c>.</summary>
     public int MaxWidthPx { get; init; } = 600;

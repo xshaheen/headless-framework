@@ -139,7 +139,7 @@ public static class SandboxDevInbox
                 html: """
                 <html><body style="font-family: sans-serif; background: #f4f4f7; padding: 24px">
                   <div style="max-width: 480px; margin: auto; background: #ffffff; border-radius: 8px; padding: 24px">
-                    <img src="cid:logo.png" alt="Logo" width="48" height="48">
+                    <img src="cid:brand-logo" alt="Logo" width="48" height="48">
                     <h1 style="color: #4f46e5">Welcome aboard, Ada</h1>
                     <p>Confirm your email to finish signing up.</p>
                     <a href="https://example.com/confirm?token=sandbox" style="background: #4f46e5; color: #fff; padding: 8px 16px; border-radius: 4px; text-decoration: none">Confirm email</a>
@@ -147,6 +147,18 @@ public static class SandboxDevInbox
                 </body></html>
                 """,
                 text: "Welcome aboard, Ada. Confirm your email: https://example.com/confirm?token=sandbox",
+                replyTo: [new("support@example.com", "Headless Support")],
+                headers: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["X-Campaign"] = "onboarding-v2",
+                    ["List-Unsubscribe"] = "<https://example.com/unsubscribe>",
+                },
+                tags: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["template"] = "welcome",
+                    ["env"] = "sandbox",
+                },
+                idempotencyKey: "welcome-ada-001",
                 attachments:
                 [
                     new()
@@ -154,6 +166,7 @@ public static class SandboxDevInbox
                         Name = "logo.png",
                         File = _Logo,
                         ContentType = "image/png",
+                        ContentId = "brand-logo",
                     },
                     new()
                     {
@@ -261,12 +274,20 @@ public static class SandboxDevInbox
         string subject,
         string? html = null,
         string? text = null,
-        IReadOnlyList<EmailRequestAttachment>? attachments = null
+        IReadOnlyList<EmailRequestAttachment>? attachments = null,
+        IReadOnlyList<EmailRequestAddress>? replyTo = null,
+        IReadOnlyDictionary<string, string>? headers = null,
+        IReadOnlyDictionary<string, string>? tags = null,
+        string? idempotencyKey = null
     ) =>
         new()
         {
             From = new EmailRequestAddress("hello@example.com", "Headless Sandbox"),
             Destination = new EmailRequestDestination { ToAddresses = [new("ada@example.com", "Ada Lovelace")] },
+            ReplyTo = replyTo ?? [],
+            Headers = headers ?? new Dictionary<string, string>(StringComparer.Ordinal),
+            Tags = tags ?? new Dictionary<string, string>(StringComparer.Ordinal),
+            IdempotencyKey = idempotencyKey,
             Subject = subject,
             MessageHtml = html,
             MessageText = text,

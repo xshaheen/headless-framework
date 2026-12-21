@@ -79,7 +79,8 @@ internal sealed record DevInboxEmailAttachmentView(
     string FileName,
     string ContentType,
     long SizeBytes,
-    bool IsOmitted
+    bool IsOmitted,
+    string? ContentId = null
 );
 
 internal sealed record DevInboxEmailDetail
@@ -99,6 +100,14 @@ internal sealed record DevInboxEmailDetail
     public required IReadOnlyList<DevInboxAddressView> Cc { get; init; }
 
     public required IReadOnlyList<DevInboxAddressView> Bcc { get; init; }
+
+    public required IReadOnlyList<DevInboxAddressView> ReplyTo { get; init; }
+
+    public IReadOnlyDictionary<string, string>? Headers { get; init; }
+
+    public IReadOnlyDictionary<string, string>? Tags { get; init; }
+
+    public string? IdempotencyKey { get; init; }
 
     public required string Subject { get; init; }
 
