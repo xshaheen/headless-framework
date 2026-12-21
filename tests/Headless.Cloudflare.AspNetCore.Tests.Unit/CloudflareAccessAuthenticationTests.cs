@@ -580,6 +580,36 @@ public sealed class CloudflareAccessAuthenticationTests : TestBase
     }
 
     [Fact]
+    public async Task should_name_configuration_key_when_named_scheme_bound_from_section_is_invalid()
+    {
+        using var certs = _Certs();
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Cloudflare:Partner:TeamDomain"] = "https://partner.cloudflareaccess.com",
+                    ["Cloudflare:Partner:AllowedAudiences:0"] = "partner-application",
+                }
+            )
+            .Build();
+
+        var start = async () =>
+        {
+            await using var app = await CloudflareAccessTestHost.StartAsync(
+                certs,
+                _time,
+                register: builder =>
+                    builder
+                        .Services.AddAuthentication("Partner")
+                        .AddCloudflareAccess("Partner", configuration.GetSection("Cloudflare:Partner")),
+                cancellationToken: AbortToken
+            );
+        };
+
+        await start.Should().ThrowAsync<OptionsValidationException>().WithMessage("*Cloudflare:Partner:TeamDomain*");
+    }
+
+    [Fact]
     public async Task should_keep_separate_keys_per_scheme()
     {
         using var certs = new StubHttpMessageHandler(request =>

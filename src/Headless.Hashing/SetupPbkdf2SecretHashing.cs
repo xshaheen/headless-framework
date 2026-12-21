@@ -30,7 +30,7 @@ public static class SetupPbkdf2SecretHashing
             Argument.IsNotNull(config);
 
             setup.RegisterExtension(
-                new Pbkdf2Sha256OptionsExtension(s => s.Configure<Pbkdf2Sha256HashOptions>(config))
+                new Pbkdf2Sha256OptionsExtension(s => s.BindOptions<Pbkdf2Sha256HashOptions>(config))
             );
 
             return setup;

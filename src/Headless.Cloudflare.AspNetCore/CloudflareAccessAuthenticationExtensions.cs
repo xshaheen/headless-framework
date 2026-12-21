@@ -117,7 +117,7 @@ public static class CloudflareAccessAuthenticationExtensions
             Argument.IsNotNullOrWhiteSpace(authenticationScheme);
             Argument.IsNotNull(configuration);
 
-            builder.Services.Configure<CloudflareAccessOptions>(authenticationScheme, configuration);
+            builder.Services.BindOptions<CloudflareAccessOptions>(configuration, authenticationScheme);
 
             return _AddCloudflareAccess(builder, authenticationScheme, displayName, configureOptions: null);
         }

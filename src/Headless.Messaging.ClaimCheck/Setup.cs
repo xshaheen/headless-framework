@@ -36,7 +36,7 @@ public static class SetupMessagingClaimCheck
         {
             Argument.IsNotNull(configuration);
             return _AddClaimCheckCore(setup, services =>
-                services.AddOptions<ClaimCheckOptions, ClaimCheckOptionsValidator>().Bind(configuration)
+                services.AddOptions<ClaimCheckOptions, ClaimCheckOptionsValidator>().BindSection(configuration)
             );
         }
 

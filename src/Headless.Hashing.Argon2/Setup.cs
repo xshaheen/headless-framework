@@ -30,7 +30,7 @@ public static class SetupArgon2SecretHashing
         {
             Argument.IsNotNull(config);
 
-            setup.RegisterExtension(new Argon2idOptionsExtension(s => s.Configure<Argon2idHashOptions>(config)));
+            setup.RegisterExtension(new Argon2idOptionsExtension(s => s.BindOptions<Argon2idHashOptions>(config)));
 
             return setup;
         }

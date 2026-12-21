@@ -66,7 +66,7 @@ public sealed class HeadlessPermissionsSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
-        configuration.Bind(StorageOptions);
+        Services.BindOptions(StorageOptions, configuration);
 
         return this;
     }

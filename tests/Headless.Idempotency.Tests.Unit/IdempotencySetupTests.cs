@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using FluentValidation;
 using Headless.Idempotency;
 using Headless.MultiTenancy;
 using Headless.Testing.Tests;
@@ -165,6 +166,32 @@ public sealed class IdempotencySetupTests : TestBase
         fromConfiguration.Schema.Should().Be("keys");
     }
 
+    [Fact]
+    public void should_name_configuration_key_when_storage_options_bound_from_section_fail_validation()
+    {
+        // given
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { ["Idempotency:Storage:Schema"] = "" }
+            )
+            .Build();
+        var services = new ServiceCollection();
+        services.AddHeadlessIdempotency(setup =>
+        {
+            setup.RegisterExtension(new FakeProvider());
+            setup.ConfigureStorage(configuration.GetSection("Idempotency:Storage"));
+        });
+        services.AddOptions<IdempotencyStorageOptions, NonEmptySchemaValidator>();
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<IdempotencyStorageOptions>>().Value;
+
+        // then
+        act.Should().Throw<OptionsValidationException>().WithMessage("*Idempotency:Storage:Schema*");
+    }
+
     private static IdempotencyStorageOptions _Storage(Action<HeadlessIdempotencySetupBuilder> configure)
     {
         var services = new ServiceCollection();
@@ -194,6 +221,14 @@ public sealed class IdempotencySetupTests : TestBase
         public void AddServices(IServiceCollection services)
         {
             services.AddSingleton(Substitute.For<IIdempotencyRecordStore>());
+        }
+    }
+
+    private sealed class NonEmptySchemaValidator : AbstractValidator<IdempotencyStorageOptions>
+    {
+        public NonEmptySchemaValidator()
+        {
+            RuleFor(x => x.Schema).NotEmpty();
         }
     }
 }

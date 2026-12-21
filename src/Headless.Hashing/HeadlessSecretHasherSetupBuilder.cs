@@ -32,7 +32,7 @@ public sealed class HeadlessSecretHasherSetupBuilder
         Argument.IsNotNull(configuration);
 
         // Validation is attached once by AddHeadlessSecretHasher, however many Configure calls there are.
-        Services.Configure<SecretHasherOptions>(configuration);
+        Services.BindOptions<SecretHasherOptions>(configuration);
 
         return this;
     }

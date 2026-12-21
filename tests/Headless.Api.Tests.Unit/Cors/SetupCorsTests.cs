@@ -197,6 +197,26 @@ public sealed class SetupCorsTests : TestBase
     }
 
     [Fact]
+    public async Task should_name_configuration_key_when_cors_policy_bound_from_section_is_invalid()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Cors:Api:AllowedOrigins:0"] = "not-an-origin",
+                }
+            )
+            .Build();
+        await using var provider = new ServiceCollection()
+            .AddHeadlessCors("api", configuration.GetSection("Cors:Api"))
+            .BuildServiceProvider();
+
+        var act = () => provider.GetRequiredService<IOptionsMonitor<HeadlessCorsOptions>>().Get("api");
+
+        act.Should().Throw<OptionsValidationException>().WithMessage("*Cors:Api:AllowedOrigins:0*");
+    }
+
+    [Fact]
     public async Task should_accept_a_policy_whose_origins_all_come_from_a_source()
     {
         var policy = await _GetPolicyAsync(HeadlessCorsConstants.RestrictedCors, services =>

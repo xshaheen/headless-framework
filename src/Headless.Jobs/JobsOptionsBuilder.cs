@@ -278,6 +278,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     {
         Argument.IsNotNull(configuration);
         Services.Configure<JobsStorageOptions>(configuration);
+        Services.TrackOptionsConfigurationSection<JobsStorageOptions>(configuration);
         return this;
     }
 

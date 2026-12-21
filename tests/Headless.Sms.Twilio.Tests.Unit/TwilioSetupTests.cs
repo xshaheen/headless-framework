@@ -239,6 +239,75 @@ public sealed class TwilioSetupTests
         act.Should().Throw<OptionsValidationException>();
     }
 
+    [Fact]
+    public void should_name_configuration_key_when_twilio_bound_from_section_with_invalid_from()
+    {
+        // given
+        var configuration = _Config(
+            ("Sms:Twilio:Sid", _ValidSid),
+            ("Sms:Twilio:AuthToken", "token"),
+            ("Sms:Twilio:From", "123456")
+        );
+
+        using var provider = _BuildProvider(setup => setup.UseTwilio(configuration.GetSection("Sms:Twilio")));
+
+        // when
+        var act = () => provider.GetRequiredService<IStartupValidator>().Validate();
+
+        // then
+        act.Should().Throw<OptionsValidationException>().WithMessage("*Sms:Twilio:From*");
+    }
+
+    [Fact]
+    public void should_name_distinct_configuration_keys_for_named_twilio_instances()
+    {
+        // given
+        var configuration = _Config(
+            ("Sms:Primary:Sid", _ValidSid),
+            ("Sms:Primary:AuthToken", "token"),
+            ("Sms:Primary:From", "+15551234567"),
+            ("Sms:Fallback:Sid", _ValidSid),
+            ("Sms:Fallback:AuthToken", "token"),
+            ("Sms:Fallback:From", "123456")
+        );
+
+        using var provider = _BuildProvider(setup =>
+            setup
+                .AddNamed("primary", i => i.UseTwilio(configuration.GetSection("Sms:Primary")))
+                .AddNamed("fallback", i => i.UseTwilio(configuration.GetSection("Sms:Fallback")))
+        );
+
+        // when
+        var act = () => provider.GetRequiredService<IStartupValidator>().Validate();
+
+        // then
+        act.Should()
+            .Throw<OptionsValidationException>()
+            .WithMessage("*Sms:Fallback:From*")
+            .Which.Message.Should()
+            .NotContain("Sms:Primary");
+    }
+
+    [Fact]
+    public void should_keep_type_and_property_name_when_twilio_configured_only_by_delegate()
+    {
+        // given
+        using var provider = _BuildProvider(setup =>
+            setup.UseTwilio(options =>
+            {
+                options.Sid = _ValidSid;
+                options.AuthToken = "token";
+                options.From = "123456";
+            })
+        );
+
+        // when
+        var act = () => provider.GetRequiredService<IStartupValidator>().Validate();
+
+        // then
+        act.Should().Throw<OptionsValidationException>().WithMessage("*TwilioSmsOptions.From*");
+    }
+
     private static void _ValidateOptions(Action<TwilioSmsOptions> configure)
     {
         using var provider = _BuildProvider(setup =>
