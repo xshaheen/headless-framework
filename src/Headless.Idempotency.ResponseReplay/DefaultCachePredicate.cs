@@ -12,8 +12,8 @@ namespace Headless.Idempotency;
 /// authentication/authorization/not-found outcomes (401/403/404 — these are transient w.r.t.
 /// idempotency: a client whose token expires gets a 401, refreshes, and retries the same
 /// Idempotency-Key; caching the 401 would lock that client out for the full TTL), all 5xx,
-/// 1xx, and 3xx. Whatever its status, a response marked <c>Cache-Control: no-store</c> or
-/// <c>private</c>, or one that sets a cookie, is never cached.
+/// 1xx, and 3xx. Whatever its status, a response whose endpoint set <c>Cache-Control: no-store</c>
+/// or <c>Cache-Control: private</c>, or one that sets a cookie, is never cached.
 /// </summary>
 internal static class DefaultCachePredicate
 {
