@@ -460,34 +460,75 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return 0;
         }
 
-        async Task<int> write(TDbContext dbContext, CancellationToken ct)
-        {
-            var accepted = await JobsClaimedWrite
-                .ApplyAsync(
-                    JobsLeaseRows.TimeJobs<TTimeJob>(dbContext),
-                    dbContext,
-                    row,
-                    functionContexts,
-                    MappingExtensions.TimeJobWrite<TTimeJob>(dbContext, functionContexts),
-                    ct
-                )
-                .ConfigureAwait(false);
+        Task<ClaimedWriteOutcome> write(TDbContext dbContext, CancellationToken ct) =>
+            JobsClaimedWrite.ApplyAsync(
+                JobsLeaseRows.TimeJobs<TTimeJob>(dbContext),
+                dbContext,
+                row,
+                functionContexts,
+                MappingExtensions.TimeJobWrite<TTimeJob>(dbContext, functionContexts),
+                ct
+            );
 
-            return accepted ? 1 : 0;
-        }
+        var endedAttempt = _EndedAttempt(functionContexts);
+        var isSuccessSettlement =
+            functionContexts.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status))
+            && functionContexts.Status is JobStatus.Succeeded or JobStatus.DueDone;
+        var needsAttempt = endedAttempt is not null && AttemptsMapped<TimeJobAttemptEntity>();
+        var needsValues = isSuccessSettlement && JobValuesMapped();
 
-        if (_EndedAttempt(functionContexts) is { } end)
+        if (needsAttempt || needsValues)
         {
-            return await _WriteEndingAttemptAsync<TimeJobAttemptEntity>(
-                    write,
-                    (dbContext, ct) =>
-                        JobsAttemptLedger.CloseAsync<TimeJobAttemptEntity>(
-                            dbContext,
-                            [(functionContexts.JobId, functionContexts.ClaimOwner)],
-                            end,
-                            insertWhenMissing: true,
-                            ct
-                        ),
+            return await JobsStoreTransaction
+                .ExecuteAsync<TDbContext, int>(
+                    DbContextFactory,
+                    async (attempt, ct) =>
+                    {
+                        var outcome = await write(attempt.DbContext, ct).ConfigureAwait(false);
+                        if (outcome == ClaimedWriteOutcome.Rejected)
+                        {
+                            return 0;
+                        }
+
+                        // Only a fresh transition persists step results, clears checkpoints, or closes attempts; a
+                        // replayed settlement acknowledges without re-running side effects.
+                        if (outcome == ClaimedWriteOutcome.Applied)
+                        {
+                            if (needsAttempt)
+                            {
+                                await JobsAttemptLedger
+                                    .CloseAsync<TimeJobAttemptEntity>(
+                                        attempt.DbContext,
+                                        [(functionContexts.JobId, functionContexts.ClaimOwner)],
+                                        endedAttempt!,
+                                        insertWhenMissing: true,
+                                        ct
+                                    )
+                                    .ConfigureAwait(false);
+                            }
+
+                            if (needsValues)
+                            {
+                                var pendingResult = functionContexts.PropertiesToUpdate.Contains(
+                                    nameof(JobExecutionState.PendingStepResult)
+                                )
+                                    ? functionContexts.PendingStepResult
+                                    : null;
+                                await ApplySuccessValuesAsync(
+                                        attempt.DbContext,
+                                        JobValueOwnerKind.TimeJob,
+                                        functionContexts.JobId,
+                                        pendingResult,
+                                        ct
+                                    )
+                                    .ConfigureAwait(false);
+                            }
+
+                            await attempt.CommitAsync(ct).ConfigureAwait(false);
+                        }
+
+                        return 1;
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -497,7 +538,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        return await write(dbContext, cancellationToken).ConfigureAwait(false);
+        return await write(dbContext, cancellationToken).ConfigureAwait(false) != ClaimedWriteOutcome.Rejected ? 1 : 0;
     }
 
     public Task<Guid[]> UpdateTimeJobsWithUnifiedContextAsync(
@@ -554,7 +595,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 .CreateDbContextAsync(cancellationToken)
                 .ConfigureAwait(false);
 
-            var accepted = await JobsClaimedWrite
+            var outcome = await JobsClaimedWrite
                 .ApplyAsync(
                     table(dbContext),
                     dbContext,
@@ -565,7 +606,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 )
                 .ConfigureAwait(false);
 
-            return accepted ? [ordered[0].Key] : [];
+            return outcome != ClaimedWriteOutcome.Rejected ? [ordered[0].Key] : [];
         }
 
         return await JobsStoreTransaction
@@ -587,11 +628,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
                     foreach (var row in ordered)
                     {
-                        var accepted = await JobsClaimedWrite
+                        var outcome = await JobsClaimedWrite
                             .ApplyAsync(descriptor, context, row, functionContext, render(context, functionContext), ct)
                             .ConfigureAwait(false);
 
-                        if (accepted)
+                        if (outcome != ClaimedWriteOutcome.Rejected)
                         {
                             updated.Add(row.Key);
                         }
@@ -2510,14 +2551,34 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 .ConfigureAwait(false);
                         }
 
-                        // Parent locks serialize removal with materialization and claims. Delete only work that has
-                        // not started before deciding which parents must survive for their running workers.
+                        // Parent locks serialize removal with materialization and claims. Lock every occurrence of
+                        // these definitions before reading statuses or deleting values so no concurrent start or
+                        // checkpoint save can race between the read, the delete, and the JobValues cleanup.
                         var removedOccurrences = dbContext
                             .Set<CronJobOccurrenceEntity<TCronJob>>()
                             .Where(o => ((IEnumerable<Guid>)removedIds).Contains(o.CronJobId));
                         await removedOccurrences
+                            .ExecuteUpdateAsync(
+                                setter => setter.SetProperty(x => x.Status, x => x.Status),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+
+                        var pendingOccurrenceIds = await removedOccurrences
+                            .Where(o => o.Status == JobStatus.Idle || o.Status == JobStatus.Queued)
+                            .Select(o => o.Id)
+                            .ToArrayAsync(cancellationToken)
+                            .ConfigureAwait(false);
+                        await removedOccurrences
                             .Where(o => o.Status == JobStatus.Idle || o.Status == JobStatus.Queued)
                             .ExecuteDeleteAsync(cancellationToken)
+                            .ConfigureAwait(false);
+                        await DeleteOwnerValuesAsync(
+                                dbContext,
+                                JobValueOwnerKind.CronJobOccurrence,
+                                pendingOccurrenceIds,
+                                cancellationToken
+                            )
                             .ConfigureAwait(false);
 
                         var runningIds = await removedOccurrences
@@ -2535,9 +2596,21 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         }
 
                         var seededToDelete = removedIds.Except(runningIds).ToArray();
+                        var remainingOccurrenceIds = await removedOccurrences
+                            .Where(o => ((IEnumerable<Guid>)seededToDelete).Contains(o.CronJobId))
+                            .Select(o => o.Id)
+                            .ToArrayAsync(cancellationToken)
+                            .ConfigureAwait(false);
                         await removedOccurrences
                             .Where(o => ((IEnumerable<Guid>)seededToDelete).Contains(o.CronJobId))
                             .ExecuteDeleteAsync(cancellationToken)
+                            .ConfigureAwait(false);
+                        await DeleteOwnerValuesAsync(
+                                dbContext,
+                                JobValueOwnerKind.CronJobOccurrence,
+                                remainingOccurrenceIds,
+                                cancellationToken
+                            )
                             .ConfigureAwait(false);
 
                         await cronSet
@@ -3739,34 +3812,68 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return 0;
         }
 
-        async Task<int> write(TDbContext dbContext, CancellationToken ct)
-        {
-            var accepted = await JobsClaimedWrite
-                .ApplyAsync(
-                    JobsLeaseRows.CronOccurrences<TCronJob>(dbContext),
-                    dbContext,
-                    row,
-                    functionContext,
-                    MappingExtensions.CronOccurrenceWrite<TCronJob>(dbContext, functionContext),
-                    ct
-                )
-                .ConfigureAwait(false);
+        Task<ClaimedWriteOutcome> write(TDbContext dbContext, CancellationToken ct) =>
+            JobsClaimedWrite.ApplyAsync(
+                JobsLeaseRows.CronOccurrences<TCronJob>(dbContext),
+                dbContext,
+                row,
+                functionContext,
+                MappingExtensions.CronOccurrenceWrite<TCronJob>(dbContext, functionContext),
+                ct
+            );
 
-            return accepted ? 1 : 0;
-        }
+        var endedAttempt = _EndedAttempt(functionContext);
+        var isSuccessSettlement =
+            functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status))
+            && functionContext.Status is JobStatus.Succeeded or JobStatus.DueDone;
+        var needsAttempt = endedAttempt is not null && AttemptsMapped<CronJobOccurrenceAttemptEntity>();
+        var needsValues = isSuccessSettlement && JobValuesMapped();
 
-        if (_EndedAttempt(functionContext) is { } end)
+        if (needsAttempt || needsValues)
         {
-            return await _WriteEndingAttemptAsync<CronJobOccurrenceAttemptEntity>(
-                    write,
-                    (dbContext, ct) =>
-                        JobsAttemptLedger.CloseAsync<CronJobOccurrenceAttemptEntity>(
-                            dbContext,
-                            [(functionContext.JobId, functionContext.ClaimOwner)],
-                            end,
-                            insertWhenMissing: true,
-                            ct
-                        ),
+            return await JobsStoreTransaction
+                .ExecuteAsync<TDbContext, int>(
+                    DbContextFactory,
+                    async (attempt, ct) =>
+                    {
+                        var outcome = await write(attempt.DbContext, ct).ConfigureAwait(false);
+                        if (outcome == ClaimedWriteOutcome.Rejected)
+                        {
+                            return 0;
+                        }
+
+                        if (outcome == ClaimedWriteOutcome.Applied)
+                        {
+                            if (needsAttempt)
+                            {
+                                await JobsAttemptLedger
+                                    .CloseAsync<CronJobOccurrenceAttemptEntity>(
+                                        attempt.DbContext,
+                                        [(functionContext.JobId, functionContext.ClaimOwner)],
+                                        endedAttempt!,
+                                        insertWhenMissing: true,
+                                        ct
+                                    )
+                                    .ConfigureAwait(false);
+                            }
+
+                            if (needsValues)
+                            {
+                                await ApplySuccessValuesAsync(
+                                        attempt.DbContext,
+                                        JobValueOwnerKind.CronJobOccurrence,
+                                        functionContext.JobId,
+                                        pendingStepResult: null,
+                                        ct
+                                    )
+                                    .ConfigureAwait(false);
+                            }
+
+                            await attempt.CommitAsync(ct).ConfigureAwait(false);
+                        }
+
+                        return 1;
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -3776,7 +3883,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        return await write(dbContext, cancellationToken).ConfigureAwait(false);
+        return await write(dbContext, cancellationToken).ConfigureAwait(false) != ClaimedWriteOutcome.Rejected ? 1 : 0;
     }
 
     public IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> QueueTimedOutCronJobOccurrencesAsync(

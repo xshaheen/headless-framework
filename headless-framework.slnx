@@ -377,6 +377,7 @@
         <Project Path="src/Headless.Jobs.EntityFramework.PostgreSql/Headless.Jobs.EntityFramework.PostgreSql.csproj" />
         <Project Path="src/Headless.Jobs.EntityFramework.SqlServer/Headless.Jobs.EntityFramework.SqlServer.csproj" />
         <Project Path="src/Headless.Jobs.SourceGenerator/Headless.Jobs.SourceGenerator.csproj" />
+        <Project Path="src/Headless.Jobs.Testing/Headless.Jobs.Testing.csproj" />
     </Folder>
     <Folder Name="/Sandboxes/">
         <Project Path="sandboxes/Headless.Dashboards.Sandbox/Headless.Dashboards.Sandbox.csproj" />
@@ -397,6 +398,7 @@
         <Project Path="tests/Headless.Jobs.EntityFramework.Tests.Harness/Headless.Jobs.EntityFramework.Tests.Harness.csproj" />
         <Project Path="tests/Headless.Jobs.Tests.Chaos/Headless.Jobs.Tests.Chaos.csproj" />
         <Project Path="tests/Headless.Jobs.SourceGenerator.Tests.Unit/Headless.Jobs.SourceGenerator.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Jobs.Testing.Tests.Unit/Headless.Jobs.Testing.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Jobs.Tests.Harness/Headless.Jobs.Tests.Harness.csproj" />
     </Folder>
     <Folder Name="/Kernel/">

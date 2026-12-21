@@ -1146,6 +1146,13 @@
       "headless.jobs.sourcegenerator": {
         "type": "Project"
       },
+      "headless.jobs.testing": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Jobs": "[1.0.0, )",
+          "Microsoft.Extensions.TimeProvider.Testing": "[10.11.1, )"
+        }
+      },
       "headless.leases.dashboard": {
         "type": "Project",
         "dependencies": {

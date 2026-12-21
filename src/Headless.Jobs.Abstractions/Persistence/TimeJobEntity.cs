@@ -178,4 +178,25 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// <see cref="RunCondition.OnSuccess"/> siblings are the branches it waits for.
     /// </summary>
     public virtual JoinPolicy? JoinPolicy { get; set; }
+
+    /// <summary>
+    /// Optional display label assigned to this workflow step (via <c>Named(string)</c>, or defaulted from
+    /// <see cref="ResultName"/>), or <see langword="null"/> for unlabeled or standalone jobs.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? StepName { get; set; }
+
+    /// <summary>
+    /// Bound step output name when this workflow step (or its typed fan-out group) may persist a durable result, or
+    /// <see langword="null"/> otherwise. Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? ResultName { get; set; }
+
+    /// <summary>
+    /// Bound step output schema version when <see cref="ResultName"/> is set, or <see langword="null"/> otherwise.
+    /// Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? ResultVersion { get; set; }
 }

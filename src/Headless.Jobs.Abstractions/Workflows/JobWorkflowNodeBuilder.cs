@@ -187,6 +187,62 @@ public sealed class JobWorkflowNodeBuilder
         );
 
     /// <summary>
+    /// Assigns a display label to this step, validated against <see cref="JobContract"/> name rules. Independent of
+    /// any output key bound via <see cref="Named{T}(JobStepKey{T})"/>.
+    /// </summary>
+    /// <param name="label">The step's display label.</param>
+    /// <returns>This node handle for fluent chaining.</returns>
+    /// <exception cref="ArgumentException"><paramref name="label"/> violates job contract identity rules.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// This node already has an explicit label, or the owning workflow has already been built.
+    /// </exception>
+    public JobWorkflowNodeBuilder Named(string label)
+    {
+        _owner.EnsureNotBuilt();
+        var validated = JobContract.ValidateName(label);
+        if (HasExplicitLabel)
+        {
+            throw new InvalidOperationException(
+                "This workflow node already has a label; Named(string) may be called once."
+            );
+        }
+
+        StepName = validated;
+        HasExplicitLabel = true;
+        return this;
+    }
+
+    /// <summary>
+    /// Binds this step to a typed output contract so the handler can persist a durable result via
+    /// <see cref="JobContext.SetResult{T}"/>. Defaults the step's display label to <see cref="JobStepKey{T}.Name"/>
+    /// when no explicit label was set via <see cref="Named(string)"/>.
+    /// </summary>
+    /// <typeparam name="T">The output value type.</typeparam>
+    /// <param name="key">The immutable step result contract.</param>
+    /// <returns>This node handle for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// This node already has a bound output key, or the owning workflow has already been built.
+    /// </exception>
+    public JobWorkflowNodeBuilder Named<T>(JobStepKey<T> key)
+    {
+        Argument.IsNotNull(key);
+        _owner.EnsureNotBuilt();
+
+        if (ResultName is not null)
+        {
+            throw new InvalidOperationException(
+                "This workflow node already has a bound output key; Named(JobStepKey<T>) may be called once."
+            );
+        }
+
+        ResultName = key.Name;
+        ResultVersion = key.Version;
+        StepName ??= key.Name;
+        return this;
+    }
+
+    /// <summary>
     /// Fans out when this node succeeds: every branch <paramref name="configure"/> adds runs in parallel, and the join
     /// that <see cref="JobWorkflowFanOutBuilder.Join{TRequest}(TRequest, JoinPolicy, JobOptions?)"/> attaches runs once
     /// every branch is done. A fan-out takes the place of <c>Then</c> on this node.
@@ -200,12 +256,50 @@ public sealed class JobWorkflowNodeBuilder
     /// </exception>
     public JobWorkflowFanOutBuilder FanOut(Action<JobWorkflowBranchesBuilder> configure)
     {
+        return _FanOutCore(configure, resultName: null, resultVersion: null);
+    }
+
+    /// <summary>
+    /// Fans out when this node succeeds and binds <paramref name="key"/> as the shared typed output contract for every
+    /// branch in this group. Each branch may call <see cref="JobContext.SetResult{T}"/> with <paramref name="key"/>,
+    /// and the join (and its descendants) read every branch's status and output in one call via
+    /// <see cref="JobContext.GetJoinBranchResultsAsync{T}"/>.
+    /// </summary>
+    /// <typeparam name="T">The output value type shared by every branch of this fan-out.</typeparam>
+    /// <param name="key">The immutable step result contract bound to every branch.</param>
+    /// <param name="configure">Adds the branches; each one is a single step.</param>
+    /// <returns>The builder whose only continuation is the join.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> or <paramref name="configure"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// This node already has a success edge or a fan-out, <paramref name="configure"/> added no branch, or the owning
+    /// workflow has already been built.
+    /// </exception>
+    public JobWorkflowFanOutBuilder FanOut<T>(JobStepKey<T> key, Action<JobWorkflowBranchesBuilder> configure)
+    {
+        Argument.IsNotNull(key);
+        return _FanOutCore(configure, key.Name, key.Version);
+    }
+
+    private JobWorkflowFanOutBuilder _FanOutCore(
+        Action<JobWorkflowBranchesBuilder> configure,
+        string? resultName,
+        string? resultVersion
+    )
+    {
         Argument.IsNotNull(configure);
         _owner.EnsureNotBuilt();
         _EnsureSuccessEdgeFree();
 
-        var branches = new JobWorkflowBranchesBuilder(_owner);
-        configure(branches);
+        var branches = new JobWorkflowBranchesBuilder(_owner, resultName, resultVersion);
+        try
+        {
+            configure(branches);
+        }
+        finally
+        {
+            branches.Close();
+        }
+
         _owner.EnsureNotBuilt();
         _EnsureSuccessEdgeFree();
 
@@ -214,9 +308,23 @@ public sealed class JobWorkflowNodeBuilder
             throw new InvalidOperationException("A fan-out needs at least one branch; add one with Add(...).");
         }
 
-        Branches = branches.Nodes;
+        Branches = [.. branches.Nodes];
 
         return new JobWorkflowFanOutBuilder(this);
+    }
+
+    internal string? StepName { get; private set; }
+
+    internal bool HasExplicitLabel { get; private set; }
+
+    internal string? ResultName { get; private set; }
+
+    internal string? ResultVersion { get; private set; }
+
+    internal void BindGroupResult(string resultName, string resultVersion)
+    {
+        ResultName = resultName;
+        ResultVersion = resultVersion;
     }
 
     internal Type? JobType { get; }

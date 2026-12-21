@@ -98,6 +98,24 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 JobContract.ValidateName(node.Function);
                 JobContract.ValidateVersion(node.ContractVersion);
+                if (node.StepName is not null)
+                {
+                    JobContract.ValidateName(node.StepName);
+                }
+
+                if ((node.ResultName is null) != (node.ResultVersion is null))
+                {
+                    throw new InvalidOperationException(
+                        $"Workflow step '{node.Function}' must specify both ResultName and ResultVersion or neither."
+                    );
+                }
+
+                if (node.ResultName is not null)
+                {
+                    JobContract.ValidateName(node.ResultName);
+                    JobContract.ValidateVersion(node.ResultVersion!);
+                }
+
                 _RejectKeyedParent(node.ParentId);
                 _RejectFanOutAttach(node, addedToStoredParent: false);
                 if (!seen.Add(node.Id) || _timeJobs.ContainsKey(node.Id))

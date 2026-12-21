@@ -32,6 +32,9 @@ internal sealed class JobsExecutionTaskHandler
     private readonly TimeSpan _leaseRenewalInterval;
     private readonly TimeSpan _cancellationObservationInterval;
     private readonly TimeSpan _progressReportInterval;
+    private readonly int _maxJobValueBytes;
+    private readonly JobsRequestSerializationOptions _serializationOptions;
+    private readonly IJobsExecutionLifecycleHook? _lifecycleHook;
     private readonly JobsRetryOptions _retryOptions;
     private readonly JobsRetryPipeline _retryPipeline;
 
@@ -87,6 +90,10 @@ internal sealed class JobsExecutionTaskHandler
         _leaseRenewalInterval = schedulerOptions.ResolveLeaseRenewalInterval();
         _cancellationObservationInterval = schedulerOptions.ResolveCancellationObservationInterval();
         _progressReportInterval = schedulerOptions.ProgressReportInterval;
+        _maxJobValueBytes = schedulerOptions.MaxJobValueBytes;
+        _serializationOptions = serviceProvider.GetService<JobsRequestSerializationOptions>()
+            ?? JobsRequestSerializationOptions.Default;
+        _lifecycleHook = serviceProvider.GetService<IJobsExecutionLifecycleHook>();
         _retryOptions = retryOptions ?? new JobsRetryOptions();
         _retryPipeline = new JobsRetryPipeline(functionRegistry, timeProvider, logger);
         _metrics = serviceProvider.GetService<JobsMetrics>() ?? JobsMetrics.Default;
@@ -428,31 +435,15 @@ internal sealed class JobsExecutionTaskHandler
             _ownerIdentity?.MembershipLostToken ?? CancellationToken.None
         ).Register(() => _SignalMembershipLoss(context, cancellationRegistration));
 
-        var jobFunctionContext = new JobContext
-        {
-            FunctionName = context.FunctionName,
-            ContractVersion = context.ContractVersion,
-            CorrelationId = context.CorrelationId,
-            CausationId = context.CausationId,
-            TenantId = context.TenantId,
-            Culture = context.Culture,
-            UICulture = context.UICulture,
-            Id = context.JobId,
-            Type = context.Type,
-            IsDue = isDue,
-            ScheduledFor = context.ExecutionTime,
-            RecoveredFromUtc = context.RecoveredFromUtc,
-            JoinPolicy = context.JoinPolicy,
-            // Observational: how late this run actually started. Clamped at zero because a run can be observed to
-            // start fractionally BEFORE its scheduled instant when the store's clock and this node's differ by a few
-            // milliseconds, and no consumer expects negative lateness. For a recovery run this measures from the
-            // first unaccounted-for missed instant, so it spans the unresolved outage rather than the dispatch delay.
-            Lateness = _Lateness(context.ExecutionTime, _timeProvider.GetUtcNow().UtcDateTime),
-        };
+        // Observational: how late this run actually started. Clamped at zero because a run can be observed to
+        // start fractionally BEFORE its scheduled instant when the store's clock and this node's differ by a few
+        // milliseconds, and no consumer expects negative lateness. For a recovery run this measures from the
+        // first unaccounted-for missed instant, so it spans the unresolved outage rather than the dispatch delay.
+        var queueLateness = _Lateness(context.ExecutionTime, _timeProvider.GetUtcNow().UtcDateTime);
 
         // A recovery run's lateness spans the outage, so it is kept apart from ordinary scheduling lag.
         _metrics.QueueLag(
-            jobFunctionContext.Lateness,
+            queueLateness,
             context.RecoveredFromUtc is not null ? JobsMetrics.TriggerRecovery
                 : runNow ? JobsMetrics.TriggerRunNow
                 : JobsMetrics.TriggerScheduled
@@ -468,7 +459,7 @@ internal sealed class JobsExecutionTaskHandler
             () => executionOwnsRegistration(),
             _logger
         );
-        jobFunctionContext.ProgressSink = progressReporter;
+        JobAttemptState? lastAttemptState = null;
 
         // #316 sliding lease: renew this job's lease on a cadence for the whole execution (every retry attempt and
         // backoff wait). A renewal affecting 0 rows means the lease was lost (reclaimed / owner changed /
@@ -546,6 +537,9 @@ internal sealed class JobsExecutionTaskHandler
             // A non-terminal exit (lease loss, host shutdown) leaves the row to recovery; its unwritten report is dropped.
             await progressReporter.StopAsync().ConfigureAwait(false);
             _cancellationRegistry.TryRemove(cancellationRegistration);
+            _lifecycleHook?.OnRetryDelayCompleted(context.JobId);
+            lastAttemptState?.Dispose();
+            lastAttemptState = null;
             cancellationTokenSource.Dispose();
             observationCts?.Dispose();
         }
@@ -1054,69 +1048,142 @@ internal sealed class JobsExecutionTaskHandler
                         canDefer,
                         async (retryCount, attemptToken) =>
                         {
-                            // Each attempt answers for itself: only the attempt that ends the pipeline sets it.
+                            if (retryCount > 0)
+                            {
+                                _lifecycleHook?.OnRetryDelayCompleted(context.JobId);
+                            }
+
+                            // Each attempt gets its own JobContext and JobAttemptState so a stale captured context
+                            // cannot write checkpoints or step results after the attempt ends.
                             success = false;
                             plannedRetryDelay = null;
-                            jobFunctionContext.RetryCount = retryCount;
+                            lastAttemptState?.Dispose();
+                            var attemptState = new JobAttemptState(
+                                context.JobId,
+                                context.Type,
+                                context.WorkflowId,
+                                context.ClaimGeneration,
+                                context.ResultName,
+                                context.ResultVersion,
+                                _maxJobValueBytes,
+                                (value, declaredType) =>
+                                    JobsValueSerialization.Serialize(
+                                        value,
+                                        declaredType,
+                                        _serializationOptions,
+                                        _maxJobValueBytes
+                                    ),
+                                onLeaseLost: () =>
+                                {
+                                    context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
+                                    _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                                }
+                            );
+                            lastAttemptState = attemptState;
+
+                            var attemptContext = new JobContext
+                            {
+                                FunctionName = context.FunctionName,
+                                ContractVersion = context.ContractVersion,
+                                CorrelationId = context.CorrelationId,
+                                CausationId = context.CausationId,
+                                TenantId = context.TenantId,
+                                Culture = context.Culture,
+                                UICulture = context.UICulture,
+                                Id = context.JobId,
+                                Type = context.Type,
+                                RetryCount = retryCount,
+                                IsDue = isDue,
+                                ScheduledFor = context.ExecutionTime,
+                                RecoveredFromUtc = context.RecoveredFromUtc,
+                                JoinPolicy = context.JoinPolicy,
+                                WorkflowId = context.WorkflowId,
+                                StepName = context.StepName,
+                                ResultName = context.ResultName,
+                                ResultVersion = context.ResultVersion,
+                                Lateness = queueLateness,
+                                ProgressSink = progressReporter,
+                                AttemptState = attemptState,
+                            };
+
                             jobActivity?.SetTag("headless.job.current_attempt", retryCount + 1);
                             handlerInvoked = true;
                             attemptStartedAt = _timeProvider.GetUtcNow().UtcDateTime;
                             await _OpenAttemptAsync(context, attemptStartedAt.Value, attemptToken)
                                 .ConfigureAwait(false);
                             stopWatch.Start();
-                            // The scope is part of the attempt: a scoped service can still fail its work when the
-                            // scope disposes (a unit of work that flushes on dispose), so the attempt succeeds only once
-                            // the scope has disposed. A failed dispose fails the attempt like any other failure.
-                            // The causal scopes wrap the service scope, so work a scoped service does when it
-                            // disposes (a unit of work that flushes an aggregate or an audit row) still joins the job.
-                            // The shared scope lets Messaging, domain events, and audit rows written by the job join
-                            // its correlation. A run with no stored correlation is its own root, as it is for the jobs
-                            // it schedules. The scheduler's trace id rides along because the run's own span starts a
-                            // new trace, so its log entries can still be found by the request that scheduled it.
-                            using var causalScope = JobCausalContext.Enter(jobFunctionContext);
-                            var runId = jobFunctionContext.Id.ToString("D");
-                            using var sharedCausalScope = CausalScope.Begin(
-                                jobFunctionContext.CorrelationId ?? runId,
-                                runId,
-                                JobTraceParent.GetTraceId(context.TraceParent)
-                            );
-                            await using (var scope = _serviceProvider.CreateAsyncScope())
+                            try
                             {
-                                jobFunctionContext.SetServiceScope(scope);
-                                if (_functionRegistry.Descriptors.TryGetValue(context.FunctionName, out var descriptor))
+                                // The scope is part of the attempt: a scoped service can still fail its work when the
+                                // scope disposes (a unit of work that flushes on dispose), so the attempt succeeds only once
+                                // the scope has disposed. A failed dispose fails the attempt like any other failure.
+                                // The causal scopes wrap the service scope, so work a scoped service does when it
+                                // disposes (a unit of work that flushes an aggregate or an audit row) still joins the job.
+                                // The shared scope lets Messaging, domain events, and audit rows written by the job join
+                                // its correlation. A run with no stored correlation is its own root, as it is for the jobs
+                                // it schedules. The scheduler's trace id rides along because the run's own span starts a
+                                // new trace, so its log entries can still be found by the request that scheduled it.
+                                using var causalScope = JobCausalContext.Enter(attemptContext);
+                                var runId = attemptContext.Id.ToString("D");
+                                using var sharedCausalScope = CausalScope.Begin(
+                                    attemptContext.CorrelationId ?? runId,
+                                    runId,
+                                    JobTraceParent.GetTraceId(context.TraceParent)
+                                );
+                                await using (var scope = _serviceProvider.CreateAsyncScope())
                                 {
-                                    Task terminal(CancellationToken token) =>
-                                        context.CachedDelegate(scope.ServiceProvider, jobFunctionContext, token);
-                                    await _functionRegistry
-                                        .Middleware.DispatchExecuteAsync(
-                                            new(
-                                                descriptor,
-                                                context,
-                                                jobFunctionContext,
-                                                retryCount,
-                                                scope.ServiceProvider
-                                            ),
-                                            terminal,
-                                            attemptToken
+                                    attemptContext.SetServiceScope(scope);
+                                    if (
+                                        _functionRegistry.Descriptors.TryGetValue(
+                                            context.FunctionName,
+                                            out var descriptor
                                         )
-                                        .ConfigureAwait(false);
-                                }
-                                else
-                                {
-                                    // Older generated assemblies can still supply a cached registration without descriptor
-                                    // metadata. Preserve tenant restoration even though this compatibility path cannot use
-                                    // execute middleware.
-                                    using (_EnterTenantScope(context))
-                                    using (_EnterCultureScope(context))
+                                    )
                                     {
-                                        await context
-                                            .CachedDelegate(scope.ServiceProvider, jobFunctionContext, attemptToken)
+                                        Task terminal(CancellationToken token) =>
+                                            context.CachedDelegate(scope.ServiceProvider, attemptContext, token);
+                                        await _functionRegistry
+                                            .Middleware.DispatchExecuteAsync(
+                                                new(
+                                                    descriptor,
+                                                    context,
+                                                    attemptContext,
+                                                    retryCount,
+                                                    scope.ServiceProvider
+                                                ),
+                                                terminal,
+                                                attemptToken
+                                            )
                                             .ConfigureAwait(false);
                                     }
+                                    else
+                                    {
+                                        // Older generated assemblies can still supply a cached registration without descriptor
+                                        // metadata. Preserve tenant restoration even though this compatibility path cannot use
+                                        // execute middleware.
+                                        using (_EnterTenantScope(context))
+                                        using (_EnterCultureScope(context))
+                                        {
+                                            await context
+                                                .CachedDelegate(scope.ServiceProvider, attemptContext, attemptToken)
+                                                .ConfigureAwait(false);
+                                        }
+                                    }
                                 }
-                            }
 
-                            success = true;
+                                // A fatal verdict recorded via JobContext.Fail or invalid SetResult survives even when
+                                // middleware catches the thrown exception and returns normally.
+                                if (attemptState.FatalVerdict is { } fatal)
+                                {
+                                    throw fatal.Exception;
+                                }
+
+                                success = true;
+                            }
+                            finally
+                            {
+                                await attemptState.InvalidateAsync().ConfigureAwait(false);
+                            }
                         },
                         async (retryCount, exception, retryDelay, retryToken) =>
                         {
@@ -1180,8 +1247,14 @@ internal sealed class JobsExecutionTaskHandler
                             {
                                 await _ObserveJobExceptionAsync(exception, context, retryToken).ConfigureAwait(false);
                             }
+
+                            if (retryDelay > TimeSpan.Zero)
+                            {
+                                _lifecycleHook?.OnRetryDelayStarted(context.JobId, retryDelay);
+                            }
                         },
-                        cancellationTokenSource.Token
+                        cancellationTokenSource.Token,
+                        isFatal: () => lastAttemptState?.FatalVerdict is not null
                     )
                     .ConfigureAwait(false);
             }
@@ -1262,54 +1335,72 @@ internal sealed class JobsExecutionTaskHandler
             }
             catch (TerminateExecutionException ex)
             {
-                if (!executionOwnsRegistration() || !await beginCompletionAsync().ConfigureAwait(false))
+                // A fatal verdict recorded on this attempt overrides a TerminateExecutionException thrown by
+                // middleware after catching the fatal failure.
+                if (lastAttemptState?.FatalVerdict is { } fatal)
                 {
+                    lastException = fatal.Exception;
+                    deferral = null;
+                }
+                else
+                {
+                    if (!executionOwnsRegistration() || !await beginCompletionAsync().ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
+                    var terminatedAt = _timeProvider.GetUtcNow();
+                    var terminateText = ex.InnerException?.Message ?? ex.Message;
+                    var terminateReason = JobExceptionText.ForStore(_textMasker?.Mask(terminateText) ?? terminateText);
+                    context
+                        .SetProperty(x => x.Status, ex.Status)
+                        .SetProperty(x => x.ExecutedAt, terminatedAt)
+                        .SetProperty(x => x.ElapsedTime, stopWatch.ElapsedMilliseconds)
+                        .SetProperty(
+                            x => x.AttemptEnd,
+                            attemptEnd(_AttemptOutcomeOf(ex.Status), terminatedAt, terminateReason)
+                        );
+
+                    if (
+                        ex.Status is JobStatus.Succeeded or JobStatus.DueDone
+                        && lastAttemptState?.BufferedResult is { } bufferedOnTerminate
+                    )
+                    {
+                        context.SetProperty(x => x.PendingStepResult, bufferedOnTerminate);
+                    }
+
+                    context.SetProperty(x => x.ExceptionDetails, terminateReason);
+                    jobActivity?.SetTag("headless.job.skip.reason", JobExceptionText.ForTag(terminateReason));
+
+                    // Add skip tags to activity
+                    jobActivity?.SetTag("headless.job.final_status", context.Status.ToString());
+
+                    // Log job skipped
+                    _jobsInstrumentation.LogJobSkipped(context.JobId, context.FunctionName, ex.Message);
+                    var terminatedDuration = handlerInvoked ? stopWatch.Elapsed : (TimeSpan?)null;
+
+                    // Terminal-status write must persist even on graceful host-stop (cancellationToken already cancelled)
+                    // or lease-loss; the WhereOwnedBy completion fence already prevents clobbering a sweep's result.
+                    var terminateAffected = await _internalJobsManager
+                        .UpdateTickerAsync(context, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    _RecordTerminalWrite(
+                        context,
+                        terminateAffected,
+                        context.Status,
+                        ex.InnerException ?? ex,
+                        terminatedDuration
+                    );
+                    if (terminateAffected == 0)
+                    {
+                        // Fenced terminal write — this terminal status was not persisted (the row was reclaimed).
+                        // Flag lease loss so the child-processing guard leaves children for reclaim.
+                        context.MarkLeaseLost(JobsLeaseLossReason.CompletionRejected);
+                    }
+
+                    // Clean up and exit early on termination
                     return;
                 }
-
-                var terminatedAt = _timeProvider.GetUtcNow();
-                var terminateText = ex.InnerException?.Message ?? ex.Message;
-                var terminateReason = JobExceptionText.ForStore(_textMasker?.Mask(terminateText) ?? terminateText);
-                context
-                    .SetProperty(x => x.Status, ex.Status)
-                    .SetProperty(x => x.ExecutedAt, terminatedAt)
-                    .SetProperty(x => x.ElapsedTime, stopWatch.ElapsedMilliseconds)
-                    .SetProperty(
-                        x => x.AttemptEnd,
-                        attemptEnd(_AttemptOutcomeOf(ex.Status), terminatedAt, terminateReason)
-                    );
-
-                context.SetProperty(x => x.ExceptionDetails, terminateReason);
-                jobActivity?.SetTag("headless.job.skip.reason", JobExceptionText.ForTag(terminateReason));
-
-                // Add skip tags to activity
-                jobActivity?.SetTag("headless.job.final_status", context.Status.ToString());
-
-                // Log job skipped
-                _jobsInstrumentation.LogJobSkipped(context.JobId, context.FunctionName, ex.Message);
-                var terminatedDuration = handlerInvoked ? stopWatch.Elapsed : (TimeSpan?)null;
-
-                // Terminal-status write must persist even on graceful host-stop (cancellationToken already cancelled)
-                // or lease-loss; the WhereOwnedBy completion fence already prevents clobbering a sweep's result.
-                var terminateAffected = await _internalJobsManager
-                    .UpdateTickerAsync(context, CancellationToken.None)
-                    .ConfigureAwait(false);
-                _RecordTerminalWrite(
-                    context,
-                    terminateAffected,
-                    context.Status,
-                    ex.InnerException ?? ex,
-                    terminatedDuration
-                );
-                if (terminateAffected == 0)
-                {
-                    // Fenced terminal write — this terminal status was not persisted (the row was reclaimed).
-                    // Flag lease loss so the child-processing guard leaves children for reclaim.
-                    context.MarkLeaseLost(JobsLeaseLossReason.CompletionRejected);
-                }
-
-                // Clean up and exit early on termination
-                return;
             }
             catch (Exception ex)
             {
@@ -1366,6 +1457,11 @@ internal sealed class JobsExecutionTaskHandler
                     .SetProperty(x => x.Status, isDue ? JobStatus.DueDone : JobStatus.Succeeded)
                     .SetProperty(x => x.AttemptEnd, attemptEnd(JobAttemptOutcome.Succeeded, completedAt));
 
+                if (lastAttemptState?.BufferedResult is { } pendingStepResult)
+                {
+                    context.SetProperty(x => x.PendingStepResult, pendingStepResult);
+                }
+
                 // Add success tags to activity
                 jobActivity?.SetTag("headless.job.final_status", context.Status.ToString());
                 jobActivity?.SetTag("headless.job.final_retry.count", context.RetryCount);
@@ -1399,8 +1495,55 @@ internal sealed class JobsExecutionTaskHandler
             }
             else if (lastException != null)
             {
-                var failedDetails = ExceptionDetailClassForSerialization.Serialize(lastException, _textMasker);
-                var failedFingerprint = FailureFingerprint.Compute(lastException);
+                var fatalVerdict = lastAttemptState?.FatalVerdict;
+
+                // Accepted durable cancellation takes precedence over JobContext.Fail / fatal verdicts even when the
+                // handler threw JobFailedException instead of OperationCanceledException. Ordinary handler failures
+                // still keep their natural Failed status under the cooperative cancellation contract.
+                if (
+                    fatalVerdict is not null
+                    && cancellationRegistration.Cause == JobsExecutionCancellationCause.DurableCancellation
+                )
+                {
+                    var cancelledDetails = ExceptionDetailClassForSerialization.Serialize(
+                        fatalVerdict.Exception,
+                        _textMasker
+                    );
+                    context
+                        .SetProperty(x => x.Status, JobStatus.Cancelled)
+                        .SetProperty(x => x.ExceptionDetails, cancelledDetails)
+                        .SetProperty(
+                            x => x.AttemptEnd,
+                            attemptEnd(JobAttemptOutcome.Cancelled, completedAt, cancelledDetails)
+                        );
+                    jobActivity?.SetTag("headless.job.final_status", context.Status.ToString());
+                    _jobsInstrumentation.LogJobCancelled(
+                        context.JobId,
+                        context.FunctionName,
+                        "Durable cancellation requested"
+                    );
+                    var cancelAffected = await _internalJobsManager
+                        .UpdateTickerAsync(context, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    _RecordTerminalWrite(
+                        context,
+                        cancelAffected,
+                        JobStatus.Cancelled,
+                        error: null,
+                        handlerInvoked ? stopWatch.Elapsed : null
+                    );
+                    if (cancelAffected == 0)
+                    {
+                        context.MarkLeaseLost(JobsLeaseLossReason.CompletionRejected);
+                    }
+
+                    return;
+                }
+
+                var failureException = fatalVerdict?.Exception ?? lastException;
+                var failedDetails = ExceptionDetailClassForSerialization.Serialize(failureException, _textMasker);
+                var failedFingerprint = fatalVerdict?.FailureFingerprint
+                    ?? FailureFingerprint.Compute(failureException);
                 context
                     .SetProperty(x => x.Status, JobStatus.Failed)
                     .SetProperty(x => x.ExceptionDetails, failedDetails)
@@ -1413,13 +1556,13 @@ internal sealed class JobsExecutionTaskHandler
                 // Add failure tags to activity
                 jobActivity?.SetTag("headless.job.final_status", context.Status.ToString());
                 jobActivity?.SetTag("headless.job.final_retry.count", context.RetryCount);
-                jobActivity?.SetTag("exception.type", lastException.GetType().Name);
+                jobActivity?.SetTag("exception.type", failureException.GetType().Name);
 
                 // Log job failed
                 _jobsInstrumentation.LogJobFailed(
                     context.JobId,
                     context.FunctionName,
-                    lastException,
+                    failureException,
                     context.RetryCount
                 );
                 _jobsInstrumentation.LogJobCompleted(
@@ -1429,14 +1572,37 @@ internal sealed class JobsExecutionTaskHandler
                     success: false
                 );
                 // Terminal-status write must persist regardless of host-stop/lease-loss (completion fence guards it).
+                // For fatal verdicts (JobContext.Fail / invalid step output), any time job—including standalone jobs—
+                // yields to accepted durable cancellation rather than overwriting a cancel request with Failed.
+                if (fatalVerdict is not null)
+                {
+                    context.RequireNotCancelRequested = context.Type == JobType.TimeJob;
+                }
+
                 var affected = await _internalJobsManager
                     .UpdateTickerAsync(context, CancellationToken.None)
                     .ConfigureAwait(false);
+                if (affected == 0 && context.RequireNotCancelRequested)
+                {
+                    var settledCancelled = await _TrySettleRefusedWriteAsCancelledAsync(
+                            context,
+                            "Durable cancellation requested before fatal failure write.",
+                            jobActivity,
+                            stopRenewalAsync
+                        )
+                        .ConfigureAwait(false);
+                    if (settledCancelled)
+                    {
+                        return;
+                    }
+                }
+
+                context.RequireNotCancelRequested = false;
                 _RecordTerminalWrite(
                     context,
                     affected,
                     JobStatus.Failed,
-                    lastException,
+                    failureException,
                     handlerInvoked ? stopWatch.Elapsed : null
                 );
                 if (affected > 0)
@@ -1451,7 +1617,7 @@ internal sealed class JobsExecutionTaskHandler
                     using (_EnterTenantScope(context))
                     using (_EnterCultureScope(context))
                     {
-                        await _ObserveJobExceptionAsync(lastException, context, cancellationToken)
+                        await _ObserveJobExceptionAsync(failureException, context, cancellationToken)
                             .ConfigureAwait(false);
                     }
 
@@ -1461,7 +1627,8 @@ internal sealed class JobsExecutionTaskHandler
                     using (_EnterTenantScope(context))
                     using (_EnterCultureScope(context))
                     {
-                        await _InvokeOnExhaustedAsync(context, lastException, cancellationToken).ConfigureAwait(false);
+                        await _InvokeOnExhaustedAsync(context, failureException, cancellationToken)
+                            .ConfigureAwait(false);
                     }
                 }
                 else

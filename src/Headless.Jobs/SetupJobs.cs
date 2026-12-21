@@ -197,6 +197,14 @@ public static class SetupJobs
             schedulerOptionsBuilder.MaxFanOutWidth >= 1,
             "SchedulerOptionsBuilder.MaxFanOutWidth must be at least 1."
         );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxWorkflowNodes >= 1,
+            "SchedulerOptionsBuilder.MaxWorkflowNodes must be at least 1."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxJobValueBytes >= 1,
+            "JobsOptionsBuilder.SetMaxJobValueBytes must be at least 1 byte."
+        );
         var retryOptions = optionInstance.RetryOptions;
         services.Configure<JobsRetryOptions, JobsRetryOptionsValidator>(configured =>
         {

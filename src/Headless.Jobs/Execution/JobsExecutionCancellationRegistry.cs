@@ -51,6 +51,15 @@ internal sealed class JobsExecutionCancellationRegistry
     public bool TrySignalLeaseLoss(JobsExecutionCancellationRegistration registration) =>
         _TrySignal(registration, JobsExecutionCancellationCause.LeaseLost);
 
+    public bool TrySignalLeaseLossByJobId(Guid jobId)
+    {
+        lock (_mutationLock)
+        {
+            return _registrations.TryGetValue(jobId, out var registration)
+                && registration.TrySignal(JobsExecutionCancellationCause.LeaseLost);
+        }
+    }
+
     private bool _TrySignal(JobsExecutionCancellationRegistration registration, JobsExecutionCancellationCause cause)
     {
         lock (_mutationLock)

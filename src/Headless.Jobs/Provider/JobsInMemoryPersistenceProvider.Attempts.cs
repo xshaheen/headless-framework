@@ -296,7 +296,35 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             return false;
         }
 
+        lock (_keyedOperations)
+        {
+            _RemoveAllOwnerValuesLocked(JobValueOwnerKind.CronJobOccurrence, occurrenceId);
+        }
+
         _RemoveAttempts(_occurrenceAttempts, occurrenceId);
+        return true;
+    }
+
+    private bool _TryRemoveOccurrence(KeyValuePair<Guid, CronJobOccurrenceEntity<TCronJob>> expected)
+    {
+        if (
+            !_TryRemoveSlotRow(
+                _cronOccurrences,
+                _cronOccurrenceSlotCandidates,
+                expected,
+                _IsSlotCandidate(expected.Value)
+            )
+        )
+        {
+            return false;
+        }
+
+        lock (_keyedOperations)
+        {
+            _RemoveAllOwnerValuesLocked(JobValueOwnerKind.CronJobOccurrence, expected.Key);
+        }
+
+        _RemoveAttempts(_occurrenceAttempts, expected.Key);
         return true;
     }
 }

@@ -234,6 +234,19 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
         return this;
     }
 
+    /// <summary>
+    /// Sets the maximum uncompressed UTF-8 JSON size in bytes for any single workflow step result or per-job checkpoint.
+    /// Defaults to 64 KiB (<c>65536</c> bytes).
+    /// </summary>
+    /// <param name="maxBytes">Positive maximum size in bytes before optional compression.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> is not positive.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetMaxJobValueBytes(int maxBytes)
+    {
+        SchedulerOptions.MaxJobValueBytes = Argument.IsPositive(maxBytes);
+        return this;
+    }
+
     /// <summary>The <c>DefaultFailurePolicy</c> authored so far, captured when <c>AddHeadlessJobs</c> returns.</summary>
     internal FailurePolicyDefinition? FreezeDefaultFailurePolicy() => _defaultFailurePolicy;
 
@@ -901,6 +914,22 @@ public sealed class SchedulerOptionsBuilder
     /// Defaults to <see cref="DefaultMaxFanOutWidth"/>.
     /// </summary>
     public int MaxFanOutWidth { get; set; } = DefaultMaxFanOutWidth;
+
+    /// <summary>The default value for <see cref="MaxWorkflowNodes"/> (512).</summary>
+    public const int DefaultMaxWorkflowNodes = JobValueLimits.DefaultMaxWorkflowNodes;
+
+    /// <summary>
+    /// The maximum total number of step nodes allowed in a single enqueued <see cref="JobWorkflow"/>. Enforced before
+    /// entity allocation and payload serialization. Must be at least <c>1</c>. Defaults to
+    /// <see cref="DefaultMaxWorkflowNodes"/>.
+    /// </summary>
+    public int MaxWorkflowNodes { get; set; } = DefaultMaxWorkflowNodes;
+
+    /// <summary>
+    /// Maximum uncompressed UTF-8 JSON size in bytes for any single step result or checkpoint. Defaults to 64 KiB
+    /// (<c>65536</c> bytes). Configured through <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetMaxJobValueBytes"/>.
+    /// </summary>
+    internal int MaxJobValueBytes { get; set; } = JobValueLimits.DefaultMaxJobValueBytes;
 
     /// <summary>
     /// Configured workflow retention duration in whole seconds stamped on workflows enqueued by this host, or
