@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Headless.Api;
 using Headless.Api.Resources;
@@ -34,6 +36,13 @@ namespace Headless.OpenApi;
 /// </remarks>
 internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
 {
+    // Resolved component schema ids per document generation so subsequent operations reuse the registered component
+    // reference directly instead of rebuilding and discarding the schema tree through every schema transformer.
+    private static readonly ConditionalWeakTable<
+        OpenApiDocument,
+        ConcurrentDictionary<Type, string>
+    > _ResolvedSchemaIds = [];
+
     public async Task TransformAsync(
         OpenApiOperation operation,
         OpenApiOperationTransformerContext context,
@@ -95,15 +104,41 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
             return;
         }
 
-        IOpenApiSchema schema = await context.GetOrCreateSchemaAsync(
-            problem.SchemaType,
-            parameterDescription: null,
-            cancellationToken
-        );
+        IOpenApiSchema schema;
 
         if (context.Document is { } document)
         {
-            schema = OpenApiSchemaComponents.Resolve(document, schema);
+            var resolvedIds = _ResolvedSchemaIds.GetOrCreateValue(document);
+
+            if (
+                resolvedIds.TryGetValue(problem.SchemaType, out var schemaId)
+                && document.Components?.Schemas?.ContainsKey(schemaId) == true
+            )
+            {
+                schema = new OpenApiSchemaReference(schemaId, document);
+            }
+            else
+            {
+                schema = await context.GetOrCreateSchemaAsync(
+                    problem.SchemaType,
+                    parameterDescription: null,
+                    cancellationToken
+                );
+                schema = OpenApiSchemaComponents.Resolve(document, schema);
+
+                if (schema is OpenApiSchemaReference { Reference.Id: { Length: > 0 } resolvedId })
+                {
+                    resolvedIds[problem.SchemaType] = resolvedId;
+                }
+            }
+        }
+        else
+        {
+            schema = await context.GetOrCreateSchemaAsync(
+                problem.SchemaType,
+                parameterDescription: null,
+                cancellationToken
+            );
         }
 
         content.TryAdd(ContentTypes.Applications.ProblemJson, new OpenApiMediaType());

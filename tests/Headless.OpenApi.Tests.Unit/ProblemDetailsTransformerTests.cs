@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using Headless.OpenApi;
 using Headless.Testing.Tests;
@@ -291,6 +292,68 @@ public sealed class ProblemDetailsTransformerTests : TestBase
         var notFound = responses["404"]!["content"]!["application/problem+json"]!;
         ((string?)notFound["schema"]!["$ref"]).Should().Be("#/components/schemas/EntityNotFoundProblemDetails");
         notFound["example"].Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_build_each_problem_component_schema_once_per_document_generation()
+    {
+        var counts = new ConcurrentDictionary<Type, int>();
+
+        var documents = await OpenApiTestHost.GetDocumentsAsync(
+            builder =>
+            {
+                void Configure(Microsoft.AspNetCore.OpenApi.OpenApiOptions options) =>
+                    options.AddSchemaTransformer(
+                        (_, context, _) =>
+                        {
+                            counts.AddOrUpdate(context.JsonTypeInfo.Type, 1, static (_, count) => count + 1);
+                            return Task.CompletedTask;
+                        }
+                    );
+
+                builder.Services.AddHeadlessOpenApi("v1", Configure);
+                builder.Services.AddHeadlessOpenApi("v2", Configure);
+            },
+            app =>
+            {
+                for (var i = 1; i <= 4; i++)
+                {
+                    app.MapGet($"/items/{i}", () => TypedResults.NoContent())
+                        .ProducesProblem(StatusCodes.Status400BadRequest)
+                        .ProducesProblem(StatusCodes.Status404NotFound)
+                        .AllowAnonymous();
+                }
+            },
+            ["v1", "v2"],
+            AbortToken
+        );
+
+        foreach (var (name, document) in documents)
+        {
+            document.ShouldBeValidOpenApi($"problem component caching ({name})");
+            document.Schema("EntityNotFoundProblemDetails").Should().NotBeNull();
+            document.Schema("BadRequestProblemDetails").Should().NotBeNull();
+            document.Schema("HeadlessProblemDetails").Should().NotBeNull();
+
+            for (var i = 1; i <= 4; i++)
+            {
+                var responses = document.Operation($"/items/{i}", "get")["responses"]!;
+                ((string?)responses["404"]!["content"]!["application/problem+json"]!["schema"]!["$ref"])
+                    .Should()
+                    .Be("#/components/schemas/EntityNotFoundProblemDetails");
+                ((string?)responses["4XX"]!["content"]!["application/problem+json"]!["schema"]!["$ref"])
+                    .Should()
+                    .Be("#/components/schemas/HeadlessProblemDetails");
+                ((string?)responses["5XX"]!["content"]!["application/problem+json"]!["schema"]!["$ref"])
+                    .Should()
+                    .Be("#/components/schemas/HeadlessProblemDetails");
+            }
+        }
+
+        // One schema build per document generation (2 documents total), regardless of the 4 operations and 2 ranges.
+        counts[typeof(EntityNotFoundProblemDetails)].Should().Be(2);
+        counts[typeof(BadRequestProblemDetails)].Should().Be(2);
+        counts[typeof(HeadlessProblemDetails)].Should().Be(2);
     }
 }
 
