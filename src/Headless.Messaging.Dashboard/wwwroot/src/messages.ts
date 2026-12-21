@@ -66,6 +66,10 @@ export interface MessageDetail {
   exceptionInfo?: string
   /** The correlation id, served beside the headers so a user who may not read them can still open its trace. */
   correlationId?: string
+  /** The formatting culture, served beside the headers so a user who may not read them can still inspect it. */
+  culture?: string
+  /** The UI culture, served beside the headers so a user who may not read them can still inspect it. */
+  uiCulture?: string
   /** Whether the server withheld the headers and body because the user may not read payloads. */
   payloadWithheld?: boolean
   /**

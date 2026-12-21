@@ -475,6 +475,8 @@ export function RunFields({ run }: { run: Run }) {
           value={run.contractVersion ? <Mono>{run.contractVersion}</Mono> : undefined}
         />
         <Optional label="Tenant" value={run.tenantId ? <Mono>{run.tenantId}</Mono> : undefined} />
+        <Optional label="Culture" value={run.culture ? <Mono>{run.culture}</Mono> : undefined} />
+        <Optional label="UI culture" value={run.uiCulture ? <Mono>{run.uiCulture}</Mono> : undefined} />
         {/* Shown with no id too, so the operator sees why there is no trace to open. */}
         <GridField label="Correlation" span={2}>
           {correlationId ? <Mono>{correlationId}</Mono> : 'Not recorded'}

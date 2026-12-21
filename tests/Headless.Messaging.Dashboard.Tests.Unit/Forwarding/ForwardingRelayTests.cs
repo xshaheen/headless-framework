@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Text;
 using Headless.Dashboard;
+using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -289,7 +290,12 @@ public sealed class ForwardingRelayTests : TestBase
         // when
         var kept = NodeRelayFilter.WithholdPayload(
             Encoding.UTF8.GetBytes(
-                $"{{\"row\":{_RowJson("node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f")},\"headers\":{{\"a\":\"b\"}},\"content\":\"x\",\"correlationId\":\"corr-9\"}}"
+                $"{{\"row\":{_RowJson("node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f")},\"headers\":{{\"a\":\"b\"}},\"content\":\"x\",\"correlationId\":\"corr-9\",\"culture\":\"fr-FR\",\"uiCulture\":\"ar-EG\"}}"
+            )
+        );
+        var fromOlderHeaders = NodeRelayFilter.WithholdPayload(
+            Encoding.UTF8.GetBytes(
+                $"{{\"row\":{_RowJson("node-b~primary~0192f3c1-7a1b-7c3d-9e4f-0a1b2c3d4e5f")},\"headers\":{{\"{Headers.Culture}\":\"de-DE\",\"{Headers.UICulture}\":\"en-US\"}},\"content\":\"x\"}}"
             )
         );
         var headerless = NodeRelayFilter.WithholdPayload(
@@ -303,10 +309,18 @@ public sealed class ForwardingRelayTests : TestBase
         // then
         using var detail = JsonDocument.Parse(kept!);
         detail.RootElement.GetProperty("correlationId").GetString().Should().Be("corr-9");
+        detail.RootElement.GetProperty("culture").GetString().Should().Be("fr-FR");
+        detail.RootElement.GetProperty("uiCulture").GetString().Should().Be("ar-EG");
         detail.RootElement.GetProperty("headers").EnumerateObject().Should().BeEmpty();
         detail.RootElement.GetProperty("content").GetString().Should().BeEmpty();
+        using var older = JsonDocument.Parse(fromOlderHeaders!);
+        older.RootElement.GetProperty("culture").GetString().Should().Be("de-DE");
+        older.RootElement.GetProperty("uiCulture").GetString().Should().Be("en-US");
+        older.RootElement.GetProperty("headers").EnumerateObject().Should().BeEmpty();
         using var withoutHeaders = JsonDocument.Parse(headerless!);
         withoutHeaders.RootElement.GetProperty("payloadWithheld").GetBoolean().Should().BeTrue();
+        withoutHeaders.RootElement.TryGetProperty("culture", out _).Should().BeFalse();
+        withoutHeaders.RootElement.TryGetProperty("uiCulture", out _).Should().BeFalse();
         notDetail.Should().BeNull();
         notJson.Should().BeNull();
     }

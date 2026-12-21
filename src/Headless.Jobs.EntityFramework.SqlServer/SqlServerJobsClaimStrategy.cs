@@ -581,13 +581,13 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                     ({mapping.Id}, {mapping.Status}, {mapping.ExecutionTime}, {mapping.CronJobId},
                      {mapping.OnNodeDeath}, {mapping.ElapsedTime}, {mapping.RetryCount},
                      {mapping.CreatedAt}, {mapping.UpdatedAt}, {mapping.Disposition},
-                     {mapping.Function}, {mapping.ContractVersion}, {mapping.Request}, {mapping.CorrelationId}, {mapping.CausationId})
+                     {mapping.Function}, {mapping.ContractVersion}, {mapping.Request}, {mapping.CorrelationId}, {mapping.CausationId}, {mapping.Culture}, {mapping.UICulture})
                 OUTPUT inserted.{mapping.Id}
                 SELECT
                     @id, @status, @executionTime, @cronJobId,
                     @onNodeDeath, @elapsedTime, @retryCount,
                     {SqlDialectTokens.Now}, {SqlDialectTokens.Now}, @disposition,
-                    @function, @contractVersion, @request, @correlationId, @causationId
+                    @function, @contractVersion, @request, @correlationId, @causationId, @culture, @uiCulture
                 WHERE NOT EXISTS (
                     SELECT 1
                     FROM {mapping.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
@@ -622,6 +622,12 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             {
                 Value = (object?)snapshot.CausationId ?? DBNull.Value,
             }
+        );
+        command.Parameters.Add(
+            new SqlParameter("culture", SqlDbType.NVarChar) { Value = (object?)snapshot.Culture ?? DBNull.Value }
+        );
+        command.Parameters.Add(
+            new SqlParameter("uiCulture", SqlDbType.NVarChar) { Value = (object?)snapshot.UICulture ?? DBNull.Value }
         );
         command.Parameters.Add(new SqlParameter("status", lease ? nameof(JobStatus.Queued) : nameof(JobStatus.Idle)));
         // A row that ACCOUNTS for the instant blocks the insert — every live status, every terminal status,

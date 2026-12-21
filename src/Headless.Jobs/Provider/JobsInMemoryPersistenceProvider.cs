@@ -2442,6 +2442,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private void _KeepStoredStateAndRelease(TTimeJob job, TTimeJob stored, DateTimeOffset now)
     {
         job.TenantId = stored.TenantId;
+        job.Culture = stored.Culture;
+        job.UICulture = stored.UICulture;
         job.CorrelationId = stored.CorrelationId;
         job.CausationId = stored.CausationId;
         job.TraceParent = stored.TraceParent;
@@ -2883,58 +2885,64 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         }
 
                         var updated = _CloneCronJob(current);
-                        updated.Expression = entry.Expression;
-                        updated.TimeZoneId = entry.TimeZoneId;
-
-                        if (JobsSeedId.IsRetiredMarkerOf(current.InitIdentifier, entry.Marker))
-                        {
-                            updated.InitIdentifier = entry.Marker;
-                            updated.IsPaused = false;
-                        }
-
-                        if (JobsSeedDrift.PayloadDiffers(current, entry))
-                        {
-                            // The payload and its version are rewritten together, so the stored bytes are never
-                            // labelled with a version they were not written under.
-                            updated.Function = entry.Function;
-                            updated.Request = entry.Request?.ToArray() ?? [];
-                            updated.ContractVersion = entry.ContractVersion;
-                        }
-
-                        updated.ScheduleRevision++;
+                        updated.Culture = entry.Culture;
+                        updated.UICulture = entry.UICulture;
                         updated.UpdatedAt = now;
                         updated.ChangedAt = _NextChangeMarker();
 
-                        // The stored projection was derived under the OLD expression. Reset the position to
-                        // the uninitialized sentinel so the next wake re-derives it by the creation rule under
-                        // the new expression — matching the relational provider's migrate path.
-                        updated.ReconciledThroughUtc = default;
-                        updated.NextDueUtc = default;
-                        updated.EvaluationFingerprint = entry.EvaluationFingerprint;
-                        updated.FingerprintFailureCount = 0;
-                        updated.FingerprintRetryAfterUtc = null;
-
-                        foreach (var pair in _cronOccurrences.Where(x => x.Value.CronJobId == entry.Id).ToArray())
+                        if (JobsSeedDrift.RequiresScheduleReset(current, entry))
                         {
-                            if (pair.Value.Status is not (JobStatus.Idle or JobStatus.Queued))
+                            updated.Expression = entry.Expression;
+                            updated.TimeZoneId = entry.TimeZoneId;
+
+                            if (JobsSeedId.IsRetiredMarkerOf(current.InitIdentifier, entry.Marker))
                             {
-                                continue;
+                                updated.InitIdentifier = entry.Marker;
+                                updated.IsPaused = false;
                             }
 
-                            var skipped = _CloneCronOccurrence(pair.Value);
-                            skipped.Status = JobStatus.Skipped;
-                            skipped.ExecutedAt = now;
-                            skipped.UpdatedAt = now;
-                            skipped.ChangedAt = _NextChangeMarker();
-                            skipped.SkippedReason = "Cron definition updated";
-                            // KTD1a: THE producer that owes a re-fire. Seeding retires the old-expression rows
-                            // without creating a replacement and resets the projection to be re-derived, so the
-                            // instant is unaccounted for and must be materializable again. The runtime edit path
-                            // writes the identical SkippedReason but stamps Superseded, which is exactly why the
-                            // accounting rule reads this column and never that string.
-                            skipped.Disposition = CronOccurrenceDisposition.ReplacementOwed;
-                            skipped.Lease = _Revoked(skipped.Lease);
-                            _SetCronOccurrence(pair.Key, skipped);
+                            if (JobsSeedDrift.PayloadDiffers(current, entry))
+                            {
+                                // The payload and its version are rewritten together, so the stored bytes are never
+                                // labelled with a version they were not written under.
+                                updated.Function = entry.Function;
+                                updated.Request = entry.Request?.ToArray() ?? [];
+                                updated.ContractVersion = entry.ContractVersion;
+                            }
+
+                            updated.ScheduleRevision++;
+
+                            // The stored projection was derived under the OLD expression. Reset the position to
+                            // the uninitialized sentinel so the next wake re-derives it by the creation rule under
+                            // the new expression — matching the relational provider's migrate path.
+                            updated.ReconciledThroughUtc = default;
+                            updated.NextDueUtc = default;
+                            updated.EvaluationFingerprint = entry.EvaluationFingerprint;
+                            updated.FingerprintFailureCount = 0;
+                            updated.FingerprintRetryAfterUtc = null;
+
+                            foreach (var pair in _cronOccurrences.Where(x => x.Value.CronJobId == entry.Id).ToArray())
+                            {
+                                if (pair.Value.Status is not (JobStatus.Idle or JobStatus.Queued))
+                                {
+                                    continue;
+                                }
+
+                                var skipped = _CloneCronOccurrence(pair.Value);
+                                skipped.Status = JobStatus.Skipped;
+                                skipped.ExecutedAt = now;
+                                skipped.UpdatedAt = now;
+                                skipped.ChangedAt = _NextChangeMarker();
+                                skipped.SkippedReason = "Cron definition updated";
+                                // KTD1a: THE producer that owes a re-fire. Seeding retires the old-expression rows
+                                // without creating a replacement and resets the projection to be re-derived, so the
+                                // instant is unaccounted for and must be materializable again. The runtime edit path
+                                // writes the identical SkippedReason but stamps Superseded, which is exactly why the
+                                // accounting rule reads this column and never that string.
+                                skipped.Disposition = CronOccurrenceDisposition.ReplacementOwed;
+                                skipped.Lease = _Revoked(skipped.Lease);
+                                _SetCronOccurrence(pair.Key, skipped);
+                            }
                         }
 
                         _SetCronJob(updated);
@@ -2951,6 +2959,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 ContractVersion = entry.ContractVersion,
                 Expression = entry.Expression,
                 TimeZoneId = entry.TimeZoneId,
+                Culture = entry.Culture,
+                UICulture = entry.UICulture,
                 InitIdentifier = entry.Marker,
                 CreatedAt = now,
                 UpdatedAt = now,
@@ -5257,6 +5267,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             Retries = job.Retries,
             RetryCount = job.RetryCount,
             TenantId = job.TenantId,
+            Culture = job.Culture,
+            UICulture = job.UICulture,
             RetryIntervals = job.RetryIntervals,
             CreatedAt = job.CreatedAt,
             UpdatedAt = job.UpdatedAt,
@@ -5310,6 +5322,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 Retries = ch.Retries,
                 RetryCount = ch.RetryCount,
                 TenantId = ch.TenantId,
+                Culture = ch.Culture,
+                UICulture = ch.UICulture,
                 RetryIntervals = ch.RetryIntervals,
                 CreatedAt = ch.CreatedAt,
                 UpdatedAt = ch.UpdatedAt,
@@ -5556,6 +5570,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             Retries = job.Retries,
             RetryCount = job.RetryCount,
             TenantId = job.TenantId,
+            Culture = job.Culture,
+            UICulture = job.UICulture,
             ExecutionTime = job.ExecutionTime,
             InitIdentifier = job.InitIdentifier,
             Lease = job.Lease,
@@ -5598,6 +5614,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             CausationId = occurrence.CausationId,
             TraceParent = occurrence.TraceParent,
             TenantId = occurrence.TenantId,
+            Culture = occurrence.Culture,
+            UICulture = occurrence.UICulture,
             CronJob = occurrence.CronJob,
             CronJobId = occurrence.CronJobId,
             Status = occurrence.Status,

@@ -921,6 +921,20 @@ public sealed class SchedulerOptionsBuilder
     public bool UseStorageLock { get; internal set; }
 
     /// <summary>
+    /// Gets or sets whether scheduling a one-shot job captures the ambient
+    /// <see cref="System.Globalization.CultureInfo.CurrentCulture"/> and
+    /// <see cref="System.Globalization.CultureInfo.CurrentUICulture"/> when no explicit culture override is supplied.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    /// <remarks>
+    /// Setting this to <see langword="false"/> disables automatic ambient capture at schedule time; explicit
+    /// <see cref="JobOptions.Culture"/> / <see cref="JobOptions.UICulture"/> overrides still apply, and jobs carrying
+    /// stored culture tags are still restored when executed. Cron definitions never capture ambient culture regardless
+    /// of this setting.
+    /// </remarks>
+    public bool PropagateCulture { get; set; } = true;
+
+    /// <summary>
     /// Resolves the effective lease-renewal cadence (#316): an explicit <see cref="LeaseRenewalInterval"/> when
     /// set, otherwise the derived ≈ <see cref="LeaseDuration"/> / 3. Validates an explicit value — it must be
     /// positive and strictly less than <see cref="LeaseDuration"/>, so a renewal always lands before the lease

@@ -18,6 +18,18 @@ public sealed record RecurringJobOptions
     /// <summary>Optional IANA timezone identifier. A <see langword="null"/> value uses the scheduler-global timezone.</summary>
     public string? TimeZoneId { get; init; }
 
+    /// <summary>
+    /// Optional explicit formatting culture tag (<c>CultureInfo.CurrentCulture</c>) captured by each materialized
+    /// occurrence. When set with <see cref="UICulture"/> omitted, both formatting and UI culture use this value.
+    /// Recurring definitions never capture ambient culture.
+    /// </summary>
+    public string? Culture { get; init; }
+
+    /// <summary>
+    /// Optional explicit UI culture tag (<c>CultureInfo.CurrentUICulture</c>) captured by each materialized occurrence.
+    /// </summary>
+    public string? UICulture { get; init; }
+
     /// <summary>Optional human-readable description displayed by operational tooling.</summary>
     public string? Description { get; init; }
 

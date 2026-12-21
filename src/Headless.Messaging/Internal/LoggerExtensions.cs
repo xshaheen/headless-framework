@@ -1449,4 +1449,12 @@ internal static partial class LoggerExtensions
         string consumer,
         int count
     );
+
+    [LoggerMessage(
+        EventId = 4160,
+        EventName = "CultureHeaderRejected",
+        Level = LogLevel.Warning,
+        Message = "Message header '{HeaderName}' carries an invalid culture tag '{CultureTag}'; leaving host default culture unchanged."
+    )]
+    internal static partial void CultureHeaderRejected(this ILogger logger, string headerName, string cultureTag);
 }

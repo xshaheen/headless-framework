@@ -38,6 +38,8 @@ internal static class MappingExtensions
             ContractVersion = e.ContractVersion,
             CorrelationId = e.CorrelationId,
             CausationId = e.CausationId,
+            Culture = e.Culture,
+            UICulture = e.UICulture,
             TimeZoneId = e.TimeZoneId,
             IsPaused = e.IsPaused,
             ScheduleRevision = e.ScheduleRevision,
@@ -66,6 +68,8 @@ internal static class MappingExtensions
             Retries = e.Retries,
             RetryCount = e.RetryCount,
             TenantId = e.TenantId,
+            Culture = e.Culture,
+            UICulture = e.UICulture,
             RetryIntervals = e.RetryIntervals,
             CreatedAt = e.CreatedAt,
             UpdatedAt = e.UpdatedAt,
@@ -183,6 +187,8 @@ internal static class MappingExtensions
             CausationId = e.CausationId,
             TraceParent = e.TraceParent,
             TenantId = e.TenantId,
+            Culture = e.Culture,
+            UICulture = e.UICulture,
             Request = e.Request,
             RetryCount = e.RetryCount,
             // The recovery stamp rides every pickup/claim projection, so a coalesced run reclaimed after a
@@ -198,6 +204,8 @@ internal static class MappingExtensions
             {
                 Id = e.CronJob.Id,
                 Function = e.CronJob.Function,
+                Culture = e.CronJob.Culture,
+                UICulture = e.CronJob.UICulture,
                 CreatedAt = e.CronJob.CreatedAt,
                 UpdatedAt = e.CronJob.UpdatedAt,
                 RetryIntervals = e.CronJob.RetryIntervals,
@@ -225,6 +233,8 @@ internal static class MappingExtensions
             CausationId = e.CausationId,
             TraceParent = e.TraceParent,
             TenantId = e.TenantId,
+            Culture = e.Culture,
+            UICulture = e.UICulture,
             // No payload: the scheduler builds a dispatch context from this row, and the run reads its request itself.
             ExecutionTime = e.ExecutionTime,
             // Carry the stored death policy through the executor-pick projection (mirrors ForQueueCronJobOccurrence,
@@ -240,6 +250,8 @@ internal static class MappingExtensions
             {
                 Id = e.CronJob.Id,
                 Function = e.CronJob.Function,
+                Culture = e.CronJob.Culture,
+                UICulture = e.CronJob.UICulture,
                 CreatedAt = e.CronJob.CreatedAt,
                 UpdatedAt = e.CronJob.UpdatedAt,
                 Expression = e.CronJob.Expression,

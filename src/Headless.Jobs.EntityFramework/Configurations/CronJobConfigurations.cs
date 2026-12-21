@@ -106,6 +106,8 @@ public class CronJobConfigurations<TCronJob>(string schema, StorageNamingStyle s
         // TenantId always persists null. Bound the column length for parity with time jobs; no tenant index — cron
         // pickup never filters by tenant.
         builder.Property(e => e.TenantId).IsRequired(false).HasMaxLength(JobsTenancyOptions.TenantIdMaxLength);
+        builder.Property(e => e.Culture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);
+        builder.Property(e => e.UICulture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);
 
         // Transient schedule-time authorization flag: never a column.
         builder.Ignore(e => e.IsSystemJob);

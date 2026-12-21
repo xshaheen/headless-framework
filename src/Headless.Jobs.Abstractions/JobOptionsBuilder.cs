@@ -17,6 +17,8 @@ public sealed class JobOptionsBuilder
     private string? _causationId;
     private string? _description;
     private string? _tenantId;
+    private string? _culture;
+    private string? _uiCulture;
     private bool _isSystemJob;
     private string? _idempotencyKey;
     private TimeSpan? _idempotencyTtl;
@@ -73,6 +75,18 @@ public sealed class JobOptionsBuilder
         return this;
     }
 
+    /// <summary>
+    /// Sets explicit culture overrides for this job; passing <see langword="null"/> for both removes the override.
+    /// When <paramref name="culture"/> is set and <paramref name="uiCulture"/> is <see langword="null"/>, both
+    /// formatting and UI culture use <paramref name="culture"/>.
+    /// </summary>
+    public JobOptionsBuilder WithCulture(string? culture, string? uiCulture = null)
+    {
+        _culture = culture;
+        _uiCulture = uiCulture;
+        return this;
+    }
+
     /// <summary>Asserts deliberate system scope; this assertion remains set across builder reuse.</summary>
     /// <remarks>The existing scheduling path rejects conflicts with explicit or ambient tenants.</remarks>
     public JobOptionsBuilder AsSystemJob()
@@ -111,6 +125,8 @@ public sealed class JobOptionsBuilder
             CausationId = _causationId,
             Description = _description,
             TenantId = _tenantId,
+            Culture = _culture,
+            UICulture = _uiCulture,
             IsSystemJob = _isSystemJob,
             IdempotencyKey = _idempotencyKey,
             IdempotencyTtl = _idempotencyTtl,

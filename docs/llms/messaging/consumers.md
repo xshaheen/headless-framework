@@ -251,7 +251,7 @@ builder.Services.AddHeadlessMessaging(setup =>
 
 ### How a batch forms
 
-- **Grouping.** A batch holds messages of one consumer identity, one message type, and one tenant. Messages with no tenant form batches of their own. A class that implements `IConsumeBatch<A>` and `IConsumeBatch<B>` gets separate batches of `A` and `B`.
+- **Grouping.** A batch holds messages of one consumer identity, one message type, and one tenant. Messages with no tenant form batches of their own. A class that implements `IConsumeBatch<A>` and `IConsumeBatch<B>` gets separate batches of `A` and `B`. Batches are not split by culture; each member `ConsumeContext` exposes `Culture` and `UICulture` so the handler can wrap per-item work with `CultureHelper.Use(...)` when needed.
 - **Closing.** A batch closes and goes to the handler at the first of these:
   - it holds `maxSize` messages;
   - `maxWait` has passed since its first message arrived. The wait is a maximum age, not a quiet period: later messages never extend it;

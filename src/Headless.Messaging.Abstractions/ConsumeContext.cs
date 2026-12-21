@@ -494,6 +494,54 @@ public record ConsumeContext
     }
 
     /// <summary>
+    /// Gets the formatting culture tag carried on the <c>Headers.Culture</c> wire header
+    /// (<c>"headless-culture"</c>), or <see langword="null"/> when absent or invalid.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// Thrown when attempting to set an empty or whitespace string. Use <see langword="null"/> instead.
+    /// </exception>
+    public string? Culture
+    {
+        get;
+        init
+        {
+            if (value is not null && string.IsNullOrWhiteSpace(value))
+            {
+                throw new ArgumentException(
+                    "Culture cannot be an empty or whitespace string. Use null to indicate no culture.",
+                    nameof(value)
+                );
+            }
+
+            field = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets the UI culture tag carried on the <c>Headers.UICulture</c> wire header
+    /// (<c>"headless-ui-culture"</c>), or <see langword="null"/> when absent or invalid.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// Thrown when attempting to set an empty or whitespace string. Use <see langword="null"/> instead.
+    /// </exception>
+    public string? UICulture
+    {
+        get;
+        init
+        {
+            if (value is not null && string.IsNullOrWhiteSpace(value))
+            {
+                throw new ArgumentException(
+                    "UICulture cannot be an empty or whitespace string. Use null to indicate no UI culture.",
+                    nameof(value)
+                );
+            }
+
+            field = value;
+        }
+    }
+
+    /// <summary>
     /// Gets the collection of custom headers attached to this message.
     /// </summary>
     /// <value>

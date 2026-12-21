@@ -390,6 +390,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             RetryIntervals = resolved.RetryIntervals,
             OnNodeDeath = resolved.OnNodeDeath ?? NodeDeathPolicy.Retry,
             TenantId = resolved.TenantId,
+            Culture = resolved.Culture,
+            UICulture = resolved.UICulture,
             IsSystemJob = resolved.IsSystemJob,
         };
 
@@ -441,6 +443,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             Expression = cronExpression,
             Description = options?.Description,
             TimeZoneId = options?.TimeZoneId,
+            Culture = options?.Culture,
+            UICulture = options?.UICulture,
             Retries = policy.Retries ?? 0,
             RetryIntervals = policy.RetryIntervals,
             OnNodeDeath = policy.OnNodeDeath ?? NodeDeathPolicy.Retry,
@@ -479,6 +483,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             RetryIntervals = options.RetryIntervals,
             OnNodeDeath = options.OnNodeDeath ?? NodeDeathPolicy.Retry,
             TenantId = options.TenantId,
+            Culture = options.Culture,
+            UICulture = options.UICulture,
             IsSystemJob = options.IsSystemJob,
             RunCondition = runCondition,
         };

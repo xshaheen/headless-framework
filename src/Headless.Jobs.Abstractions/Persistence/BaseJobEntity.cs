@@ -52,6 +52,20 @@ public class BaseJobEntity
     public virtual string? TenantId { get; set; }
 
     /// <summary>
+    /// Formatting culture tag (<c>CultureInfo.CurrentCulture</c>) captured at schedule time (or explicitly configured
+    /// on a cron definition) and restored when the job executes. <see langword="null"/> leaves the executing host's
+    /// default culture unchanged.
+    /// </summary>
+    public virtual string? Culture { get; set; }
+
+    /// <summary>
+    /// UI culture tag (<c>CultureInfo.CurrentUICulture</c>) captured at schedule time (or explicitly configured on a
+    /// cron definition) and restored when the job executes. <see langword="null"/> leaves the executing host's default
+    /// UI culture unchanged.
+    /// </summary>
+    public virtual string? UICulture { get; set; }
+
+    /// <summary>
     /// Transient schedule-time flag marking a deliberate system-scope (tenantless) job. Rejected when an ambient
     /// tenant is present so tenant code cannot escalate into system scope. Never persisted.
     /// </summary>

@@ -520,6 +520,8 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             Retries = source.Retries,
             RetryIntervals = source.RetryIntervals?.ToArray(),
             TenantId = source.TenantId,
+            Culture = source.Culture,
+            UICulture = source.UICulture,
             OnNodeDeath = source.OnNodeDeath,
         };
 
@@ -619,6 +621,8 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
                 CausationId = claimed.CausationId,
                 TraceParent = claimed.TraceParent,
                 TenantId = claimed.TenantId,
+                Culture = claimed.Culture,
+                UICulture = claimed.UICulture,
                 JobId = claimed.Id,
                 Type = JobType.CronJobOccurrence,
                 Retries = claimed.CronJob.Retries,

@@ -195,6 +195,12 @@ public sealed record JobRunSummary
     /// <summary>Gets the run's tenant.</summary>
     public string? TenantId { get; init; }
 
+    /// <summary>Gets the run's formatting culture tag, or <see langword="null"/> when none was recorded.</summary>
+    public string? Culture { get; init; }
+
+    /// <summary>Gets the run's UI culture tag, or <see langword="null"/> when none was recorded.</summary>
+    public string? UICulture { get; init; }
+
     /// <summary>Gets a time job's description.</summary>
     public string? Description { get; init; }
 
