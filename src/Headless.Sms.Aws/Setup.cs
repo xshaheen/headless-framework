@@ -22,6 +22,27 @@ public static class SetupAwsSns
     extension(HeadlessSmsSetupBuilder setup)
     {
         /// <summary>
+        /// Selects AWS SNS, binding and validating <see cref="AwsSnsSmsOptions"/> from the
+        /// <see cref="AwsSnsSmsOptions.SectionPath"/> (<c>Headless:Sms:Aws</c>) configuration section.
+        /// </summary>
+        /// <param name="awsOptions">Optional AWS credentials and region override. <see langword="null"/> uses the SDK default chain.</param>
+        /// <returns>The same builder, for chaining.</returns>
+        public HeadlessSmsSetupBuilder UseAwsSns(AWSOptions? awsOptions = null)
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddAwsSnsSmsCore(
+                    services,
+                    name: null,
+                    static (s, n) =>
+                        s.Configure<AwsSnsSmsOptions, AwsSnsSmsOptionsValidator>(AwsSnsSmsOptions.SectionPath, n),
+                    awsOptions
+                )
+            );
+
+            return setup;
+        }
+
+        /// <summary>
         /// Selects AWS SNS, binding and validating <see cref="AwsSnsSmsOptions"/> from configuration.
         /// </summary>
         /// <remarks>
@@ -175,6 +196,30 @@ public static class SetupAwsSnsNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses AWS SNS for this named instance, binding and validating <see cref="AwsSnsSmsOptions"/> from the
+        /// <c>Headless:Sms:Aws:{name}</c> configuration section. Named instances read only their own sub-section
+        /// and never inherit values from the default section.
+        /// </summary>
+        /// <param name="awsOptions">Optional AWS credentials and region override. <see langword="null"/> uses the ambient <see cref="AWSOptions"/>, <c>AWS:*</c> configuration, or SDK defaults.</param>
+        /// <returns>The instance builder, for chaining.</returns>
+        public HeadlessSmsInstanceBuilder UseAwsSns(AWSOptions? awsOptions = null)
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(AwsSnsSmsOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupAwsSns.AddAwsSnsSmsCore(
+                    services,
+                    name,
+                    (s, n) => s.Configure<AwsSnsSmsOptions, AwsSnsSmsOptionsValidator>(sectionPath, n),
+                    awsOptions
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>
         /// Uses AWS SNS for this named instance, binding and validating <see cref="AwsSnsSmsOptions"/> from configuration.
         /// </summary>

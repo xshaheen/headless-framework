@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.PushNotifications.Firebase;
 
@@ -8,8 +9,16 @@ namespace Headless.PushNotifications.Firebase;
 /// Firebase configuration options.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class FirebaseOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Firebase push notification options
+    /// (<c>Headless:PushNotifications:Firebase</c>). Default registrations bind this section; named registrations
+    /// bind <c>Headless:PushNotifications:Firebase:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:PushNotifications:Firebase";
+
     /// <summary>
     /// Firebase service account JSON credentials.
     /// </summary>

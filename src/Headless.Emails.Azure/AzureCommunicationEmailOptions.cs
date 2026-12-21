@@ -2,6 +2,7 @@
 
 using Azure.Core;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Emails.Azure;
 
@@ -18,8 +19,16 @@ namespace Headless.Emails.Azure;
 /// </list>
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class AzureCommunicationEmailOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Azure Communication Services email options
+    /// (<c>Headless:Emails:Azure</c>). Default registrations bind this section; named registrations bind
+    /// <c>Headless:Emails:Azure:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Emails:Azure";
+
     /// <summary>
     /// The Communication Services resource connection string. When set, <see cref="Endpoint"/>,
     /// <see cref="AccessKey"/>, and <see cref="TokenCredential"/> must be left unset.

@@ -27,6 +27,27 @@ public static class SetupTwilio
 
     extension(HeadlessSmsSetupBuilder setup)
     {
+        /// <summary>
+        /// Selects Twilio, binding and validating <see cref="TwilioSmsOptions"/> from the
+        /// <see cref="TwilioSmsOptions.SectionPath"/> (<c>Headless:Sms:Twilio</c>) configuration section.
+        /// </summary>
+        /// <returns>The same builder, for chaining.</returns>
+        public HeadlessSmsSetupBuilder UseTwilio()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddTwilioSmsCore(
+                    services,
+                    name: null,
+                    static (s, n) =>
+                        s.Configure<TwilioSmsOptions, TwilioSmsOptionsValidator>(TwilioSmsOptions.SectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return setup;
+        }
+
         /// <summary>Selects Twilio, binding and validating <see cref="TwilioSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass
@@ -273,6 +294,30 @@ public static class SetupTwilioNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Twilio for this named instance, binding and validating <see cref="TwilioSmsOptions"/> from the
+        /// <c>Headless:Sms:Twilio:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder, for chaining.</returns>
+        public HeadlessSmsInstanceBuilder UseTwilio()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(TwilioSmsOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupTwilio.AddTwilioSmsCore(
+                    services,
+                    name,
+                    (s, n) => s.Configure<TwilioSmsOptions, TwilioSmsOptionsValidator>(sectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>Uses Twilio for this named instance, binding and validating <see cref="TwilioSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass

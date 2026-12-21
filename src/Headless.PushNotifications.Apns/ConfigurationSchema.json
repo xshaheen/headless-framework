@@ -1,0 +1,208 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.PushNotifications.Apns.ApnsOptions": {
+      "type": "object",
+      "description": "Represents configuration options for the Apple Push Notification service (APNs).",
+      "properties": {
+        "BundleId": {
+          "type": "string",
+          "description": "Gets or sets the application bundle identifier, sent as the apns-topic header. VoIP pushes append .voip to it."
+        },
+        "Certificate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the base64 text of the APNs provider certificate exported as a PKCS#12 (.p12) file, including its private key, used in certificate authentication mode."
+        },
+        "CertificatePassword": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the password that opens Certificate, when it has one."
+        },
+        "Environment": {
+          "type": "string",
+          "enum": [
+            "Production",
+            "Sandbox"
+          ],
+          "description": "Gets or sets the target APNs environment. Defaults to ApnsEnvironment.Production.",
+          "default": "Production"
+        },
+        "KeyId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the 10-character APNs signing key identifier used in token authentication mode, shown next to the key in the Apple Developer account."
+        },
+        "MaxConcurrency": {
+          "type": "integer",
+          "description": "Gets or sets the maximum number of requests a multicast send has in flight at once. Defaults to 100. Valid range: 1-1000.",
+          "default": 100
+        },
+        "MaxConnections": {
+          "type": "integer",
+          "description": "Gets or sets the maximum number of simultaneous TCP connections one instance opens to APNs. Defaults to 4. Valid range: 1-1000.",
+          "default": 4
+        },
+        "Priority": {
+          "type": "string",
+          "enum": [
+            "PowerPrioritized",
+            "PowerConsiderate",
+            "Immediate"
+          ],
+          "description": "Gets or sets the default delivery priority sent as the apns-priority header. Defaults to ApnsPriority.Immediate.",
+          "default": "Immediate"
+        },
+        "PrivateKey": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the PEM text of the APNs signing key (the content of the AuthKey_*.p8 file), a P-256 EC private key, used in token authentication mode."
+        },
+        "PushType": {
+          "type": "string",
+          "enum": [
+            "Alert",
+            "Voip"
+          ],
+          "description": "Gets or sets the default push type sent as the apns-push-type header. Defaults to ApnsPushType.Alert.",
+          "default": "Alert"
+        },
+        "TeamId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Gets or sets the 10-character Apple Developer team identifier that owns the signing key, used in token authentication mode."
+        },
+        "TreatBadDeviceTokenAsUnregistered": {
+          "type": "boolean",
+          "description": "Gets or sets a value indicating whether a BadDeviceToken rejection is treated as unregistered. Defaults to false.",
+          "default": false
+        },
+        "UseAlternativePort": {
+          "type": "boolean",
+          "description": "Gets or sets a value indicating whether requests connect through port 2197 instead of port 443. Defaults to false.",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "PushNotifications": {
+          "type": "object",
+          "properties": {
+            "Apns": {
+              "type": "object",
+              "description": "Represents configuration options for the Apple Push Notification service (APNs).",
+              "properties": {
+                "BundleId": {
+                  "type": "string",
+                  "description": "Gets or sets the application bundle identifier, sent as the apns-topic header. VoIP pushes append .voip to it."
+                },
+                "Certificate": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the base64 text of the APNs provider certificate exported as a PKCS#12 (.p12) file, including its private key, used in certificate authentication mode."
+                },
+                "CertificatePassword": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the password that opens Certificate, when it has one."
+                },
+                "Environment": {
+                  "type": "string",
+                  "enum": [
+                    "Production",
+                    "Sandbox"
+                  ],
+                  "description": "Gets or sets the target APNs environment. Defaults to ApnsEnvironment.Production.",
+                  "default": "Production"
+                },
+                "KeyId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the 10-character APNs signing key identifier used in token authentication mode, shown next to the key in the Apple Developer account."
+                },
+                "MaxConcurrency": {
+                  "type": "integer",
+                  "description": "Gets or sets the maximum number of requests a multicast send has in flight at once. Defaults to 100. Valid range: 1-1000.",
+                  "default": 100
+                },
+                "MaxConnections": {
+                  "type": "integer",
+                  "description": "Gets or sets the maximum number of simultaneous TCP connections one instance opens to APNs. Defaults to 4. Valid range: 1-1000.",
+                  "default": 4
+                },
+                "Priority": {
+                  "type": "string",
+                  "enum": [
+                    "PowerPrioritized",
+                    "PowerConsiderate",
+                    "Immediate"
+                  ],
+                  "description": "Gets or sets the default delivery priority sent as the apns-priority header. Defaults to ApnsPriority.Immediate.",
+                  "default": "Immediate"
+                },
+                "PrivateKey": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the PEM text of the APNs signing key (the content of the AuthKey_*.p8 file), a P-256 EC private key, used in token authentication mode."
+                },
+                "PushType": {
+                  "type": "string",
+                  "enum": [
+                    "Alert",
+                    "Voip"
+                  ],
+                  "description": "Gets or sets the default push type sent as the apns-push-type header. Defaults to ApnsPushType.Alert.",
+                  "default": "Alert"
+                },
+                "TeamId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the 10-character Apple Developer team identifier that owns the signing key, used in token authentication mode."
+                },
+                "TreatBadDeviceTokenAsUnregistered": {
+                  "type": "boolean",
+                  "description": "Gets or sets a value indicating whether a BadDeviceToken rejection is treated as unregistered. Defaults to false.",
+                  "default": false
+                },
+                "UseAlternativePort": {
+                  "type": "boolean",
+                  "description": "Gets or sets a value indicating whether requests connect through port 2197 instead of port 443. Defaults to false.",
+                  "default": false
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.PushNotifications.Apns.ApnsOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

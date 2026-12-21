@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Sms.Aws.AwsSnsSmsOptions": {
+      "type": "object",
+      "description": "Options for the AWS SNS SMS provider.",
+      "properties": {
+        "MaxPrice": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Optional maximum price (in USD) per SMS that AWS will charge. When the calculated cost exceeds this value the message is not delivered. null means no upper price limit is applied."
+        },
+        "SenderId": {
+          "type": "string",
+          "description": "The alphanumeric sender ID shown to the recipient (up to 11 characters). Supported regions and character sets are documented in the AWS SNS Developer Guide."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Sms": {
+          "type": "object",
+          "properties": {
+            "Aws": {
+              "type": "object",
+              "description": "Options for the AWS SNS SMS provider.",
+              "properties": {
+                "MaxPrice": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Optional maximum price (in USD) per SMS that AWS will charge. When the calculated cost exceeds this value the message is not delivered. null means no upper price limit is applied."
+                },
+                "SenderId": {
+                  "type": "string",
+                  "description": "The alphanumeric sender ID shown to the recipient (up to 11 characters). Supported regions and character sets are documented in the AWS SNS Developer Guide."
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Sms.Aws.AwsSnsSmsOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

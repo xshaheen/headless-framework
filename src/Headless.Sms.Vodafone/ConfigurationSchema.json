@@ -1,0 +1,76 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Sms.Vodafone.VodafoneSmsOptions": {
+      "type": "object",
+      "description": "Options for the Vodafone Egypt SMS provider.",
+      "properties": {
+        "AccountId": {
+          "type": "string",
+          "description": "The Vodafone Egypt account identifier used for authentication and HMAC signature computation."
+        },
+        "Password": {
+          "type": "string",
+          "description": "The Vodafone Egypt account password used for authentication and HMAC signature computation."
+        },
+        "SecureHash": {
+          "type": "string",
+          "description": "The HMAC-SHA256 secret key (as a plain string) used to sign each request. This value is provided by Vodafone Egypt during account provisioning."
+        },
+        "SendSmsEndpoint": {
+          "type": "string",
+          "description": "The Vodafone Egypt SMS submission endpoint. Defaults to the Vodafone Egypt production URL.",
+          "default": "https://e3len.vodafone.com.eg/web2sms/sms/submit/"
+        },
+        "Sender": {
+          "type": "string",
+          "description": "The registered sender name included in the XML request body and the HMAC signature input."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Sms": {
+          "type": "object",
+          "properties": {
+            "Vodafone": {
+              "type": "object",
+              "description": "Options for the Vodafone Egypt SMS provider.",
+              "properties": {
+                "AccountId": {
+                  "type": "string",
+                  "description": "The Vodafone Egypt account identifier used for authentication and HMAC signature computation."
+                },
+                "Password": {
+                  "type": "string",
+                  "description": "The Vodafone Egypt account password used for authentication and HMAC signature computation."
+                },
+                "SecureHash": {
+                  "type": "string",
+                  "description": "The HMAC-SHA256 secret key (as a plain string) used to sign each request. This value is provided by Vodafone Egypt during account provisioning."
+                },
+                "SendSmsEndpoint": {
+                  "type": "string",
+                  "description": "The Vodafone Egypt SMS submission endpoint. Defaults to the Vodafone Egypt production URL.",
+                  "default": "https://e3len.vodafone.com.eg/web2sms/sms/submit/"
+                },
+                "Sender": {
+                  "type": "string",
+                  "description": "The registered sender name included in the XML request body and the HMAC signature input."
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Sms.Vodafone.VodafoneSmsOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

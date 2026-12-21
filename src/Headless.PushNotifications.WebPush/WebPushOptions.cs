@@ -3,6 +3,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.PushNotifications.WebPush.Internal;
 
 namespace Headless.PushNotifications.WebPush;
@@ -11,8 +12,16 @@ namespace Headless.PushNotifications.WebPush;
 /// Configuration options for the standard Web Push (VAPID / RFC 8292 / RFC 8291 / RFC 8030) provider.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class WebPushOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Web Push options (<c>Headless:PushNotifications:WebPush</c>).
+    /// Default registrations bind this section; named registrations bind
+    /// <c>Headless:PushNotifications:WebPush:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:PushNotifications:WebPush";
+
     /// <summary>
     /// Gets or sets the VAPID <c>sub</c> claim identifying the application server operator: a <c>mailto:</c> or
     /// <c>https:</c> URI (RFC 8292 Section 2.1).
