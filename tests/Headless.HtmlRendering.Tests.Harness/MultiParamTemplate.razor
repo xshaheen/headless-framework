@@ -1,0 +1,30 @@
+@inherits HtmlComponentBase
+@inject IScopedGreetingService Greeting
+<div data-lang="@Language" data-dir="@Direction">@Greeting.Prefix:@Name:@Amount.ToString("N2")</div>
+@code {
+    [Parameter]
+    public string Name { get; set; } = string.Empty;
+
+    [Parameter]
+    public decimal Amount { get; set; }
+
+    [Parameter]
+    public bool YieldAsync { get; set; }
+
+    [Parameter]
+    public bool ThrowAfterYield { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (YieldAsync)
+        {
+            await Task.Yield();
+            RenderCancellationToken.ThrowIfCancellationRequested();
+        }
+
+        if (ThrowAfterYield)
+        {
+            throw new InvalidOperationException("Simulated template failure.");
+        }
+    }
+}
