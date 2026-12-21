@@ -180,7 +180,7 @@ public sealed class TusFileSystemCapacityTests : TestBase
     public async Task should_seed_owed_bytes_once_and_track_subsequent_operations_incrementally()
     {
         // given - a pre-existing unfinished upload on disk created before the first capacity check
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var store = _Store(timeProvider: clock);
         var preExistingId = await store.CreateFileAsync(200, string.Empty, AbortToken);
 
@@ -237,7 +237,7 @@ public sealed class TusFileSystemCapacityTests : TestBase
     public async Task should_reconcile_on_refusal_after_cooldown_when_another_host_deletes_an_upload()
     {
         // given - an upload tracked by this host, then deleted out-of-band by another host sharing the volume
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var store = _Store(timeProvider: clock);
         var context = new DefaultHttpContext();
         _accessor.HttpContext = context;
@@ -304,5 +304,101 @@ public sealed class TusFileSystemCapacityTests : TestBase
         (await _ReserveAsync(store, new DefaultHttpContext(), 501)).Should().NotBeNull();
         (await _ReserveAsync(store, new DefaultHttpContext(), 500)).Should().BeNull();
         store.OwedScanCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_prune_externally_deleted_uploads_during_expired_upload_cleanup()
+    {
+        // given - a tracked upload whose files are removed out-of-band by another host
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var store = _Store(timeProvider: clock);
+        var context = new DefaultHttpContext();
+        _accessor.HttpContext = context;
+        (await _ReserveAsync(store, context, 600)).Should().BeNull();
+        var fileId = await store.CreateFileAsync(600, string.Empty, AbortToken);
+        _accessor.HttpContext = null;
+
+        foreach (var file in Directory.EnumerateFiles(_root.FullName, fileId + "*"))
+        {
+            File.Delete(file);
+        }
+
+        // when - cleanup runs before the refusal cooldown elapses
+        await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // then - pruned tracked entry frees the 600 bytes without needing a refusal rescan
+        (await _ReserveAsync(store, new DefaultHttpContext(), 900)).Should().BeNull();
+        store.OwedScanCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_sync_owed_bytes_from_disk_when_append_fails_after_partial_write()
+    {
+        // given - seeded store with an upload of 600 bytes
+        var store = _Store();
+        var context = new DefaultHttpContext();
+        _accessor.HttpContext = context;
+        (await _ReserveAsync(store, context, 600)).Should().BeNull();
+        var fileId = await store.CreateFileAsync(600, string.Empty, AbortToken);
+        _accessor.HttpContext = null;
+
+        // when - append writes 250 bytes and then throws IOException
+        await using var failingStream = new FailingAfterBytesStream(250);
+        var act = async () => await store.AppendDataAsync(fileId, failingStream, AbortToken);
+        await act.Should().ThrowAsync<IOException>();
+        _free -= 250;
+
+        // then - synced offset (250) leaves 350 owed, so 750 free - 350 owed - 100 floor = 300 available
+        (await _ReserveAsync(store, new DefaultHttpContext(), 301)).Should().NotBeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 300)).Should().BeNull();
+    }
+
+    private sealed class FailingAfterBytesStream(int bytesBeforeThrow) : Stream
+    {
+        private int _sent;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_sent < bytesBeforeThrow)
+            {
+                var chunk = Math.Min(count, bytesBeforeThrow - _sent);
+                Array.Clear(buffer, offset, chunk);
+                _sent += chunk;
+                return chunk;
+            }
+
+            throw new IOException("simulated disconnect");
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_sent < bytesBeforeThrow)
+            {
+                var chunk = Math.Min(buffer.Length, bytesBeforeThrow - _sent);
+                buffer.Span[..chunk].Clear();
+                _sent += chunk;
+                return ValueTask.FromResult(chunk);
+            }
+
+            return ValueTask.FromException<int>(new IOException("simulated disconnect"));
+        }
+
+        public override void Flush() { }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

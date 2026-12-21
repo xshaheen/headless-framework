@@ -258,39 +258,56 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
         }
     }
 
-    /// <summary>Updates tracked owed bytes after bytes are appended to an upload.</summary>
-    private void _RecordAppendedBytes(string folder, string fileId, long bytesAppended)
+    /// <summary>Captures the current scan generation when seeded, or -1 while unseeded/seeding.</summary>
+    private int _CaptureSeededScanGeneration()
+    {
+        var scan = Volatile.Read(ref _owedScanCount);
+
+        return Volatile.Read(ref _seedState) == 2 ? scan : -1;
+    }
+
+    /// <summary>
+    /// Updates tracked owed bytes after bytes are appended to an upload. Returns <see langword="false"/> when a
+    /// concurrent scan ran since <paramref name="expectedScanGeneration"/> so the caller can resync idempotently from
+    /// disk instead of double-subtracting.
+    /// </summary>
+    private bool _TryRecordAppendedBytes(string folder, string fileId, long bytesAppended, int expectedScanGeneration)
     {
         if (bytesAppended <= 0 || _options.MinimumFreeBytes is null)
         {
-            return;
+            return true;
         }
 
-        var state = Volatile.Read(ref _seedState);
-
-        if (state == 0)
+        if (expectedScanGeneration < 0)
         {
-            return;
+            return false;
         }
 
         var key = _UploadTrackingKey(folder, fileId);
 
         lock (_owedLock)
         {
-            state = Volatile.Read(ref _seedState);
+            var state = Volatile.Read(ref _seedState);
 
             if (state == 1)
             {
                 _mutatedDuringSeed?.Add(key);
-                return;
+                return true;
             }
 
-            if (state != 2 || !_trackedUploads.TryGetValue(key, out var entry))
+            if (state != 2 || _owedScanCount != expectedScanGeneration)
             {
-                return;
+                return false;
+            }
+
+            if (!_trackedUploads.TryGetValue(key, out var entry))
+            {
+                return true;
             }
 
             _SetTrackedUploadLocked(key, entry.Declared, entry.Offset + bytesAppended);
+
+            return true;
         }
     }
 
@@ -425,6 +442,7 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
     {
         lock (_owedLock)
         {
+            _owedScanCount++;
             _mutatedDuringSeed = new HashSet<string>(StringComparer.Ordinal);
             Volatile.Write(ref _seedState, 1);
         }
@@ -433,7 +451,6 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
 
         try
         {
-            Interlocked.Increment(ref _owedScanCount);
             scanned = await _ScanOwedUploadsAsync(cancellationToken).ConfigureAwait(false);
 
             while (true)

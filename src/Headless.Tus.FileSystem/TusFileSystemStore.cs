@@ -127,19 +127,15 @@ public sealed partial class TusFileSystemStore
         var store = _StoreFor(folder);
         await _ThrowIfMissingAsync(store, fileId, cancellationToken).ConfigureAwait(false);
 
-        var wasSeeded = Volatile.Read(ref _seedState) == 2;
+        var scanGeneration = _CaptureSeededScanGeneration();
 
         try
         {
             var written = await store.AppendDataAsync(fileId, stream, cancellationToken).ConfigureAwait(false);
 
-            if (wasSeeded)
+            if (!_TryRecordAppendedBytes(folder, fileId, written, scanGeneration))
             {
-                _RecordAppendedBytes(folder, fileId, written);
-            }
-            else
-            {
-                // A cold-start seed may have run concurrently and already observed these bytes on disk; sync
+                // A cold-start or refusal-triggered scan may have already observed these bytes on disk; sync
                 // idempotently from FileInfo.Length rather than subtracting written a second time.
                 _SyncOffsetFromDisk(folder, fileId);
             }
@@ -161,17 +157,13 @@ public sealed partial class TusFileSystemStore
         var store = _StoreFor(folder);
         await _ThrowIfMissingAsync(store, fileId, cancellationToken).ConfigureAwait(false);
 
-        var wasSeeded = Volatile.Read(ref _seedState) == 2;
+        var scanGeneration = _CaptureSeededScanGeneration();
 
         try
         {
             var written = await store.AppendDataAsync(fileId, pipeReader, cancellationToken).ConfigureAwait(false);
 
-            if (wasSeeded)
-            {
-                _RecordAppendedBytes(folder, fileId, written);
-            }
-            else
+            if (!_TryRecordAppendedBytes(folder, fileId, written, scanGeneration))
             {
                 _SyncOffsetFromDisk(folder, fileId);
             }
