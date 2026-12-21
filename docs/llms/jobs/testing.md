@@ -44,7 +44,7 @@ public static class WorkflowHarnessExample
             }
         );
 
-        var builder = JobWorkflow.Start(new ReserveStock("ord-1")).Named("checkout");
+        var builder = JobWorkflow.Named("checkout").Start(new ReserveStock("ord-1"));
         builder.Root.Named(_ReserveKey).Then(new ChargeCard("ord-1")).Named("charge");
 
         var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), ct);

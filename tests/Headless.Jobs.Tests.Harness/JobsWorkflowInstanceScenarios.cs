@@ -28,8 +28,8 @@ public static class JobsWorkflowInstanceScenarios
         var correlation = Guid.NewGuid().ToString("N");
 
         var builder = JobWorkflow
-            .Start(new WorkflowStepArgs(correlation, "root"), new JobOptions { CorrelationId = correlation })
-            .Named("order-fulfilment");
+            .Named("order-fulfilment")
+            .Start(new WorkflowStepArgs(correlation, "root"), new JobOptions { CorrelationId = correlation });
         builder.Root.Then(new WorkflowStepArgs(correlation, "ship"));
 
         var workflowId = await scheduler.EnqueueAsync(builder.Build(), ct);

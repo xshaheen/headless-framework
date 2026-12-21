@@ -770,4 +770,55 @@ public sealed class JobStepValuesAndFailTests : TestBase
             await host.StopAsync(CancellationToken.None);
         }
     }
+
+    [Fact]
+    public async Task attempt_state_blocks_writes_after_fail_or_lease_loss()
+    {
+        var leaseLostSignaled = false;
+        var key = new JobStepKey<SampleResult>("step.guard", "v1");
+        using var attemptState = new JobAttemptState(
+            Guid.NewGuid(),
+            JobType.TimeJob,
+            workflowId: Guid.NewGuid(),
+            claimGeneration: 1,
+            resultName: key.Name,
+            resultVersion: key.Version,
+            maxValueBytes: 1024,
+            (value, type) =>
+                JobsValueSerialization.Serialize(value, type, JobsRequestSerializationOptions.Default, 1024),
+            onLeaseLost: () => leaseLostSignaled = true
+        );
+
+        // 1. After RecordIntentionalFailure, both SetResult and ExecuteSerializedWriteAsync are refused.
+        var failEx = attemptState.RecordIntentionalFailure("stop now");
+        failEx.Should().BeOfType<JobFailedException>();
+
+        var actSetAfterFail = () => attemptState.SetResult(key, new SampleResult("too-late"));
+        actSetAfterFail.Should().Throw<InvalidOperationException>();
+
+        var actWriteAfterFail = () => attemptState.ExecuteSerializedWriteAsync(_ => Task.FromResult(true), AbortToken);
+        await actWriteAfterFail.Should().ThrowAsync<InvalidOperationException>();
+
+        // 2. When a checkpoint save loses its fence (returns false), AttemptState invalidates immediately.
+        using var lostFenceState = new JobAttemptState(
+            Guid.NewGuid(),
+            JobType.TimeJob,
+            workflowId: Guid.NewGuid(),
+            claimGeneration: 1,
+            resultName: key.Name,
+            resultVersion: key.Version,
+            maxValueBytes: 1024,
+            (value, type) =>
+                JobsValueSerialization.Serialize(value, type, JobsRequestSerializationOptions.Default, 1024),
+            onLeaseLost: () => leaseLostSignaled = true
+        );
+
+        var actLostFence = () => lostFenceState.ExecuteSerializedWriteAsync(_ => Task.FromResult(false), AbortToken);
+        await actLostFence.Should().ThrowAsync<OperationCanceledException>();
+        leaseLostSignaled.Should().BeTrue();
+        lostFenceState.IsInvalidated.Should().BeTrue();
+
+        var actSetAfterLoss = () => lostFenceState.SetResult(key, new SampleResult("stale"));
+        actSetAfterLoss.Should().Throw<InvalidOperationException>();
+    }
 }

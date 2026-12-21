@@ -128,7 +128,7 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
         );
 
         var wfId = await host.Scheduler.EnqueueAsync(
-            JobWorkflow.Start(new WorkflowStepArgs("retention-7d", "root")).Named("retention-test").Build(),
+            JobWorkflow.Named("retention-test").Start(new WorkflowStepArgs("retention-7d", "root")).Build(),
             ct
         );
 
@@ -590,8 +590,8 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
 
         // 1. Rollback leaves zero time jobs, zero workflow instances, and zero probe rows.
         var rollbackWf = JobWorkflow
-            .Start(new CoordinatedFacadeRequest(Guid.NewGuid(), "uow-rb"))
             .Named("uow-rollback")
+            .Start(new CoordinatedFacadeRequest(Guid.NewGuid(), "uow-rb"))
             .Build();
         var rolledBackId = Guid.Empty;
         var sentinel = new InvalidOperationException("rollback");
@@ -615,11 +615,11 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
 
         // 2. Commit persists probe row, workflow instance, step rows, and completion row together.
         var commitWf = JobWorkflow
+            .Named("uow-commit")
             .Start(
                 new CoordinatedFacadeRequest(Guid.NewGuid(), "uow-ok"),
                 new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
             )
-            .Named("uow-commit")
             .Build();
         var committedId = Guid.Empty;
 
@@ -659,8 +659,8 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
         );
 
         var wf = JobWorkflow
-            .Start(new CoordinatedFacadeRequest(Guid.NewGuid(), "uow-race"), farFuture)
             .Named("uow-delete-race")
+            .Start(new CoordinatedFacadeRequest(Guid.NewGuid(), "uow-race"), farFuture)
             .Build();
 
         var enqueued = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -225,7 +225,7 @@ A job workflow composes one root time job with conditional continuation steps in
 using Headless.Jobs;
 
 // processOrder → chargeCard; on success send a receipt, on failure refund.
-var workflow = JobWorkflow.Start(new ProcessOrder(orderId)).Named("order-checkout");
+var workflow = JobWorkflow.Named("order-checkout").Start(new ProcessOrder(orderId));
 var chargeCard = workflow.Root.Then(new ChargeCard(orderId)); // runs when ProcessOrder succeeds
 chargeCard.Then(new SendReceipt(orderId)); // runs when ChargeCard succeeds
 chargeCard.Catch(new RefundPayment(orderId)); // runs when ChargeCard fails
@@ -233,7 +233,7 @@ chargeCard.Catch(new RefundPayment(orderId)); // runs when ChargeCard fails
 var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
 ```
 
-- **Start and naming.** `JobWorkflow.Start(payload, options?)` or `JobWorkflow.Start<TJob>(options?)` starts an immediate root and returns a `JobWorkflowBuilder`. `builder.Root` is the root's handle. Call `.Named("order-checkout")` to give the instance an explicit display name (validated by `JobContract.ValidateName`); without it, the name defaults to the root step's function. A timed root uses `Start(payload, executionTime, options?)` or `Start<TJob>(executionTime, options?)` with a `DateTimeOffset`. Timed `Then` and `Catch` take the same arguments.
+- **Start and naming.** `JobWorkflow.Start(payload, options?)` or `JobWorkflow.Start<TJob>(options?)` starts an immediate root and returns a `JobWorkflowBuilder`. `builder.Root` is the root's handle. Prefix with `JobWorkflow.Named("order-checkout").Start(...)` to give the instance an explicit display name (validated by `JobContract.ValidateName`); without it, the name defaults to the root step's function. A timed root uses `Start(payload, executionTime, options?)` or `Start<TJob>(executionTime, options?)` with a `DateTimeOffset`. Timed `Then` and `Catch` take the same arguments.
 - **Edges.** `Then(...)` attaches the one on-success child and `Catch(...)` the one on-failure child. Each returns the child's handle. A second `Then` or `Catch` on one node throws `InvalidOperationException`. `FanOut(...)` takes the success edge instead of `Then`, so a node has one or the other. A root-only workflow is valid.
 - **Workflow instance and outcome.** Every `EnqueueAsync(JobWorkflow, ct)` creates a workflow instance whose `Id` equals the root step's `Guid`, together with every step row (stamped with `WorkflowId`) and a hidden completion row, in one transaction. Plain single-job enqueues and trees written directly through `ITimeJobManager` create no instance. Once every step ends, the instance settles to a final `JobWorkflowStatus`:
   1. `Cancelled` when `CancelWorkflowAsync` recorded `CancelRequested` on the instance.
