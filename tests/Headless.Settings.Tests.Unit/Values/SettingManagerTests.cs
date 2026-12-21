@@ -619,9 +619,7 @@ public sealed class SettingManagerTests : TestBase
     [Fact]
     public async Task should_publish_every_removed_name_when_a_provider_scope_is_deleted()
     {
-        _valueStore
-            .GetAllProviderValuesAsync("Provider1", "key1", AbortToken)
-            .Returns([new SettingValue("Setting1", "a"), new SettingValue("Setting2", "b")]);
+        _valueStore.DeleteAsync("Provider1", "key1", AbortToken).Returns(["Setting1", "Setting2"]);
 
         await _sut.DeleteAsync("Provider1", "key1", AbortToken);
 
@@ -636,7 +634,7 @@ public sealed class SettingManagerTests : TestBase
     [Fact]
     public async Task should_not_publish_when_a_delete_removed_nothing()
     {
-        _valueStore.GetAllProviderValuesAsync("Provider1", "key1", AbortToken).Returns([]);
+        _valueStore.DeleteAsync("Provider1", "key1", AbortToken).Returns([]);
 
         await _sut.DeleteAsync("Provider1", "key1", AbortToken);
 
@@ -897,23 +895,67 @@ public sealed class SettingManagerTests : TestBase
         await _AssertNotPublishedAsync();
     }
 
+    [Fact]
+    public async Task should_resolve_fallback_values_in_one_batch_read_when_setting_multiple_settings()
+    {
+        var s1 = new SettingDefinition("Setting1", isInherited: true);
+        var s2 = new SettingDefinition("Setting2", isInherited: true);
+        var s3 = new SettingDefinition("Setting3", isInherited: true);
+        _definitionManager.FindAsync("Setting1", AbortToken).Returns(s1);
+        _definitionManager.FindAsync("Setting2", AbortToken).Returns(s2);
+        _definitionManager.FindAsync("Setting3", AbortToken).Returns(s3);
+
+        var writer = Substitute.For<ISettingValueProvider>();
+        writer.Name.Returns("Tenant");
+        var fallback = Substitute.For<ISettingValueReadProvider>();
+        fallback.Name.Returns("Global");
+        _valueProviderManager.Providers.Returns([writer, fallback]);
+        fallback
+            .GetAllAsync(Arg.Any<SettingDefinition[]>(), null, AbortToken)
+            .Returns([
+                new SettingValue("Setting1", "same"),
+                new SettingValue("Setting2", "different"),
+                new SettingValue("Setting3", null),
+            ]);
+
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["Setting1"] = "same",
+            ["Setting2"] = "override",
+            ["Setting3"] = "fresh",
+        };
+
+        await _sut.SetAsync(values, "Tenant", "t1", forceToSet: false, AbortToken);
+
+        await fallback.Received(1).GetAllAsync(Arg.Is<SettingDefinition[]>(a => a.Length == 3), null, AbortToken);
+        await fallback.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
+        await writer
+            .Received(1)
+            .SetAllAsync(
+                Arg.Is<IReadOnlyList<KeyValuePair<SettingDefinition, string?>>>(w =>
+                    w.Count == 3 && w[0].Value == null && w[1].Value == "override" && w[2].Value == "fresh"
+                ),
+                "t1",
+                AbortToken
+            );
+    }
+
     #endregion
 
     #region DeleteAsync
 
     [Fact]
-    public async Task should_delete_all_provider_values()
+    public async Task should_delete_all_provider_values_in_one_store_call()
     {
         const string providerName = "Provider1";
         const string providerKey = "tenant-123";
-        _valueStore
-            .GetAllProviderValuesAsync(providerName, providerKey, AbortToken)
-            .Returns([new SettingValue("Setting1", "value1"), new SettingValue("Setting2", "value2")]);
+        _valueStore.DeleteAsync(providerName, providerKey, AbortToken).Returns(["Setting1", "Setting2"]);
 
         await _sut.DeleteAsync(providerName, providerKey, AbortToken);
 
-        await _valueStore.Received(1).DeleteAsync("Setting1", providerName, providerKey, AbortToken);
-        await _valueStore.Received(1).DeleteAsync("Setting2", providerName, providerKey, AbortToken);
+        await _valueStore.Received(1).DeleteAsync(providerName, providerKey, AbortToken);
+        await _valueStore.DidNotReceiveWithAnyArgs().GetAllProviderValuesAsync(default!, default, AbortToken);
+        await _valueStore.DidNotReceiveWithAnyArgs().DeleteAsync(default!, default!, default, AbortToken);
     }
 
     #endregion

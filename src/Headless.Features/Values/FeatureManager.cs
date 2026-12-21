@@ -194,7 +194,9 @@ public sealed class FeatureManager(
         string providerName,
         string? providerKey,
         bool fallback,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IUnitOfWork? unitOfWork = null,
+        bool enterContext = true
     )
     {
         if (definitions.Count == 0)
@@ -211,30 +213,33 @@ public sealed class FeatureManager(
             providers = providers.TakeWhile(c => string.Equals(c.Name, providerName, StringComparison.Ordinal));
         }
 
-        var providerList = providers.ToList();
+        var providerList = providers.ToArray();
 
-        if (providerList.Count == 0)
+        if (providerList.Length == 0)
         {
             return [];
         }
 
         var featureValues = new Dictionary<string, FeatureValue>(StringComparer.Ordinal);
 
-        await using var context = await _EnterProviderContextAsync(
-                providerName,
-                providerKey,
-                fallback,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        await using var context = enterContext
+            ? await _EnterProviderContextAsync(providerName, providerKey, fallback, cancellationToken)
+                .ConfigureAwait(false)
+            : DisposableFactory.EmptyAsync;
 
         // One batch read per provider instead of one read per definition per provider; the head of the
         // chain takes providerKey (SkipWhile guarantees it is the requested provider) and the rest read
         // the provider's default scope, exactly as the per-definition walk did.
         var pending = definitions.ToList();
+        var cached = unitOfWork is null
+            ? await _ReadCachedChainAsync(providerList, pending, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false)
+            : null;
 
-        foreach (var provider in providerList)
+        for (var i = 0; i < providerList.Length; i++)
         {
+            var provider = providerList[i];
+
             if (pending.Count == 0)
             {
                 break;
@@ -248,7 +253,17 @@ public sealed class FeatureManager(
                 continue;
             }
 
-            var values = await provider.GetAllAsync([.. allowed], pk, cancellationToken).ConfigureAwait(false);
+            var allowedArray = allowed.ToArray();
+            var values = _TryAnswerFromCache(cached?[i]?.Entries, allowedArray)
+                ?? (
+                    unitOfWork is null
+                        ? await provider
+                            .GetAllAsync(allowedArray, cached?[i]?.Key ?? pk, cancellationToken)
+                            .ConfigureAwait(false)
+                        : await provider
+                            .GetAllEnlistedAsync(unitOfWork, allowedArray, pk, cancellationToken)
+                            .ConfigureAwait(false)
+                );
             var resolved = _ToResolvedValues(values);
 
             if (resolved.Count == 0)
@@ -382,41 +397,54 @@ public sealed class FeatureManager(
             storedByName[storedValue.Name] = storedValue.Value;
         }
 
-        var values = new List<FeatureValue>(features.Count);
+        var resolved = new Dictionary<string, FeatureValue>(features.Count, StringComparer.Ordinal);
+        var inheriting = new List<FeatureDefinition>();
+
+        foreach (var feature in features)
+        {
+            if (storedByName.GetValueOrDefault(feature.Name) is { } storedValue)
+            {
+                resolved[feature.Name] = new(feature.Name, storedValue, new(providerName, providerKey));
+            }
+            else if (fallback)
+            {
+                inheriting.Add(feature);
+            }
+        }
+
         var nextProvider = providers.Find(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal));
 
         // An absent value shows what the scope inherits, the value it would get if it kept storing none, read in the
         // scope's own context (for a tenant, its edition). The version covers only what this scope stores, the part a
         // versioned write replaces.
-        await using (
-            await providers[0].HandleContextAsync(providerName, providerKey, cancellationToken).ConfigureAwait(false)
-        )
+        if (inheriting.Count != 0 && nextProvider is not null)
         {
-            foreach (var feature in features)
+            await using (
+                await providers[0]
+                    .HandleContextAsync(providerName, providerKey, cancellationToken)
+                    .ConfigureAwait(false)
+            )
             {
-                if (storedByName.GetValueOrDefault(feature.Name) is { } storedValue)
-                {
-                    values.Add(new(feature.Name, storedValue, new(providerName, providerKey)));
-                }
-                else if (fallback && nextProvider is not null)
-                {
-                    var inherited = await _CoreGetOrDefaultAsync(
-                            feature,
-                            nextProvider.Name,
-                            providerKey: null,
-                            fallback: true,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
+                var inherited = await _GetAllFromProviderAsync(
+                        inheriting,
+                        nextProvider.Name,
+                        providerKey: null,
+                        fallback: true,
+                        cancellationToken,
+                        enterContext: false
+                    )
+                    .ConfigureAwait(false);
 
-                    values.Add(inherited);
-                }
-                else
+                foreach (var value in inherited)
                 {
-                    values.Add(new(feature.Name, Value: null));
+                    resolved[value.Name] = value;
                 }
             }
         }
+
+        var values = features.ConvertAll(feature =>
+            resolved.TryGetValue(feature.Name, out var value) ? value : new FeatureValue(feature.Name, Value: null)
+        );
 
         return new VersionedFeatureValues(values, stored.Version);
     }
@@ -578,14 +606,17 @@ public sealed class FeatureManager(
             writeProviders = [_VersionedProvider(providerName, writeProviders)];
         }
 
+        var nextProvider = providers.Find(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal));
+
         // A batch of clears has nothing to compare, so it skips opening the provider context.
-        if (providers.Count > 1 && !forceToSet && writes.Exists(write => write.Value is not null))
+        if (nextProvider is not null && !forceToSet && writes.Exists(write => write.Value is not null))
         {
             await _ClearFallbackEqualValuesAsync(
                     writes,
                     providers,
                     providerName,
                     providerKey,
+                    nextProvider.Name,
                     unitOfWork,
                     cancellationToken
                 )
@@ -642,6 +673,7 @@ public sealed class FeatureManager(
         List<IFeatureValueReadProvider> providers,
         string providerName,
         string? providerKey,
+        string nextProviderName,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
@@ -658,28 +690,50 @@ public sealed class FeatureManager(
                 return;
             }
 
+            var fallbackCandidates = new List<FeatureDefinition>(writes.Count);
+
+            foreach (var (feature, value) in writes)
+            {
+                if (value is not null)
+                {
+                    fallbackCandidates.Add(feature);
+                }
+            }
+
+            if (fallbackCandidates.Count == 0)
+            {
+                return;
+            }
+
+            var resolvedFallback = await _GetAllFromProviderAsync(
+                    fallbackCandidates,
+                    nextProviderName,
+                    providerKey: null,
+                    fallback: true,
+                    cancellationToken,
+                    unitOfWork,
+                    enterContext: false
+                )
+                .ConfigureAwait(false);
+
+            var fallbackByName = new Dictionary<string, string?>(resolvedFallback.Count, StringComparer.Ordinal);
+
+            foreach (var item in resolvedFallback)
+            {
+                fallbackByName[item.Name] = item.Value;
+            }
+
             for (var i = 0; i < writes.Count; i++)
             {
                 var (feature, value) = writes[i];
 
-                if (value is null)
+                if (
+                    value is not null
+                    && fallbackByName.TryGetValue(feature.Name, out var fallbackValue)
+                    && string.Equals(fallbackValue, value, StringComparison.Ordinal)
+                )
                 {
-                    continue;
-                }
-
-                var fallbackValue = await _CoreGetOrDefaultAsync(
-                        feature,
-                        providers[1].Name,
-                        providerKey: null,
-                        fallback: true,
-                        unitOfWork,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-
-                if (string.Equals(fallbackValue.Value, value, StringComparison.Ordinal))
-                {
-                    // Clear the value if it is same as it's fallback value
+                    // Clear the value if it is same as its fallback value
                     writes[i] = new(feature, value: null);
                 }
             }
@@ -734,52 +788,30 @@ public sealed class FeatureManager(
     }
 
     /// <inheritdoc/>
-    /// <exception cref="ConflictException">A feature record exists whose definition is not found (<c>FeatureIsNotDefined</c>).</exception>
     public async Task DeleteAsync(
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
     )
     {
-        // Only the values this scope stores. With fallback, a feature whose value lives in a lower provider
-        // would be listed too, cleared as a no-op, and announced as changed when nothing changed for it.
-        var featureNameValues = await GetAllAsync(
-                providerName,
-                providerKey,
-                fallback: false,
-                cancellationToken: cancellationToken
-            )
-            .ConfigureAwait(false);
-
-        var providers = valueProviderManager.ValueProviders.SkipWhile(p =>
-            !string.Equals(p.Name, providerName, StringComparison.Ordinal)
-        );
-
-        // Getting list for case of there are more than one provider with the same providerName
-        providers = providers.TakeWhile(p => string.Equals(p.Name, providerName, StringComparison.Ordinal));
-
-        var writableProviders = providers.OfType<IFeatureValueProvider>().ToList();
+        var writableProviders = valueProviderManager
+            .ValueProviders.SkipWhile(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal))
+            .TakeWhile(p => string.Equals(p.Name, providerName, StringComparison.Ordinal))
+            .OfType<IFeatureValueProvider>()
+            .ToList();
 
         if (writableProviders.Count == 0)
         {
             return;
         }
 
-        var removedNames = new List<string>(featureNameValues.Count);
+        var removedNames = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var featureNameValue in featureNameValues)
+        foreach (var provider in writableProviders)
         {
-            var feature = await definitionManager
-                .FindAsync(featureNameValue.Name, cancellationToken)
-                .ConfigureAwait(false)
-                ?? throw new ConflictException(errorsDescriptor.FeatureIsNotDefined(featureNameValue.Name));
+            var names = await provider.DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
-            foreach (var provider in writableProviders)
-            {
-                await provider.ClearAsync(feature, providerKey, cancellationToken).ConfigureAwait(false);
-            }
-
-            removedNames.Add(featureNameValue.Name);
+            removedNames.UnionWith(names);
         }
 
         if (removedNames.Count != 0)
@@ -912,34 +944,12 @@ public sealed class FeatureManager(
             .ConfigureAwait(false);
     }
 
-    private Task<FeatureValue> _CoreGetOrDefaultAsync(
-        FeatureDefinition definition,
-        string? providerName,
-        string? providerKey,
-        bool fallback,
-        CancellationToken cancellationToken
-    )
-    {
-        return _CoreGetOrDefaultAsync(
-            definition,
-            providerName,
-            providerKey,
-            fallback,
-            unitOfWork: null,
-            cancellationToken
-        );
-    }
-
-    /// <summary>
-    /// Walks the provider chain for <paramref name="definition"/>; with a unit, each provider reads inside its
-    /// transaction (<see cref="IFeatureValueReadProvider.GetOrDefaultEnlistedAsync"/>).
-    /// </summary>
+    /// <summary>Walks the provider chain for <paramref name="definition"/>.</summary>
     private async Task<FeatureValue> _CoreGetOrDefaultAsync(
         FeatureDefinition definition,
         string? providerName,
         string? providerKey,
         bool fallback,
-        IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
     {
@@ -957,10 +967,8 @@ public sealed class FeatureManager(
         }
 
         var chain = providers.Where(provider => _AllowsProvider(definition, provider.Name)).ToArray();
-        var cached = unitOfWork is null
-            ? await _ReadCachedChainAsync(chain, [definition], providerName, providerKey, cancellationToken)
-                .ConfigureAwait(false)
-            : null;
+        var cached = await _ReadCachedChainAsync(chain, [definition], providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
 
         for (var i = 0; i < chain.Length; i++)
         {
@@ -969,13 +977,9 @@ public sealed class FeatureManager(
             var value =
                 cached?[i] is { } prefetched && prefetched.Entries.TryGetValue(name, out var hit) && hit.HasValue
                     ? hit.Value?.Value
-                : unitOfWork is null
-                    ? await provider
+                    : await provider
                         .GetOrDefaultAsync(definition, cached?[i]?.Key ?? pk, cancellationToken)
-                        .ConfigureAwait(false)
-                : await provider
-                    .GetOrDefaultEnlistedAsync(unitOfWork, definition, pk, cancellationToken)
-                    .ConfigureAwait(false);
+                        .ConfigureAwait(false);
 
             if (value is not null)
             {

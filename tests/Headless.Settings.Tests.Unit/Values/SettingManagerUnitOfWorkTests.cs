@@ -37,6 +37,14 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         hostIdentity.HostName.Returns("prod/orders-7d");
         _writer.Name.Returns(_Writer);
         _fallback.Name.Returns(_Fallback);
+        _fallback
+            .GetAllEnlistedAsync(
+                Arg.Any<IUnitOfWork>(),
+                Arg.Any<SettingDefinition[]>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns([]);
         _valueProviderManager.Providers.Returns([_writer, _fallback]);
         _unit.OnCompleted(Arg.Do<Func<ValueTask>>(_afterCommit.Add)).Returns(Substitute.For<IDisposable>());
 
@@ -93,20 +101,36 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
     [Fact]
     public async Task should_read_the_fallback_inside_the_unit_and_store_nothing_when_it_matches()
     {
-        // given a fallback the unit already wrote, which only a read inside the unit can see
-        var definition = _Define("App.Theme");
-        _fallback.GetOrDefaultEnlistedAsync(_unit, definition, null, AbortToken).Returns("dark");
+        // given fallbacks the unit already wrote, which only a read inside the unit can see
+        var theme = _Define("App.Theme");
+        var locale = _Define("App.Locale");
+        _fallback
+            .GetAllEnlistedAsync(_unit, Arg.Any<SettingDefinition[]>(), null, AbortToken)
+            .Returns([new SettingValue("App.Theme", "dark"), new SettingValue("App.Locale", "en")]);
+
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["App.Theme"] = "dark",
+            ["App.Locale"] = "ar",
+        };
 
         // when
-        await _sut.SetAsync(_unit, _Values("App.Theme", "dark"), _Writer, "tenant-a", cancellationToken: AbortToken);
+        await _sut.SetAsync(_unit, values, _Writer, "tenant-a", cancellationToken: AbortToken);
 
-        // then
+        // then one batched enlisted fallback read resolved both settings
+        await _fallback
+            .Received(1)
+            .GetAllEnlistedAsync(_unit, Arg.Is<SettingDefinition[]>(a => a.Length == 2), null, AbortToken);
+        await _fallback.DidNotReceiveWithAnyArgs().GetAllAsync(default!, default, AbortToken);
         await _fallback.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
+        await _fallback.DidNotReceiveWithAnyArgs().GetOrDefaultEnlistedAsync(default!, default!, default, AbortToken);
         await _writer
             .Received(1)
             .SetAllEnlistedAsync(
                 _unit,
-                Arg.Is<IReadOnlyList<KeyValuePair<SettingDefinition, string?>>>(x => x.Single().Value == null),
+                Arg.Is<IReadOnlyList<KeyValuePair<SettingDefinition, string?>>>(x =>
+                    x.Count == 2 && x[0].Value == null && x[1].Value == "ar"
+                ),
                 "tenant-a",
                 AbortToken
             );

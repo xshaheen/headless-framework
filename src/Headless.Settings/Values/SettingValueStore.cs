@@ -336,6 +336,43 @@ public sealed class SettingValueStore(
     }
 
     /// <inheritdoc/>
+    public async Task<IReadOnlyList<string>> DeleteAsync(
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _EnsureKey(providerName, providerKey);
+
+        var records = await _repository
+            .GetListAsync(providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (records.Count == 0)
+        {
+            return [];
+        }
+
+        await _repository.DeleteAsync(records, cancellationToken).ConfigureAwait(false);
+
+        var removedNames = records.ConvertAll(x => x.Name);
+
+        await SettingValueCacheInvalidation
+            .SyncOrRemoveThenThrowAsync(
+                cache,
+                _repository,
+                removedNames,
+                providerName,
+                providerKey,
+                _cacheExpiration,
+                logger
+            )
+            .ConfigureAwait(false);
+
+        return removedNames;
+    }
+
+    /// <inheritdoc/>
     public async Task<VersionedSettingValues> GetAllVersionedAsync(
         HashSet<string> names,
         string providerName,
@@ -442,6 +479,36 @@ public sealed class SettingValueStore(
             .ConfigureAwait(false);
 
         return records is [var record, ..] ? record.Value : null;
+    }
+
+    /// <inheritdoc/>
+    public async Task<List<SettingValue>> GetAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrEmpty(names);
+        _EnsureKey(providerName, providerKey);
+        _EnsureNames(names);
+
+        // Not through the cache: the unit may already have written these values, and the cache only learns of them
+        // after the commit.
+        var records = await _repository
+            .GetListEnlistedAsync(unitOfWork, names, providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
+
+        var valueByName = new Dictionary<string, string>(records.Count, StringComparer.Ordinal);
+
+        foreach (var record in records)
+        {
+            valueByName.TryAdd(record.Name, record.Value);
+        }
+
+        return [.. names.Select(name => new SettingValue(name, valueByName.GetValueOrDefault(name)))];
     }
 
     /// <inheritdoc/>
@@ -797,8 +864,8 @@ public sealed class SettingValueStore(
 /// character (PostgreSQL cannot store it), or an unpaired UTF-16 surrogate (SqlClient rewrites it to U+FFFD, merging
 /// distinct keys). See <c>Argument.IsPortableKey</c>.
 /// <para>
-/// New members arrive as default interface members. The enlisted members (<c>*EnlistedAsync</c>) default to throwing
-/// <see cref="NotSupportedException" />.
+/// Core store members are required on every implementation; optional versioned and enlisted (<c>*EnlistedAsync</c>)
+/// members default to throwing <see cref="NotSupportedException" />.
 /// </para>
 /// </remarks>
 public interface ISettingValueStore
@@ -892,6 +959,20 @@ public interface ISettingValueStore
     );
 
     /// <summary>
+    /// Deletes every value stored under <paramref name="providerName"/> and <paramref name="providerKey"/> in one
+    /// repository delete and refreshes their cache entries in one batch.
+    /// </summary>
+    /// <param name="providerName">The provider name.</param>
+    /// <param name="providerKey">The provider-scoped key, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The names whose values were deleted; empty when the scope stored none.</returns>
+    Task<IReadOnlyList<string>> DeleteAsync(
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Reads the stored values of <paramref name="names"/> in one scope straight from the repository, with the group's
     /// version.
     /// </summary>
@@ -957,6 +1038,29 @@ public interface ISettingValueStore
     Task<string?> GetOrDefaultEnlistedAsync(
         IUnitOfWork unitOfWork,
         string name,
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Reads the stored values of <paramref name="names"/> inside <paramref name="unitOfWork" />'s transaction,
+    /// bypassing the cache, so values the unit already wrote are seen.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="names">The setting names to retrieve.</param>
+    /// <param name="providerName">The provider name.</param>
+    /// <param name="providerKey">The provider-scoped key, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>A list of <see cref="SettingValue"/> entries; a <see langword="null"/> <c>Value</c> means no stored entry.</returns>
+    /// <exception cref="ArgumentException"><paramref name="names"/> is empty.</exception>
+    /// <exception cref="NotSupportedException">This store or its repository cannot run inside a unit of work.</exception>
+    Task<List<SettingValue>> GetAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        HashSet<string> names,
         string providerName,
         string? providerKey,
         CancellationToken cancellationToken

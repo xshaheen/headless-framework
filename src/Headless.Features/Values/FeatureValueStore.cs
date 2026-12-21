@@ -304,6 +304,35 @@ public sealed class FeatureValueStore(
     }
 
     /// <inheritdoc/>
+    public async Task<IReadOnlyList<string>> DeleteAsync(
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _EnsureKey(providerName, providerKey);
+
+        var records = await _repository
+            .GetListAsync(providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (records.Count == 0)
+        {
+            return [];
+        }
+
+        await _repository.DeleteAsync(records, cancellationToken).ConfigureAwait(false);
+
+        var removedNames = records.ConvertAll(x => x.Name);
+
+        await FeatureValueCacheInvalidation
+            .SyncOrRemoveThenThrowAsync(cache, _repository, removedNames, providerName, providerKey, logger)
+            .ConfigureAwait(false);
+
+        return removedNames;
+    }
+
+    /// <inheritdoc/>
     public async Task<VersionedFeatureValues> GetAllVersionedAsync(
         HashSet<string> names,
         string providerName,
@@ -410,6 +439,36 @@ public sealed class FeatureValueStore(
             .ConfigureAwait(false);
 
         return records is [var record, ..] ? record.Value : null;
+    }
+
+    /// <inheritdoc/>
+    public async Task<List<FeatureValue>> GetAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrEmpty(names);
+        _EnsureKey(providerName, providerKey);
+        _EnsureNames(names);
+
+        // Not through the cache: the unit may already have written these values, and the cache only learns of them
+        // after the commit.
+        var records = await _repository
+            .GetListEnlistedAsync(unitOfWork, names, providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
+
+        var valueByName = new Dictionary<string, string>(records.Count, StringComparer.Ordinal);
+
+        foreach (var record in records)
+        {
+            valueByName.TryAdd(record.Name, record.Value);
+        }
+
+        return [.. names.Select(name => new FeatureValue(name, valueByName.GetValueOrDefault(name)))];
     }
 
     /// <inheritdoc/>
@@ -760,7 +819,7 @@ public sealed class FeatureValueStore(
 /// The default implementation caches values per provider/key in a distributed cache. On the first
 /// read for a given provider scope all values are fetched from the database and cached together,
 /// so subsequent reads for the same scope are served from cache. Mutations (<see cref="SetAsync"/>,
-/// <see cref="DeleteAsync"/>) update both the database and the cache immediately.
+/// <see cref="DeleteAsync(string, string, string?, CancellationToken)"/>) update both the database and the cache immediately.
 /// <para>
 /// Every member throws <see cref="ArgumentException"/> before touching storage when a feature name, provider name, or
 /// provider key is text some provider would not keep unchanged: surrounding white space (SQL Server ignores trailing spaces when
@@ -769,8 +828,8 @@ public sealed class FeatureValueStore(
 /// distinct keys). See <c>Argument.IsPortableKey</c>.
 /// </para>
 /// <para>
-/// New members arrive as default interface members. The enlisted members (<c>*EnlistedAsync</c>) default to throwing
-/// <see cref="NotSupportedException" />.
+/// Core store members are required on every implementation; optional versioned and enlisted (<c>*EnlistedAsync</c>)
+/// members default to throwing <see cref="NotSupportedException" />.
 /// </para>
 /// </remarks>
 public interface IFeatureValueStore
@@ -853,6 +912,20 @@ public interface IFeatureValueStore
     );
 
     /// <summary>
+    /// Deletes every value stored under <paramref name="providerName"/> and <paramref name="providerKey"/> in one
+    /// repository delete and refreshes their cache entries in one batch.
+    /// </summary>
+    /// <param name="providerName">The provider name.</param>
+    /// <param name="providerKey">An optional key that qualifies the provider scope.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>The names whose values were deleted; empty when the scope stored none.</returns>
+    Task<IReadOnlyList<string>> DeleteAsync(
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Reads the stored values of <paramref name="names"/> in one scope straight from the repository, with the group's
     /// version.
     /// </summary>
@@ -918,6 +991,29 @@ public interface IFeatureValueStore
     Task<string?> GetOrDefaultEnlistedAsync(
         IUnitOfWork unitOfWork,
         string name,
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Reads the stored values of <paramref name="names"/> inside <paramref name="unitOfWork" />'s transaction,
+    /// bypassing the cache, so values the unit already wrote are seen.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="names">The feature names to retrieve.</param>
+    /// <param name="providerName">The provider name.</param>
+    /// <param name="providerKey">An optional key that qualifies the provider scope.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>A list of <see cref="FeatureValue"/> entries; a <see langword="null"/> <c>Value</c> means no stored entry.</returns>
+    /// <exception cref="ArgumentException"><paramref name="names"/> is empty.</exception>
+    /// <exception cref="NotSupportedException">This store or its repository cannot run inside a unit of work.</exception>
+    Task<List<FeatureValue>> GetAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        HashSet<string> names,
         string providerName,
         string? providerKey,
         CancellationToken cancellationToken

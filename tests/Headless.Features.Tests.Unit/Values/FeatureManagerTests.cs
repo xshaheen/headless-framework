@@ -412,19 +412,14 @@ public sealed class FeatureManagerTests : TestBase
     public async Task should_publish_every_removed_name_when_a_provider_scope_is_deleted()
     {
         // given
-        var feature1 = new FeatureDefinition("Feature1");
-        var feature2 = new FeatureDefinition("Feature2");
-        _definitionManager.GetFeaturesAsync(AbortToken).Returns([feature1, feature2]);
-        _definitionManager.FindAsync("Feature1", AbortToken).Returns(feature1);
-        _definitionManager.FindAsync("Feature2", AbortToken).Returns(feature2);
-        _provider
-            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), "key1", AbortToken)
-            .Returns([new FeatureValue("Feature1", "a"), new FeatureValue("Feature2", "b")]);
+        _provider.DeleteAllAsync("key1", AbortToken).Returns(["Feature1", "Feature2"]);
 
         // when
         await _sut.DeleteAsync("Provider1", "key1", AbortToken);
 
         // then
+        await _provider.Received(1).DeleteAllAsync("key1", AbortToken);
+        await _provider.DidNotReceiveWithAnyArgs().ClearAsync(default!, default, AbortToken);
         await _bus.Received(1)
             .PublishAsync(
                 Arg.Is<FeatureChangedMessage>(static m =>
@@ -443,45 +438,16 @@ public sealed class FeatureManagerTests : TestBase
     public async Task should_not_announce_a_feature_this_scope_never_stored_when_deleting()
     {
         // given a lower provider holds Feature2, this scope holds only Feature1
-        var feature1 = new FeatureDefinition("Feature1");
-        var feature2 = new FeatureDefinition("Feature2");
         var fallbackProvider = Substitute.For<IFeatureValueProvider>();
         fallbackProvider.Name.Returns("Default");
         _valueProviderManager.ValueProviders.Returns([_provider, fallbackProvider]);
-        _definitionManager.GetFeaturesAsync(AbortToken).Returns([feature1, feature2]);
-        _definitionManager.FindAsync("Feature1", AbortToken).Returns(feature1);
-        _definitionManager.FindAsync("Feature2", AbortToken).Returns(feature2);
-        // this scope stores only Feature1; the fallback holds Feature2 under its own default scope
-        _provider
-            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), "key1", AbortToken)
-            .Returns(static callInfo =>
-                [
-                    .. callInfo
-                        .ArgAt<FeatureDefinition[]>(0)
-                        .Select(static d => new FeatureValue(
-                            d.Name,
-                            string.Equals(d.Name, "Feature1", StringComparison.Ordinal) ? "a" : null
-                        )),
-                ]
-            );
-        fallbackProvider
-            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
-            .Returns(static callInfo =>
-                [
-                    .. callInfo
-                        .ArgAt<FeatureDefinition[]>(0)
-                        .Select(static d => new FeatureValue(
-                            d.Name,
-                            string.Equals(d.Name, "Feature2", StringComparison.Ordinal) ? "default-b" : null
-                        )),
-                ]
-            );
+        _provider.DeleteAllAsync("key1", AbortToken).Returns(["Feature1"]);
 
         // when
         await _sut.DeleteAsync("Provider1", "key1", AbortToken);
 
         // then Feature2 is neither cleared nor announced: nothing changed for it
-        await _provider.DidNotReceive().ClearAsync(feature2, Arg.Any<string?>(), Arg.Any<CancellationToken>());
+        await fallbackProvider.DidNotReceiveWithAnyArgs().DeleteAllAsync(default, AbortToken);
         await _bus.Received(1)
             .PublishAsync(
                 Arg.Is<FeatureChangedMessage>(static m => m.FeatureNames.Count == 1 && m.FeatureNames[0] == "Feature1"),
@@ -494,7 +460,7 @@ public sealed class FeatureManagerTests : TestBase
     public async Task should_not_publish_when_a_delete_removed_nothing()
     {
         // given
-        _definitionManager.GetFeaturesAsync(AbortToken).Returns([]);
+        _provider.DeleteAllAsync("key1", AbortToken).Returns([]);
 
         // when
         await _sut.DeleteAsync("Provider1", "key1", AbortToken);
@@ -502,6 +468,105 @@ public sealed class FeatureManagerTests : TestBase
         // then
         await _bus.DidNotReceive()
             .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_resolve_fallback_values_in_one_batch_read_when_setting_multiple_features()
+    {
+        // given
+        var f1 = new FeatureDefinition("Feature1");
+        var f2 = new FeatureDefinition("Feature2");
+        var f3 = new FeatureDefinition("Feature3");
+        _definitionManager.FindAsync("Feature1", AbortToken).Returns(f1);
+        _definitionManager.FindAsync("Feature2", AbortToken).Returns(f2);
+        _definitionManager.FindAsync("Feature3", AbortToken).Returns(f3);
+
+        var fallbackProvider = Substitute.For<IFeatureValueReadProvider>();
+        fallbackProvider.Name.Returns("Default");
+        _valueProviderManager.ValueProviders.Returns([_provider, fallbackProvider]);
+        fallbackProvider
+            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), null, AbortToken)
+            .Returns([
+                new FeatureValue("Feature1", "true"),
+                new FeatureValue("Feature2", "false"),
+                new FeatureValue("Feature3", null),
+            ]);
+
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["Feature1"] = "true",
+            ["Feature2"] = "true",
+            ["Feature3"] = "enabled",
+        };
+
+        // when
+        await _sut.SetAsync(values, "Provider1", "key1", forceToSet: false, AbortToken);
+
+        // then
+        await fallbackProvider
+            .Received(1)
+            .GetAllAsync(Arg.Is<FeatureDefinition[]>(a => a.Length == 3), null, AbortToken);
+        await fallbackProvider.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
+        await _provider
+            .Received(1)
+            .SetAllAsync(
+                Arg.Is<IReadOnlyList<KeyValuePair<FeatureDefinition, string?>>>(w =>
+                    w.Count == 3 && w[0].Value == null && w[1].Value == "true" && w[2].Value == "enabled"
+                ),
+                "key1",
+                AbortToken
+            );
+    }
+
+    [Fact]
+    public async Task should_resolve_inherited_fallback_values_in_one_batch_read_for_versioned_get()
+    {
+        // given
+        var f1 = new FeatureDefinition("Feature1");
+        var f2 = new FeatureDefinition("Feature2");
+        var f3 = new FeatureDefinition("Feature3");
+        _definitionManager.FindAsync("Feature1", AbortToken).Returns(f1);
+        _definitionManager.FindAsync("Feature2", AbortToken).Returns(f2);
+        _definitionManager.FindAsync("Feature3", AbortToken).Returns(f3);
+
+        var fallbackProvider = Substitute.For<IFeatureValueReadProvider>();
+        fallbackProvider.Name.Returns("Default");
+        _valueProviderManager.ValueProviders.Returns([_provider, fallbackProvider]);
+        _provider
+            .GetAllVersionedAsync(Arg.Any<IReadOnlyList<FeatureDefinition>>(), "key1", AbortToken)
+            .Returns(
+                new VersionedFeatureValues(
+                    [
+                        new FeatureValue("Feature1", "local"),
+                        new FeatureValue("Feature2", null),
+                        new FeatureValue("Feature3", null),
+                    ],
+                    "v1"
+                )
+            );
+        fallbackProvider
+            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), null, AbortToken)
+            .Returns([new FeatureValue("Feature2", "inherited2"), new FeatureValue("Feature3", "inherited3")]);
+
+        // when
+        var result = await _sut.GetVersionedAsync(
+            ["Feature1", "Feature2", "Feature3"],
+            "Provider1",
+            "key1",
+            fallback: true,
+            AbortToken
+        );
+
+        // then
+        result.Version.Should().Be("v1");
+        result.Values.Should().HaveCount(3);
+        result.Values[0].Value.Should().Be("local");
+        result.Values[1].Value.Should().Be("inherited2");
+        result.Values[2].Value.Should().Be("inherited3");
+        await fallbackProvider
+            .Received(1)
+            .GetAllAsync(Arg.Is<FeatureDefinition[]>(a => a.Length == 2), null, AbortToken);
+        await fallbackProvider.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
     }
 
     [Fact]
@@ -720,8 +785,9 @@ public sealed class FeatureManagerTests : TestBase
         _definitionManager.FindAsync("Feature2", Arg.Any<CancellationToken>()).Returns(feature2);
         var fallbackProvider = Substitute.For<IFeatureValueReadProvider>();
         fallbackProvider.Name.Returns("Default");
-        fallbackProvider.GetOrDefaultAsync(feature1, null, Arg.Any<CancellationToken>()).Returns("same");
-        fallbackProvider.GetOrDefaultAsync(feature2, null, Arg.Any<CancellationToken>()).Returns("other");
+        fallbackProvider
+            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), null, Arg.Any<CancellationToken>())
+            .Returns([new FeatureValue("Feature1", "same"), new FeatureValue("Feature2", "other")]);
         _provider
             .HandleContextAsync("Provider1", "key1", Arg.Any<CancellationToken>())
             .Returns(Substitute.For<IAsyncDisposable>());
@@ -870,6 +936,17 @@ public sealed class FeatureManagerTests : TestBase
             Values.Remove(feature.Name);
 
             return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<string>> DeleteAllAsync(
+            string? providerKey,
+            CancellationToken cancellationToken = default
+        )
+        {
+            IReadOnlyList<string> removed = [.. Values.Keys];
+            Values.Clear();
+
+            return Task.FromResult(removed);
         }
     }
 
