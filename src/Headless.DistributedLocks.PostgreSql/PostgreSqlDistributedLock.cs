@@ -4,6 +4,7 @@ using System.Data;
 using System.Data.Common;
 using Headless.Checks;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Headless.DistributedLocks.PostgreSql;
 
@@ -60,7 +61,7 @@ public static class PostgreSqlDistributedLock
         CancellationToken cancellationToken = default
     )
     {
-        await AcquireInSavepointAsync(key, transaction, Timeout.InfiniteTimeSpan, cancellationToken)
+        await AcquireInSavepointAsync(key, transaction, Timeout.InfiniteTimeSpan, isShared: false, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -92,7 +93,7 @@ public static class PostgreSqlDistributedLock
         CancellationToken cancellationToken = default
     )
     {
-        return AcquireInSavepointAsync(key, transaction, TimeSpan.Zero, cancellationToken);
+        return AcquireInSavepointAsync(key, transaction, TimeSpan.Zero, isShared: false, cancellationToken);
     }
 
     /// <inheritdoc cref="AcquireWithTransactionAsync(PostgreSqlAdvisoryLockKey, NpgsqlTransaction, CancellationToken)"/>
@@ -157,6 +158,59 @@ public static class PostgreSqlDistributedLock
         TryAcquireWithTransaction(key, _RequireNpgsql(transaction));
 
     /// <summary>
+    /// Refuses upgrading a resource this transaction already holds only in shared mode (<c>ShareLock</c> without
+    /// <c>ExclusiveLock</c>) to exclusive, before any lock in the call is acquired. Matches SQL Server's contract and
+    /// avoids two-reader upgrade deadlocks.
+    /// </summary>
+    internal static async ValueTask ThrowIfUpgradingSharedAsync(
+        IReadOnlyList<(string Resource, PostgreSqlAdvisoryLockKey Key, bool IsShared)> entries,
+        NpgsqlTransaction transaction,
+        CancellationToken cancellationToken
+    )
+    {
+        var exclusive = _CollectExclusive(entries);
+
+        if (exclusive.Count == 0)
+        {
+            return;
+        }
+
+        var connection = _RequireConnection(transaction);
+        await using var command = _CreateUpgradeCheckCommand(connection, transaction, exclusive);
+        var result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+
+        if (result is not null and not DBNull)
+        {
+            var index = Convert.ToInt32(result, CultureInfo.InvariantCulture) - 1;
+            throw _SharedToExclusiveUpgradeNotSupported(exclusive[index].Resource);
+        }
+    }
+
+    /// <summary>Synchronous form of <see cref="ThrowIfUpgradingSharedAsync"/>.</summary>
+    internal static void ThrowIfUpgradingShared(
+        IReadOnlyList<(string Resource, PostgreSqlAdvisoryLockKey Key, bool IsShared)> entries,
+        NpgsqlTransaction transaction
+    )
+    {
+        var exclusive = _CollectExclusive(entries);
+
+        if (exclusive.Count == 0)
+        {
+            return;
+        }
+
+        var connection = _RequireConnection(transaction);
+        using var command = _CreateUpgradeCheckCommand(connection, transaction, exclusive);
+        var result = command.ExecuteScalar();
+
+        if (result is not null and not DBNull)
+        {
+            var index = Convert.ToInt32(result, CultureInfo.InvariantCulture) - 1;
+            throw _SharedToExclusiveUpgradeNotSupported(exclusive[index].Resource);
+        }
+    }
+
+    /// <summary>
     /// Takes the transaction-scoped advisory lock for every key in <paramref name="keys"/>, in the order given and
     /// under one wait budget, all-or-nothing. A set of two or more runs inside an outer savepoint around the per-key
     /// savepoints: when any key fails, times out, or is cancelled, rolling back to it drops every lock this call took
@@ -174,7 +228,7 @@ public static class PostgreSqlDistributedLock
     /// The acquire failed and rolling back to its savepoint failed too, so the transaction may still hold some keys.
     /// </exception>
     internal static async ValueTask<bool> AcquireAllInSavepointAsync(
-        IReadOnlyList<PostgreSqlAdvisoryLockKey> keys,
+        IReadOnlyList<(string Resource, PostgreSqlAdvisoryLockKey Key, bool IsShared)> keys,
         NpgsqlTransaction transaction,
         TimeSpan timeout,
         CancellationToken cancellationToken
@@ -182,7 +236,7 @@ public static class PostgreSqlDistributedLock
     {
         if (keys.Count == 1)
         {
-            return await AcquireInSavepointAsync(keys[0], transaction, timeout, cancellationToken)
+            return await AcquireInSavepointAsync(keys[0].Key, transaction, timeout, keys[0].IsShared, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -192,11 +246,12 @@ public static class PostgreSqlDistributedLock
 
         try
         {
-            foreach (var key in keys)
+            foreach (var (_, key, isShared) in keys)
             {
                 if (
                     !budget.TryGetRemaining(out var wait)
-                    || !await AcquireInSavepointAsync(key, transaction, wait, cancellationToken).ConfigureAwait(false)
+                    || !await AcquireInSavepointAsync(key, transaction, wait, isShared, cancellationToken)
+                        .ConfigureAwait(false)
                 )
                 {
                     await _RollBackSetAsync(transaction).ConfigureAwait(false);
@@ -233,14 +288,14 @@ public static class PostgreSqlDistributedLock
     /// The acquire failed and rolling back to its savepoint failed too, so the transaction may still hold some keys.
     /// </exception>
     internal static bool AcquireAllInSavepoint(
-        IReadOnlyList<PostgreSqlAdvisoryLockKey> keys,
+        IReadOnlyList<(string Resource, PostgreSqlAdvisoryLockKey Key, bool IsShared)> keys,
         NpgsqlTransaction transaction,
         TimeSpan timeout
     )
     {
         if (keys.Count == 1)
         {
-            return _AcquireInSavepoint(keys[0], transaction, timeout);
+            return _AcquireInSavepoint(keys[0].Key, transaction, timeout, keys[0].IsShared);
         }
 
         var connection = _RequireConnection(transaction);
@@ -249,9 +304,9 @@ public static class PostgreSqlDistributedLock
 
         try
         {
-            foreach (var key in keys)
+            foreach (var (_, key, isShared) in keys)
             {
-                if (!budget.TryGetRemaining(out var wait) || !_AcquireInSavepoint(key, transaction, wait))
+                if (!budget.TryGetRemaining(out var wait) || !_AcquireInSavepoint(key, transaction, wait, isShared))
                 {
                     _RollBackSet(transaction);
 
@@ -302,11 +357,12 @@ public static class PostgreSqlDistributedLock
         PostgreSqlAdvisoryLockKey key,
         NpgsqlTransaction transaction,
         TimeSpan timeout,
+        bool isShared,
         CancellationToken cancellationToken
     )
     {
         var connection = _RequireConnection(transaction);
-        await using var command = _CreateAcquireCommand(connection, transaction, key, timeout);
+        await using var command = _CreateAcquireCommand(connection, transaction, key, timeout, isShared);
 
         try
         {
@@ -343,11 +399,12 @@ public static class PostgreSqlDistributedLock
     private static bool _AcquireInSavepoint(
         PostgreSqlAdvisoryLockKey key,
         NpgsqlTransaction transaction,
-        TimeSpan timeout
+        TimeSpan timeout,
+        bool isShared = false
     )
     {
         var connection = _RequireConnection(transaction);
-        using var command = _CreateAcquireCommand(connection, transaction, key, timeout);
+        using var command = _CreateAcquireCommand(connection, transaction, key, timeout, isShared);
 
         try
         {
@@ -407,7 +464,8 @@ public static class PostgreSqlDistributedLock
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         PostgreSqlAdvisoryLockKey key,
-        TimeSpan timeout
+        TimeSpan timeout,
+        bool isShared
     )
     {
         var command = connection.CreateCommand();
@@ -436,7 +494,8 @@ public static class PostgreSqlDistributedLock
 
         text.Append("SELECT pg_catalog.pg")
             .Append(isTry ? "_try" : string.Empty)
-            .Append("_advisory_xact_lock(")
+            .Append("_advisory_xact_lock")
+            .Append(isShared ? "_shared(" : "(")
             .Append(key.AddKeyParameters(command))
             .AppendLine(");");
 
@@ -483,6 +542,95 @@ public static class PostgreSqlDistributedLock
             [acquireFailure, cleanupFailure],
             "The advisory-lock acquire failed and rolling back to its savepoint failed too; the transaction may hold "
                 + "the lock until it ends."
+        );
+    }
+
+    private static List<(string Resource, PostgreSqlAdvisoryLockKey Key)> _CollectExclusive(
+        IReadOnlyList<(string Resource, PostgreSqlAdvisoryLockKey Key, bool IsShared)> entries
+    )
+    {
+        var exclusive = new List<(string Resource, PostgreSqlAdvisoryLockKey Key)>();
+
+        foreach (var (resource, key, isShared) in entries)
+        {
+            if (!isShared)
+            {
+                exclusive.Add((resource, key));
+            }
+        }
+
+        return exclusive;
+    }
+
+    private static NpgsqlCommand _CreateUpgradeCheckCommand(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        List<(string Resource, PostgreSqlAdvisoryLockKey Key)> exclusive
+    )
+    {
+        var classIds = new uint[exclusive.Count];
+        var objIds = new uint[exclusive.Count];
+        var objSubIds = new short[exclusive.Count];
+
+        for (var i = 0; i < exclusive.Count; i++)
+        {
+            var (key1, key2) = exclusive[i].Key.Keys;
+            classIds[i] = unchecked((uint)key1);
+            objIds[i] = unchecked((uint)key2);
+            objSubIds[i] = (short)(exclusive[i].Key.HasSingleKey ? 1 : 2);
+        }
+
+        var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT k.ord
+            FROM unnest(@classIds, @objIds, @objSubIds) WITH ORDINALITY AS k(classid, objid, objsubid, ord)
+            WHERE EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_locks l
+                JOIN pg_catalog.pg_database d ON d.oid = l.database
+                WHERE l.locktype = 'advisory'
+                  AND l.granted
+                  AND l.pid = pg_catalog.pg_backend_pid()
+                  AND d.datname = pg_catalog.current_database()
+                  AND l.classid = k.classid
+                  AND l.objid = k.objid
+                  AND l.objsubid = k.objsubid
+                  AND l.mode = 'ShareLock'
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_locks l
+                JOIN pg_catalog.pg_database d ON d.oid = l.database
+                WHERE l.locktype = 'advisory'
+                  AND l.granted
+                  AND l.pid = pg_catalog.pg_backend_pid()
+                  AND d.datname = pg_catalog.current_database()
+                  AND l.classid = k.classid
+                  AND l.objid = k.objid
+                  AND l.objsubid = k.objsubid
+                  AND l.mode = 'ExclusiveLock'
+            )
+            ORDER BY k.ord
+            LIMIT 1
+            """;
+        command.Parameters.Add(
+            new NpgsqlParameter("classIds", NpgsqlDbType.Array | NpgsqlDbType.Oid) { Value = classIds }
+        );
+        command.Parameters.Add(new NpgsqlParameter("objIds", NpgsqlDbType.Array | NpgsqlDbType.Oid) { Value = objIds });
+        command.Parameters.Add(
+            new NpgsqlParameter("objSubIds", NpgsqlDbType.Array | NpgsqlDbType.Smallint) { Value = objSubIds }
+        );
+
+        return command;
+    }
+
+    private static InvalidOperationException _SharedToExclusiveUpgradeNotSupported(string resource)
+    {
+        return new InvalidOperationException(
+            $"Cannot upgrade transaction-scoped lock '{resource}' from shared to exclusive inside the same unit of "
+                + "work. Acquire the exclusive lock up front, or pass the complete set in one AcquireAllAsync call "
+                + "(where Write subsumes Read)."
         );
     }
 

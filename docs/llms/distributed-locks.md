@@ -28,7 +28,7 @@ Use `IDistributedReadWriteLock` when concurrent readers are safe and writers nee
 - On PostgreSQL and SQL Server, create the fence sequence at deploy time with `resources provision`. A host start only verifies it and fails when it is missing. Code that builds a service provider without starting a host (a console tool, a test) calls `await provider.GetRequiredService<SchemaRunner>().ApplyAsync()` before its first fenced acquire.
 - Use `TryAcquireAsync(...)` when timeout is an expected branch. Use `AcquireAsync(...)` when timeout should fail the workflow.
 - Use `TryAcquireAllAsync(...)` or `AcquireAllAsync(...)` when one operation must hold several resources. Pass the complete set in one call, so the framework can sort it ordinally, deduplicate it, enforce one timeout budget, and undo a partial acquisition. `IDistributedLock` takes `IEnumerable<string>`, `IDistributedReadWriteLock` takes `IEnumerable<DistributedReadWriteLockRequest>`, and `IDistributedSemaphoreProvider` takes `IEnumerable<DistributedSemaphoreRequest>`.
-- Inside a unit of work on PostgreSQL or SQL Server, take every row lock the operation needs in one `unit.TransactionLocks.AcquireAllAsync(...)` or `TryAcquireAllAsync(...)` call. Never sort keys by hand or hand-write `FOR UPDATE` with a timeout. Build each name with `LockKey.For<T>(id)` (for example `LockKey.For<Wallet>(walletId)`). See [Locks inside a unit of work](#locks-inside-a-unit-of-work).
+- Inside a unit of work on PostgreSQL or SQL Server, take every row lock the operation needs in one `unit.TransactionLocks.AcquireAllAsync(...)` or `TryAcquireAllAsync(...)` call (plain strings for exclusive locks, `AcquireAllSharedAsync` for shared locks, or `DistributedReadWriteLockRequest` for mixed shared/exclusive sets). Never sort keys by hand or hand-write `FOR UPDATE` or `pg_advisory_xact_lock_shared` SQL alongside `unit.TransactionLocks`. Build each name with `LockKey.For<T>(id)` (for example `LockKey.For<Wallet>(walletId)`). See [Locks inside a unit of work](#locks-inside-a-unit-of-work).
 - When a caller needs both read and write locks, pass one mixed `DistributedReadWriteLockRequest` set through a single `AcquireAllAsync(...)`. Never nest `AcquireAllReadAsync(...)` inside `AcquireAllWriteAsync(...)` or the reverse: two such callers can deadlock. Never nest one composite inside another, or acquire one while you already hold an unrelated lock.
 - Never pass a composite lease's `Resource` or `LeaseId` to a by-resource API (`IsLockedAsync`, `GetLeaseIdAsync`, `GetLockInfoAsync`, `GetHolderCountAsync`, `RenewAsync(resource, leaseId, ...)`). Those calls report a held set as unlocked instead of failing. Renew or release the composite through its handle.
 - A `DistributedSemaphoreRequest`'s `MaxCount` is the semaphore's capacity, not a permit count. There is no all-or-nothing way to take N permits of one semaphore; see [Composite Acquisition](#composite-acquisition).
@@ -327,7 +327,7 @@ Defines the public distributed-lock contracts.
 
 - `IDistributedLock` with `TryAcquireAsync(...)` and `AcquireAsync(...)`. The composites (`TryAcquireAllAsync(...)`, `AcquireAllAsync(...)`) and `TryUsingAsync(...)` ship in `Headless.DistributedLocks`.
 - `IDistributedReadWriteLock` with `AcquireReadLockAsync(...)`, `TryAcquireReadLockAsync(...)`, `AcquireWriteLockAsync(...)`, and `TryAcquireWriteLockAsync(...)`.
-- `DistributedReadWriteLockRequest(string Resource, DistributedLockMode Mode)` and `DistributedLockMode` (`None = 0`, `Read = 1`, `Write = 2`).
+- `DistributedReadWriteLockRequest(string Resource, DistributedLockMode Mode)` and `DistributedLockMode` (`None = 0`, `Read = 1`, `Write = 2`), used by both `IDistributedReadWriteLock` composites and `unit.TransactionLocks`.
 - `IDistributedSemaphoreProvider` and `IDistributedSemaphore`, and `DistributedSemaphoreRequest(string Resource, int MaxCount)`, which carries no permit count.
 - `IDistributedLease` with `LeaseId`, nullable `FencingToken` (`LockFencingToken?`), `LostToken`, `CanObserveLoss`, `IsLost`, `ThrowIfLost()`, `RenewAsync(...)`, and `ReleaseAsync(...)`.
 - `DistributedLockException` and its subtypes `LockAcquisitionTimeoutException`, `LockHandleLostException`, `LockCleanupFailedException`, and `DistributedLockDeadlockException`. None derives from `TimeoutException`.
@@ -806,22 +806,35 @@ On both engines the transaction owns the lock: asking again for a lock the trans
 
 `unit.TransactionLocks` takes a lock owned by the unit's transaction. `Headless.DistributedLocks.Abstractions` adds the accessor to `IUnitOfWork`, and `UsePostgreSql` and `UseSqlServer` register the feature behind it, so the calling code needs no driver reference.
 
-With `Headless.UnitOfWork.Analyzers` referenced, [HF2003](unit-of-work.md#hf2003) reports an `IDistributedLock.AcquireAsync`, `TryAcquireAsync`, `AcquireAllAsync`, or `TryAcquireAllAsync` call made while a unit of work is in scope and names `unit.TransactionLocks`. It has no code fix: keep the autonomous lock when it must outlive the transaction.
+With `Headless.UnitOfWork.Analyzers` referenced, [HF2003](unit-of-work.md#hf2003) reports `IDistributedLock` (`AcquireAsync`, `TryAcquireAsync`, `AcquireAllAsync`, `TryAcquireAllAsync`) and `IDistributedReadWriteLock` (`AcquireReadLockAsync`, `TryAcquireReadLockAsync`, `AcquireWriteLockAsync`, `TryAcquireWriteLockAsync`, `AcquireAllAsync`, `TryAcquireAllAsync`, `AcquireAllReadAsync`, `TryAcquireAllReadAsync`, `AcquireAllWriteAsync`, `TryAcquireAllWriteAsync`) calls made while a unit of work is in scope and names `unit.TransactionLocks`. It has no code fix: keep the autonomous lock when it must outlive the transaction.
 
 ```csharp
 await factory.RunAsync(
     connection, // or a DbContext through Headless.UnitOfWork.EntityFramework
     async (unit, ct) =>
     {
-        // Waits up to 30 s by default; released by the unit's commit or rollback.
+        // Exclusive: waits up to 30 s by default; released by the unit's commit or rollback.
         TransactionLockHandle held = await unit.TransactionLocks.AcquireAsync("orders:123", cancellationToken: ct);
 
         // One attempt; null while another session holds it.
         TransactionLockHandle? mine = await unit.TransactionLocks.TryAcquireAsync("orders:124", cancellationToken: ct);
 
+        // Shared (read): concurrent readers coexist; exclusive acquirers wait for every shared holder to end.
+        TransactionLockHandle shared = await unit.TransactionLocks.AcquireSharedAsync("journal:acme", cancellationToken: ct);
+
         // Several rows: one call, sorted and deduplicated, one 5 s budget, all-or-nothing.
         IReadOnlyList<TransactionLockHandle> both = await unit.TransactionLocks.AcquireAllAsync(
             [LockKey.For<Wallet>(toWalletId), LockKey.For<Wallet>(fromWalletId)],
+            TimeSpan.FromSeconds(5),
+            ct
+        );
+
+        // Mixed shared and exclusive set: sorted ordinally by resource name, Write wins over Read, one budget.
+        IReadOnlyList<TransactionLockHandle> mixed = await unit.TransactionLocks.AcquireAllAsync(
+            [
+                new DistributedReadWriteLockRequest("journal:acme", DistributedLockMode.Read),
+                new DistributedReadWriteLockRequest(LockKey.For<Wallet>(fromWalletId), DistributedLockMode.Write),
+            ],
             TimeSpan.FromSeconds(5),
             ct
         );
@@ -858,7 +871,7 @@ catch (LockAcquisitionTimeoutException)
 }
 ```
 
-A `SavingChanges` interceptor cannot await, so it uses the synchronous forms (`Acquire`, `TryAcquire`, `AcquireAll`, `TryAcquireAll`) on the unit it reads from the context. They block the thread for up to the wait and take no cancellation token. This interceptor refuses a save that runs outside a unit rather than lock nothing:
+A `SavingChanges` interceptor cannot await, so it uses the synchronous forms (`Acquire`, `TryAcquire`, `AcquireShared`, `TryAcquireShared`, `AcquireAll`, `TryAcquireAll`, `AcquireAllShared`, `TryAcquireAllShared`, plus the `IEnumerable<DistributedReadWriteLockRequest>` overloads of `AcquireAll` and `TryAcquireAll`) on the unit it reads from the context. They block the thread for up to the wait and take no cancellation token. This interceptor refuses a save that runs outside a unit rather than lock nothing:
 
 ```csharp
 public sealed class AuditChainInterceptor : SaveChangesInterceptor
@@ -875,19 +888,19 @@ public sealed class AuditChainInterceptor : SaveChangesInterceptor
 }
 ```
 
-- The resource encodes as `KeyPrefix + resource`, as the provider's session locks do, so a session lock from `IDistributedLock` and a transaction lock on one name exclude each other.
-- It refuses before any command runs. A unit that is no longer active, a unit with no relational resource (`IUnitOfWorkFactory.BeginAsync()` with no connection), a completed transaction, or a transaction from another provider each throw `InvalidOperationException` naming the condition. A host whose only lock provider is Redis or InMemory throws on the accessor. A null, blank, or empty set, or a negative wait other than `Timeout.InfiniteTimeSpan`, throws `ArgumentException`.
+- The resource encodes as `KeyPrefix + resource`, as the provider's session locks do, so exclusive and shared transaction locks address the same key space as each other and as session locks (`IDistributedLock` and `IDistributedReadWriteLock`). On PostgreSQL shared mode uses `pg_advisory_xact_lock_shared` / `pg_try_advisory_xact_lock_shared`; on SQL Server it uses `sp_getapplock @LockMode = 'Shared', @LockOwner = 'Transaction'`. Concurrent shared holders coexist; an exclusive acquirer waits until every shared holder ends, and a shared acquirer waits while an exclusive holder holds the resource.
+- It refuses before any command runs. A unit that is no longer active, a unit with no relational resource (`IUnitOfWorkFactory.BeginAsync()` with no connection), a completed transaction, or a transaction from another provider each throw `InvalidOperationException` naming the condition. A host whose only lock provider is Redis or InMemory throws on the accessor. A null, blank, or empty set, a `DistributedLockMode.None` or undefined mode, or a negative wait other than `Timeout.InfiniteTimeSpan`, throws `ArgumentException` / `ArgumentOutOfRangeException`.
 - `Acquire*` defaults to a 30-second wait and throws `LockAcquisitionTimeoutException` when it elapses. `TryAcquire*` defaults to one attempt and returns `null`. `Timeout.InfiniteTimeSpan` waits without bound. On PostgreSQL the wait never leaks a `lock_timeout` setting to the rest of the unit.
-- `AcquireAll` and `TryAcquireAll` take the set in ordinal order after removing duplicates, the same order `IDistributedLock.AcquireAllAsync` uses, so two units locking overlapping sets wait instead of deadlocking. Two calls are two sets, and the order between them is yours. The returned handles follow the canonical order.
-- One budget covers the whole set. When it elapses, `LockAcquisitionTimeoutException.Resource` is the joined set (`"a+b"`), which is diagnostic only. A set of one names its own resource.
-- A set is all-or-nothing. When one resource times out, is cancelled, or fails, the set's new locks are gone and the locks the unit held before the call stay held.
-- Acquiring a resource the unit already holds succeeds at once. Nothing stacks: the commit or rollback releases it once.
+- `AcquireAll`, `TryAcquireAll`, `AcquireAllShared`, and `TryAcquireAllShared` take the set in ordinal order of resource name after removing duplicates, the same order `IDistributedLock.AcquireAllAsync` and `IDistributedReadWriteLock.AcquireAllAsync` use, so two units locking overlapping sets wait instead of deadlocking. In a mixed `DistributedReadWriteLockRequest` set, `DistributedLockMode.Write` wins over `DistributedLockMode.Read` for the same resource. Pass the complete set — shared and exclusive together — in one call: two calls are two sets, and the order between them is yours. The returned handles follow the canonical order.
+- One budget covers the whole set. When it elapses, `LockAcquisitionTimeoutException.Resource` is the joined set (`"a+b"` for an all-exclusive set, or `"r:a+w:b"` when any entry is shared), which is diagnostic only. A set of one names its own resource.
+- A set is all-or-nothing. When one resource times out, is cancelled, or fails, the set's new locks (both shared and exclusive) are gone and the locks the unit held before the call stay held.
+- Acquiring a resource the unit already holds at the requested mode or stronger (`Shared -> Shared`, `Exclusive -> Shared`, `Exclusive -> Exclusive`) succeeds at once. Nothing stacks: the commit or rollback releases it once. Upgrading a resource the unit already holds shared to exclusive inside the same unit throws `InvalidOperationException` before acquiring any lock in the call (on both PostgreSQL and SQL Server), because in-place upgrades deadlock when two readers upgrade together and SQL Server `sp_releaseapplock` cannot downgrade a converted lock back to shared on set rollback. Acquire the exclusive lock up front, or pass the complete set in one `AcquireAllAsync` call where `Write` subsumes `Read`.
 - Besides `LockAcquisitionTimeoutException` and `OperationCanceledException`, an acquire can throw `LockCleanupFailedException` when undoing its partial work failed: the transaction may still hold part of the set, so roll the unit back. SQL Server also throws `DistributedLockDeadlockException` when it picks the acquire as a deadlock victim.
 - A failed acquire leaves the unit usable and holding nothing new, even when the server granted the lock just before the client gave up. On PostgreSQL it also lifts the abort a failed statement would put on the transaction. On SQL Server a timed-out acquire never dooms the transaction, but a cancel under `SET XACT_ABORT ON` makes SQL Server roll the whole transaction back.
 - `TransactionLockHandle` is identity only and not disposable. Two handles for one resource compare equal.
 - A replayed `RunAsync` block takes the lock again in its fresh transaction; the feature never prevents a retry.
 - TTL leases from `IDistributedLock` never enlist. A lease taken inside the block is released by its own TTL or `DisposeAsync`, not by the unit.
-- A custom provider implements `IUnitOfWorkTransactionLocks`: `TryAcquireAsync(unit, canonicalResources, acquireTimeout, cancellationToken)` and `TryAcquire(unit, canonicalResources, acquireTimeout)`. It receives the set already sorted and deduplicated and the wait already resolved, acquires in that order under one budget, returns `false` on contention, and leaves nothing of the set held when it returns `false` or throws.
+- A custom provider implements `IUnitOfWorkTransactionLocks`: `TryAcquireAsync(unit, canonicalRequests, acquireTimeout, cancellationToken)` and `TryAcquire(unit, canonicalRequests, acquireTimeout)`. It receives `IReadOnlyList<DistributedReadWriteLockRequest>` already validated, deduplicated (with `Write` winning over `Read`), and ordinal-sorted by resource name, and the wait already resolved; it acquires each entry in that order under one budget, returns `false` on contention, and leaves nothing new held when it returns `false` or throws.
 
 ### Configuration
 

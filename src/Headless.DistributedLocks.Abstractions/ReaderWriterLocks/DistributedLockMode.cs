@@ -3,7 +3,7 @@
 namespace Headless.DistributedLocks;
 
 /// <summary>
-/// The access mode requested for one resource in a reader-writer composite acquisition.
+/// The access mode requested for one resource in a reader-writer composite or transaction-scoped lock acquisition.
 /// </summary>
 /// <remarks>
 /// Members may be added in future versions; treat an unrecognized value as an error rather than assuming a default.
