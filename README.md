@@ -14,7 +14,7 @@
 
 [اللغة: العربية](README.ar.md)
 
-258 packages &bull; One setup grammar &bull; Swap any provider in one line
+265 packages &bull; One setup grammar &bull; Swap any provider in one line
 
 [Why Headless](#why-headless) &bull; [60-second start](#60-second-start) &bull; [One grammar, every domain](#one-grammar-every-domain) &bull; [What is in the box](#what-is-in-the-box) &bull; [Package catalog](#package-catalog)
 
@@ -44,7 +44,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 Every service, repository, and handler that injects `ICache` is untouched by that edit. The same holds for `IBlobStorage` across S3, Azure, Cloudflare R2, the file system, Redis, and SFTP; for `IEmailSender` across SES, Azure Communication Services, and SMTP; and for messaging across seven transports.
 
-**You install three packages, not 258.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
+**You install three packages, not 265.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
 
 **Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 123 unit-test projects and 63 integration-test projects on that split.
 
@@ -258,7 +258,7 @@ Provider packages are ordinary NuGet packages. To add a custom backend, implemen
 ## Package catalog
 
 <details>
-<summary><strong>All 258 packages, grouped by domain</strong> — expand to browse</summary>
+<summary><strong>All 265 packages, grouped by domain</strong> — expand to browse</summary>
 
 ### API & Web
 
@@ -309,6 +309,20 @@ Property-level audit logging for entity mutations and explicit business events. 
 | [Headless.AuditLog.Storage.PostgreSql.EntityFramework](src/Headless.AuditLog.Storage.PostgreSql.EntityFramework/README.md) | EF Core audit log persistence on PostgreSQL: append-only and partition migration helpers |
 | [Headless.AuditLog.Storage.SqlServer](src/Headless.AuditLog.Storage.SqlServer/README.md) | SQL Server raw audit log storage |
 | [Headless.AuditLog.Storage.SqlServer.EntityFramework](src/Headless.AuditLog.Storage.SqlServer.EntityFramework/README.md) | EF Core audit log persistence on SQL Server: append-only migration helper |
+
+### Authentication
+
+Sign-in infrastructure: hashed purpose-bound challenges, credential verifiers, single-row rotating sessions with HMAC counter refresh tokens, RFC 8693 impersonation, JWT/JWKS issuance, flow policy, and MVC and Minimal API step-up gates.
+
+| Package | Description |
+|---------|-------------|
+| [Headless.Authentication.Abstractions](src/Headless.Authentication.Abstractions/README.md) | Contracts for challenges, credential verifiers, sessions, impersonation, JWT/JWKS, and step-up flow policy |
+| [Headless.Authentication](src/Headless.Authentication/README.md) | Core engine, OTP/magic-link verifiers, session rotation, JWT/JWKS issuer, flow evaluator, and shared SQL store |
+| [Headless.Authentication.InMemory](src/Headless.Authentication.InMemory/README.md) | In-memory challenge and session stores for development and tests |
+| [Headless.Authentication.PostgreSql](src/Headless.Authentication.PostgreSql/README.md) | PostgreSQL challenge and session storage with schema provisioning |
+| [Headless.Authentication.SqlServer](src/Headless.Authentication.SqlServer/README.md) | SQL Server challenge and session storage with schema provisioning |
+| [Headless.Authentication.Identity](src/Headless.Authentication.Identity/README.md) | ASP.NET Core Identity verifiers: password, replay-guarded TOTP, and .NET 10 passkeys |
+| [Headless.Authentication.AspNetCore](src/Headless.Authentication.AspNetCore/README.md) | JWT bearer setup with automatic impersonation liveness checks, JWKS endpoint, and MVC/Minimal API step-up gates |
 
 ### Blob Storage
 

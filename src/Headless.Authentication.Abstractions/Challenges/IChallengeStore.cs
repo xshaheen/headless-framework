@@ -1,0 +1,112 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+namespace Headless.Authentication;
+
+#pragma warning disable MA0048 // Topic file: store request envelopes paired with IChallengeStore.
+
+/// <summary>Store-level creation payload with pre-computed HMAC digest and relative lifetime.</summary>
+[PublicAPI]
+public sealed record ChallengeStoreCreateRequest
+{
+    public required Guid ChallengeId { get; init; }
+    public string? TenantId { get; init; }
+    public required string Purpose { get; init; }
+    public required string Target { get; init; }
+    public string? SubjectId { get; init; }
+    public required ReadOnlyMemory<byte> SecretHash { get; init; }
+    public required string KeyId { get; init; }
+    public required TimeSpan TimeToLive { get; init; }
+    public required int MaxAttempts { get; init; }
+    public bool InvalidateExistingForTarget { get; init; }
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
+}
+
+/// <summary>Store-level verification payload carrying candidate HMAC digests.</summary>
+[PublicAPI]
+public sealed record ChallengeStoreVerifyRequest
+{
+    public required Guid ChallengeId { get; init; }
+    public required string Purpose { get; init; }
+    public required IReadOnlyList<ReadOnlyMemory<byte>> CandidateHashes { get; init; }
+    public string? TenantId { get; init; }
+    public string? ExpectedTarget { get; init; }
+}
+
+/// <summary>
+/// Provider contract for durable challenge storage. Implementations evaluate expiry on the store clock and perform
+/// attempt-count increment and consumption atomically.
+/// </summary>
+[PublicAPI]
+public interface IChallengeStore
+{
+    /// <summary>Persists a new challenge row and returns its store-clock timestamps.</summary>
+    Task<ChallengeRecord> CreateAsync(ChallengeStoreCreateRequest request, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Atomically increments the attempt counter and marks the challenge consumed when one of
+    /// <see cref="ChallengeStoreVerifyRequest.CandidateHashes"/> matches the stored digest.
+    /// </summary>
+    Task<ChallengeVerifyResult> VerifyAndConsumeAsync(
+        ChallengeStoreVerifyRequest request,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Locks the latest active challenge for (<paramref name="purpose"/>, <paramref name="target"/>, optional
+    /// <paramref name="tenantId"/>), computes candidate digests for its identifier and key id, and atomically
+    /// increments attempts and marks consumed on match.
+    /// </summary>
+    Task<ChallengeVerifyResult> VerifyAndConsumeByTargetAsync(
+        string purpose,
+        string target,
+        string? tenantId,
+        Func<Guid, string, IReadOnlyList<ReadOnlyMemory<byte>>> computeCandidateHashes,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Verifies a challenge's HMAC digest, purpose, tenant, expected target, expiry, and remaining attempts without
+    /// incrementing the attempt counter or consuming the challenge.
+    /// </summary>
+    Task<ChallengeVerifyResult> PeekAsync(ChallengeStoreVerifyRequest request, CancellationToken cancellationToken);
+
+    /// <summary>Reads a challenge by identifier without requiring an ambient tenant.</summary>
+    Task<ChallengeRecord?> GetAsync(Guid challengeId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Revokes all active (unconsumed and unrevoked) challenges matching the purpose, target, and optional tenant.
+    /// When <paramref name="tenantId"/> is <see langword="null"/>, matches across all tenants.
+    /// </summary>
+    Task<int> RevokeByTargetAsync(string purpose, string target, string? tenantId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Revokes all active (unconsumed and unrevoked) challenges matching the purpose, subject, and optional tenant.
+    /// When <paramref name="tenantId"/> is <see langword="null"/>, matches across all tenants.
+    /// </summary>
+    Task<int> RevokeBySubjectAsync(
+        string purpose,
+        string subjectId,
+        string? tenantId,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Atomically acquires a single-use replay marker keyed by <paramref name="markerId"/> for
+    /// <paramref name="window"/> on the store clock. Returns <see langword="true"/> if no unexpired marker existed and
+    /// this caller acquired it; returns <see langword="false"/> if an unexpired marker is already active.
+    /// </summary>
+    Task<bool> TryAcquireReplayMarkerAsync(
+        Guid markerId,
+        string purpose,
+        string target,
+        string? subjectId,
+        TimeSpan window,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Deletes expired, consumed, or revoked challenges past <paramref name="consumedRetention"/> in a bounded batch
+    /// using the store clock.
+    /// </summary>
+    Task<int> PurgeExpiredAsync(TimeSpan consumedRetention, int batchSize, CancellationToken cancellationToken);
+}

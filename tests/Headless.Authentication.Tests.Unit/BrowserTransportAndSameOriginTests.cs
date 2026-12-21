@@ -1,0 +1,519 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Headless.Api;
+using Headless.Authentication;
+using Headless.Authentication.AspNetCore;
+using Headless.Primitives;
+using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
+
+namespace Tests;
+
+[ApiController]
+[Route("mvc-csrf")]
+public sealed class SameOriginTestController : ControllerBase
+{
+    [HttpPost("refresh")]
+    [RequireSameOrigin]
+    public IActionResult Refresh() => Ok(new { ok = true });
+}
+
+public sealed class BrowserTransportAndSameOriginTests : TestBase
+{
+    [Fact]
+    public async Task should_enforce_same_origin_identically_on_mvc_and_minimal_api()
+    {
+        await using var app = await _BuildSameOriginAppAsync(
+            configureSameOrigin: options =>
+            {
+                options.AllowedOrigins.Add("https://app.example.com");
+                options.IsOriginAllowed = static origin =>
+                    string.Equals(origin, "http://localhost:5173", StringComparison.OrdinalIgnoreCase);
+            },
+            registerProblemDetailsCreator: true
+        );
+        using var client = app.GetTestClient();
+
+        string[] routes = ["/mvc-csrf/refresh", "/minimal-csrf/refresh"];
+
+        foreach (var route in routes)
+        {
+            // 1. Neither Origin nor Sec-Fetch-Site -> 403 ProblemDetails with auth:cross_site_request.
+            using (var missing = new HttpRequestMessage(HttpMethod.Post, route))
+            {
+                var resp = await client.SendAsync(missing, AbortToken);
+                resp.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+                var body = await resp.Content.ReadAsStringAsync(AbortToken);
+                using var doc = JsonDocument.Parse(body);
+                doc.RootElement.GetProperty("error")
+                    .GetProperty("code")
+                    .GetString()
+                    .Should()
+                    .Be("auth:cross_site_request");
+            }
+
+            // 2. Exact self-origin + same-origin -> 200.
+            using (var self = new HttpRequestMessage(HttpMethod.Post, $"https://api.example.com{route}"))
+            {
+                self.Headers.TryAddWithoutValidation("Origin", "https://api.example.com");
+                self.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin");
+                (await client.SendAsync(self, AbortToken)).StatusCode.Should().Be(HttpStatusCode.OK);
+            }
+
+            // 3. Allowed origin + same-site -> 200.
+            using (var allowed = new HttpRequestMessage(HttpMethod.Post, $"https://api.example.com{route}"))
+            {
+                allowed.Headers.TryAddWithoutValidation("Origin", "https://app.example.com");
+                allowed.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-site");
+                (await client.SendAsync(allowed, AbortToken)).StatusCode.Should().Be(HttpStatusCode.OK);
+            }
+
+            // 4. Dynamic predicate origin without Sec-Fetch-Site -> 200.
+            using (var dynamicOrigin = new HttpRequestMessage(HttpMethod.Post, $"https://api.example.com{route}"))
+            {
+                dynamicOrigin.Headers.TryAddWithoutValidation("Origin", "http://localhost:5173");
+                (await client.SendAsync(dynamicOrigin, AbortToken)).StatusCode.Should().Be(HttpStatusCode.OK);
+            }
+
+            // 5. Allowed origin but Sec-Fetch-Site: cross-site -> 403.
+            using (var crossSite = new HttpRequestMessage(HttpMethod.Post, $"https://api.example.com{route}"))
+            {
+                crossSite.Headers.TryAddWithoutValidation("Origin", "https://app.example.com");
+                crossSite.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "cross-site");
+                (await client.SendAsync(crossSite, AbortToken)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            }
+
+            // 6. same-site without Origin (untrusted sibling subdomain) -> 403.
+            using (var sameSiteOnly = new HttpRequestMessage(HttpMethod.Post, $"https://api.example.com{route}"))
+            {
+                sameSiteOnly.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-site");
+                (await client.SendAsync(sameSiteOnly, AbortToken)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            }
+
+            // 7. Sec-Fetch-Site: none (typed URL/bookmark) -> 403.
+            using (var fetchNone = new HttpRequestMessage(HttpMethod.Post, $"https://api.example.com{route}"))
+            {
+                fetchNone.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "none");
+                (await client.SendAsync(fetchNone, AbortToken)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            }
+
+            // 8. Contradictory metadata: allowlisted sibling Origin + Sec-Fetch-Site: same-origin -> 403.
+            using (var contradictory = new HttpRequestMessage(HttpMethod.Post, $"https://api.example.com{route}"))
+            {
+                contradictory.Headers.TryAddWithoutValidation("Origin", "https://app.example.com");
+                contradictory.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin");
+                (await client.SendAsync(contradictory, AbortToken)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            }
+
+            // 9. Repeated Origin headers -> 403.
+            using var dupOrigin = new HttpRequestMessage(HttpMethod.Post, $"https://api.example.com{route}");
+            dupOrigin.Headers.TryAddWithoutValidation("Origin", ["https://api.example.com", "https://evil.example"]);
+            dupOrigin.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin");
+            (await client.SendAsync(dupOrigin, AbortToken)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        }
+    }
+
+    [Fact]
+    public async Task should_enforce_required_header_and_fallback_problem_details_without_creator()
+    {
+        await using var app = await _BuildSameOriginAppAsync(
+            configureSameOrigin: options =>
+            {
+                options.RequiredHeaderName = "X-Requested-With";
+                options.RejectionError = static () => new ErrorDescriptor("custom:csrf", "Custom CSRF failure.");
+            },
+            registerProblemDetailsCreator: false
+        );
+        using var client = app.GetTestClient();
+
+        using (var noHeader = new HttpRequestMessage(HttpMethod.Post, "https://api.example.com/minimal-csrf/refresh"))
+        {
+            noHeader.Headers.TryAddWithoutValidation("Origin", "https://api.example.com");
+            noHeader.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin");
+            var resp = await client.SendAsync(noHeader, AbortToken);
+            resp.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            var body = await resp.Content.ReadAsStringAsync(AbortToken);
+            using var doc = JsonDocument.Parse(body);
+            doc.RootElement.GetProperty("error").GetProperty("code").GetString().Should().Be("custom:csrf");
+        }
+
+        using var withHeader = new HttpRequestMessage(HttpMethod.Post, "https://api.example.com/minimal-csrf/refresh");
+        withHeader.Headers.TryAddWithoutValidation("Origin", "https://api.example.com");
+        withHeader.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin");
+        withHeader.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+        (await client.SendAsync(withHeader, AbortToken)).StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task should_write_read_and_delete_refresh_token_cookie_with_hardened_attributes()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddAspNetCore();
+            auth.AddRefreshTokenCookie();
+        });
+
+        await using var app = builder.Build();
+        app.MapPost("/cookie/write", (IRefreshTokenCookie cookie, TimeProvider time) =>
+        {
+            cookie.Write("refresh-token-value-123", time.GetUtcNow().AddDays(7));
+            return Results.Ok();
+        });
+        app.MapGet("/cookie/read", (IRefreshTokenCookie cookie) => Results.Ok(new { value = cookie.Read() }));
+        app.MapPost("/cookie/delete", (IRefreshTokenCookie cookie) =>
+        {
+            cookie.Delete();
+            return Results.Ok();
+        });
+        await app.StartAsync(AbortToken);
+        using var client = app.GetTestClient();
+
+        // 1. Write emits __Host-headless_session with Secure, HttpOnly, SameSite=Strict, Path=/, no Domain.
+        var writeResp = await client.PostAsync("https://api.example.com/cookie/write", content: null, AbortToken);
+        writeResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var setCookie = writeResp.Headers.GetValues("Set-Cookie").Single();
+        setCookie.Should().Contain("__Host-headless_session=refresh-token-value-123");
+        setCookie.Should().Contain("path=/");
+        setCookie.Should().Contain("secure");
+        setCookie.Should().Contain("httponly");
+        setCookie.Should().Contain("samesite=strict");
+        setCookie.Should().NotContain("domain=");
+
+        // 2. Read returns the cookie value when sent, and null when absent.
+        var emptyRead = await client.GetStringAsync("https://api.example.com/cookie/read", AbortToken);
+        using (var doc = JsonDocument.Parse(emptyRead))
+        {
+            doc.RootElement.GetProperty("value").ValueKind.Should().Be(JsonValueKind.Null);
+        }
+
+        using (var readReq = new HttpRequestMessage(HttpMethod.Get, "https://api.example.com/cookie/read"))
+        {
+            readReq.Headers.TryAddWithoutValidation("Cookie", "__Host-headless_session=refresh-token-value-123");
+            var readResp = await client.SendAsync(readReq, AbortToken);
+            var body = await readResp.Content.ReadAsStringAsync(AbortToken);
+            using var doc = JsonDocument.Parse(body);
+            doc.RootElement.GetProperty("value").GetString().Should().Be("refresh-token-value-123");
+        }
+
+        // 3. Delete emits expired __Host- cookie with matching secure + path=/ attributes.
+        var deleteResp = await client.PostAsync("https://api.example.com/cookie/delete", content: null, AbortToken);
+        var deleteCookie = deleteResp.Headers.GetValues("Set-Cookie").Single();
+        deleteCookie.Should().Contain("__Host-headless_session=;");
+        deleteCookie.Should().Contain("expires=Thu, 01 Jan 1970 00:00:00 GMT");
+        deleteCookie.Should().Contain("secure");
+        deleteCookie.Should().Contain("httponly");
+    }
+
+    [Fact]
+    public async Task should_extract_jwt_from_query_string_only_on_configured_path_prefixes()
+    {
+        using var rsa = RSA.Create(2048);
+        var rsaPem = rsa.ExportPkcs8PrivateKeyPem();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddSessions(s =>
+            {
+                s.ActiveKeyId = "v1";
+                s.Pepper = "transport-session-pepper-at-least-32-chars-long-01";
+            });
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://auth.transport.test";
+                j.Audiences = ["transport-api"];
+                j.AddRsaPemKey("rsa-1", rsaPem);
+            });
+            auth.AddAspNetCore(o =>
+            {
+                o.Transport.TokenSources = JwtTokenSources.Header | JwtTokenSources.QueryString;
+                o.Transport.QueryPathPrefixes = ["/hubs"];
+            });
+        });
+        builder.Services.AddAuthentication().AddHeadlessJwtBearer();
+        builder.Services.AddAuthorization();
+
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapGet("/hubs/notifications", [Authorize] () => Results.Ok(new { ok = true }));
+        app.MapGet("/api/orders", [Authorize] () => Results.Ok(new { ok = true }));
+        await app.StartAsync(AbortToken);
+
+        await using var scope = app.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = new VerifiedSubject
+                {
+                    SubjectId = "user-hub-1",
+                    Proofs =
+                    [
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Password,
+                            AssuranceLevel = AssuranceLevel.Aal1,
+                            ProvedAt = clock.GetUtcNow(),
+                        },
+                    ],
+                },
+            },
+            AbortToken
+        );
+
+        using var client = app.GetTestClient();
+
+        // 1. Query string works on configured /hubs prefix.
+        var hubOk = await client.GetAsync($"/hubs/notifications?access_token={issued.AccessToken.Token}", AbortToken);
+        hubOk.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 2. Query string is REFUSED on non-whitelisted /api path.
+        var apiQueryDenied = await client.GetAsync($"/api/orders?access_token={issued.AccessToken.Token}", AbortToken);
+        apiQueryDenied.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+
+        // 3. Authorization header still works on /api path.
+        using var headerReq = new HttpRequestMessage(HttpMethod.Get, "/api/orders");
+        headerReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", issued.AccessToken.Token);
+        (await client.SendAsync(headerReq, AbortToken)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 4. Opaque Origin: null is rejected even when a permissive IsOriginAllowed predicate returns true.
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Scheme = "https";
+        httpContext.Request.Host = new HostString("api.example.com");
+        httpContext.Request.Headers.Origin = "null";
+        SameOriginRequestValidator
+            .IsSameOrigin(httpContext.Request, new SameOriginOptions { IsOriginAllowed = static _ => true })
+            .Should()
+            .BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_fall_back_to_authorization_header_when_query_only_and_custom_handler_sets_empty_token()
+    {
+        using var rsa = RSA.Create(2048);
+        var rsaPem = rsa.ExportPkcs8PrivateKeyPem();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddSessions(s =>
+            {
+                s.ActiveKeyId = "v1";
+                s.Pepper = "transport-query-only-pepper-at-least-32-chars-001";
+            });
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://auth.queryonly.test";
+                j.Audiences = ["queryonly-api"];
+                j.AddRsaPemKey("rsa-1", rsaPem);
+            });
+            auth.AddAspNetCore(o =>
+            {
+                o.Transport.TokenSources = JwtTokenSources.QueryString;
+                o.Transport.QueryPathPrefixes = ["/hubs"];
+            });
+        });
+        builder
+            .Services.AddAuthentication()
+            .AddHeadlessJwtBearer(configureOptions: jwt =>
+            {
+                jwt.Events = new Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerEvents
+                {
+                    OnMessageReceived = context =>
+                    {
+                        // Simulate a custom handler setting empty string instead of null.
+                        context.Token = string.Empty;
+                        return Task.CompletedTask;
+                    },
+                };
+            });
+        builder.Services.AddAuthorization();
+
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapGet("/hubs/stream", [Authorize] () => Results.Ok(new { ok = true }));
+        await app.StartAsync(AbortToken);
+
+        await using var scope = app.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = new VerifiedSubject
+                {
+                    SubjectId = "user-qonly-1",
+                    Proofs =
+                    [
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Password,
+                            AssuranceLevel = AssuranceLevel.Aal1,
+                            ProvedAt = clock.GetUtcNow(),
+                        },
+                    ],
+                },
+            },
+            AbortToken
+        );
+
+        using var client = app.GetTestClient();
+
+        // Authorization header must NOT authenticate when QueryString-only is configured, even after Token = "".
+        using var headerReq = new HttpRequestMessage(HttpMethod.Get, "/hubs/stream");
+        headerReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", issued.AccessToken.Token);
+        (await client.SendAsync(headerReq, AbortToken)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+
+        // Query string on /hubs still authenticates.
+        var queryResp = await client.GetAsync($"/hubs/stream?access_token={issued.AccessToken.Token}", AbortToken);
+        queryResp.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public void should_validate_cookie_same_origin_and_jwt_transport_options()
+    {
+        var cookieValidator = new RefreshTokenCookieOptionsValidator();
+        cookieValidator.Validate(new RefreshTokenCookieOptions()).IsValid.Should().BeTrue();
+        cookieValidator
+            .Validate(new RefreshTokenCookieOptions { Name = "__Host-session", Path = "/auth" })
+            .IsValid.Should()
+            .BeFalse();
+        cookieValidator
+            .Validate(new RefreshTokenCookieOptions { Name = "__Host-session", Domain = "example.com" })
+            .IsValid.Should()
+            .BeFalse();
+        cookieValidator
+            .Validate(
+                new RefreshTokenCookieOptions
+                {
+                    Name = "__Secure-session",
+                    Path = "/auth",
+                    SameSite = SameSiteMode.Lax,
+                }
+            )
+            .IsValid.Should()
+            .BeTrue();
+        cookieValidator
+            .Validate(new RefreshTokenCookieOptions { SameSite = SameSiteMode.None })
+            .IsValid.Should()
+            .BeFalse();
+        cookieValidator.Validate(new RefreshTokenCookieOptions { Name = "bad cookie name" }).IsValid.Should().BeFalse();
+
+        var sameOriginValidator = new SameOriginOptionsValidator();
+        sameOriginValidator
+            .Validate(
+                new SameOriginOptions
+                {
+                    AllowedOrigins = ["https://app.example.com", "http://localhost:3000"],
+                    RequiredHeaderName = "X-Requested-With",
+                }
+            )
+            .IsValid.Should()
+            .BeTrue();
+        sameOriginValidator
+            .Validate(new SameOriginOptions { AllowedOrigins = ["https://app.example.com/"] })
+            .IsValid.Should()
+            .BeFalse();
+        sameOriginValidator
+            .Validate(new SameOriginOptions { AllowedOrigins = ["https://app.example.com:443"] })
+            .IsValid.Should()
+            .BeFalse();
+        sameOriginValidator
+            .Validate(new SameOriginOptions { AllowedOrigins = ["capacitor://localhost"] })
+            .IsValid.Should()
+            .BeFalse();
+        sameOriginValidator
+            .Validate(new SameOriginOptions { RequiredHeaderName = "Bad Header" })
+            .IsValid.Should()
+            .BeFalse();
+
+        var transportValidator = new JwtTransportOptionsValidator();
+        transportValidator.Validate(new JwtTransportOptions()).IsValid.Should().BeTrue();
+        transportValidator
+            .Validate(new JwtTransportOptions { TokenSources = JwtTokenSources.None })
+            .IsValid.Should()
+            .BeFalse();
+        transportValidator
+            .Validate(new JwtTransportOptions { TokenSources = JwtTokenSources.QueryString })
+            .IsValid.Should()
+            .BeFalse();
+        transportValidator
+            .Validate(
+                new JwtTransportOptions
+                {
+                    TokenSources = JwtTokenSources.Header | JwtTokenSources.QueryString,
+                    QueryPathPrefixes = ["/"],
+                }
+            )
+            .IsValid.Should()
+            .BeFalse();
+        transportValidator
+            .Validate(
+                new JwtTransportOptions
+                {
+                    TokenSources = JwtTokenSources.Header | JwtTokenSources.QueryString,
+                    QueryPathPrefixes = ["/hubs"],
+                }
+            )
+            .IsValid.Should()
+            .BeTrue();
+    }
+
+    private static async Task<WebApplication> _BuildSameOriginAppAsync(
+        Action<SameOriginOptions> configureSameOrigin,
+        bool registerProblemDetailsCreator
+    )
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+
+        if (registerProblemDetailsCreator)
+        {
+            builder.Services.AddSingleton<
+                Headless.Context.IBuildInformationAccessor,
+                Headless.Context.BuildInformationAccessor
+            >();
+            builder.Services.AddHttpContextAccessor();
+            builder.Services.AddSingleton(TimeProvider.System);
+            builder.Services.AddHeadlessProblemDetails();
+        }
+
+        builder.Services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddAspNetCore();
+            auth.AddSameOriginGuard(configureSameOrigin);
+        });
+        builder.Services.AddControllers().AddApplicationPart(typeof(SameOriginTestController).Assembly);
+
+        var app = builder.Build();
+        app.MapControllers();
+        app.MapPost("/minimal-csrf/refresh", () => Results.Ok(new { ok = true })).RequireSameOrigin();
+        await app.StartAsync();
+        return app;
+    }
+}

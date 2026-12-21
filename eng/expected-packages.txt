@@ -14,6 +14,13 @@ Headless.AuditLog.Storage.PostgreSql
 Headless.AuditLog.Storage.PostgreSql.EntityFramework
 Headless.AuditLog.Storage.SqlServer
 Headless.AuditLog.Storage.SqlServer.EntityFramework
+Headless.Authentication
+Headless.Authentication.Abstractions
+Headless.Authentication.AspNetCore
+Headless.Authentication.Identity
+Headless.Authentication.InMemory
+Headless.Authentication.PostgreSql
+Headless.Authentication.SqlServer
 Headless.Blobs
 Headless.Blobs.Abstractions
 Headless.Blobs.Azure

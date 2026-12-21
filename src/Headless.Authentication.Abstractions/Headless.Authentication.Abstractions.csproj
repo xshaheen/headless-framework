@@ -1,0 +1,21 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Contracts for Headless sign-in infrastructure: purpose-bound challenges, credential verifiers, rotating sessions, RFC 8693 impersonation, JWT issuance, JWKS, claims enrichment, and step-up flow policy.</Description>
+    <PackageTags>headless;authentication;sessions;jwt;challenges;impersonation;step-up;dotnet</PackageTags>
+    <RootNamespace>Headless.Authentication</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Authentication" />
+    <InternalsVisibleTo Include="Headless.Authentication.AspNetCore" />
+    <InternalsVisibleTo Include="Headless.Authentication.Identity" />
+    <InternalsVisibleTo Include="Headless.Authentication.InMemory" />
+    <InternalsVisibleTo Include="Headless.Authentication.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.Authentication.SqlServer" />
+    <InternalsVisibleTo Include="Headless.Authentication.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\Headless.Primitives\Headless.Primitives.csproj" />
+  </ItemGroup>
+</Project>
