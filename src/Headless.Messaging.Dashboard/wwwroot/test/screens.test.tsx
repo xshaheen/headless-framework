@@ -327,6 +327,61 @@ describe('messaging detail panel', () => {
     expect(body.textContent).not.toContain('headless-corr-id')
   })
 
+  it('shows culture and UI culture in Identity when present, including when payloads are withheld, and omits them when absent', async () => {
+    const actor = user()
+    const fromHeaders = message('received', 'Succeeded', { name: 'a.headers' })
+    const withheld = message('received', 'Succeeded', { name: 'a.withheld' })
+    const plain = message('received', 'Succeeded', { name: 'a.plain' })
+    open(
+      {
+        received: [fromHeaders, withheld, plain],
+        extra: (request) => {
+          if (request.path === `messaging/messages/received/${fromHeaders.id}`) {
+            return {
+              row: fromHeaders,
+              headers: { 'headless-culture': 'fr-FR', 'headless-ui-culture': 'ar-EG' },
+              content: '{}',
+            }
+          }
+
+          if (request.path === `messaging/messages/received/${withheld.id}`) {
+            return {
+              row: withheld,
+              headers: {},
+              content: '',
+              culture: 'de-DE',
+              uiCulture: 'en-US',
+              payloadWithheld: true,
+            }
+          }
+
+          return undefined
+        },
+      },
+      { path: 'received' },
+    )
+
+    function identity(id: string) {
+      return within(screen.getByRole('region', { name: `Message ${id}` })).getByRole('region', { name: 'Identity' })
+    }
+
+    function field(scope: HTMLElement, label: string) {
+      return within(scope).getByText(label, { selector: 'dt' }).nextElementSibling?.textContent
+    }
+
+    await actor.click(await screen.findByRole('row', { name: /a\.headers/ }))
+    await waitFor(() => expect(field(identity(fromHeaders.id), 'Culture')).toBe('fr-FR'))
+    expect(field(identity(fromHeaders.id), 'UI culture')).toBe('ar-EG')
+
+    await actor.click(screen.getByRole('row', { name: /a\.withheld/ }))
+    await waitFor(() => expect(field(identity(withheld.id), 'Culture')).toBe('de-DE'))
+    expect(field(identity(withheld.id), 'UI culture')).toBe('en-US')
+
+    await actor.click(screen.getByRole('row', { name: /a\.plain/ }))
+    await waitFor(() => expect(within(identity(plain.id)).queryByText('Culture', { selector: 'dt' })).toBeNull())
+    expect(within(identity(plain.id)).queryByText('UI culture', { selector: 'dt' })).toBeNull()
+  })
+
   function withHeaders(row: { id: string }, headers: Record<string, string>) {
     return (request: ApiRequest) =>
       request.path === `messaging/messages/received/${row.id}` ? { row, headers, content: '{}' } : undefined

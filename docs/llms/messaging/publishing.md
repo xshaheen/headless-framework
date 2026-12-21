@@ -239,6 +239,7 @@ By default (`MessagingOptions.PropagateCulture = true`), every publish stamps th
 - **When ambient capture is skipped.** System messages (`IsSystemMessage = true`), `SuppressAmbientBusinessContext = true`, `PropagateCulture = false`, and `CultureInfo.InvariantCulture` (empty name) do not stamp ambient culture headers.
 - **Validation.** Explicit culture tags are validated strictly at publish with `CultureHelper.TryGetCultureInfo` (recognized BCP-47 tags up to `MessageOptions.CultureMaxLength`, 128 characters); invalid tags throw `ArgumentException`. On consume, invalid wire header values log a warning (EventId 4160) and leave the host default culture untouched.
 - **Batch consumers.** Batches stay grouped by `(consumer, message type, tenant)` and are not split by culture. Read `Culture` and `UICulture` on each member `ConsumeContext` and wrap per-item work with `CultureHelper.Use(...)` when needed.
+- **Dashboard.** The Messaging dashboard message inspector displays `Culture` and `UI culture` under Identity whenever those headers are recorded (including when headers and body are withheld under a payload policy).
 
 ### Transport address
 

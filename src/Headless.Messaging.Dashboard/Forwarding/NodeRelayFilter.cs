@@ -232,8 +232,8 @@ internal sealed class NodeRelayFilter(MessagingForwarding forwarding, IOptions<H
     }
 
     /// <summary>
-    /// Returns a peer's message detail with its headers and content withheld and its correlation id kept, or
-    /// <see langword="null"/> when the answer is not a detail.
+    /// Returns a peer's message detail with its headers and content withheld and its correlation id and culture kept,
+    /// or <see langword="null"/> when the answer is not a detail.
     /// </summary>
     internal static byte[]? WithholdPayload(byte[] body)
     {
