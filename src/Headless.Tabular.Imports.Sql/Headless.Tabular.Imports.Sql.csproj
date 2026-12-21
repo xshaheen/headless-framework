@@ -1,0 +1,21 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Shared relational import-run ledger store for Headless PostgreSQL and SQL Server tabular import providers, written against the Headless SQL dialect kit and FencedRows.</Description>
+    <PackageTags>headless;tabular;imports;sql;fencing;database;dotnet</PackageTags>
+    <RootNamespace>Headless.Tabular</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Tabular.Imports.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.Tabular.Imports.SqlServer" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Fencing.Sql\Headless.Fencing.Sql.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Sql.Abstractions\Headless.Sql.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Sql\Headless.Sql.csproj" />
+    <ProjectReference Include="..\Headless.Tabular.Imports\Headless.Tabular.Imports.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork\Headless.UnitOfWork.csproj" />
+  </ItemGroup>
+</Project>
