@@ -116,13 +116,15 @@ A data-only request maps as follows:
 
 ### Response Status Model
 
-Every send returns a `PushNotificationResponse` (`ClientIdentifier`, `Status`, `MessageId`, `FailureError`) in one of three states:
+Every send returns a `PushNotificationResponse` (`ClientIdentifier`, `Status`, `MessageId`, `FailureError`, `FailureKind`) in one of three states:
 
-| `Status` | `IsSucceeded()` | `IsFailed()` | `IsUnregistered()` | Meaning |
-| --- | --- | --- | --- | --- |
-| `Success` | `true` | `false` | `false` | Accepted by the provider. `MessageId` is set. |
-| `Failure` | `false` | `true` | `false` | Rejected or not delivered. `FailureError` is set. |
-| `Unregistered` | `false` | `false` | `true` | The token is no longer valid. Delete it. |
+| `Status` | `IsSucceeded()` | `IsFailed()` | `IsUnregistered()` | `FailureKind` | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `Success` | `true` | `false` | `false` | `None` | Accepted by the provider. `MessageId` is set. |
+| `Failure` | `false` | `true` | `false` | `Transient`, `RateLimited`, `InvalidToken`, `AuthFailure`, `Configuration`, `InvalidPayload`, or `Unknown` | Rejected or not delivered. `FailureError` is set. |
+| `Unregistered` | `false` | `false` | `true` | `InvalidToken` | The token is no longer valid. Delete it. |
+
+`PushFailureKind` classifies failures across Firebase, APNs, Web Push, and Dev so callers and dispatch layers (such as `Headless.Notifications`) can distinguish safe retries (`Transient`, `RateLimited`) from permanent rejections (`InvalidToken`, `AuthFailure`, `Configuration`, `InvalidPayload`) and ambiguous outcomes (`Unknown`). Use `PushFailureKinds.FromException(exception)` in `Headless.PushNotifications` to classify pre-send transport and resilience exceptions consistently in custom providers.
 
 Firebase reports `Unregistered` for an FCM `Unregistered` error. APNs reports it for HTTP 410, and for `BadDeviceToken` when you opt in. `if (!response.IsSucceeded())` treats an unregistered token as a failure. In a `BatchPushNotificationResponse`, `FailureCount` counts every response that did not succeed, unregistered tokens included.
 

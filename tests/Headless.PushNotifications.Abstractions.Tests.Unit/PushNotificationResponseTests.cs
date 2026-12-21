@@ -19,6 +19,7 @@ public sealed class PushNotificationResponseTests
         response.IsUnregistered().Should().BeFalse();
         response.MessageId.Should().Be("msg-1");
         response.FailureError.Should().BeNull();
+        response.FailureKind.Should().Be(PushFailureKind.None);
         response.ClientIdentifier.Should().Be("client-id");
     }
 
@@ -34,7 +35,19 @@ public sealed class PushNotificationResponseTests
         response.IsSucceeded().Should().BeFalse();
         response.IsUnregistered().Should().BeFalse();
         response.FailureError.Should().Be("boom");
+        response.FailureKind.Should().Be(PushFailureKind.Unknown);
         response.MessageId.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_preserve_explicit_failure_kind_for_failed()
+    {
+        // when
+        var response = PushNotificationResponse.Failed("client-id", "throttled", PushFailureKind.RateLimited);
+
+        // then
+        response.IsFailed().Should().BeTrue();
+        response.FailureKind.Should().Be(PushFailureKind.RateLimited);
     }
 
     [Fact]
@@ -48,6 +61,7 @@ public sealed class PushNotificationResponseTests
         response.IsUnregistered().Should().BeTrue();
         response.IsSucceeded().Should().BeFalse();
         response.IsFailed().Should().BeFalse();
+        response.FailureKind.Should().Be(PushFailureKind.InvalidToken);
     }
 
     [Theory]

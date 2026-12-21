@@ -1,0 +1,56 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Checks;
+using Headless.Notifications;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+
+namespace Microsoft.AspNetCore.Mvc;
+
+/// <summary>
+/// Disables MVC's form value providers and enables bounded request-body buffering on a delivery-status webhook action
+/// so <see cref="NotificationCallbackMvcExtensions"/> receives the exact raw request bytes under
+/// <see cref="MaxBodyBytes"/> enforcement even when the provider sends <c>application/x-www-form-urlencoded</c> or
+/// <c>multipart/form-data</c>.
+/// </summary>
+[PublicAPI]
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+public sealed class NotificationCallbackRawBodyAttribute : Attribute, IResourceFilter
+{
+    /// <summary>
+    /// Gets or sets the maximum buffered request body size in bytes. Defaults to
+    /// <see cref="NotificationCallbackEndpointOptions.DefaultMaxBodyBytes"/> (256 KiB).
+    /// </summary>
+    public int MaxBodyBytes { get; init; } = NotificationCallbackEndpointOptions.DefaultMaxBodyBytes;
+
+    /// <inheritdoc />
+    public void OnResourceExecuting(ResourceExecutingContext context)
+    {
+        Argument.IsNotNull(context);
+        Argument.IsPositive(MaxBodyBytes);
+
+        var factories = context.ValueProviderFactories;
+
+        for (var i = factories.Count - 1; i >= 0; i--)
+        {
+            if (
+                factories[i]
+                is FormValueProviderFactory
+                    or FormFileValueProviderFactory
+                    or JQueryFormValueProviderFactory
+            )
+            {
+                factories.RemoveAt(i);
+            }
+        }
+
+        context.HttpContext.Request.EnableBuffering(
+            bufferThreshold: Math.Min(32 * 1024, MaxBodyBytes),
+            bufferLimit: MaxBodyBytes
+        );
+    }
+
+    /// <inheritdoc />
+    public void OnResourceExecuted(ResourceExecutedContext context) { }
+}

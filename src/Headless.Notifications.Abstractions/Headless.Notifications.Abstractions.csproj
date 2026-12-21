@@ -1,0 +1,16 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Contracts for Headless notification dispatch: send ledger types, channel-choice policy, three-state preference merge, template rendering hook, delivery-status callback verification, ledger inspection, and the enlisted unit.Notifications accessor.</Description>
+    <PackageTags>headless;notifications;dispatch;ledger;webhooks;unit-of-work;dotnet</PackageTags>
+    <RootNamespace>Headless.Notifications</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Emails.Abstractions\Headless.Emails.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\Headless.Fencing.Abstractions\Headless.Fencing.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.PushNotifications.Abstractions\Headless.PushNotifications.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Sms.Abstractions\Headless.Sms.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

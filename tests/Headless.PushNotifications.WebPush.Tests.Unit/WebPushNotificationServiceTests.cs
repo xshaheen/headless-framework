@@ -143,6 +143,7 @@ public sealed class WebPushNotificationServiceTests : TestBase
         );
 
         response.IsUnregistered().Should().BeTrue();
+        response.FailureKind.Should().Be(PushFailureKind.InvalidToken);
         response.IsSucceeded().Should().BeFalse();
         response.IsFailed().Should().BeFalse();
         response.ClientIdentifier.Should().Be(subscription.Json);
@@ -167,6 +168,9 @@ public sealed class WebPushNotificationServiceTests : TestBase
         );
 
         response.IsFailed().Should().BeTrue();
+        response
+            .FailureKind.Should()
+            .Be(statusCode == HttpStatusCode.TooManyRequests ? PushFailureKind.RateLimited : PushFailureKind.Transient);
         response.FailureError.Should().Contain(((int)statusCode).ToString(CultureInfo.InvariantCulture));
         // 1 initial attempt + 2 default retries = 3 total requests.
         handler.Requests.Should().HaveCount(3);

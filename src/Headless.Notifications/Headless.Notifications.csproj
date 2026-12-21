@@ -1,0 +1,59 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Notification dispatch runtime for Headless: at-most-once send ledger with FencedRows leases, enlisted unit.Notifications and autonomous INotificationDispatcher, channel policy and preference merge, Messaging outbox fan-out consumer, Jobs abandonment sweep, HTTP-agnostic webhook callback pipeline, built-in Email/SMS/Push senders, and shared relational ledger storage.</Description>
+    <PackageTags>headless;notifications;dispatch;ledger;outbox;webhooks;dotnet</PackageTags>
+    <RootNamespace>Headless.Notifications</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Notifications.InMemory" />
+    <InternalsVisibleTo Include="Headless.Notifications.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.Notifications.SqlServer" />
+    <InternalsVisibleTo Include="Headless.Notifications.Testing" />
+    <InternalsVisibleTo Include="Headless.Notifications.Tests.Harness" />
+    <InternalsVisibleTo Include="Headless.Notifications.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Notifications.AspNetCore.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="FluentValidation" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Context.Abstractions\Headless.Context.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Emails.Abstractions\Headless.Emails.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\Headless.Fencing.Abstractions\Headless.Fencing.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Fencing.Sql\Headless.Fencing.Sql.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Jobs.Abstractions\Headless.Jobs.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Jobs\Headless.Jobs.csproj" />
+    <ProjectReference Include="..\Headless.Messaging.Abstractions\Headless.Messaging.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Messaging.Queue.Abstractions\Headless.Messaging.Queue.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.MultiTenancy.Abstractions\Headless.MultiTenancy.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Notifications.Abstractions\Headless.Notifications.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.PushNotifications.Abstractions\Headless.PushNotifications.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Reliability.Abstractions\Headless.Reliability.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Serializer.Json\Headless.Serializer.Json.csproj" />
+    <ProjectReference Include="..\Headless.Sms.Abstractions\Headless.Sms.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Sql.Abstractions\Headless.Sql.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Sql\Headless.Sql.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork\Headless.UnitOfWork.csproj" />
+    <!-- Generates this assembly's MessagingModule and JobsModule at build time; both ship compiled into this package. -->
+    <ProjectReference
+      Include="..\Headless.Messaging.SourceGenerator\Headless.Messaging.SourceGenerator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
+    <ProjectReference
+      Include="..\Headless.Jobs.SourceGenerator\Headless.Jobs.SourceGenerator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
+  </ItemGroup>
+</Project>

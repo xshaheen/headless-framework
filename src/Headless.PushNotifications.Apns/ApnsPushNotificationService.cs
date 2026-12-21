@@ -597,7 +597,11 @@ internal sealed class ApnsPushNotificationService(
             {
                 // The duplicate risk of retrying a transport failure is documented on ApnsFailureKind.Transport;
                 // FailureError keeps its documented "<ExceptionType>: <message>" shape.
-                Response = PushNotificationResponse.Failed(deviceToken, ApnsResponseMapper.DescribeException(e)),
+                Response = PushNotificationResponse.Failed(
+                    deviceToken,
+                    ApnsResponseMapper.DescribeException(e),
+                    PushFailureKinds.FromException(e)
+                ),
                 FailureKind = ApnsFailureKind.Transport,
                 ApnsId = callerApnsId is null ? null : apnsId,
             };

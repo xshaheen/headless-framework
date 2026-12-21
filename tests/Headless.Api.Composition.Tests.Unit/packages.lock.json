@@ -1475,7 +1475,9 @@
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
           "Headless.PushNotifications.Abstractions": "[1.0.0, )",
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.16, )"
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.16, )",
+          "Polly.Core": "[8.9.1, )",
+          "Polly.RateLimiting": "[8.9.1, )"
         }
       },
       "headless.pushnotifications.abstractions": {

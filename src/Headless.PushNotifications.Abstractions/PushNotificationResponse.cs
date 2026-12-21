@@ -38,6 +38,13 @@ public sealed record PushNotificationResponse
     public PushNotificationResponseStatus Status { get; private init; }
 
     /// <summary>
+    /// Gets the classification of the failure for retry and routing decisions.
+    /// <see cref="PushFailureKind.None"/> on success and <see cref="PushFailureKind.InvalidToken"/> when
+    /// <see cref="Status"/> is <see cref="PushNotificationResponseStatus.Unregistered"/>.
+    /// </summary>
+    public PushFailureKind FailureKind { get; private init; }
+
+    /// <summary>
     /// Returns <see langword="true"/> when the provider accepted the notification, in which case
     /// <see cref="MessageId"/> is non-null.
     /// </summary>
@@ -107,16 +114,22 @@ public sealed record PushNotificationResponse
     /// <summary>Creates a response indicating delivery failure.</summary>
     /// <param name="clientIdentifier">The provider-issued client identifier.</param>
     /// <param name="failureError">The failure description.</param>
+    /// <param name="failureKind">The failure classification. Defaults to <see cref="PushFailureKind.Unknown"/>.</param>
     /// <returns>A failed response instance.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="clientIdentifier"/> or <paramref name="failureError"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="clientIdentifier"/> or <paramref name="failureError"/> is empty or white space.</exception>
-    public static PushNotificationResponse Failed(string clientIdentifier, string failureError)
+    public static PushNotificationResponse Failed(
+        string clientIdentifier,
+        string failureError,
+        PushFailureKind failureKind = PushFailureKind.Unknown
+    )
     {
         return new PushNotificationResponse
         {
             Status = PushNotificationResponseStatus.Failure,
             ClientIdentifier = Argument.IsNotNullOrWhiteSpace(clientIdentifier),
             FailureError = Argument.IsNotNullOrWhiteSpace(failureError),
+            FailureKind = failureKind,
             MessageId = null,
         };
     }
@@ -135,9 +148,56 @@ public sealed record PushNotificationResponse
         {
             Status = PushNotificationResponseStatus.Unregistered,
             ClientIdentifier = Argument.IsNotNullOrWhiteSpace(clientIdentifier),
+            FailureKind = PushFailureKind.InvalidToken,
             MessageId = null,
         };
     }
+}
+
+/// <summary>Classifies why a push notification send failed, to inform retry and routing decisions.</summary>
+/// <remarks>
+/// New members may be added in minor versions as providers surface finer-grained failure signals. Consumers that
+/// <see langword="switch"/> on this enum must always handle <see cref="Unknown"/> or the <see langword="default"/>
+/// case, so a newly added member degrades to treating the failure as unknown rather than falling through unhandled.
+/// </remarks>
+[PublicAPI]
+public enum PushFailureKind
+{
+    /// <summary>The send succeeded without error.</summary>
+    None = 0,
+
+    /// <summary>
+    /// The failure cause is unknown or unclassified. This includes timeouts and transport faults after the request
+    /// may have left the process: the push may have been delivered, so a blind retry can deliver it twice.
+    /// </summary>
+    Unknown = 1,
+
+    /// <summary>
+    /// A pre-send transport fault (connection refused, DNS, TLS, open circuit, rate-limiter rejection) or an explicit
+    /// temporary provider error (HTTP 5xx, FCM <c>INTERNAL</c>/<c>UNAVAILABLE</c>). Safe to retry.
+    /// </summary>
+    Transient = 2,
+
+    /// <summary>The provider rejected the request due to rate limiting or throttling (HTTP 429, quota exceeded).</summary>
+    RateLimited = 3,
+
+    /// <summary>
+    /// The device token or push subscription is invalid, expired, or unregistered. Do not retry; remove or correct the
+    /// client identifier.
+    /// </summary>
+    InvalidToken = 4,
+
+    /// <summary>Authentication or authorization with the provider failed (invalid key, certificate, or credentials).</summary>
+    AuthFailure = 5,
+
+    /// <summary>
+    /// The provider rejected the sender or project configuration (topic mismatch, wrong environment, missing API
+    /// permission). Permanent until configuration is fixed.
+    /// </summary>
+    Configuration = 6,
+
+    /// <summary>The provider permanently rejected the message payload or headers (malformed request, payload too large).</summary>
+    InvalidPayload = 7,
 }
 
 /// <summary>Specifies the delivery outcome status of a push notification.</summary>
