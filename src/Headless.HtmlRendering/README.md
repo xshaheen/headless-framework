@@ -4,7 +4,7 @@ ASP.NET Core Razor `HtmlRenderer` implementation, DI registration (`AddHeadlessH
 
 ## Why use this package
 
-Renders typed `.razor` documents and branded email layouts with no web host (`Microsoft.AspNetCore.App` is not required). Ships `PrintDocumentLayout`, `EmailDocumentLayout`, `HtmlDocumentLayout`, `<Ltr>`, `<EmailSection>`, `<EmailRow>`, `<EmailColumn>`, `<EmailHeading>`, `<EmailText>`, `<EmailLink>`, `<EmailImage>`, `<EmailKeyValueList>`, `<EmailKeyValueRow>`, `<EmailCodeBlock>`, `<EmailButton>`, and `<EmailDivider>` with per-render culture isolation and clean UTF-8 Arabic encoding by default.
+Renders typed `.razor` documents and branded email layouts with no web host (`Microsoft.AspNetCore.App` is not required). Ships `PrintDocumentLayout`, `EmailDocumentLayout`, `HtmlDocumentLayout`, `<Ltr>`, `<EmailFont>`, `<EmailSection>`, `<EmailRow>`, `<EmailColumn>`, `<EmailHeading>`, `<EmailText>`, `<EmailLink>`, `<EmailImage>`, `<EmailKeyValueList>`, `<EmailKeyValueRow>`, `<EmailCodeBlock>`, `<EmailCodeInline>`, `<EmailButton>`, and `<EmailDivider>` with per-render culture isolation and clean UTF-8 Arabic encoding by default.
 
 ## Install
 

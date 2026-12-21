@@ -1,0 +1,86 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Checks;
+
+namespace Headless.Tabular;
+
+/// <summary>A single parsed data row streamed from a CSV or <c>.xlsx</c> file.</summary>
+[PublicAPI]
+public sealed class TabularRow
+{
+    private readonly IReadOnlyDictionary<string, int> _headerIndex;
+
+    /// <summary>Initializes a parsed row.</summary>
+    public TabularRow(
+        int rowNumber,
+        IReadOnlyList<string> headers,
+        IReadOnlyList<string?> values,
+        IReadOnlyDictionary<string, int> headerIndex
+    )
+    {
+        Argument.IsPositive(rowNumber);
+        Argument.IsNotNull(headers);
+        Argument.IsNotNull(values);
+        Argument.IsNotNull(headerIndex);
+
+        RowNumber = rowNumber;
+        Headers = headers;
+        Values = values;
+        _headerIndex = headerIndex;
+    }
+
+    /// <summary>Gets the 1-based data row index (1 is the first data row after any header row).</summary>
+    public int RowNumber { get; }
+
+    /// <summary>Gets the column headers in ordinal order.</summary>
+    public IReadOnlyList<string> Headers { get; }
+
+    /// <summary>Gets the raw cell values in ordinal order.</summary>
+    public IReadOnlyList<string?> Values { get; }
+
+    /// <summary>Gets the raw string value at the zero-based column <paramref name="index" />, or <see langword="null" /> if out of range.</summary>
+    public string? GetString(int index) => index >= 0 && index < Values.Count ? Values[index] : null;
+
+    /// <summary>Gets the raw string value for the named column (case-insensitive header match), or <see langword="null" /> when absent.</summary>
+    public string? GetString(string columnName)
+    {
+        Argument.IsNotNull(columnName);
+
+        return _headerIndex.TryGetValue(columnName, out var index) ? GetString(index) : null;
+    }
+
+    /// <summary>Attempts to read the raw string value for <paramref name="columnName" />.</summary>
+    public bool TryGetString(string columnName, out string? value)
+    {
+        Argument.IsNotNull(columnName);
+
+        if (_headerIndex.TryGetValue(columnName, out var index) && index >= 0 && index < Values.Count)
+        {
+            value = Values[index];
+            return true;
+        }
+
+        value = null;
+        return false;
+    }
+}
+
+/// <summary>A row- or cell-level parse or validation error suitable for problem details reporting.</summary>
+[PublicAPI]
+public sealed record TabularRowError
+{
+    /// <summary>1-based data row number where the error occurred.</summary>
+    public required int RowNumber { get; init; }
+
+    /// <summary>Column header or logical field name, or <see langword="null" /> for a whole-row error.</summary>
+    public string? Column { get; init; }
+
+    /// <summary>Stable machine-readable error code (for example, <c>g:tabular_malformed_record</c> or a domain validation code).</summary>
+    public required string Code { get; init; }
+
+    /// <summary>Human-readable localized message describing the failure.</summary>
+    public required string Message { get; init; }
+
+    /// <summary>Raw offending cell or record value, when available.</summary>
+    public string? RawValue { get; init; }
+}

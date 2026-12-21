@@ -1,0 +1,72 @@
+@inherits HtmlTemplateBase<TransactionalReceiptEmailModel>
+<EmailDocumentLayout Title="@Model.Title" Preheader="@Model.Preheader" Theme="@Model.Theme">
+    <HeadContent>
+        <EmailFont
+            FontFamily="Inter"
+            FallbackFontFamily="'Segoe UI', Arial, sans-serif"
+            WebFontUrl="https://fonts.example.com/inter-400.woff2"
+            WebFontFormat="woff2"
+            FontWeight="400" />
+        <EmailFont
+            FontFamily="Inter"
+            FallbackFontFamily="'Segoe UI', Arial, sans-serif"
+            WebFontUrl="https://fonts.example.com/inter-700.woff2"
+            WebFontFormat="woff2"
+            FontWeight="700"
+            ApplyGlobally="false" />
+    </HeadContent>
+    <Header>
+        <EmailImage
+            Src="@Model.LogoUrl"
+            Alt="@Model.LogoAlt"
+            Href="@Model.ReceiptUrl"
+            WidthPx="120"
+            HeightPx="32"
+            VerticalMarginPx="4"
+            Align="center" />
+    </Header>
+    <ChildContent>
+        <EmailHeading Level="1" Text="@Model.Title" FontWeight="800" />
+        <EmailText FontWeight="500" LineHeight="1.5">
+            @(IsRightToLeft ? "رقم الطلب:" : "Order reference:") <EmailCodeInline Text="@Model.OrderNumber" />
+        </EmailText>
+
+        <EmailSection
+            Dir="ltr"
+            BackgroundColor="#f9fafb"
+            BorderColor="#e5e7eb"
+            BorderRadiusPx="6"
+            PaddingVerticalPx="12"
+            PaddingHorizontalPx="20"
+            MarginTopPx="8"
+            MarginBottomPx="16">
+            <EmailHeading Level="5" Text="Technical receipt" MarginBottomPx="6" />
+            <EmailText MarginBottomPx="8">Reference token: <EmailCodeInline IsolateLtr="false" FontSizePx="13">@Model.VerificationCode</EmailCodeInline></EmailText>
+            <EmailRow MarginTopPx="4" MarginBottomPx="8">
+                <EmailColumn Width="50%" BackgroundColor="#ffffff" PaddingVerticalPx="6" PaddingHorizontalPx="10">
+                    <EmailText MarginBottomPx="0">Left cell</EmailText>
+                </EmailColumn>
+                <EmailColumn Width="50%" PaddingVerticalPx="6" PaddingHorizontalPx="10">
+                    <EmailText MarginBottomPx="0">Right cell</EmailText>
+                </EmailColumn>
+            </EmailRow>
+            <EmailKeyValueList>
+                <EmailKeyValueRow Label="Order ID" Value="@Model.OrderNumber" ShowDivider="false" />
+            </EmailKeyValueList>
+        </EmailSection>
+
+        <EmailButton
+            Href="@Model.ReceiptUrl"
+            Text="@(IsRightToLeft ? "عرض الإيصال" : "View receipt")"
+            PaddingVerticalPx="14"
+            PaddingHorizontalPx="28"
+            FullWidth="true"
+            BorderColor="#0f766e"
+            MarginTopPx="12"
+            MarginBottomPx="20" />
+        <EmailDivider ThicknessPx="2" Style="dashed" />
+        <EmailText Muted="true" FontSizePx="13" MarginBottomPx="0">
+            <EmailLink Href="@($"mailto:{Model.SupportEmail}")" Text="@Model.SupportEmail" FontWeight="600" Target="_self" />
+        </EmailText>
+    </ChildContent>
+</EmailDocumentLayout>

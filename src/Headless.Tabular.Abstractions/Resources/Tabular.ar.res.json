@@ -1,0 +1,25 @@
+{
+  "errors": {
+    "tabular_unsupported_format": "تنسيق الملف الجدولي '{@format}' غير مدعوم. يرجى رفع ملف CSV أو .xlsx.",
+    "tabular_invalid_encoding": "الملف ليس نص UTF-8 صالحاً. احفظ الملف بترميز UTF-8 أو حدد الترميز صراحة.",
+    "tabular_unsupported_encoding": "ترميز النص '{@encoding}' غير مدعوم أو غير مسجّل على هذا الخادم.",
+    "tabular_byte_limit_exceeded": "يتجاوز الملف الحد الأقصى المسموح به وهو {@maxBytes} بايت.",
+    "tabular_row_limit_exceeded": "يتجاوز الملف الحد الأقصى المسموح به وهو {@maxRows} صف.",
+    "tabular_column_limit_exceeded": "يتجاوز الملف الحد الأقصى المسموح به وهو {@maxColumns} عمود.",
+    "tabular_record_length_exceeded": "يتجاوز الصف {@rowNumber} الحد الأقصى المسموح به وهو {@maxRecordLength} حرف.",
+    "tabular_zip_entry_limit_exceeded": "يحتوي أرشيف .xlsx على أكثر من الحد الأقصى المسموح به وهو {@maxEntries} مدخل.",
+    "tabular_zip_uncompressed_limit_exceeded": "يتجاوز أرشيف .xlsx الحد الأقصى للحجم غير المضغوط وهو {@maxUncompressedBytes} بايت.",
+    "tabular_zip_ratio_exceeded": "يتجاوز أرشيف .xlsx الحد الأقصى لنسبة الضغط وهو {@maxCompressionRatio}.",
+    "tabular_invalid_archive": "الملف ليس أرشيف مصنف .xlsx صالحاً.",
+    "tabular_sheet_not_found": "ورقة العمل '{@sheet}' غير موجودة في المصنف.",
+    "tabular_malformed_record": "الصف {@rowNumber} غير سليم التنسيق وتعذّر تحليله.",
+    "tabular_import_not_found": "عملية الاستيراد الجدولي '{@importId}' غير موجودة.",
+    "tabular_import_expired": "انتهت صلاحية معاينة الاستيراد الجدولي '{@importId}'. يرجى رفع الملف ومعاينته مرة أخرى.",
+    "tabular_import_hash_mismatch": "لا تتطابق بصمة الملف المرحّل مع قيمة SHA-256 المتوقعة.",
+    "tabular_import_invalid_state": "لا يمكن تنفيذ هذا الإجراء لعملية الاستيراد '{@importId}' في الحالة '{@status}'.",
+    "tabular_import_handler_not_found": "لا يوجد معالج استيراد جدولي مسجّل للنوع '{@importType}'.",
+    "tabular_import_blob_missing": "الملف المرحّل لعملية الاستيراد '{@importId}' لم يعد متاحاً في تخزين الملفات.",
+    "tabular_import_has_invalid_rows": "تحتوي معاينة الاستيراد على {@invalidCount} صف غير صالح ولا يمكن تأكيدها.",
+    "tabular_import_lease_conflict": "عملية الاستيراد الجدولي '{@importId}' قيد المعالجة حالياً من عامل آخر."
+  }
+}
