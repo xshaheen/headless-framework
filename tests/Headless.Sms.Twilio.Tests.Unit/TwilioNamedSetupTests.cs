@@ -68,11 +68,9 @@ public sealed class TwilioNamedSetupTests
         }
 
         using var primaryHandler = builder.PrimaryHandler;
-        primaryHandler
-            .Should()
-            .BeOfType<SocketsHttpHandler>()
-            .Which.PooledConnectionLifetime.Should()
-            .Be(TimeSpan.FromMinutes(2));
+        var sockets = primaryHandler.Should().BeOfType<SocketsHttpHandler>().Subject;
+        sockets.PooledConnectionLifetime.Should().Be(TimeSpan.FromMinutes(2));
+        sockets.AllowAutoRedirect.Should().BeFalse();
     }
 
     [Fact]

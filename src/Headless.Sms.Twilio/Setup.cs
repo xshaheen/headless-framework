@@ -6,6 +6,7 @@ using Headless.Sms.Twilio;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -22,6 +23,7 @@ namespace Headless.Sms;
 public static class SetupTwilio
 {
     internal const string HttpClientName = "Headless:TwilioSms";
+    private static readonly TimeSpan _PooledConnectionLifetime = TimeSpan.FromMinutes(2);
 
     extension(HeadlessSmsSetupBuilder setup)
     {
@@ -149,12 +151,17 @@ public static class SetupTwilio
 
         // ITwilioRestClient is registered as a singleton and captures one HttpClient from IHttpClientFactory.
         // Pinning a factory client defeats its 2-minute handler rotation, so disable handler rotation and bound
-        // pooled connection lifetimes on SocketsHttpHandler directly so DNS changes still take effect.
-        httpClientBuilder
-            .ConfigurePrimaryHttpMessageHandler(static () =>
-                new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) }
+        // pooled connection lifetimes on the primary handler instead so DNS changes still take effect.
+        httpClientBuilder.SetHandlerLifetime(Timeout.InfiniteTimeSpan);
+
+        // Adjust the effective primary handler rather than replacing it, so transport settings the host gave this
+        // client (proxy, certificates, timeouts) survive. A post-configure action runs after every Configure, so it
+        // sees a handler the host registered before or after UseTwilio.
+        services.PostConfigure<HttpClientFactoryOptions>(httpClientName, static options =>
+            options.HttpMessageHandlerBuilderActions.Add(static builder =>
+                _ConfigurePrimaryHandler(builder.PrimaryHandler)
             )
-            .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
+        );
 
         // SMS sends are not idempotent: a retried send can deliver twice. Twilio keeps a hand-written setup (its
         // sender wraps an SDK ITwilioRestClient the provider template cannot construct), but its pipeline is still
@@ -208,6 +215,30 @@ public static class SetupTwilio
                 sp.GetRequiredService<ILogger<TwilioSmsSender>>()
             )
         );
+    }
+
+    private static void _ConfigurePrimaryHandler(HttpMessageHandler handler)
+    {
+        // Twilio's REST API never redirects. Following one would resend the account credentials and the
+        // non-idempotent send POST to another origin, so redirects stay off whatever handler the host supplied.
+        switch (handler)
+        {
+            case SocketsHttpHandler sockets:
+                sockets.AllowAutoRedirect = false;
+
+                // Keep a lifetime the host chose; bound only the unbounded default.
+                if (sockets.PooledConnectionLifetime == Timeout.InfiniteTimeSpan)
+                {
+                    sockets.PooledConnectionLifetime = _PooledConnectionLifetime;
+                }
+
+                break;
+            // HttpClientHandler hides its pool lifetime, so a host that picks it keeps unbounded pooled connections;
+            // the docs steer hosts to SocketsHttpHandler instead of rejecting a transport they chose deliberately.
+            case HttpClientHandler clientHandler:
+                clientHandler.AllowAutoRedirect = false;
+                break;
+        }
     }
 
     private static TwilioRestClient _CreateTwilioClient(
