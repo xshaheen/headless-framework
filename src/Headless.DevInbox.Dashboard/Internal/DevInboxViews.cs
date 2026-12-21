@@ -250,3 +250,80 @@ internal sealed record DevInboxPushDetail
 
     public string? CorrelationId { get; init; }
 }
+
+internal sealed record DevInboxTemplateListView(bool Configured, IReadOnlyList<DevInboxTemplateRow> Items);
+
+internal sealed record DevInboxTemplateRow
+{
+    public required string Id { get; init; }
+
+    public required string Name { get; init; }
+
+    public string? Category { get; init; }
+
+    public string? Description { get; init; }
+
+    public required int SampleCount { get; init; }
+
+    public required int CultureCount { get; init; }
+
+    public required string PlainTextSource { get; init; }
+}
+
+internal sealed record DevInboxTemplateSampleView(string Key, string Label);
+
+internal sealed record DevInboxTemplateCultureView(
+    string Key,
+    string Label,
+    string Culture,
+    string UiCulture,
+    string Direction
+);
+
+internal sealed record DevInboxTemplateDetail
+{
+    public required string Id { get; init; }
+
+    public required string Name { get; init; }
+
+    public string? Category { get; init; }
+
+    public string? Description { get; init; }
+
+    public required string PlainTextSource { get; init; }
+
+    public required IReadOnlyList<DevInboxTemplateSampleView> Samples { get; init; }
+
+    public required IReadOnlyList<DevInboxTemplateCultureView> Cultures { get; init; }
+}
+
+internal sealed record DevInboxTemplateRenderErrorView(string Type, string Message, string? StackTrace);
+
+internal sealed record DevInboxTemplatePreviewView
+{
+    public required string Id { get; init; }
+
+    public required string Sample { get; init; }
+
+    public required string SampleLabel { get; init; }
+
+    public required string Culture { get; init; }
+
+    public required string CultureLabel { get; init; }
+
+    public required string FormatCulture { get; init; }
+
+    public required string UiCulture { get; init; }
+
+    public required string Direction { get; init; }
+
+    public string? Subject { get; init; }
+
+    public required bool HasHtml { get; init; }
+
+    public string? TextBody { get; init; }
+
+    public string? PlainTextSource { get; init; }
+
+    public DevInboxTemplateRenderErrorView? RenderError { get; init; }
+}

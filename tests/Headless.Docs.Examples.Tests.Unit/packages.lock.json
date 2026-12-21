@@ -812,6 +812,7 @@
           "Headless.Dashboard": "[1.0.0, )",
           "Headless.Emails.Dev": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
+          "Headless.HtmlRendering.Abstractions": "[1.0.0, )",
           "Headless.PushNotifications.Dev": "[1.0.0, )",
           "Headless.Sms.Dev": "[1.0.0, )"
         }
@@ -1023,6 +1024,12 @@
           "Headless.Extensions": "[1.0.0, )",
           "Headless.FluentValidation": "[1.0.0, )",
           "OpenTelemetry.Api": "[1.21.0, )"
+        }
+      },
+      "headless.htmlrendering.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )"
         }
       },
       "headless.http.resilience": {

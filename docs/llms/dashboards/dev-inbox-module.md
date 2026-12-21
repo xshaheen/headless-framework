@@ -5,11 +5,11 @@ packages: DevInbox.Dashboard
 
 # Dev inbox module
 
-> Part of [Dashboards](../dashboards.md). The Dev inbox module from `Headless.DevInbox.Dashboard`: the emails, SMS, and push notifications a Development host captured instead of sending, with previews, downloads, and Delete and Clear.
+> Part of [Dashboards](../dashboards.md). The Dev inbox module from `Headless.DevInbox.Dashboard`: the emails, SMS, and push notifications a Development host captured instead of sending (with previews, downloads, and Delete and Clear), plus an optional Templates surface for previewing developer-registered Razor templates across sample models and LTR/RTL cultures.
 
 ## Headless.DevInbox.Dashboard
 
-The module reads the in-memory capture stores that `UseDevelopment()` registers on emails, SMS, and push notifications, and shows one channel per store the host registered. It runs only in the Development environment, because captured messages hold reset links and one-time codes.
+The module reads the in-memory capture stores that `UseDevelopment()` registers on emails, SMS, and push notifications, and shows one channel per store the host registered. It can also preview developer-registered Razor templates through `IHtmlRenderer` (`Headless.HtmlRendering`). It runs only in the Development environment, because captured messages hold reset links and one-time codes and template previews render development fixtures.
 
 ### Register the module
 
@@ -61,13 +61,55 @@ When the host already serves a shared dashboard with its own authentication, kee
 | --- | --- |
 | Environment is not Development (`Testing`, `Staging`, `Production`) | `AddDevInbox`, Development, and the environment name |
 | No `IHostEnvironment` registered | `AddDevInbox`, Development, and the missing `IHostEnvironment` |
-| No capture store registered | `UseDevelopment()` on `AddHeadlessEmails`, `AddHeadlessSms`, or `AddHeadlessPushNotifications` |
+| No capture store and no template previews registered | `UseDevelopment()` on `AddHeadlessEmails`, `AddHeadlessSms`, or `AddHeadlessPushNotifications`, and `AddDevInboxTemplates(...)` |
+| Template previews registered without `IHtmlRenderer` | `AddDevInboxTemplates` and `AddHeadlessHtmlRendering()` |
+| Duplicate template preview id across `AddDevInboxTemplates` calls | The colliding template id |
 
 No option lets the module run in another environment. A test host that adds it sets its environment to Development.
 
+### Razor template previews
+
+Register developer-owned Razor templates and sample models on `IServiceCollection` with `AddDevInboxTemplates(...)` (in `Headless.Dashboard`), alongside `AddHeadlessHtmlRendering()` from `Headless.HtmlRendering`. Calls are registration-order independent and may be split across feature modules:
+
+```csharp no-compile
+using Headless.Dashboard;
+using Headless.HtmlRendering;
+
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddHeadlessHtmlRendering();
+    builder.Services.AddDevInboxTemplates(templates =>
+    {
+        // Optional global culture presets (defaults to en-US LTR and ar-EG RTL when omitted).
+        templates
+            .AddCulture("en-US", label: "English (en-US)")
+            .AddCulture("ar-EG", label: "Arabic (ar-EG)")
+            .AddCulture("en-US", uiCulture: "ar-EG", label: "Arabic (Western digits)");
+
+        templates.Add<WelcomeEmail, WelcomeEmailModel>(
+            "welcome",
+            "Welcome email",
+            t =>
+                t.WithCategory("Identity")
+                    .WithDescription("Sent after a new user registers.")
+                    .WithSubject((model, ctx) => AccountText.WelcomeSubject(uiCulture: ctx.UiCulture))
+                    .WithPlainText((model, ctx) => AccountText.WelcomePlainBody(model.RecipientName, uiCulture: ctx.UiCulture))
+                    .AddSample("default", "Standard signup", new WelcomeEmailModel { RecipientName = "Ada Lovelace" })
+                    .AddSample("arabic", "Arabic recipient", new WelcomeEmailModel { RecipientName = "أحمد محمود" })
+        );
+    });
+}
+```
+
+- Only developer-registered template ids, sample keys, and culture presets are accepted; unknown sample or culture query values answer `400` validation problems, and unknown template ids answer `404`.
+- `Add<TTemplate, TModel>(id, name, defaultModel, configure?)` adds a `"default"` sample automatically; `Add<TTemplate, TModel>(id, name, configure)` requires at least one `AddSample(...)`; `Add<TTemplate>(id, name, configure?)` registers a parameterless `IComponent`.
+- Plain text for the preview's `Text` tab is derived automatically from the rendered HTML via `HtmlPlainText.Convert` (`plainTextSource: "derived"`). Call `WithPlainTextOptions(HtmlPlainTextOptions)` to tune conversion, or `WithPlainText(...)` to supply a custom plain-text body (`plainTextSource: "custom"`).
+- Rendered HTML is served through `DashboardResults.HtmlPreview` inside `SandboxedHtmlFrame` (Desktop / Phone width toggle, sandboxed CSP, no scripts/forms/remote loads). If rendering throws, `GET templates/{id}/preview` returns `hasHtml: false` with `renderError` so the panel displays the exception without mounting a broken frame.
+- Templates can run with or without Email, SMS, or Push capture stores registered.
+
 ### Object kinds and topics
 
-The object kinds are `email`, `sms`, and `push`, each opened at `emails?open=<id>`, `sms?open=<id>`, or `push?open=<id>`. A capture's id is its GUID, and Go to id resolves it. Stream topics are `dev-inbox.email`, `dev-inbox.sms`, and `dev-inbox.push`. A new capture streams once with its list row as the projection and its store sequence as the version. A delete streams the id with no projection, so open lists drop the row and an open panel shows the capture as gone. The stores live in one process, so the module serves one node.
+The object kinds are `email`, `sms`, `push`, and `template`, each opened at `emails?open=<id>`, `sms?open=<id>`, `push?open=<id>`, or `templates?open=<id>`. A capture's id is its GUID, a template's id is its registered slug, and Go to id resolves both. Stream topics are `dev-inbox.email`, `dev-inbox.sms`, and `dev-inbox.push`. A new capture streams once with its list row as the projection and its store sequence as the version. A delete streams the id with no projection, so open lists drop the row and an open panel shows the capture as gone. The stores live in one process, so the module serves one node.
 
 ### API
 
@@ -81,6 +123,10 @@ Routes sit under `{base}/api/dev-inbox`, behind the module's view policy. Every 
 | `GET emails/{id}/html` | The HTML body through `DashboardResults.HtmlPreview`, or `404` when the email has none |
 | `GET emails/{id}/eml` | The whole message as `message/rfc822`, as an attachment named `<id>.eml` |
 | `GET emails/{id}/attachments/{index}` | The attachment at that position, or `404` when its content was omitted or the index is out of range |
+| `GET templates` | `{ configured, items }` for registered Razor templates; optional `search` filters id, name, category, and description |
+| `GET templates/{id}` | The template's metadata, registered `samples`, and effective `cultures`, or `404` when unregistered |
+| `GET templates/{id}/preview` | Renders the selected `sample` and `culture` (defaulting to the first of each) and returns `{ id, sample, sampleLabel, culture, cultureLabel, formatCulture, uiCulture, direction, subject, hasHtml, textBody, plainTextSource, renderError }`. Unknown `sample` or `culture` answers `400`. |
+| `GET templates/{id}/html` | The rendered HTML through `DashboardResults.HtmlPreview`, `404` when unregistered or empty, or `400` for unknown `sample` / `culture` |
 
 - A channel whose store is absent answers `404` with a problem whose `code` is `dev_inbox:channel_unconfigured`.
 - A list row carries no body, HTML, payload, or attachment bytes. The detail lists each attachment's `index`, `fileName`, `contentType`, `sizeBytes`, and `isOmitted`.
