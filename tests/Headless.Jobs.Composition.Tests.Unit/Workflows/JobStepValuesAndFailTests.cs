@@ -458,6 +458,26 @@ public sealed class JobStepValuesAndFailTests : TestBase
         attemptState.FatalVerdict.Should().NotBeNull();
         attemptState.FatalVerdict!.FailureFingerprint.Should().Be(JobFailureFingerprints.InvalidStepOutput);
         attemptState.BufferedResult.Should().BeNull();
+
+        // Non-finite IEEE floats throw ArgumentException from System.Text.Json and must also record InvalidStepOutput.
+        var doubleKey = new JobStepKey<double>("step.nan", "v1");
+        using var nanAttemptState = new JobAttemptState(
+            Guid.NewGuid(),
+            JobType.TimeJob,
+            workflowId: Guid.NewGuid(),
+            claimGeneration: 1,
+            resultName: doubleKey.Name,
+            resultVersion: doubleKey.Version,
+            maxValueBytes: 1024,
+            (value, type) =>
+                JobsValueSerialization.Serialize(value, type, JobsRequestSerializationOptions.Default, 1024)
+        );
+
+        var actNan = () => nanAttemptState.SetResult(doubleKey, double.NaN);
+        actNan.Should().Throw<InvalidOperationException>();
+        nanAttemptState.FatalVerdict.Should().NotBeNull();
+        nanAttemptState.FatalVerdict!.FailureFingerprint.Should().Be(JobFailureFingerprints.InvalidStepOutput);
+        nanAttemptState.BufferedResult.Should().BeNull();
     }
 
     [Fact]
@@ -567,6 +587,53 @@ public sealed class JobStepValuesAndFailTests : TestBase
             (await store.GetJobCheckpointAsync(JobValueOwnerKind.TimeJob, root1Id, "cp", AbortToken))
                 .Should()
                 .NotBeNull();
+
+            // Also verify ChangesFanOutShape rejection on item 2 preserves item 1 and its checkpoint.
+            var fanOutRootId = Guid.NewGuid();
+            var fanOutJoinId = Guid.NewGuid();
+            var fanOutBranchId = Guid.NewGuid();
+            var fanOutRoot = new TimeJobEntity
+            {
+                Id = fanOutRootId,
+                Function = StepValuesTestModule.StepFunction,
+                ContractVersion = JobContract.InitialVersion,
+                ExecutionTime = now.UtcDateTime.AddHours(1),
+            };
+            var fanOutBranch = new TimeJobEntity
+            {
+                Id = fanOutBranchId,
+                Function = StepValuesTestModule.StepFunction,
+                ContractVersion = JobContract.InitialVersion,
+                RunCondition = RunCondition.OnSuccess,
+                JoinId = fanOutJoinId,
+                ExecutionTime = now.UtcDateTime.AddHours(2),
+            };
+            var fanOutJoin = new TimeJobEntity
+            {
+                Id = fanOutJoinId,
+                Function = StepValuesTestModule.StepFunction,
+                ContractVersion = JobContract.InitialVersion,
+                RunCondition = RunCondition.OnSuccess,
+                JoinPolicy = JoinPolicy.AllSucceeded,
+                ExecutionTime = now.UtcDateTime.AddHours(3),
+            };
+            fanOutRoot.Children.Add(fanOutBranch);
+            fanOutRoot.Children.Add(fanOutJoin);
+            await store.AddTimeJobsAsync([fanOutRoot], AbortToken);
+
+            var edited1Again = (await store.GetTimeJobByIdAsync(root1Id, AbortToken))!;
+            edited1Again.Request = Encoding.UTF8.GetBytes("{\"v\":3}");
+            var editedFanOut = (await store.GetTimeJobByIdAsync(fanOutRootId, AbortToken))!;
+            editedFanOut.Children.Single(x => x.Id == fanOutBranchId).ExecutionTime = null;
+
+            var actFanOutShape = () => store.UpdateTimeJobsAsync([edited1Again, editedFanOut], AbortToken);
+            await actFanOutShape.Should().ThrowAsync<InvalidOperationException>();
+
+            var afterShapeReject = (await store.GetTimeJobByIdAsync(root1Id, AbortToken))!;
+            Encoding.UTF8.GetString(afterShapeReject.Request!).Should().Be("{\"v\":1}");
+            (await store.GetJobCheckpointAsync(JobValueOwnerKind.TimeJob, root1Id, "cp", AbortToken))
+                .Should()
+                .NotBeNull("rejected fan-out shape edit in batch must preserve earlier root's checkpoints");
         }
         finally
         {

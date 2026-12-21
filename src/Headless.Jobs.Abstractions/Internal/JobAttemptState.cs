@@ -143,7 +143,13 @@ internal sealed class JobAttemptState : IDisposable
             payload = _serializeValue!(value, typeof(T));
         }
         catch (Exception ex)
-            when (ex is InvalidOperationException or InvalidDataException or JsonException or NotSupportedException)
+            when (ex
+                    is InvalidOperationException
+                        or InvalidDataException
+                        or JsonException
+                        or NotSupportedException
+                        or ArgumentException
+            )
         {
             lock (_stateLock)
             {

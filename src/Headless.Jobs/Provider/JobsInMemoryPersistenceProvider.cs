@@ -2351,6 +2351,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 {
                     throw TimeJobEditGuard.WorkflowMemberEditRefused();
                 }
+
+                if (TimeJobEditGuard.ChangesFanOutShape(storedNode, node))
+                {
+                    throw TimeJobEditGuard.FanOutShapeRefused();
+                }
             }
 
             if (node.ParentId is { } parentId && _timeJobs.TryGetValue(parentId, out var storedParent))

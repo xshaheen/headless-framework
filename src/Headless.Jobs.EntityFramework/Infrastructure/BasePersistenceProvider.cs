@@ -2537,20 +2537,31 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
                     // Remove undeclared rows, retaining their parent while an occurrence is still running.
                     var removedIds = ownedRows.Where(c => !declaredIds.Contains(c.Id)).Select(c => c.Id).ToArray();
+                    var existingById = ownedRows.Where(c => declaredIds.Contains(c.Id)).ToDictionary(c => c.Id);
+                    // Canonical id order, so concurrent seeds and bulk cron deletes take definition row locks in the
+                    // same order and never deadlock across removed and drifted definitions.
+                    var orderedCronJobs = cronJobs.OrderBy(x => x.Id).ToArray();
+                    var driftedIds = orderedCronJobs
+                        .Where(entry =>
+                            existingById.TryGetValue(entry.Id, out var cron) && JobsSeedDrift.Differs(cron, entry)
+                        )
+                        .Select(entry => entry.Id)
+                        .ToArray();
+
+                    var lockIds = removedIds.Concat(driftedIds).Distinct().Order().ToArray();
+                    foreach (var definitionId in lockIds)
+                    {
+                        await cronSet
+                            .Where(x => x.Id == definitionId)
+                            .ExecuteUpdateAsync(
+                                setter => setter.SetProperty(x => x.ScheduleRevision, x => x.ScheduleRevision),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                    }
 
                     if (removedIds.Length > 0)
                     {
-                        foreach (var definitionId in removedIds.Order())
-                        {
-                            await cronSet
-                                .Where(x => x.Id == definitionId)
-                                .ExecuteUpdateAsync(
-                                    setter => setter.SetProperty(x => x.ScheduleRevision, x => x.ScheduleRevision),
-                                    cancellationToken
-                                )
-                                .ConfigureAwait(false);
-                        }
-
                         // Parent locks serialize removal with materialization and claims. Lock every occurrence of
                         // these definitions before reading statuses or deleting values so no concurrent start or
                         // checkpoint save can race between the read, the delete, and the JobValues cleanup.
@@ -2619,10 +2630,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             .ConfigureAwait(false);
                     }
 
-                    var existingById = ownedRows.Where(c => declaredIds.Contains(c.Id)).ToDictionary(c => c.Id);
                     var changedDefinitionIds = new List<Guid>();
-                    // Canonical id order, so concurrent seeds take the row locks below in the same order.
-                    var orderedCronJobs = cronJobs.OrderBy(x => x.Id).ToArray();
                     var insertedSeeds = orderedCronJobs
                         .Where(x => !existingById.ContainsKey(x.Id))
                         .ToDictionary(x => x.Id, x => (x.Function, x.Marker));
@@ -2636,13 +2644,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             // another job: a new registration version cannot relabel bytes an older writer stored.
                             if (JobsSeedDrift.Differs(cron, entry))
                             {
-                                await cronSet
-                                    .Where(x => x.Id == cron.Id)
-                                    .ExecuteUpdateAsync(
-                                        setter => setter.SetProperty(x => x.ScheduleRevision, x => x.ScheduleRevision),
-                                        cancellationToken
-                                    )
-                                    .ConfigureAwait(false);
+                                // Row lock was already acquired in canonical id order above.
                                 await dbContext.Entry(cron).ReloadAsync(cancellationToken).ConfigureAwait(false);
                                 // Re-decided on the locked row: a concurrent seed may already have restored it.
                                 var wasRetired = JobsSeedId.IsRetiredMarkerOf(cron.InitIdentifier, entry.Marker);

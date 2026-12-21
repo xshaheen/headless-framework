@@ -132,148 +132,182 @@ internal sealed class JobsExecutionTaskHandler
         CancellationToken cancellationToken
     )
     {
-        if (context.Type == JobType.CronJobOccurrence)
+        var trackingExecution = true;
+        _lifecycleHook?.OnExecutionStarted(context.JobId);
+        try
         {
-            await _RunContextFunctionAsync(context, isDue, runNow, cancellationToken, isChild).ConfigureAwait(false);
-            return;
-        }
-
-        if (JobContract.IsWorkflowCompletionFunction(context.FunctionName))
-        {
-            await _RunWorkflowCompletionAsync(context, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        if (context.TimeJobChildren.Count == 0)
-        {
-            // Childless jobs are the common case, so they buffer nothing: no sibling lists, no Task.WhenAll over a
-            // single task, and no deferred-children pass — only the timed-child reconcile below still applies.
-            await _RunContextFunctionAsync(context, isDue, runNow, cancellationToken, isChild).ConfigureAwait(false);
-        }
-        else
-        {
-            // A root the drain hands back never runs, so neither does any child: the next owner re-runs the tree.
-            if (_IsDraining(isChild))
+            if (context.Type == JobType.CronJobOccurrence)
             {
-                await _ReleaseForDrainAsync(context).ConfigureAwait(false);
+                await _RunContextFunctionAsync(context, isDue, runNow, cancellationToken, isChild)
+                    .ConfigureAwait(false);
                 return;
             }
 
-            // The children that run alongside the parent wait until the parent commits to invoking its handler: a root
-            // can still be handed back before that (a drain, a lost lease, unknown membership, an unregistered function
-            // or contract version), and a child that ran meanwhile would run again under the next owner. Only a root
-            // can be handed back, so a child's own children need no such wait.
-            var parentStart = isChild
-                ? null
-                : new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            var tasks = new List<Task>(context.TimeJobChildren.Count + 1);
-            var parent = _RunContextFunctionAsync(context, isDue, runNow, cancellationToken, isChild, parentStart);
-            tasks.Add(parent);
-            try
+            if (JobContract.IsWorkflowCompletionFunction(context.FunctionName))
             {
-                foreach (var child in context.TimeJobChildren)
-                {
-                    if (child.RunCondition == RunCondition.InProgress)
-                    {
-                        tasks.Add(_RunAlongsideParentAsync(child, parentStart?.Task, isDue, runNow, cancellationToken));
-                    }
-                }
+                await _RunWorkflowCompletionAsync(context, cancellationToken).ConfigureAwait(false);
+                return;
+            }
 
-                await parent.ConfigureAwait(false);
-
-                // A fenced or nonterminal parent leaves its children for recovery. Once the parent's terminal write
-                // lands, it no longer renews waiting children's leases. Evaluate them while alongside work continues.
-                if (!_ParentReachedTerminalStatus(context))
+            if (context.TimeJobChildren.Count == 0)
+            {
+                // Childless jobs are the common case, so they buffer nothing: no sibling lists, no Task.WhenAll over a
+                // single task, and no deferred-children pass — only the timed-child reconcile below still applies.
+                await _RunContextFunctionAsync(context, isDue, runNow, cancellationToken, isChild)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                // A root the drain hands back never runs, so neither does any child: the next owner re-runs the tree.
+                if (_IsDraining(isChild))
                 {
+                    await _ReleaseForDrainAsync(context).ConfigureAwait(false);
                     return;
                 }
 
-                var childrenToSkip = new List<JobExecutionState>(context.TimeJobChildren.Count);
-                var alongsideMayRun = parentStart is null || await parentStart.Task.ConfigureAwait(false);
-                foreach (var child in context.TimeJobChildren)
+                // The children that run alongside the parent wait until the parent commits to invoking its handler: a root
+                // can still be handed back before that (a drain, a lost lease, unknown membership, an unregistered function
+                // or contract version), and a child that ran meanwhile would run again under the next owner. Only a root
+                // can be handed back, so a child's own children need no such wait.
+                var parentStart = isChild
+                    ? null
+                    : new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                var tasks = new List<Task>(context.TimeJobChildren.Count + 1);
+                var parent = _RunContextFunctionAsync(context, isDue, runNow, cancellationToken, isChild, parentStart);
+                tasks.Add(parent);
+                try
                 {
-                    // A root that settled without invoking its handler never released its alongside children.
-                    // Include them in the skip so their subtrees are settled under the current claim.
-                    if (child.RunCondition == RunCondition.InProgress && alongsideMayRun)
+                    foreach (var child in context.TimeJobChildren)
                     {
-                        continue;
+                        if (child.RunCondition == RunCondition.InProgress)
+                        {
+                            tasks.Add(
+                                _RunAlongsideParentAsync(child, parentStart?.Task, isDue, runNow, cancellationToken)
+                            );
+                        }
                     }
 
-                    if (_ShouldRunChild(child, context.Status))
+                    await parent.ConfigureAwait(false);
+
+                    // A fenced or nonterminal parent leaves its children for recovery. Once the parent's terminal write
+                    // lands, it no longer renews waiting children's leases. Evaluate them while alongside work continues.
+                    if (!_ParentReachedTerminalStatus(context))
                     {
-                        tasks.Add(_SafeRecursiveExecution(child, isDue, runNow, cancellationToken));
+                        return;
                     }
-                    else
+
+                    var childrenToSkip = new List<JobExecutionState>(context.TimeJobChildren.Count);
+                    var alongsideMayRun = parentStart is null || await parentStart.Task.ConfigureAwait(false);
+                    foreach (var child in context.TimeJobChildren)
                     {
-                        _SkipChild(child, context, childrenToSkip);
+                        // A root that settled without invoking its handler never released its alongside children.
+                        // Include them in the skip so their subtrees are settled under the current claim.
+                        if (child.RunCondition == RunCondition.InProgress && alongsideMayRun)
+                        {
+                            continue;
+                        }
+
+                        if (_ShouldRunChild(child, context.Status))
+                        {
+                            tasks.Add(_RunChildWithLifecycleAsync(child, isDue, runNow, cancellationToken));
+                        }
+                        else
+                        {
+                            _SkipChild(child, context, childrenToSkip);
+                        }
+                    }
+
+                    // Bulk update skipped children under CancellationToken.None, matching the parent's terminal write:
+                    // host stop cancelling the execution token after the parent committed must not abort the skip write.
+                    if (childrenToSkip.Count > 0)
+                    {
+                        await _internalJobsManager
+                            .UpdateSkipTimeJobsWithUnifiedContextAsync([.. childrenToSkip], CancellationToken.None)
+                            .ConfigureAwait(false);
+
+                        // A skipped child never invoked its handler: it counts as an outcome without a duration sample.
+                        foreach (var skipped in childrenToSkip)
+                        {
+                            _metrics.ExecutionCompleted(
+                                _functionTags,
+                                skipped.FunctionName,
+                                JobStatus.Skipped,
+                                error: null,
+                                duration: null
+                            );
+                        }
                     }
                 }
-
-                // Bulk update skipped children under CancellationToken.None, matching the parent's terminal write:
-                // host stop cancelling the execution token after the parent committed must not abort the skip write.
-                if (childrenToSkip.Count > 0)
+                finally
                 {
-                    await _internalJobsManager
-                        .UpdateSkipTimeJobsWithUnifiedContextAsync([.. childrenToSkip], CancellationToken.None)
-                        .ConfigureAwait(false);
-
-                    // A skipped child never invoked its handler: it counts as an outcome without a duration sample.
-                    foreach (var skipped in childrenToSkip)
+                    if (tasks.Count > 1)
                     {
-                        _metrics.ExecutionCompleted(
-                            _functionTags,
-                            skipped.FunctionName,
-                            JobStatus.Skipped,
-                            error: null,
-                            duration: null
-                        );
+                        // Parent's own work is done while awaiting child tasks (which track their own lifecycle IDs).
+                        trackingExecution = false;
+                        _lifecycleHook?.OnExecutionFinished(context.JobId);
+                    }
+
+                    try
+                    {
+                        await Task.WhenAll(tasks).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        if (!trackingExecution)
+                        {
+                            _lifecycleHook?.OnExecutionStarted(context.JobId);
+                            trackingExecution = true;
+                        }
                     }
                 }
             }
-            finally
+
+            // Once the parent's terminal write has COMMITTED and is unfenced (LeaseLost guards a reclaimed row),
+            // reconcile its TIMED children — excluded from the in-tree hydration and claimed independently — so a matching
+            // one is released (past-due re-stamped, scheduler woken) and a non-matching one is skipped with its subtree.
+            // Runs AFTER the non-timed deferred children above and is best-effort: the reconcile is a recoverable
+            // side-effect (the poll-time safety net and set-based sweep reconcile any miss), so a failure here must NEVER
+            // strand the already-claimed non-timed children that were just processed. CancellationToken.None mirrors the
+            // terminal-write discipline so this post-commit step still runs on host stop.
+            if (_ParentReachedTerminalStatus(context))
             {
-                await Task.WhenAll(tasks).ConfigureAwait(false);
+                try
+                {
+                    await _internalJobsManager
+                        .ApplyParentTerminalRunConditionsAsync(context.JobId, CancellationToken.None)
+                        .ConfigureAwait(false);
+
+                    // A branch's terminal write may complete its group: releasing the join now spares it the wait for the
+                    // next fallback claim. The release re-checks the group, so a branch that is not the last one releases
+                    // nothing.
+                    if (context is { JoinId: not null, ParentId: { } fanOutId })
+                    {
+                        await _internalJobsManager
+                            .ReleaseCompletedJoinAsync(fanOutId, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+
+                    // After a workflow member's terminal write and any join release, re-stamp a ready completion row so
+                    // the workflow finalizes promptly instead of waiting for the overdue fallback interval.
+                    if (context.WorkflowId is { } workflowId)
+                    {
+                        await _internalJobsManager
+                            .ReleaseWorkflowCompletionAsync(workflowId, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    _logger.LogTimedChildReconcileFailed(exception, context.JobId, context.FunctionName);
+                }
             }
         }
-
-        // Once the parent's terminal write has COMMITTED and is unfenced (LeaseLost guards a reclaimed row),
-        // reconcile its TIMED children — excluded from the in-tree hydration and claimed independently — so a matching
-        // one is released (past-due re-stamped, scheduler woken) and a non-matching one is skipped with its subtree.
-        // Runs AFTER the non-timed deferred children above and is best-effort: the reconcile is a recoverable
-        // side-effect (the poll-time safety net and set-based sweep reconcile any miss), so a failure here must NEVER
-        // strand the already-claimed non-timed children that were just processed. CancellationToken.None mirrors the
-        // terminal-write discipline so this post-commit step still runs on host stop.
-        if (_ParentReachedTerminalStatus(context))
+        finally
         {
-            try
+            if (trackingExecution)
             {
-                await _internalJobsManager
-                    .ApplyParentTerminalRunConditionsAsync(context.JobId, CancellationToken.None)
-                    .ConfigureAwait(false);
-
-                // A branch's terminal write may complete its group: releasing the join now spares it the wait for the
-                // next fallback claim. The release re-checks the group, so a branch that is not the last one releases
-                // nothing.
-                if (context is { JoinId: not null, ParentId: { } fanOutId })
-                {
-                    await _internalJobsManager
-                        .ReleaseCompletedJoinAsync(fanOutId, CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-
-                // After a workflow member's terminal write and any join release, re-stamp a ready completion row so
-                // the workflow finalizes promptly instead of waiting for the overdue fallback interval.
-                if (context.WorkflowId is { } workflowId)
-                {
-                    await _internalJobsManager
-                        .ReleaseWorkflowCompletionAsync(workflowId, CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-            }
-            catch (Exception exception)
-            {
-                _logger.LogTimedChildReconcileFailed(exception, context.JobId, context.FunctionName);
+                _lifecycleHook?.OnExecutionFinished(context.JobId);
             }
         }
     }
@@ -328,9 +362,35 @@ internal sealed class JobsExecutionTaskHandler
         CancellationToken cancellationToken
     )
     {
-        if (parentStart is null || await parentStart.ConfigureAwait(false))
+        _lifecycleHook?.OnExecutionStarted(child.JobId);
+        try
+        {
+            if (parentStart is null || await parentStart.ConfigureAwait(false))
+            {
+                await _SafeRecursiveExecution(child, isDue, runNow, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _lifecycleHook?.OnExecutionFinished(child.JobId);
+        }
+    }
+
+    private async Task _RunChildWithLifecycleAsync(
+        JobExecutionState child,
+        bool isDue,
+        bool runNow,
+        CancellationToken cancellationToken
+    )
+    {
+        _lifecycleHook?.OnExecutionStarted(child.JobId);
+        try
         {
             await _SafeRecursiveExecution(child, isDue, runNow, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleHook?.OnExecutionFinished(child.JobId);
         }
     }
 
@@ -2262,6 +2322,7 @@ internal sealed class JobsExecutionTaskHandler
             while (!renewalLoopToken.IsCancellationRequested)
             {
                 // Delay BEFORE the first renew: a job finishing within one cadence writes no renewal.
+                _lifecycleHook?.OnLeaseRenewalWaiting(context.JobId, _leaseRenewalInterval);
                 await _timeProvider.Delay(_leaseRenewalInterval, renewalLoopToken).ConfigureAwait(false);
 
                 var renewal = await _TryRenewLeaseAsync(context, renewalLoopToken).ConfigureAwait(false);
@@ -2288,6 +2349,10 @@ internal sealed class JobsExecutionTaskHandler
         catch (OperationCanceledException)
         {
             // Expected stop signal when renewalLoopToken fires on normal completion — not a failure.
+        }
+        finally
+        {
+            _lifecycleHook?.OnLeaseRenewalStopped(context.JobId);
         }
     }
 

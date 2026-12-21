@@ -5,32 +5,75 @@ using Headless.Jobs.Internal;
 namespace Headless.Jobs.Testing.Internal;
 
 /// <summary>
-/// Tracks in-flight execution tasks and armed in-process retry timers so
-/// <see cref="JobWorkflowTestHarness.RunUntilIdleAsync"/> can settle deterministically without wall-clock sleeps,
-/// polling, or racing Polly's timer registration.
+/// Tracks active job executions (by job ID, including children launched alongside or recursively from a root),
+/// armed in-process retry timers, and armed lease-renewal timers so <see cref="JobWorkflowTestHarness"/> can settle
+/// and advance simulated time deterministically without wall-clock sleeps or polling.
 /// </summary>
 internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
 {
     private readonly Lock _gate = new();
+    private readonly HashSet<Guid> _pendingRootStarts = [];
+    private readonly Dictionary<Guid, int> _executingJobIds = [];
     private readonly Dictionary<Guid, TimeSpan> _pendingRetryDelays = [];
     private readonly Dictionary<Guid, DateTimeOffset> _parkedRetryWakeAt = [];
+    private readonly Dictionary<Guid, TimeSpan> _pendingRenewalDelays = [];
+    private readonly Dictionary<Guid, DateTimeOffset> _armedRenewalWakeAt = [];
     private readonly List<Task> _activeTasks = [];
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public void TrackExecution(Task executionTask)
+    public void TrackExecution(Guid rootJobId, Task executionTask)
     {
-        lock (_gate)
+        _Mutate(() =>
         {
             _activeTasks.Add(executionTask);
-        }
+            if (!_executingJobIds.ContainsKey(rootJobId))
+            {
+                _pendingRootStarts.Add(rootJobId);
+            }
+        });
 
         _ = executionTask.ContinueWith(
-            static (completed, state) => ((HarnessLifecycleHook)state!)._OnTaskCompleted(completed),
-            this,
+            static (completed, state) =>
+            {
+                var (hook, jobId) = ((HarnessLifecycleHook, Guid))state!;
+                hook._OnTaskCompleted(completed, jobId);
+            },
+            (this, rootJobId),
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default
         );
+    }
+
+    public void OnExecutionStarted(Guid jobId)
+    {
+        _Mutate(() =>
+        {
+            _pendingRootStarts.Remove(jobId);
+            _executingJobIds[jobId] = _executingJobIds.GetValueOrDefault(jobId) + 1;
+        });
+    }
+
+    public void OnExecutionFinished(Guid jobId)
+    {
+        _Mutate(() =>
+        {
+            _pendingRootStarts.Remove(jobId);
+
+            if (_executingJobIds.TryGetValue(jobId, out var count))
+            {
+                if (count <= 1)
+                {
+                    _executingJobIds.Remove(jobId);
+                    _pendingRetryDelays.Remove(jobId);
+                    _parkedRetryWakeAt.Remove(jobId);
+                }
+                else
+                {
+                    _executingJobIds[jobId] = count - 1;
+                }
+            }
+        });
     }
 
     public void OnRetryDelayStarted(Guid jobId, TimeSpan delay)
@@ -38,6 +81,33 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         // Do not mark the job as parked yet: Polly invokes OnRetry before calling TimeProvider.CreateTimer.
         // OnTimerCreated promotes this entry once FakeTimeProvider has armed the timer.
         _Mutate(() => _pendingRetryDelays[jobId] = delay);
+    }
+
+    public void OnRetryDelayCompleted(Guid jobId)
+    {
+        _Mutate(() =>
+        {
+            _pendingRetryDelays.Remove(jobId);
+            _parkedRetryWakeAt.Remove(jobId);
+        });
+    }
+
+    public void OnLeaseRenewalWaiting(Guid jobId, TimeSpan delay)
+    {
+        _Mutate(() =>
+        {
+            _armedRenewalWakeAt.Remove(jobId);
+            _pendingRenewalDelays[jobId] = delay;
+        });
+    }
+
+    public void OnLeaseRenewalStopped(Guid jobId)
+    {
+        _Mutate(() =>
+        {
+            _pendingRenewalDelays.Remove(jobId);
+            _armedRenewalWakeAt.Remove(jobId);
+        });
     }
 
     public void OnTimerCreated(TimeSpan dueTime, DateTimeOffset wakeAt)
@@ -53,25 +123,35 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
                     return;
                 }
             }
+
+            foreach (var (jobId, expectedDelay) in _pendingRenewalDelays)
+            {
+                if (expectedDelay == dueTime)
+                {
+                    _pendingRenewalDelays.Remove(jobId);
+                    _armedRenewalWakeAt[jobId] = wakeAt;
+                    return;
+                }
+            }
         });
     }
 
-    public void OnRetryDelayCompleted(Guid jobId)
-    {
-        _Mutate(() =>
-        {
-            _pendingRetryDelays.Remove(jobId);
-            _parkedRetryWakeAt.Remove(jobId);
-        });
-    }
-
-    public DateTimeOffset? GetNextParkedRetryWakeAt(DateTimeOffset now)
+    public DateTimeOffset? GetNextTimerWakeAt(DateTimeOffset now)
     {
         lock (_gate)
         {
             _PruneCompletedLocked();
             DateTimeOffset? earliest = null;
+
             foreach (var wakeAt in _parkedRetryWakeAt.Values)
+            {
+                if (wakeAt > now && (earliest is null || wakeAt < earliest.Value))
+                {
+                    earliest = wakeAt;
+                }
+            }
+
+            foreach (var wakeAt in _armedRenewalWakeAt.Values)
             {
                 if (wakeAt > now && (earliest is null || wakeAt < earliest.Value))
                 {
@@ -84,8 +164,9 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
     }
 
     /// <summary>
-    /// Waits until every tracked execution task has either completed or is parked on an armed retry timer whose wake
-    /// instant lies strictly in the future of <paramref name="getNow"/>.
+    /// Waits until every active job execution (roots and children alike) has either finished or is parked on an armed
+    /// retry timer strictly in the future of <paramref name="getNow"/>, and every active lease-renewal loop has armed
+    /// its next renewal timer strictly in the future of <paramref name="getNow"/>.
     /// </summary>
     public async Task WaitForActiveProgressToSettleAsync(
         Func<DateTimeOffset> getNow,
@@ -98,24 +179,16 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
             lock (_gate)
             {
                 _PruneCompletedLocked();
-                if (_activeTasks.Count == 0)
-                {
-                    return;
-                }
-
                 var now = getNow();
-                var futureParkedCount = 0;
-                foreach (var wakeAt in _parkedRetryWakeAt.Values)
-                {
-                    if (wakeAt > now)
-                    {
-                        futureParkedCount++;
-                    }
-                }
 
-                // Every active root task that has not completed is parked waiting for a future clock advance, and no
-                // retry is still in the window between OnRetry and CreateTimer.
-                if (_pendingRetryDelays.Count == 0 && _activeTasks.Count <= futureParkedCount)
+                if (
+                    _pendingRootStarts.Count == 0
+                    && _pendingRetryDelays.Count == 0
+                    && _pendingRenewalDelays.Count == 0
+                    && (_activeTasks.Count == 0 || _executingJobIds.Count > 0)
+                    && _AllExecutingJobsParkedLocked(now)
+                    && _AllRenewalsFutureLocked(now)
+                )
                 {
                     return;
                 }
@@ -136,16 +209,47 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         }
     }
 
-    private void _OnTaskCompleted(Task completed)
+    private bool _AllExecutingJobsParkedLocked(DateTimeOffset now)
+    {
+        foreach (var jobId in _executingJobIds.Keys)
+        {
+            if (!_parkedRetryWakeAt.TryGetValue(jobId, out var wakeAt) || wakeAt <= now)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private bool _AllRenewalsFutureLocked(DateTimeOffset now)
+    {
+        foreach (var wakeAt in _armedRenewalWakeAt.Values)
+        {
+            if (wakeAt <= now)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private void _OnTaskCompleted(Task completed, Guid rootJobId)
     {
         _Mutate(() =>
         {
             _activeTasks.Remove(completed);
+            _pendingRootStarts.Remove(rootJobId);
             _PruneCompletedLocked();
             if (_activeTasks.Count == 0)
             {
+                _pendingRootStarts.Clear();
+                _executingJobIds.Clear();
                 _pendingRetryDelays.Clear();
                 _parkedRetryWakeAt.Clear();
+                _pendingRenewalDelays.Clear();
+                _armedRenewalWakeAt.Clear();
             }
         });
     }

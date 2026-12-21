@@ -214,12 +214,23 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
                 .WaitForActiveProgressToSettleAsync(() => Clock.GetUtcNow(), token)
                 .ConfigureAwait(false);
 
-            var (_, dueFunctions) = await _internalJobManager.GetNextJobs(token).ConfigureAwait(false);
+            JobExecutionState[] dueFunctions;
             var isDue = false;
-            if (dueFunctions.Length == 0)
+            try
             {
-                dueFunctions = await _internalJobManager.RunTimedOutTickers(token).ConfigureAwait(false);
-                isDue = dueFunctions.Length > 0;
+                (_, dueFunctions) = await _internalJobManager.GetNextJobs(token).ConfigureAwait(false);
+                if (dueFunctions.Length == 0)
+                {
+                    dueFunctions = await _internalJobManager.RunTimedOutTickers(token).ConfigureAwait(false);
+                    isDue = dueFunctions.Length > 0;
+                }
+            }
+            catch
+            {
+                // Release any partially acquired Queued rows (for example cron occurrences acquired before a cancelled
+                // time-job read in GetNextJobs) without disturbing already-running InProgress jobs.
+                await _internalJobManager.ReleaseAcquiredResources([], CancellationToken.None).ConfigureAwait(false);
+                throw;
             }
 
             if (dueFunctions.Length == 0)
@@ -258,7 +269,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
             {
                 JobsExecutionContext.CacheFunctionReferences(job, _functionRegistry);
                 var executionTask = _taskHandler.ExecuteTaskAsync(job, isDue, _disposeCts.Token);
-                _lifecycleHook.TrackExecution(executionTask);
+                _lifecycleHook.TrackExecution(job.JobId, executionTask);
             }
         }
     }
@@ -286,13 +297,18 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         var targetTime = Clock.GetUtcNow() + delta;
         var totalSteps = 0;
 
+        // Drain any work already due at the starting instant before stepping the clock forward so immediate jobs and
+        // their retry schedules run at their true starting timestamps rather than being shifted to the end of delta.
+        await _lifecycleHook.WaitForActiveProgressToSettleAsync(() => Clock.GetUtcNow(), token).ConfigureAwait(false);
+        await _internalJobManager.ReclaimStalledResources(token).ConfigureAwait(false);
+        if (runUntilIdle)
+        {
+            totalSteps += await _RunUntilIdleCoreAsync(maxSteps, token).ConfigureAwait(false);
+        }
+
         if (delta == TimeSpan.Zero)
         {
-            await _lifecycleHook
-                .WaitForActiveProgressToSettleAsync(() => Clock.GetUtcNow(), token)
-                .ConfigureAwait(false);
-            await _internalJobManager.ReclaimStalledResources(token).ConfigureAwait(false);
-            return runUntilIdle ? await _RunUntilIdleCoreAsync(maxSteps, token).ConfigureAwait(false) : 0;
+            return totalSteps;
         }
 
         while (true)
@@ -310,7 +326,8 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
 
             Clock.Advance(stepTo - now);
 
-            // Wait for any in-process retry timer awakened by this step to make progress before reclaiming/claiming.
+            // Wait for any in-process retry or lease-renewal timer awakened by this step to make progress before
+            // reclaiming or claiming newly due work.
             await _lifecycleHook
                 .WaitForActiveProgressToSettleAsync(() => Clock.GetUtcNow(), token)
                 .ConfigureAwait(false);
@@ -327,7 +344,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
 
     private DateTimeOffset? _GetNextDeadline(DateTimeOffset now, bool includeScheduledWork)
     {
-        var earliest = _lifecycleHook.GetNextParkedRetryWakeAt(now);
+        var earliest = _lifecycleHook.GetNextTimerWakeAt(now);
 
         if (includeScheduledWork && _inMemoryProvider is not null)
         {

@@ -403,4 +403,190 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             }
         }
     }
+
+    [Fact]
+    public async Task should_renew_leases_during_long_in_process_retry_and_drain_starting_instant_on_advance()
+    {
+        var observedTimes = new List<DateTimeOffset>();
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.long-retry", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.after", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        var startTime = harness.Clock.GetUtcNow();
+        var rootAttempts = 0;
+        harness.Stub("long-retry", (_, _) =>
+        {
+            rootAttempts++;
+            observedTimes.Add(harness.Clock.GetUtcNow());
+            if (rootAttempts == 1)
+            {
+                throw new TimeoutException("transient");
+            }
+
+            return ValueTask.CompletedTask;
+        });
+
+        // Workflow root with a 6-minute in-process retry exceeds the default 5-minute lease; lease renewal must keep
+        // it alive so attempt 2 runs at t+360s as Succeeded rather than being reclaimed early at t+300s.
+        var builder = JobWorkflow
+            .Start(new ReserveArgs("ord-10"), new JobOptions { Retries = 1, RetryIntervals = [360] })
+            .Named("long-retry-wf");
+        builder.Root.Named("long-retry").Then(new CaptureArgs("ord-10")).Named("after");
+        var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), AbortToken);
+
+        // Call AdvanceClockAsync directly without a prior RunUntilIdleAsync: must drain t=0 first, renew leases,
+        // and execute attempt 2 at exact t+360s.
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(6), cancellationToken: AbortToken);
+
+        var run = await harness.GetWorkflowAsync(workflowId, AbortToken);
+        run!.Status.Should().Be(JobWorkflowStatus.Succeeded);
+
+        var rootRow = await harness.GetTimeJobAsync(workflowId, AbortToken);
+        rootRow!.Status.Should().Be(JobStatus.Succeeded);
+        observedTimes.Should().Equal([startTime, startTime.AddMinutes(6)]);
+    }
+
+    [Fact]
+    public async Task should_not_report_idle_while_alongside_child_is_running_and_parent_is_parked_on_retry()
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.parent", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.child", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        var childStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseChild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parentAttempts = 0;
+
+        harness.StubFunction("orders.parent", (_, _) =>
+        {
+            parentAttempts++;
+            if (parentAttempts == 1)
+            {
+                throw new TimeoutException("parent-retry");
+            }
+
+            return ValueTask.CompletedTask;
+        });
+        harness.StubFunction("orders.child", async (_, ct) =>
+        {
+            childStarted.TrySetResult();
+            await releaseChild.Task.WaitAsync(ct);
+        });
+
+        var root = new TimeJobEntity
+        {
+            Function = "orders.parent",
+            ContractVersion = JobContract.InitialVersion,
+            ExecutionTime = harness.Clock.GetUtcNow().UtcDateTime,
+            Retries = 1,
+            RetryIntervals = [30],
+        };
+        root.Children.Add(
+            new TimeJobEntity
+            {
+                Function = "orders.child",
+                ContractVersion = JobContract.InitialVersion,
+                RunCondition = RunCondition.InProgress,
+            }
+        );
+        await harness.TimeJobs.AddAsync(root, AbortToken);
+
+        var idleTask = harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        await childStarted.Task.WaitAsync(AbortToken);
+
+        // Parent is now parked on its 30s retry while the InProgress child is still blocked; RunUntilIdleAsync must wait.
+        idleTask.IsCompleted.Should().BeFalse();
+
+        releaseChild.TrySetResult();
+        await idleTask;
+
+        // Now advance 30s so parent finishes its retry.
+        await harness.AdvanceClockAsync(TimeSpan.FromSeconds(30), cancellationToken: AbortToken);
+        (await harness.GetTimeJobAsync(root.Id, AbortToken))!.Status.Should().Be(JobStatus.Succeeded);
+    }
+
+    [Fact]
+    public async Task should_release_partially_acquired_mixed_batch_when_cancelled_mid_claim()
+    {
+        using var cancelMidClaim = new CancellationTokenSource();
+        var cancelledOnce = 0;
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton<IJobStateObserver>(
+                    new CancelOnQueuedCronObserver(() =>
+                    {
+                        if (Interlocked.Exchange(ref cancelledOnce, 1) == 0)
+                        {
+                            cancelMidClaim.Cancel();
+                        }
+                    })
+                );
+            })
+            .AddJob<ReserveArgs>("orders.time", (_, _) => ValueTask.CompletedTask)
+            .AddJob("orders.cron", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        var cronId = Guid.NewGuid();
+        var store = harness.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await store.InsertCronJobsAsync(
+            [
+                new CronJobEntity
+                {
+                    Id = cronId,
+                    Function = "orders.cron",
+                    ContractVersion = JobContract.InitialVersion,
+                    Expression = "0 0 1 1 *",
+                },
+            ],
+            AbortToken
+        );
+        var occId = Guid.NewGuid();
+        await store.InsertCronJobOccurrencesAsync(
+            [
+                new CronJobOccurrenceEntity<CronJobEntity>
+                {
+                    Id = occId,
+                    CronJobId = cronId,
+                    Function = "orders.cron",
+                    ContractVersion = JobContract.InitialVersion,
+                    ExecutionTime = harness.Clock.GetUtcNow().UtcDateTime,
+                },
+            ],
+            AbortToken
+        );
+
+        var timeJobId = await harness.Scheduler.EnqueueAsync(new ReserveArgs("ord-11"), AbortToken);
+
+        // First RunUntilIdleAsync is cancelled mid-claim right after the cron occurrence transitions to Queued.
+        var actCancelled = () => harness.RunUntilIdleAsync(cancellationToken: cancelMidClaim.Token);
+        await actCancelled.Should().ThrowAsync<OperationCanceledException>();
+
+        // The cron occurrence must have been released back to Idle, so an immediate resume runs BOTH jobs.
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        (await harness.GetTimeJobAsync(timeJobId, AbortToken))!
+            .Status.Should()
+            .BeOneOf(JobStatus.Succeeded, JobStatus.DueDone);
+        var occ = (await store.GetAllCronJobOccurrencesAsync(x => x.Id == occId, AbortToken)).Single();
+        occ.Status.Should().BeOneOf(JobStatus.Succeeded, JobStatus.DueDone);
+    }
+
+    private sealed class CancelOnQueuedCronObserver(Action onQueued) : IJobStateObserver
+    {
+        public void OnStateChanged(JobStateTransition transition)
+        {
+            if (transition.Type == JobType.CronJobOccurrence && transition.Status == JobStatus.Queued)
+            {
+                onQueued();
+            }
+        }
+    }
 }
