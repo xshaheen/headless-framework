@@ -563,6 +563,12 @@
           "Nito.AsyncEx": "[5.1.2, )"
         }
       },
+      "headless.distributedlocks.inmemory": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.DistributedLocks": "[1.0.0, )"
+        }
+      },
       "headless.distributedlocks.sqlserver": {
         "type": "Project",
         "dependencies": {

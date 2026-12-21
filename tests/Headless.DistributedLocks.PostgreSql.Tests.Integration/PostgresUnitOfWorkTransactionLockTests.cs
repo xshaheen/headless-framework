@@ -778,6 +778,76 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         (await _CountAdvisoryLocksAsync(_KeyFor(third))).Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_enforce_transaction_locks_when_registered_standalone_alongside_in_memory_lease_provider()
+    {
+        // given — InMemory owns IDistributedLock; PostgreSQL provides only unit.TransactionLocks
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
+        services.AddHeadlessPostgreSqlTransactionLocks();
+        services.AddUnitOfWork();
+
+        await using var provider = services.BuildServiceProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var leaseLock = provider.GetRequiredService<IDistributedLock>();
+        var resource = _CreateResourceName();
+
+        // IDistributedLock still resolves to the InMemory provider, not PostgreSQL's connection-scoped provider
+        leaseLock.Should().BeOfType<DistributedLock>();
+
+        await using var readerConnection = new NpgsqlConnection(_connectionString);
+        await using var writerConnection = new NpgsqlConnection(_connectionString);
+        await using var reader = await factory.BeginAsync(readerConnection, AbortToken);
+        await using var writer = await factory.BeginAsync(writerConnection, AbortToken);
+
+        // when — a Read holder in one unit blocks a Write acquirer in a second unit until the first commits
+        await reader.TransactionLocks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+        var writerAcquire = writer
+            .TransactionLocks.AcquireAsync(resource, TimeSpan.FromSeconds(10), AbortToken)
+            .AsTask();
+        await _WaitUntilWaitingOnAdvisoryLockAsync(writerConnection);
+
+        // then
+        writerAcquire.IsCompleted.Should().BeFalse();
+
+        await reader.CompleteAsync(AbortToken);
+        var writerHandle = await writerAcquire;
+        writerHandle.Should().Be(new TransactionLockHandle(resource));
+        await writer.CompleteAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_interoperate_between_use_postgresql_host_and_standalone_transaction_locks_host()
+    {
+        // given — rolling deployment: host A uses UsePostgreSql (_factory); host B uses InMemory + standalone
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
+        services.AddHeadlessPostgreSqlTransactionLocks();
+        services.AddUnitOfWork();
+
+        await using var standaloneProvider = services.BuildServiceProvider();
+        var standaloneFactory = standaloneProvider.GetRequiredService<IUnitOfWorkFactory>();
+        var resource = _CreateResourceName();
+
+        await using var holder = await _BeginUnitAsync();
+        await holder.Locks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+
+        await using var contenderConnection = new NpgsqlConnection(_connectionString);
+        await using var contender = await standaloneFactory.BeginAsync(contenderConnection, AbortToken);
+
+        // when / then — standalone host contends on the exact same key until the UsePostgreSql host rolls back
+        (await contender.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken)).Should().BeNull();
+
+        await holder.Unit.RollbackAsync();
+
+        (await contender.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken))
+            .Should()
+            .Be(new TransactionLockHandle(resource));
+        await contender.CompleteAsync(AbortToken);
+    }
+
     private async Task<UnitScope> _BeginUnitAsync()
     {
         var connection = new NpgsqlConnection(_connectionString);
