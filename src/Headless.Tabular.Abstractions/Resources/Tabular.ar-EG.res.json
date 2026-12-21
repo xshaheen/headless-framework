@@ -12,14 +12,6 @@
     "tabular_zip_ratio_exceeded": "نسبة الضغط في ملف .xlsx أكبر من الحد المسموح وهو {@maxCompressionRatio}.",
     "tabular_invalid_archive": "الملف مش ملف .xlsx سليم.",
     "tabular_sheet_not_found": "ورقة العمل '{@sheet}' مش موجودة في الملف.",
-    "tabular_malformed_record": "الصف {@rowNumber} فيه خطأ في التنسيق ومقدرتش أقراه.",
-    "tabular_import_not_found": "عملية الاستيراد '{@importId}' مش موجودة.",
-    "tabular_import_expired": "صلاحية معاينة الاستيراد '{@importId}' خلصت. ارفع الملف واعمل معاينة تاني.",
-    "tabular_import_hash_mismatch": "بصمة الملف المرفوع مش مطابقة لقيمة SHA-256 المطلوبة.",
-    "tabular_import_invalid_state": "مينفعش تنفذ الإجراء ده لعملية الاستيراد '{@importId}' وهي في حالة '{@status}'.",
-    "tabular_import_handler_not_found": "مفيش معالج استيراد متسجل للنوع '{@importType}'.",
-    "tabular_import_blob_missing": "الملف المرفوع لعملية الاستيراد '{@importId}' مش موجود في التخزين.",
-    "tabular_import_has_invalid_rows": "معاينة الاستيراد فيها {@invalidCount} صف غلط ومينفعش تتأكد.",
-    "tabular_import_lease_conflict": "عملية الاستيراد '{@importId}' شغالة دلوقتي على عامل تاني."
+    "tabular_malformed_record": "الصف {@rowNumber} فيه خطأ في التنسيق ومقدرتش أقراه."
   }
 }

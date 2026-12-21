@@ -751,16 +751,20 @@
     <Folder Name="/Tabular/">
         <Project Path="src/Headless.Tabular.Abstractions/Headless.Tabular.Abstractions.csproj" />
         <Project Path="src/Headless.Tabular/Headless.Tabular.csproj" />
-        <Project Path="src/Headless.Tabular.InMemory/Headless.Tabular.InMemory.csproj" />
-        <Project Path="src/Headless.Tabular.PostgreSql/Headless.Tabular.PostgreSql.csproj" />
-        <Project Path="src/Headless.Tabular.SqlServer/Headless.Tabular.SqlServer.csproj" />
+        <Project Path="src/Headless.Tabular.Imports.Abstractions/Headless.Tabular.Imports.Abstractions.csproj" />
+        <Project Path="src/Headless.Tabular.Imports/Headless.Tabular.Imports.csproj" />
+        <Project Path="src/Headless.Tabular.Imports.Sql/Headless.Tabular.Imports.Sql.csproj" />
+        <Project Path="src/Headless.Tabular.Imports.InMemory/Headless.Tabular.Imports.InMemory.csproj" />
+        <Project Path="src/Headless.Tabular.Imports.PostgreSql/Headless.Tabular.Imports.PostgreSql.csproj" />
+        <Project Path="src/Headless.Tabular.Imports.SqlServer/Headless.Tabular.Imports.SqlServer.csproj" />
     </Folder>
     <Folder Name="/Tabular/Tests/">
-        <Project Path="tests/Headless.Tabular.Tests.Harness/Headless.Tabular.Tests.Harness.csproj" />
         <Project Path="tests/Headless.Tabular.Tests.Unit/Headless.Tabular.Tests.Unit.csproj" />
-        <Project Path="tests/Headless.Tabular.InMemory.Tests.Unit/Headless.Tabular.InMemory.Tests.Unit.csproj" />
-        <Project Path="tests/Headless.Tabular.PostgreSql.Tests.Integration/Headless.Tabular.PostgreSql.Tests.Integration.csproj" />
-        <Project Path="tests/Headless.Tabular.SqlServer.Tests.Integration/Headless.Tabular.SqlServer.Tests.Integration.csproj" />
+        <Project Path="tests/Headless.Tabular.Imports.Tests.Harness/Headless.Tabular.Imports.Tests.Harness.csproj" />
+        <Project Path="tests/Headless.Tabular.Imports.Tests.Unit/Headless.Tabular.Imports.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Tabular.Imports.InMemory.Tests.Unit/Headless.Tabular.Imports.InMemory.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Tabular.Imports.PostgreSql.Tests.Integration/Headless.Tabular.Imports.PostgreSql.Tests.Integration.csproj" />
+        <Project Path="tests/Headless.Tabular.Imports.SqlServer.Tests.Integration/Headless.Tabular.Imports.SqlServer.Tests.Integration.csproj" />
     </Folder>
     <Folder Name="/UnitOfWork/">
         <Project Path="src/Headless.UnitOfWork.Abstractions/Headless.UnitOfWork.Abstractions.csproj" />

@@ -1,18 +1,10 @@
 # Headless.Tabular
 
-Guarded CSV and `.xlsx` format layer, streaming multi-part export, and preview-then-confirm import pipeline runtime.
+Zero-database CSV and `.xlsx` format and workbook layer for Headless:
 
-## Why use this package
+- Guarded CSV reading and writing (`CsvHelper`) with strict UTF-8/UTF-16 decoding, explicit parse culture, delimiter sniffing, and `CsvInjection.Escape`
+- Guarded `.xlsx` single-sheet and multi-sheet workbook reading (`Sylvan.Data.Excel`) behind declared zip-header and actual inflated-byte budget protection
+- Zero-dependency streaming `.xlsx` table writer (`ITabularWriter`) and multi-sheet template/styled workbook writer (`IXlsxWorkbookWriter`) over BCL `ZipArchive` + `XmlWriter`
+- Register with `services.AddHeadlessTabular(...)` — zero SQL, Blobs, Jobs, Messaging, or UnitOfWork dependencies
 
-Provides `AddHeadlessTabularFormats` (for format-only CSV and `.xlsx` streaming) and `AddHeadlessTabular` (for Blobs-staged preview-then-confirm imports, fenced chunked resume, Jobs and Messaging outbox confirm adapters, expiry sweep, and `ITabularImportInspector`).
-
-## Install
-
-```bash
-dotnet add package Headless.Tabular
-```
-
-## Documentation
-
-- [Headless Framework](https://github.com/xshaheen/headless-framework#readme)
-- [Tabular Import and Export guide](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/tabular.md#headlesstabular)
+For the stateful preview-then-confirm import pipeline and multi-part blob exports, install `Headless.Tabular.Imports` and a storage provider (`Headless.Tabular.Imports.PostgreSql`, `Headless.Tabular.Imports.SqlServer`, or `Headless.Tabular.Imports.InMemory`).
