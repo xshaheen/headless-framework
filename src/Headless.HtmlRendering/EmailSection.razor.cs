@@ -76,9 +76,7 @@ public sealed partial class EmailSection : HtmlComponentBase
     private EmailDirectionScope? ChildDirectionScope =>
         string.IsNullOrWhiteSpace(Dir) ? null : new EmailDirectionScope(ResolvedDirection);
 
-    private bool ResolvedIsRtl => string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase);
-
-    private string ResolvedAlign => HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedIsRtl, nameof(Align));
+    private string? ResolvedAlign => HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedDirection, nameof(Align));
 
     private string TableStyle
     {
@@ -129,7 +127,7 @@ public sealed partial class EmailSection : HtmlComponentBase
                 nameof(PaddingVerticalPx),
                 nameof(PaddingHorizontalPx)
             );
-            return $"padding:{padding};direction:{ResolvedDirection};text-align:{ResolvedAlign};";
+            return $"padding:{padding};{HtmlRenderingGuards.FormatDirectionAndAlignCss(ResolvedDirection, ResolvedAlign)}";
         }
     }
 }

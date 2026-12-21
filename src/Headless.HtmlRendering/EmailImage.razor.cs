@@ -85,9 +85,16 @@ public sealed partial class EmailImage : ComponentBase
         HtmlRenderingGuards.FormatNonNegativePx(VerticalMarginPx, nameof(VerticalMarginPx));
 
     private string? ResolvedAlign =>
-        string.IsNullOrWhiteSpace(Align)
-            ? null
-            : HtmlRenderingGuards.ValidateEmailAlign(Align, isRightToLeft: false, nameof(Align));
+        string.IsNullOrWhiteSpace(Align) ? null : HtmlRenderingGuards.ValidateEmailAlign(Align, "ltr", nameof(Align));
+
+    private bool RequiresTableWrapper
+    {
+        get
+        {
+            _ = ResolvedVerticalMarginPx;
+            return ResolvedAlign is not null || VerticalMarginPx > 0;
+        }
+    }
 
     private string ImageStyle
     {

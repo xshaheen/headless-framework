@@ -74,9 +74,7 @@ public sealed partial class EmailHeading : HtmlComponentBase
     private string ResolvedDirection =>
         HtmlRenderingGuards.ValidateDirection(Dir, DirectionScope?.Direction ?? Direction, nameof(Dir));
 
-    private bool ResolvedIsRtl => string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase);
-
-    private string ResolvedAlign => HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedIsRtl, nameof(Align));
+    private string? ResolvedAlign => HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedDirection, nameof(Align));
 
     private string HeadingStyle
     {
@@ -104,7 +102,7 @@ public sealed partial class EmailHeading : HtmlComponentBase
             var marginTop = HtmlRenderingGuards.FormatNonNegativePx(MarginTopPx, nameof(MarginTopPx));
             var marginBottom = HtmlRenderingGuards.FormatNonNegativePx(MarginBottomPx, nameof(MarginBottomPx));
 
-            return $"margin:{marginTop}px 0 {marginBottom}px 0;font-family:{fontFamily};color:{color};font-size:{fontSize}px;font-weight:{fontWeight};line-height:1.3;direction:{ResolvedDirection};text-align:{ResolvedAlign};";
+            return $"margin:{marginTop}px 0 {marginBottom}px 0;font-family:{fontFamily};color:{color};font-size:{fontSize}px;font-weight:{fontWeight};line-height:1.3;{HtmlRenderingGuards.FormatDirectionAndAlignCss(ResolvedDirection, ResolvedAlign)}";
         }
     }
 }

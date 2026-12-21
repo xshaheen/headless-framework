@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
 using System.Text.RegularExpressions;
 using Headless.Emails;
 
@@ -63,8 +64,9 @@ internal static partial class CidImageInliner
         });
     }
 
-    private static InlineImage? _Resolve(string token, IReadOnlyList<CapturedEmailAttachment> attachments)
+    private static InlineImage? _Resolve(string rawToken, IReadOnlyList<CapturedEmailAttachment> attachments)
     {
+        var token = _DecodeCidToken(rawToken);
         var normalizedToken = _NormalizeContentId(token);
 
         if (normalizedToken is not null)
@@ -74,10 +76,11 @@ internal static partial class CidImageInliner
                 if (
                     _NormalizeContentId(attachment.ContentId) is { } contentId
                     && string.Equals(contentId, normalizedToken, StringComparison.OrdinalIgnoreCase)
-                    && _TryCreateInlineImage(attachment) is { } image
                 )
                 {
-                    return image;
+                    // A Content-ID match is authoritative: an omitted or non-raster match must not fall through to an
+                    // unrelated attachment whose file name happens to equal the token.
+                    return _TryCreateInlineImage(attachment);
                 }
             }
         }
@@ -105,6 +108,25 @@ internal static partial class CidImageInliner
         }
 
         return null;
+    }
+
+    private static string _DecodeCidToken(string rawToken)
+    {
+        var decoded = WebUtility.HtmlDecode(rawToken);
+
+        if (!decoded.Contains('%', StringComparison.Ordinal))
+        {
+            return decoded;
+        }
+
+        try
+        {
+            return Uri.UnescapeDataString(decoded);
+        }
+        catch (UriFormatException)
+        {
+            return decoded;
+        }
     }
 
     private static InlineImage? _TryCreateInlineImage(CapturedEmailAttachment attachment)

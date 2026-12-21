@@ -79,9 +79,10 @@ public sealed partial class EmailCodeBlock : HtmlComponentBase
     private string ResolvedDirection =>
         HtmlRenderingGuards.ValidateDirection(Dir, DirectionScope?.Direction ?? Direction, nameof(Dir));
 
-    private bool ResolvedIsRtl => string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase);
+    private string? ResolvedAlign => HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedDirection, nameof(Align));
 
-    private string ResolvedAlign => HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedIsRtl, nameof(Align));
+    private string CellStyle =>
+        $"padding:16px 20px;{HtmlRenderingGuards.FormatDirectionAndAlignCss(ResolvedDirection, ResolvedAlign)}";
 
     private string TableStyle
     {
@@ -114,7 +115,7 @@ public sealed partial class EmailCodeBlock : HtmlComponentBase
                 nameof(EmailLayoutTheme.MutedTextColor)
             );
 
-            return $"margin:0 0 8px 0;font-family:{fontFamily};color:{color};font-size:12px;font-weight:600;line-height:1.4;direction:{ResolvedDirection};text-align:{ResolvedAlign};";
+            return $"margin:0 0 8px 0;font-family:{fontFamily};color:{color};font-size:12px;font-weight:600;line-height:1.4;{HtmlRenderingGuards.FormatDirectionAndAlignCss(ResolvedDirection, ResolvedAlign)}";
         }
     }
 

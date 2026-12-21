@@ -85,11 +85,16 @@ internal static class HtmlRenderingGuards
         throw new ArgumentException($"Parameter '{paramName}' must be 'ltr', 'rtl', or 'auto'.", paramName);
     }
 
-    public static string ValidateEmailAlign(string? align, bool isRightToLeft, string paramName)
+    public static string? ValidateEmailAlign(string? align, string resolvedDirection, string paramName)
     {
         if (string.IsNullOrWhiteSpace(align))
         {
-            return isRightToLeft ? "right" : "left";
+            if (string.Equals(resolvedDirection, "auto", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return string.Equals(resolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase) ? "right" : "left";
         }
 
         var trimmed = align.Trim();
@@ -110,6 +115,20 @@ internal static class HtmlRenderingGuards
         }
 
         throw new ArgumentException($"Parameter '{paramName}' must be 'left', 'center', or 'right'.", paramName);
+    }
+
+    public static string FormatDirectionAndAlignCss(string resolvedDirection, string? resolvedAlign)
+    {
+        var hasDirection = !string.Equals(resolvedDirection, "auto", StringComparison.OrdinalIgnoreCase);
+        var hasAlign = !string.IsNullOrEmpty(resolvedAlign);
+
+        return (hasDirection, hasAlign) switch
+        {
+            (true, true) => $"direction:{resolvedDirection};text-align:{resolvedAlign};",
+            (true, false) => $"direction:{resolvedDirection};",
+            (false, true) => $"text-align:{resolvedAlign};",
+            (false, false) => string.Empty,
+        };
     }
 
     public static string ValidateVerticalAlign(string? align, string paramName)
@@ -315,17 +334,45 @@ internal static class HtmlRenderingGuards
             return "400";
         }
 
-        var trimmed = ValidateCssValue(weight.Trim(), paramName);
+        var trimmed = weight.Trim();
 
-        if (trimmed.AsSpan().ContainsAny(_ForbiddenFontNameChars))
+        if (
+            string.Equals(trimmed, "normal", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "bold", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "lighter", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "bolder", StringComparison.OrdinalIgnoreCase)
+        )
         {
-            throw new ArgumentException(
-                $"Parameter '{paramName}' contains characters that are not permitted in a CSS font-weight value.",
-                paramName
-            );
+            return trimmed.ToLowerInvariant();
         }
 
-        return trimmed;
+        var parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        if (
+            parts.Length == 1
+            && int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var single)
+            && single is >= 1 and <= 1000
+        )
+        {
+            return single.ToString(CultureInfo.InvariantCulture);
+        }
+
+        if (
+            parts.Length == 2
+            && int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var min)
+            && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var max)
+            && min is >= 1 and <= 1000
+            && max is >= 1 and <= 1000
+            && min <= max
+        )
+        {
+            return $"{min.ToString(CultureInfo.InvariantCulture)} {max.ToString(CultureInfo.InvariantCulture)}";
+        }
+
+        throw new ArgumentException(
+            $"Parameter '{paramName}' must be 'normal', 'bold', 'lighter', 'bolder', an integer between 1 and 1000, or a variable weight range such as '100 900'.",
+            paramName
+        );
     }
 
     public static string ValidateFontFormat(string format, string paramName)

@@ -325,20 +325,25 @@ public sealed class EmailPrimitivesTests : TestBase
             .Html.Should()
             .Contain("<code dir=\"ltr\" style=\"direction:ltr;unicode-bidi:isolate;font-family:")
             .And.Contain(">ORD-2026-0042</code>");
-        email.Html.Should().Contain("<code style=\"font-family:").And.Contain("font-size:13px;");
+        email
+            .Html.Should()
+            .Contain(
+                "<code style=\"font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, &#x27;Liberation Mono&#x27;, &#x27;Courier New&#x27;, monospace;font-size:13px;"
+            );
 
         // EmailSection Dir="ltr" inside an Arabic document cascades LTR to nested heading, text, column, and key-value row
         email.Html.Should().Contain("padding:12px 20px;direction:ltr;text-align:left;");
         email.Html.Should().Contain("<h5 dir=\"ltr\"");
-        email.Html.Should().Contain("background-color:#ffffff;");
         email
             .Html.Should()
-            .Contain("align=\"left\" valign=\"top\" style=\"padding:10px 14px;")
-            .And.Contain(">Order ID</td>");
+            .Contain(
+                "<td dir=\"ltr\" align=\"left\" valign=\"top\" width=\"50%\" style=\"padding:6px 10px;background-color:#ffffff;vertical-align:top;direction:ltr;text-align:left;width:50%;\">"
+            );
+        email.Html.Should().Contain("direction:ltr;text-align:left;\">Left cell</p>");
         email
             .Html.Should()
-            .Contain("align=\"right\" valign=\"top\" style=\"padding:10px 14px;")
-            .And.Contain(">ORD-2026-0042</td>");
+            .Contain("direction:ltr;text-align:left;\">Order ID</td>")
+            .And.Contain("direction:ltr;text-align:right;\">ORD-2026-0042</td>");
 
         // EmailButton emits Outlook MSO padding guards, full width, border, and asymmetric margin
         email.Html.Should().Contain("margin:12px 0 20px 0;");
@@ -356,7 +361,7 @@ public sealed class EmailPrimitivesTests : TestBase
             .Contain("target=\"_self\" style=\"color:#2563eb;text-decoration:underline;font-weight:600;\"");
 
         // Plain-text derivation strips EmailFont <style> and MSO button comments cleanly
-        email.PlainText.Should().NotContain("@font-face").And.NotContain("&#8202;");
+        email.PlainText.Should().NotContain("@font-face").And.NotContain("\u200A").And.NotContain("\u200B");
         email.PlainText.Should().Contain("ORD-2026-0042");
         email.PlainText.Should().Contain("عرض الإيصال (https://example.com/orders/42)");
 
@@ -500,5 +505,77 @@ public sealed class EmailPrimitivesTests : TestBase
             .Should()
             .ThrowAsync<ArgumentException>()
             .Where(ex => ex.ParamName == nameof(EmailImage.Href));
+
+        var badImageMargin = () =>
+            renderer
+                .RenderAsync<EmailImage>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailImage.Src)] = "https://example.com/logo.png",
+                        [nameof(EmailImage.Alt)] = "Logo",
+                        [nameof(EmailImage.VerticalMarginPx)] = -4,
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+        await badImageMargin
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>()
+            .Where(ex => ex.ParamName == nameof(EmailImage.VerticalMarginPx));
+
+        var badFontWeight = () =>
+            renderer
+                .RenderAsync<EmailFont>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailFont.FontFamily)] = "Inter",
+                        [nameof(EmailFont.FontWeight)] = "/*",
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+        await badFontWeight
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .Where(ex => ex.ParamName == nameof(EmailFont.FontWeight));
+
+        var badButtonPadding = () =>
+            renderer
+                .RenderAsync<EmailButton>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailButton.Href)] = "https://example.com",
+                        [nameof(EmailButton.Text)] = "Go",
+                        [nameof(EmailButton.PaddingHorizontalPx)] = 201,
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+        await badButtonPadding
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>()
+            .Where(ex => ex.ParamName == nameof(EmailButton.PaddingHorizontalPx));
+    }
+
+    [Fact]
+    public async Task should_emit_html_dir_auto_without_invalid_css_direction_or_forced_alignment()
+    {
+        await using var renderer = new HtmlTestRenderer();
+
+        var html = await renderer.RenderAsync<EmailText>(
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [nameof(EmailText.Dir)] = "auto",
+                [nameof(EmailText.Text)] = "مرحباً",
+            },
+            HtmlRenderOptions.ForCulture("en-US"),
+            AbortToken
+        );
+
+        html.Should().Contain("<p dir=\"auto\"");
+        html.Should().NotContain("direction:auto").And.NotContain("text-align:left");
     }
 }

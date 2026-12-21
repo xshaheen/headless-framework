@@ -75,9 +75,7 @@ public sealed partial class EmailText : HtmlComponentBase
     private string ResolvedDirection =>
         HtmlRenderingGuards.ValidateDirection(Dir, DirectionScope?.Direction ?? Direction, nameof(Dir));
 
-    private bool ResolvedIsRtl => string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase);
-
-    private string ResolvedAlign => HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedIsRtl, nameof(Align));
+    private string? ResolvedAlign => HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedDirection, nameof(Align));
 
     private string TextStyle
     {
@@ -110,8 +108,7 @@ public sealed partial class EmailText : HtmlComponentBase
             }
 
             sb.Append("line-height:").Append(lineHeight).Append(';');
-            sb.Append("direction:").Append(ResolvedDirection).Append(';');
-            sb.Append("text-align:").Append(ResolvedAlign).Append(';');
+            sb.Append(HtmlRenderingGuards.FormatDirectionAndAlignCss(ResolvedDirection, ResolvedAlign));
 
             return sb.ToString();
         }

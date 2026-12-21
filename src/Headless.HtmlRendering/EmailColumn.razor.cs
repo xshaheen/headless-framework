@@ -63,9 +63,7 @@ public sealed partial class EmailColumn : HtmlComponentBase
     private EmailDirectionScope? ChildDirectionScope =>
         string.IsNullOrWhiteSpace(Dir) ? null : new EmailDirectionScope(ResolvedDirection);
 
-    private bool ResolvedIsRtl => string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase);
-
-    private string ResolvedAlign => HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedIsRtl, nameof(Align));
+    private string? ResolvedAlign => HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedDirection, nameof(Align));
 
     private string ResolvedVerticalAlign =>
         HtmlRenderingGuards.ValidateVerticalAlign(VerticalAlign, nameof(VerticalAlign));
@@ -94,8 +92,7 @@ public sealed partial class EmailColumn : HtmlComponentBase
             }
 
             sb.Append("vertical-align:").Append(ResolvedVerticalAlign).Append(';');
-            sb.Append("direction:").Append(ResolvedDirection).Append(';');
-            sb.Append("text-align:").Append(ResolvedAlign).Append(';');
+            sb.Append(HtmlRenderingGuards.FormatDirectionAndAlignCss(ResolvedDirection, ResolvedAlign));
 
             if (ResolvedWidth is not null)
             {

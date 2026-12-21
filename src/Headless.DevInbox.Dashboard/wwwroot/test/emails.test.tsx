@@ -180,8 +180,7 @@ describe('emails view', () => {
     expect(within(facts).getByText('Support <support@example.com>')).toBeTruthy()
     expect(within(facts).getByText('Idempotency key')).toBeTruthy()
     expect(within(facts).getByText('order-42-email')).toBeTruthy()
-    expect(within(facts).getByText('template: receipt')).toBeTruthy()
-    expect(within(facts).getByText('env: dev')).toBeTruthy()
+    expect(within(facts).getByText('template=receipt, env=dev')).toBeTruthy()
 
     await actor.click(screen.getByRole('tab', { name: 'Headers' }))
     expect(await screen.findByRole('heading', { name: 'Custom headers' })).toBeTruthy()
@@ -190,8 +189,10 @@ describe('emails view', () => {
     expect(screen.getByRole('heading', { name: 'Tags' })).toBeTruthy()
 
     await actor.click(screen.getByRole('tab', { name: 'Attachments' }))
-    expect(await screen.findByRole('columnheader', { name: 'Content ID' })).toBeTruthy()
+    expect(await screen.findByRole('columnheader', { name: 'Content id' })).toBeTruthy()
     expect(screen.getByText('cid:brand-logo')).toBeTruthy()
+    const pdfRow = screen.getByRole('row', { name: /receipt\.pdf/ })
+    expect(within(pdfRow).queryByText(/^cid:/)).toBeNull()
   })
 
   it('omits custom headers, tags, and the attachment content id column when absent', async () => {
@@ -208,7 +209,7 @@ describe('emails view', () => {
 
     await actor.click(screen.getByRole('tab', { name: 'Attachments' }))
     await screen.findByText('note.txt')
-    expect(screen.queryByRole('columnheader', { name: 'Content ID' })).toBeNull()
+    expect(screen.queryByRole('columnheader', { name: 'Content id' })).toBeNull()
   })
 
   it('shows an empty state on the Attachments tab when an email has no attachments', async () => {

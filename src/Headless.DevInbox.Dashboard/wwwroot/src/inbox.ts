@@ -54,7 +54,7 @@ export interface EmailDetail extends CaptureRow {
   to: Address[]
   cc: Address[]
   bcc: Address[]
-  replyTo?: Address[]
+  replyTo: Address[]
   headers?: Record<string, string> | null
   tags?: Record<string, string> | null
   idempotencyKey?: string | null

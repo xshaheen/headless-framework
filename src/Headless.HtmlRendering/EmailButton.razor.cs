@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text;
+using Headless.Checks;
 using Headless.HtmlRendering.Internal;
 using Microsoft.AspNetCore.Components;
 
@@ -14,7 +15,8 @@ namespace Headless.HtmlRendering;
 [PublicAPI]
 public sealed partial class EmailButton : HtmlComponentBase
 {
-    private const double _MaxMsoFontWidth = 5.0;
+    private const int _MaxButtonPaddingPx = 200;
+    private const int _MaxPxPerMsoHairSpace = 10;
 
     [CascadingParameter]
     private EmailLayoutTheme? Theme { get; set; }
@@ -107,12 +109,14 @@ public sealed partial class EmailButton : HtmlComponentBase
     private string ResolvedDirection =>
         HtmlRenderingGuards.ValidateDirection(Dir, DirectionScope?.Direction ?? Direction, nameof(Dir));
 
-    private bool ResolvedIsRtl => string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase);
-
     private string ResolvedHref => HtmlRenderingGuards.ValidateHref(Href, nameof(Href));
 
-    private string ResolvedAlign =>
-        FullWidth ? "center" : HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedIsRtl, nameof(Align));
+    private string? ResolvedAlign =>
+        FullWidth ? "center" : HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedDirection, nameof(Align));
+
+    private int ResolvedPaddingVerticalPx => Argument.IsInclusiveBetween(PaddingVerticalPx, 0, _MaxButtonPaddingPx);
+
+    private int ResolvedPaddingHorizontalPx => Argument.IsInclusiveBetween(PaddingHorizontalPx, 0, _MaxButtonPaddingPx);
 
     private string ResolvedMargin =>
         HtmlRenderingGuards.FormatVerticalMarginCss(
@@ -138,8 +142,8 @@ public sealed partial class EmailButton : HtmlComponentBase
                 theme.FontFamily,
                 nameof(EmailLayoutTheme.FontFamily)
             );
-            var py = HtmlRenderingGuards.FormatNonNegativePx(PaddingVerticalPx, nameof(PaddingVerticalPx));
-            var px = HtmlRenderingGuards.FormatNonNegativePx(PaddingHorizontalPx, nameof(PaddingHorizontalPx));
+            var py = ResolvedPaddingVerticalPx.ToString(CultureInfo.InvariantCulture);
+            var px = ResolvedPaddingHorizontalPx.ToString(CultureInfo.InvariantCulture);
             var fontSize = HtmlRenderingGuards.FormatPositivePx(FontSizePx, nameof(FontSizePx));
             var radius = HtmlRenderingGuards.FormatNonNegativePx(BorderRadiusPx, nameof(BorderRadiusPx));
 
@@ -172,8 +176,7 @@ public sealed partial class EmailButton : HtmlComponentBase
     {
         get
         {
-            _ = HtmlRenderingGuards.FormatNonNegativePx(PaddingVerticalPx, nameof(PaddingVerticalPx));
-            var bottomPt = _PxToPt(PaddingVerticalPx);
+            var bottomPt = _PxToPt(ResolvedPaddingVerticalPx);
             return $"max-width:100%;display:inline-block;line-height:120%;mso-padding-alt:0px;mso-text-raise:{bottomPt};";
         }
     }
@@ -182,11 +185,8 @@ public sealed partial class EmailButton : HtmlComponentBase
     {
         get
         {
-            _ = HtmlRenderingGuards.FormatNonNegativePx(PaddingVerticalPx, nameof(PaddingVerticalPx));
-            _ = HtmlRenderingGuards.FormatNonNegativePx(PaddingHorizontalPx, nameof(PaddingHorizontalPx));
-
-            var (fontWidthPercent, spaces) = _ComputeMsoFontWidthAndSpaces(PaddingHorizontalPx);
-            var totalRaisePt = _PxToPt(PaddingVerticalPx * 2);
+            var (fontWidthPercent, spaces) = _ComputeMsoFontWidthAndSpaces(ResolvedPaddingHorizontalPx);
+            var totalRaisePt = _PxToPt(ResolvedPaddingVerticalPx * 2);
             var hairSpaces = spaces > 0 ? string.Concat(Enumerable.Repeat("&#8202;", spaces)) : string.Empty;
 
             return $"<!--[if mso]><i style=\"mso-font-width:{fontWidthPercent}%;mso-text-raise:{totalRaisePt}\" hidden>{hairSpaces}</i><![endif]-->";
@@ -197,17 +197,15 @@ public sealed partial class EmailButton : HtmlComponentBase
     {
         get
         {
-            _ = HtmlRenderingGuards.FormatNonNegativePx(PaddingHorizontalPx, nameof(PaddingHorizontalPx));
-
-            var (fontWidthPercent, spaces) = _ComputeMsoFontWidthAndSpaces(PaddingHorizontalPx);
+            var (fontWidthPercent, spaces) = _ComputeMsoFontWidthAndSpaces(ResolvedPaddingHorizontalPx);
             var hairSpaces = spaces > 0 ? string.Concat(Enumerable.Repeat("&#8202;", spaces)) : string.Empty;
 
             return $"<!--[if mso]><i style=\"mso-font-width:{fontWidthPercent}%\" hidden>{hairSpaces}&#8203;</i><![endif]-->";
         }
     }
 
-    // Outlook rejects mso-font-width values >= 500%, so horizontal padding is split across enough &#8202; hair spaces
-    // to keep mso-font-width <= 500%.
+    // Outlook rejects mso-font-width values >= 500% (10 px per hair space), so horizontal padding is split across
+    // ceil(paddingPx / 10) &#8202; hair spaces in O(1).
     private static (string FontWidthPercent, int SpaceCount) _ComputeMsoFontWidthAndSpaces(int paddingPx)
     {
         if (paddingPx <= 0)
@@ -215,12 +213,7 @@ public sealed partial class EmailButton : HtmlComponentBase
             return ("0", 0);
         }
 
-        var spaceCount = 1;
-        while ((double)paddingPx / spaceCount / 2.0 > _MaxMsoFontWidth)
-        {
-            spaceCount++;
-        }
-
+        var spaceCount = (paddingPx + _MaxPxPerMsoHairSpace - 1) / _MaxPxPerMsoHairSpace;
         var percent = Math.Round((double)paddingPx / spaceCount / 2.0 * 100.0, 2, MidpointRounding.AwayFromZero);
         return (percent.ToString("0.##", CultureInfo.InvariantCulture), spaceCount);
     }

@@ -121,7 +121,6 @@ function EmailPanel({ email }: { email: EmailDetail }) {
 
 /** Who sent the email to whom, beside its body, as the board's facts column reads them. */
 function EmailFacts({ email }: { email: EmailDetail }) {
-  const replyTo = email.replyTo ?? []
   const tags = Object.entries(email.tags ?? {})
 
   return (
@@ -142,9 +141,9 @@ function EmailFacts({ email }: { email: EmailDetail }) {
           <Mono>{email.bcc.map(addressLabel).join(', ')}</Mono>
         </GridField>
       ) : null}
-      {replyTo.length > 0 ? (
+      {email.replyTo.length > 0 ? (
         <GridField label="Reply-To" span={2}>
-          <Mono>{replyTo.map(addressLabel).join(', ')}</Mono>
+          <Mono>{email.replyTo.map(addressLabel).join(', ')}</Mono>
         </GridField>
       ) : null}
       <GridField label="Sender">{senderLabel(email.senderName)}</GridField>
@@ -158,12 +157,7 @@ function EmailFacts({ email }: { email: EmailDetail }) {
       ) : null}
       {tags.length > 0 ? (
         <GridField label="Tags" span={2}>
-          {tags.map(([key, value], index) => (
-            <span key={key}>
-              {index > 0 ? ' ' : null}
-              <Tag>{`${key}: ${value}`}</Tag>
-            </span>
-          ))}
+          <Mono>{tags.map(([key, value]) => `${key}=${value}`).join(', ')}</Mono>
         </GridField>
       ) : null}
       {email.traceId ? (
@@ -176,7 +170,6 @@ function EmailFacts({ email }: { email: EmailDetail }) {
 }
 
 function EmailHeaders({ email }: { email: EmailDetail }) {
-  const replyTo = email.replyTo ?? []
   const customHeaders = Object.entries(email.headers ?? {})
   const tags = Object.entries(email.tags ?? {})
 
@@ -185,7 +178,7 @@ function EmailHeaders({ email }: { email: EmailDetail }) {
     { name: 'To', value: email.to.map(addressLabel).join(', ') },
     ...(email.cc.length > 0 ? [{ name: 'Cc', value: email.cc.map(addressLabel).join(', ') }] : []),
     ...(email.bcc.length > 0 ? [{ name: 'Bcc', value: email.bcc.map(addressLabel).join(', ') }] : []),
-    ...(replyTo.length > 0 ? [{ name: 'Reply-To', value: replyTo.map(addressLabel).join(', ') }] : []),
+    ...(email.replyTo.length > 0 ? [{ name: 'Reply-To', value: email.replyTo.map(addressLabel).join(', ') }] : []),
     { name: 'Subject', value: email.subject },
     { name: 'Sender', value: senderLabel(email.senderName) },
     { name: 'Captured at', value: email.capturedAt },
@@ -232,9 +225,8 @@ function EmailAttachments({ email, path }: { email: EmailDetail; path: string })
       ? [
           {
             id: 'contentId',
-            header: 'Content ID',
-            cell: (row: EmailAttachment & { id: string }) =>
-              row.contentId ? <Mono>{`cid:${row.contentId}`}</Mono> : undefined,
+            header: 'Content id',
+            cell: (row: EmailAttachment & { id: string }) => (row.contentId ? `cid:${row.contentId}` : undefined),
             kind: 'id' as const,
             priority: 2 as const,
             width: '1.5fr' as const,

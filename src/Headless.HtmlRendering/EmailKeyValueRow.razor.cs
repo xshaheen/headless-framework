@@ -95,8 +95,7 @@ public sealed partial class EmailKeyValueRow : HtmlComponentBase
             sb.Append("color:").Append(color).Append(';');
             sb.Append("font-size:14px;line-height:1.5;");
             sb.Append("font-weight:").Append(Emphasize ? "700" : "400").Append(';');
-            sb.Append("direction:").Append(ResolvedDirection).Append(';');
-            sb.Append("text-align:").Append(LabelAlign).Append(';');
+            sb.Append(HtmlRenderingGuards.FormatDirectionAndAlignCss(ResolvedDirection, LabelAlign));
 
             if (ShowDivider)
             {
@@ -131,8 +130,7 @@ public sealed partial class EmailKeyValueRow : HtmlComponentBase
             sb.Append("color:").Append(color).Append(';');
             sb.Append("font-size:14px;line-height:1.5;");
             sb.Append("font-weight:").Append(Emphasize ? "700" : "600").Append(';');
-            sb.Append("direction:").Append(ResolvedDirection).Append(';');
-            sb.Append("text-align:").Append(ValueAlign).Append(';');
+            sb.Append(HtmlRenderingGuards.FormatDirectionAndAlignCss(ResolvedDirection, ValueAlign));
 
             if (ShowDivider)
             {
