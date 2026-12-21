@@ -1,7 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
+using Headless.Emails.Mailkit;
 using MailKit.Security;
+
+[assembly: ConfigurationSchema(MailkitSmtpOptions.SectionPath, typeof(MailkitSmtpOptions), AllowNamedSections = true)]
 
 namespace Headless.Emails.Mailkit;
 
@@ -17,6 +21,12 @@ namespace Headless.Emails.Mailkit;
 [PublicAPI]
 public sealed class MailkitSmtpOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for MailKit SMTP options (<c>Headless:Emails:Mailkit</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Emails:Mailkit:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Emails:Mailkit";
+
     /// <summary>Gets or sets the SMTP server hostname or IP address.</summary>
     public required string Server { get; set; }
 

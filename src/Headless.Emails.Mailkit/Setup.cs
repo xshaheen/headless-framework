@@ -21,6 +21,23 @@ public static class SetupMailkit
     {
         /// <summary>
         /// Registers MailKit SMTP as the default email provider, binding <see cref="MailkitSmtpOptions"/> from
+        /// the <see cref="MailkitSmtpOptions.SectionPath"/> (<c>Headless:Emails:Mailkit</c>) configuration section.
+        /// </summary>
+        /// <returns>The builder instance.</returns>
+        public HeadlessEmailsSetupBuilder UseMailkit()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddEmailsCore(services, name: null, static (s, n) =>
+                    s.AddOptions<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(n)
+                        .BindSection(MailkitSmtpOptions.SectionPath)
+                )
+            );
+
+            return setup;
+        }
+
+        /// <summary>
+        /// Registers MailKit SMTP as the default email provider, binding <see cref="MailkitSmtpOptions"/> from
         /// the supplied configuration section.
         /// </summary>
         /// <param name="config">The configuration section that maps to <see cref="MailkitSmtpOptions"/> properties.</param>
@@ -154,6 +171,26 @@ public static class SetupMailkitNamed
 {
     extension(HeadlessEmailInstanceBuilder instance)
     {
+        /// <summary>
+        /// Registers MailKit SMTP for this named instance, binding <see cref="MailkitSmtpOptions"/> from the
+        /// <c>Headless:Emails:Mailkit:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder instance.</returns>
+        public HeadlessEmailInstanceBuilder UseMailkit()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(MailkitSmtpOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupMailkit.AddEmailsCore(services, name, (s, n) =>
+                    s.AddOptions<MailkitSmtpOptions, MailkitSmtpOptionsValidator>(n).BindSection(sectionPath)
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>
         /// Registers MailKit SMTP for this named instance, binding <see cref="MailkitSmtpOptions"/> from the
         /// supplied configuration section. The instance owns its own keyed SMTP client pool, pool policy, and

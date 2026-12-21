@@ -18,4 +18,5 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Emails.Providers.Tests.Unit" />
   </ItemGroup>
+  <Import Project="..\..\eng\ConfigurationSchema.targets" />
 </Project>

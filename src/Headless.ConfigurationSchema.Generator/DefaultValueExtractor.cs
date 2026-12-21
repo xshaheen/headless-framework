@@ -18,14 +18,18 @@ internal sealed class DefaultValueExtractor : IDisposable
     private Assembly? _inputAssembly;
     private bool _inputLoadAttempted;
 
-    public DefaultValueExtractor(string inputAssemblyPath, IReadOnlyList<string> runtimeReferencePaths)
+    public DefaultValueExtractor(
+        string inputAssemblyPath,
+        IReadOnlyList<string> runtimeReferencePaths,
+        IReadOnlyList<string>? fallbackReferencePaths = null
+    )
     {
         _inputAssemblyPath = Path.GetFullPath(inputAssemblyPath);
         _runtimeAssemblyPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var path in runtimeReferencePaths)
         {
-            _IndexAssemblyPath(path);
+            _IndexAssemblyPath(path, skipRefAssemblies: false);
         }
 
         var inputDir = Path.GetDirectoryName(_inputAssemblyPath);
@@ -33,7 +37,15 @@ internal sealed class DefaultValueExtractor : IDisposable
         {
             foreach (var dll in Directory.EnumerateFiles(inputDir, "*.dll"))
             {
-                _IndexAssemblyPath(dll);
+                _IndexAssemblyPath(dll, skipRefAssemblies: false);
+            }
+        }
+
+        if (fallbackReferencePaths is not null)
+        {
+            foreach (var path in fallbackReferencePaths)
+            {
+                _IndexAssemblyPath(path, skipRefAssemblies: true);
             }
         }
 
@@ -60,7 +72,7 @@ internal sealed class DefaultValueExtractor : IDisposable
         _loadContext.Unload();
     }
 
-    private void _IndexAssemblyPath(string? path)
+    private void _IndexAssemblyPath(string? path, bool skipRefAssemblies)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
@@ -73,11 +85,23 @@ internal sealed class DefaultValueExtractor : IDisposable
             return;
         }
 
+        if (skipRefAssemblies && _IsReferenceAssemblyPath(fullPath))
+        {
+            return;
+        }
+
         var simpleName = Path.GetFileNameWithoutExtension(fullPath);
         if (!string.IsNullOrEmpty(simpleName))
         {
             _runtimeAssemblyPaths.TryAdd(simpleName, fullPath);
         }
+    }
+
+    private static bool _IsReferenceAssemblyPath(string fullPath)
+    {
+        var normalized = fullPath.Replace('\\', '/');
+        return normalized.Contains("/ref/", StringComparison.OrdinalIgnoreCase)
+            || normalized.Contains("/refint/", StringComparison.OrdinalIgnoreCase);
     }
 
     private IReadOnlyDictionary<string, object?> _ExtractDefaults(string metadataTypeName, string assemblyName)

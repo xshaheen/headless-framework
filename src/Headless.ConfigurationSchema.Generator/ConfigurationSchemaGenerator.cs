@@ -105,7 +105,7 @@ internal static class ConfigurationSchemaGenerator
             return null;
         }
 
-        using var defaultValues = new DefaultValueExtractor(inputAssemblyPath, runtimeReferencePaths);
+        using var defaultValues = new DefaultValueExtractor(inputAssemblyPath, runtimeReferencePaths, referencePaths);
         var emitter = new SchemaEmitter(defaultValues);
         var root = emitter.Emit(declarations);
 
