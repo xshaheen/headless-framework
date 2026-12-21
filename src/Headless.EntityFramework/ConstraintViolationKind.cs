@@ -14,4 +14,10 @@ public enum ConstraintViolationKind
 
     /// <summary>A CHECK constraint refused a column value.</summary>
     Check = 2,
+
+    /// <summary>
+    /// A PostgreSQL <c>EXCLUDE</c> constraint refused a row that conflicts with an existing one, such as an overlapping
+    /// date range for the same key. Engines without exclusion constraints never report it.
+    /// </summary>
+    Exclusion = 3,
 }
