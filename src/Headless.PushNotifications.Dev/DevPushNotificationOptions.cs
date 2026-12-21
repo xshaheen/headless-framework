@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.PushNotifications.Dev;
 
@@ -10,8 +11,16 @@ namespace Headless.PushNotifications.Dev;
 /// overloads can change an instance the options system already constructed.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class DevPushNotificationOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for development push notification options
+    /// (<c>Headless:PushNotifications:Dev</c>). Default registrations bind this section when <c>IConfiguration</c>
+    /// is registered; named registrations bind <c>Headless:PushNotifications:Dev:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:PushNotifications:Dev";
+
     /// <summary>
     /// Gets or sets how many notifications <see cref="IPushNotificationCaptureStore"/> keeps before it drops the
     /// oldest. The default is 500.

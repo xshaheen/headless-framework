@@ -40,6 +40,28 @@ public static class SetupWebPushNotifications
 
     extension(HeadlessPushNotificationsSetupBuilder setup)
     {
+        /// <summary>
+        /// Selects Web Push, binding and validating <see cref="WebPushOptions"/> from the
+        /// <see cref="WebPushOptions.SectionPath"/> (<c>Headless:PushNotifications:WebPush</c>) configuration
+        /// section.
+        /// </summary>
+        /// <returns>The same builder, for chaining.</returns>
+        public HeadlessPushNotificationsSetupBuilder UseWebPush()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddWebPushCore(
+                    services,
+                    name: null,
+                    static (s, n) =>
+                        s.Configure<WebPushOptions, WebPushOptionsValidator>(WebPushOptions.SectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return setup;
+        }
+
         /// <summary>Selects Web Push, binding and validating <see cref="WebPushOptions"/> from configuration.</summary>
         /// <param name="configuration">Configuration section containing <see cref="WebPushOptions"/> values.</param>
         /// <param name="configureClient">Optional delegate to further configure the underlying <see cref="HttpClient"/>.</param>
@@ -379,6 +401,30 @@ public static class SetupWebPushNotificationsNamed
 {
     extension(HeadlessPushNotificationsInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Web Push for this named instance, binding and validating <see cref="WebPushOptions"/> from the
+        /// <c>Headless:PushNotifications:WebPush:{name}</c> configuration section. Named instances read only their
+        /// own sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder, for chaining.</returns>
+        public HeadlessPushNotificationsInstanceBuilder UseWebPush()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(WebPushOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupWebPushNotifications.AddWebPushCore(
+                    services,
+                    name,
+                    (s, n) => s.Configure<WebPushOptions, WebPushOptionsValidator>(sectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>Uses Web Push for this named instance, binding and validating <see cref="WebPushOptions"/> from configuration.</summary>
         /// <param name="configuration">Configuration section containing <see cref="WebPushOptions"/> values.</param>
         /// <param name="configureClient">Optional delegate to further configure the underlying <see cref="HttpClient"/>.</param>

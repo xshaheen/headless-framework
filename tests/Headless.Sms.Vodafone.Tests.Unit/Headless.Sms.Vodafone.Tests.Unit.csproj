@@ -12,4 +12,7 @@
     <ProjectReference Include="..\Headless.Sms.Tests.Harness\Headless.Sms.Tests.Harness.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\src\Headless.Sms.Vodafone\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
+  </ItemGroup>
 </Project>

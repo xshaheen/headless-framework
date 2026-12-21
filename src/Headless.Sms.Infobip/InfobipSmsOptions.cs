@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Sms.Infobip;
 
@@ -11,8 +12,15 @@ namespace Headless.Sms.Infobip;
 /// <c>https://&lt;your-id&gt;.api.infobip.com</c>).
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class InfobipSmsOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Infobip SMS options (<c>Headless:Sms:Infobip</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Sms:Infobip:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Sms:Infobip";
+
     /// <summary>The registered sender name or number shown to recipients.</summary>
     public required string Sender { get; set; }
 

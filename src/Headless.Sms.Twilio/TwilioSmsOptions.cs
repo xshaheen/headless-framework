@@ -2,6 +2,7 @@
 
 using System.Text.RegularExpressions;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Sms.Twilio;
 
@@ -23,8 +24,15 @@ namespace Headless.Sms.Twilio;
 /// </para>
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class TwilioSmsOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Twilio SMS options (<c>Headless:Sms:Twilio</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Sms:Twilio:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Sms:Twilio";
+
     internal static readonly TimeSpan MinValidityPeriod = TimeSpan.FromSeconds(1);
     internal static readonly TimeSpan MaxValidityPeriod = TimeSpan.FromSeconds(36_000);
 

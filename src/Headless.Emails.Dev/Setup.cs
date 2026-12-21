@@ -8,6 +8,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace Headless.Emails;
 
@@ -21,13 +22,21 @@ public static class SetupDevEmail
     extension(HeadlessEmailsSetupBuilder setup)
     {
         /// <summary>
-        /// Registers the development sender as the default provider with default options. It captures each
-        /// email in <see cref="IEmailCaptureStore"/> and writes no file.
+        /// Registers the development sender as the default provider, binding <see cref="DevEmailOptions"/> from
+        /// the <see cref="DevEmailOptions.SectionPath"/> (<c>Headless:Emails:Dev</c>) configuration section when
+        /// <see cref="IConfiguration"/> is registered in DI, or using default options otherwise. It captures each
+        /// email in <see cref="IEmailCaptureStore"/> and writes no file unless configured.
         /// </summary>
         /// <returns>The builder instance.</returns>
         public HeadlessEmailsSetupBuilder UseDevelopment()
         {
-            return setup.UseDevelopment(static _ => { });
+            setup.RegisterDefaultProvider(services =>
+                DevEmailRegistration.AddCore(services, name: null, static (s, n) =>
+                    DevEmailRegistration.ConfigureFromSectionIfPresent(s, DevEmailOptions.SectionPath, n)
+                )
+            );
+
+            return setup;
         }
 
         /// <summary>
@@ -133,13 +142,24 @@ public static class SetupDevEmailNamed
     extension(HeadlessEmailInstanceBuilder instance)
     {
         /// <summary>
-        /// Registers the development sender for this named instance with default options. It captures each
-        /// email in <see cref="IEmailCaptureStore"/> under the instance name and writes no file.
+        /// Registers the development sender for this named instance, binding <see cref="DevEmailOptions"/> from
+        /// the <c>Headless:Emails:Dev:{name}</c> configuration section when <see cref="IConfiguration"/> is
+        /// registered in DI, or using default options otherwise. Named instances read only their own sub-section
+        /// and never inherit values from the default section.
         /// </summary>
         /// <returns>The instance builder instance.</returns>
         public HeadlessEmailInstanceBuilder UseDevelopment()
         {
-            return instance.UseDevelopment(static _ => { });
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(DevEmailOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                DevEmailRegistration.AddCore(services, name, (s, n) =>
+                    DevEmailRegistration.ConfigureFromSectionIfPresent(s, sectionPath, n)
+                )
+            );
+
+            return instance;
         }
 
         /// <summary>
@@ -282,6 +302,20 @@ internal sealed record DevEmailRegistration(string? Name)
         services.AddKeyedSingleton<IEmailSender>(name, (sp, _) => _CreateSender(sp, name));
     }
 
+    public static void ConfigureFromSectionIfPresent(IServiceCollection services, string sectionPath, string? name)
+    {
+        services.Configure<DevEmailOptions, DevEmailOptionsValidator>(
+            (options, sp) => sp.GetService<IConfiguration>()?.GetSection(sectionPath).Bind(options),
+            name
+        );
+        services.TrackOptionsConfigurationSection<DevEmailOptions>(sectionPath, name);
+        services.AddSingleton<IOptionsChangeTokenSource<DevEmailOptions>>(sp =>
+            sp.GetService<IConfiguration>() is { } configuration
+                ? new ConfigurationChangeTokenSource<DevEmailOptions>(name, configuration.GetSection(sectionPath))
+                : new NullChangeTokenSource(name)
+        );
+    }
+
     private static DevEmailSender _CreateSender(IServiceProvider sp, string? name)
     {
         return new DevEmailSender(
@@ -290,5 +324,14 @@ internal sealed record DevEmailRegistration(string? Name)
             name ?? string.Empty,
             sp.GetService<ICorrelationIdProvider>()
         );
+    }
+
+    private sealed class NullChangeTokenSource(string? name) : IOptionsChangeTokenSource<DevEmailOptions>
+    {
+        private static readonly CancellationChangeToken _NeverChanging = new(CancellationToken.None);
+
+        public string? Name { get; } = name ?? Options.DefaultName;
+
+        public IChangeToken GetChangeToken() => _NeverChanging;
     }
 }

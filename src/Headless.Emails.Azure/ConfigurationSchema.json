@@ -1,0 +1,76 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Emails.Azure.AzureCommunicationEmailOptions": {
+      "type": "object",
+      "description": "Configuration options for the Azure Communication Services email sender.",
+      "properties": {
+        "AccessKey": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The Communication Services access key, paired with Endpoint. Store in user-secrets or a key vault — do not commit to source control."
+        },
+        "ConnectionString": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The Communication Services resource connection string. When set, Endpoint, AccessKey, and TokenCredential must be left unset. Store in user-secrets or a key vault — do not commit to source control."
+        },
+        "Endpoint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The Communication Services resource endpoint (for example https://my-resource.communication.azure.com). Pair with either AccessKey or TokenCredential."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Emails": {
+          "type": "object",
+          "properties": {
+            "Azure": {
+              "type": "object",
+              "description": "Configuration options for the Azure Communication Services email sender.",
+              "properties": {
+                "AccessKey": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The Communication Services access key, paired with Endpoint. Store in user-secrets or a key vault — do not commit to source control."
+                },
+                "ConnectionString": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The Communication Services resource connection string. When set, Endpoint, AccessKey, and TokenCredential must be left unset. Store in user-secrets or a key vault — do not commit to source control."
+                },
+                "Endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The Communication Services resource endpoint (for example https://my-resource.communication.azure.com). Pair with either AccessKey or TokenCredential."
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Emails.Azure.AzureCommunicationEmailOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

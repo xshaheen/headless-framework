@@ -23,6 +23,27 @@ public static class SetupConnekio
 
     extension(HeadlessSmsSetupBuilder setup)
     {
+        /// <summary>
+        /// Selects Connekio, binding and validating <see cref="ConnekioSmsOptions"/> from the
+        /// <see cref="ConnekioSmsOptions.SectionPath"/> (<c>Headless:Sms:Connekio</c>) configuration section.
+        /// </summary>
+        /// <returns>The same builder, for chaining.</returns>
+        public HeadlessSmsSetupBuilder UseConnekio()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddConnekioSmsCore(
+                    services,
+                    name: null,
+                    static (s, n) =>
+                        s.Configure<ConnekioSmsOptions, ConnekioSmsOptionsValidator>(ConnekioSmsOptions.SectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return setup;
+        }
+
         /// <summary>Selects Connekio, binding and validating <see cref="ConnekioSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass
@@ -154,6 +175,30 @@ public static class SetupConnekioNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Connekio for this named instance, binding and validating <see cref="ConnekioSmsOptions"/> from the
+        /// <c>Headless:Sms:Connekio:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder, for chaining.</returns>
+        public HeadlessSmsInstanceBuilder UseConnekio()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(ConnekioSmsOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupConnekio.AddConnekioSmsCore(
+                    services,
+                    name,
+                    (s, n) => s.Configure<ConnekioSmsOptions, ConnekioSmsOptionsValidator>(sectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>Uses Connekio for this named instance, binding and validating <see cref="ConnekioSmsOptions"/> from configuration.</summary>
         /// <remarks>
         /// HTTP retry is disabled by default because SMS sends are not idempotent. Pass

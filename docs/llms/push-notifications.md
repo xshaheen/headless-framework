@@ -22,8 +22,8 @@ Install one provider package. Each brings `Headless.PushNotifications` (registra
 // Firebase as the default, APNs direct for iOS as a named service:
 builder.Services.AddHeadlessPushNotifications(setup =>
 {
-    setup.UseFirebase(builder.Configuration.GetSection("Firebase"));
-    setup.AddNamed("ios", i => i.UseApns(builder.Configuration.GetSection("Apns")));
+    setup.UseFirebase(); // binds Headless:PushNotifications:Firebase
+    setup.AddNamed("ios", i => i.UseApns()); // binds Headless:PushNotifications:Apns:ios
 });
 ```
 
@@ -59,11 +59,13 @@ Each resolves wherever its provider's `IPushNotificationService` resolves.
 ```csharp
 builder.Services.AddHeadlessPushNotifications(setup =>
 {
-    setup.UseFirebase(builder.Configuration.GetSection("Push:Primary"));                         // default, optional
-    setup.AddNamed("driver-app", i => i.UseFirebase(builder.Configuration.GetSection("Push:Driver"))); // keyed "driver-app"
-    setup.AddNamed("test-sink", i => i.UseNoop());                                                // keyed "test-sink"
+    setup.UseFirebase();                                   // default, optional; binds Headless:PushNotifications:Firebase
+    setup.AddNamed("driver-app", i => i.UseFirebase());    // keyed "driver-app"; binds Headless:PushNotifications:Firebase:driver-app
+    setup.AddNamed("test-sink", i => i.UseNoop());         // keyed "test-sink"
 });
 ```
+
+Every push notification provider package ships a generated `ConfigurationSchema.json` for `appsettings.json` completion and typo checking under `Headless:PushNotifications:{Provider}` (`*Options.SectionPath`), with strict validation for named `Headless:PushNotifications:{Provider}:{name}` sub-sections; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). Parameterless `Use*()` overloads bind those canonical sections on both default and named builders (named instances read only their own sub-section and never inherit default values), while `IConfiguration`, delegate, and pre-built options overloads remain available for custom sections or code configuration.
 
 - **Names.** Each name must be non-whitespace and unique (ordinal) within the call, and each named service must choose exactly one provider. A violation throws `ArgumentException` or `InvalidOperationException`, and the service collection is left unchanged.
 - **Resolution.** A named service resolves as keyed `IPushNotificationService`, or through `IPushNotificationServiceProvider`: `GetService(name)` throws `InvalidOperationException` when the name is not registered, and `GetServiceOrNull(name)` returns `null`. Both throw `ArgumentException` for a null or whitespace name. To check a name that came from outside, test `RegisteredNames` (`IReadOnlySet<string>`, named services only) instead of probing.
@@ -255,11 +257,11 @@ if (builder.Environment.IsDevelopment())
 }
 else
 {
-    builder.Services.AddHeadlessPushNotifications(setup => setup.UseFirebase(builder.Configuration.GetSection("Firebase")));
+    builder.Services.AddHeadlessPushNotifications(setup => setup.UseFirebase());
 }
 ```
 
-`UseDevelopment` has the usual overloads: `()`, `(IConfiguration)`, `(Action<DevPushNotificationOptions>)`, and `(Action<DevPushNotificationOptions, IServiceProvider>)`. Each one is on the setup builder and on a named instance.
+`UseDevelopment` has the usual overloads: `()`, `(IConfiguration)`, `(Action<DevPushNotificationOptions>)`, and `(Action<DevPushNotificationOptions, IServiceProvider>)`. Each one is on the setup builder and on a named instance. Parameterless `UseDevelopment()` binds `Headless:PushNotifications:Dev` (`DevPushNotificationOptions.SectionPath`) for the default service and `Headless:PushNotifications:Dev:{name}` for named services (without inheriting default values) when `IConfiguration` is registered, and uses defaults otherwise. `Headless.PushNotifications.Dev` ships a generated `ConfigurationSchema.json` under `Headless:PushNotifications:Dev`.
 
 **Verify:** resolve `IPushNotificationCaptureStore`, call `SendToDeviceAsync`, and assert that it returns `IsSucceeded()` and `store.Query(new())` returns the notification. With `UseNoop`, `SendToDeviceAsync` returns `IsSucceeded()` with a GUID `MessageId`.
 
@@ -305,7 +307,7 @@ builder.Services.AddHeadlessPushNotifications(setup =>
     }
     else
     {
-        setup.UseFirebase(builder.Configuration.GetSection("Firebase"));
+        setup.UseFirebase();
     }
 });
 
@@ -352,31 +354,35 @@ dotnet add package Headless.PushNotifications.Firebase
 ```
 
 ```csharp
-// Bind from configuration, so the options validator runs at startup.
-builder.Services.AddHeadlessPushNotifications(setup => setup.UseFirebase(builder.Configuration.GetSection("Firebase")));
+// Bind from Headless:PushNotifications:Firebase so the options validator runs at startup:
+builder.Services.AddHeadlessPushNotifications(setup => setup.UseFirebase());
 
-// One Firebase project per app:
+// One Firebase project per app (Headless:PushNotifications:Firebase and Headless:PushNotifications:Firebase:driver-app):
 builder.Services.AddHeadlessPushNotifications(setup =>
 {
-    setup.UseFirebase(builder.Configuration.GetSection("Firebase:Primary"));
-    setup.AddNamed("driver-app", i => i.UseFirebase(builder.Configuration.GetSection("Firebase:Driver")));
+    setup.UseFirebase();
+    setup.AddNamed("driver-app", i => i.UseFirebase());
 });
 ```
 
-`UseFirebase` also takes an `Action<FirebaseOptions>`, an `Action<FirebaseOptions, IServiceProvider>`, or a `FirebaseOptions` instance.
+`UseFirebase` has a parameterless overload that binds `Headless:PushNotifications:Firebase` (`FirebaseOptions.SectionPath`) for default services and `Headless:PushNotifications:Firebase:{name}` for named services (without inheriting default values), plus `IConfiguration`, `Action<FirebaseOptions>`, `Action<FirebaseOptions, IServiceProvider>`, and `FirebaseOptions` overloads. `Headless.PushNotifications.Firebase` ships a generated `ConfigurationSchema.json` under `Headless:PushNotifications:Firebase`.
 
-**Verify:** the host fails to start with `OptionsValidationException` when `Json` is missing. The Firebase app is created on the first send, so a malformed or wrong service-account JSON is not caught at startup: it makes every send a `Failure` with `FcmFailureKind.Authentication`. Send an `FcmMessage` with `DryRun = true` after deploy and assert `result.Response.IsSucceeded()`.
+**Verify:** the host fails to start with `OptionsValidationException` naming `Headless:PushNotifications:Firebase:Json` (or `Headless:PushNotifications:Firebase:{name}:Json` for a named service) when `Json` is missing. The Firebase app is created on the first send, so a malformed or wrong service-account JSON is not caught at startup: it makes every send a `Failure` with `FcmFailureKind.Authentication`. Send an `FcmMessage` with `DryRun = true` after deploy and assert `result.Response.IsSucceeded()`.
 
 ### Configuration
 
 ```json
 {
-  "Firebase": {
-    "Json": "{ ...service account JSON... }",
-    "TreatSenderIdMismatchAsUnregistered": false,
-    "Retry": {
-      "MaxAttempts": 2,
-      "MaxDelay": "00:05:00"
+  "Headless": {
+    "PushNotifications": {
+      "Firebase": {
+        "Json": "{ ...service account JSON... }",
+        "TreatSenderIdMismatchAsUnregistered": false,
+        "Retry": {
+          "MaxAttempts": 2,
+          "MaxDelay": "00:05:00"
+        }
+      }
     }
   }
 }
@@ -546,39 +552,33 @@ dotnet add package Headless.PushNotifications.Apns
 ```
 
 ```csharp
-// Bind from configuration so the options validator runs at startup.
-// Supply the key from a secret store, such as the Apns__PrivateKey environment variable.
-builder.Services.AddHeadlessPushNotifications(setup => setup.UseApns(builder.Configuration.GetSection("Apns")));
-
-// A VoIP service beside the alert service, sharing one key and so one provider token:
+// Bind from Headless:PushNotifications:Apns so the options validator runs at startup.
+// Supply the key from a secret store, such as the Headless__PushNotifications__Apns__PrivateKey environment variable.
 builder.Services.AddHeadlessPushNotifications(setup =>
 {
-    setup.UseApns(builder.Configuration.GetSection("Apns"));
-    setup.AddNamed(
-        "voip",
-        i => i.UseApns(options =>
-        {
-            builder.Configuration.GetSection("Apns").Bind(options);
-            options.PushType = ApnsPushType.Voip;
-        })
-    );
+    setup.UseApns(); // binds Headless:PushNotifications:Apns
+    setup.AddNamed("voip", i => i.UseApns()); // binds Headless:PushNotifications:Apns:voip
 });
 ```
 
-`UseApns` takes an `IConfiguration` section, an `Action<ApnsOptions>`, an `Action<ApnsOptions, IServiceProvider>`, or an `ApnsOptions` instance. Each also takes an optional `configureClient` (`Action<HttpClient>`, run after the environment's `BaseAddress` is set, so it can replace it) and an optional `configureResilience` (`Action<HttpStandardResilienceOptions>`).
+`UseApns` has a parameterless overload that binds `Headless:PushNotifications:Apns` (`ApnsOptions.SectionPath`) for default services and `Headless:PushNotifications:Apns:{name}` for named services (without inheriting default values), plus `IConfiguration`, `Action<ApnsOptions>`, `Action<ApnsOptions, IServiceProvider>`, and `ApnsOptions` overloads. Each parameterized overload also takes an optional `configureClient` (`Action<HttpClient>`, run after the environment's `BaseAddress` is set, so it can replace it) and an optional `configureResilience` (`Action<HttpStandardResilienceOptions>`). `Headless.PushNotifications.Apns` ships a generated `ConfigurationSchema.json` under `Headless:PushNotifications:Apns`.
 
 ```json
 {
-  "Apns": {
-    "KeyId": "ABC123DEFG",
-    "TeamId": "DEF123GHIJ",
-    "PrivateKey": "<set from a secret store, not committed configuration>",
-    "BundleId": "com.example.app",
-    "Environment": "Production",
-    "PushType": "Alert",
-    "Priority": "Immediate",
-    "TreatBadDeviceTokenAsUnregistered": false,
-    "MaxConcurrency": 100
+  "Headless": {
+    "PushNotifications": {
+      "Apns": {
+        "KeyId": "ABC123DEFG",
+        "TeamId": "DEF123GHIJ",
+        "PrivateKey": "<set from a secret store, not committed configuration>",
+        "BundleId": "com.example.app",
+        "Environment": "Production",
+        "PushType": "Alert",
+        "Priority": "Immediate",
+        "TreatBadDeviceTokenAsUnregistered": false,
+        "MaxConcurrency": 100
+      }
+    }
   }
 }
 ```
@@ -1001,13 +1001,29 @@ dotnet add package Headless.PushNotifications.WebPush
 ```csharp
 builder.Services.AddHeadlessPushNotifications(setup =>
 {
-    setup.UseWebPush(builder.Configuration.GetSection("WebPush"));
+    setup.UseWebPush(); // binds Headless:PushNotifications:WebPush
     // Or as a named instance alongside mobile push providers:
-    // setup.AddNamed("web", i => i.UseWebPush(builder.Configuration.GetSection("WebPush")));
+    // setup.AddNamed("web", i => i.UseWebPush()); // binds Headless:PushNotifications:WebPush:web
 });
 ```
 
-Every `UseWebPush` overload (`IConfiguration`, `Action<WebPushOptions>`, `Action<WebPushOptions, IServiceProvider>`, `WebPushOptions`) accepts optional `configureClient` and `configureResilience` delegates, on both `HeadlessPushNotificationsSetupBuilder` and `HeadlessPushNotificationsInstanceBuilder`.
+`UseWebPush` has a parameterless overload that binds `Headless:PushNotifications:WebPush` (`WebPushOptions.SectionPath`) for default services and `Headless:PushNotifications:WebPush:{name}` for named services (without inheriting default values), plus `IConfiguration`, `Action<WebPushOptions>`, `Action<WebPushOptions, IServiceProvider>`, and `WebPushOptions` overloads that accept optional `configureClient` and `configureResilience` delegates on both `HeadlessPushNotificationsSetupBuilder` and `HeadlessPushNotificationsInstanceBuilder`. `Headless.PushNotifications.WebPush` ships a generated `ConfigurationSchema.json` under `Headless:PushNotifications:WebPush`.
+
+```json
+{
+  "Headless": {
+    "PushNotifications": {
+      "WebPush": {
+        "Subject": "mailto:ops@example.com",
+        "PublicKey": "<base64url P-256 public key>",
+        "PrivateKey": "<set from a secret store, not committed configuration>",
+        "DefaultTimeToLive": "1.00:00:00",
+        "DefaultUrgency": "Normal"
+      }
+    }
+  }
+}
+```
 
 To provision a VAPID key pair once (never on every host start, because rotating the public key invalidates existing browser subscriptions):
 
