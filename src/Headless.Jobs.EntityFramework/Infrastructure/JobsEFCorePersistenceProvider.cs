@@ -225,7 +225,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         // The explicit IS NOT NULL repeats the JoinId index's filter, so the engine matches the filtered index for a
         // parameterized lookup instead of reading the whole table.
-        return await dbContext
+        var branches = await dbContext
             .Set<TTimeJob>()
             .AsNoTracking()
             .Where(x => x.JoinId != null && x.JoinId == joinId)
@@ -233,6 +233,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .Select(x => new JobJoinBranch(x.Id, x.Function, x.Status))
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
+
+        // SQL Server orders uniqueidentifier by its last six bytes rather than .NET Guid order, so sort in memory
+        // to match PostgreSQL and the in-memory store.
+        Array.Sort(branches, static (left, right) => left.Id.CompareTo(right.Id));
+        return branches;
     }
 
     public async Task<TTimeJob[]> GetTimeJobsAsync(

@@ -251,6 +251,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     );
                 }
 
+                // SQL Server orders uniqueidentifier by its last six bytes rather than .NET Guid order, so sort in
+                // memory to keep branch order identical across PostgreSQL, SQL Server, and in-memory stores.
+                results.Sort(static (left, right) => left.Id.CompareTo(right.Id));
                 return results;
             },
             cancellationToken
