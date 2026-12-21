@@ -37,6 +37,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
             .Contain([
                 "ix_time_jobs_parent_id",
                 "ix_time_jobs_workflow_id",
+                "ix_time_jobs_active_lease",
                 "ix_time_jobs_status_execution_time",
                 "ix_time_jobs_tenant_id_status_execution_time",
                 "ux_time_jobs_key_generation_tenant",
@@ -95,6 +96,13 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
             );
 
         unique.GetFilter().Should().Be("status IN ('Idle', 'Queued', 'InProgress')");
+
+        var activeLease = occurrence
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "ix_cron_job_occurrences_active_lease", StringComparison.Ordinal)
+            );
+        activeLease.GetFilter().Should().Be("lease_state = 1");
     }
 
     [Fact]
@@ -156,5 +164,77 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
         filterOf("uq_cron_job_occurrences_cron_job_id_execution_time")
             .Should()
             .Be("occurrence_status IN ('Idle', 'Queued', 'InProgress')");
+    }
+
+    [Fact]
+    public void active_lease_filters_follow_a_lease_state_column_renamed_after_the_jobs_configuration()
+    {
+        var model = JobsModelNaming.BuildDesignTimeModel(
+            PostgreSqlDialect.Instance,
+            db => db.UseNpgsql("Host=localhost;Database=model_only"),
+            modelBuilder =>
+            {
+                modelBuilder
+                    .Entity<TimeJobEntity>()
+                    .ComplexProperty(x => x.Lease)
+                    .Property(x => x.State)
+                    .HasColumnName("job_lease_state");
+                modelBuilder
+                    .Entity<CronJobOccurrenceEntity<CronJobEntity>>()
+                    .ComplexProperty(x => x.Lease)
+                    .Property(x => x.State)
+                    .HasColumnName("occurrence_lease_state");
+            }
+        );
+
+        var timeJob = model.FindEntityType(typeof(TimeJobEntity))!;
+        var occurrence = model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!;
+
+        timeJob
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "ix_time_jobs_active_lease", StringComparison.Ordinal)
+            )
+            .GetFilter()
+            .Should()
+            .Be("job_lease_state = 1");
+        occurrence
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "ix_cron_job_occurrences_active_lease", StringComparison.Ordinal)
+            )
+            .GetFilter()
+            .Should()
+            .Be("occurrence_lease_state = 1");
+    }
+
+    [Fact]
+    public void active_lease_configuration_does_not_mutate_unrelated_consumer_entities()
+    {
+        var model = JobsModelNaming.BuildDesignTimeModel(
+            PostgreSqlDialect.Instance,
+            db => db.UseNpgsql("Host=localhost;Database=model_only"),
+            modelBuilder =>
+            {
+                modelBuilder.Entity<_ConsumerEntityWithLease>(entity =>
+                {
+                    entity.HasKey(x => x.Id);
+                    entity.HasRowLease(x => x.Lease);
+                    entity.ToTable("consumer_items");
+                });
+            }
+        );
+
+        var consumer = model.FindEntityType(typeof(_ConsumerEntityWithLease))!;
+        consumer.GetIndexes().Should().BeEmpty("Jobs lease configuration must only index Jobs tables");
+    }
+
+    private sealed class _ConsumerEntityWithLease
+    {
+        public Guid Id { get; set; }
+
+        public string Status { get; set; } = string.Empty;
+
+        public RowLeaseSnapshot Lease { get; set; }
     }
 }

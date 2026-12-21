@@ -1484,6 +1484,37 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken = default
     )
     {
+        // Probe for a candidate timed child BEFORE opening a transaction. Most completing jobs have no timed children
+        // at all, so checking for an idle parent-terminal-gated timed child first (seeking IX_TimeJobs_ParentId when
+        // parentId is known) avoids opening a transaction and running two correlated self-join SELECTs on every
+        // standalone TimeJob completion. Matches SkipStrandedTimedChildrenAsync below.
+        await using (
+            var probeContext = await DbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false)
+        )
+        {
+            var jobs = probeContext.Set<TTimeJob>();
+            var baseProbe = _TimedChildReconcileCandidates(jobs).AsNoTracking();
+            var probe = parentId is { } target
+                ? baseProbe.Where(x => x.ParentId == target)
+                : baseProbe.Where(x =>
+                    jobs.Any(parent =>
+                        parent.Id == x.ParentId
+                        && (
+                            parent.Status == JobStatus.Succeeded
+                            || parent.Status == JobStatus.DueDone
+                            || parent.Status == JobStatus.Failed
+                            || parent.Status == JobStatus.Cancelled
+                            || parent.Status == JobStatus.Skipped
+                        )
+                    )
+                );
+
+            if (!await probe.AnyAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+        }
+
         return await JobsStoreTransaction
             .ExecuteAsync<TDbContext, DateTime?>(
                 DbContextFactory,

@@ -218,6 +218,42 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     }
 
     [Fact]
+    public async Task should_batch_get_job_runs_by_kind_and_exclude_workflow_completion()
+    {
+        // given
+        var store = _Create();
+        var cron = await _AddCronJobAsync(store, "report.build");
+        var t1 = await _AddTimeJobAsync(store, JobStatus.Succeeded, _Base);
+        var t2 = await _AddTimeJobAsync(store, JobStatus.Failed, _Base.AddMinutes(1));
+        var wfRoot = _TimeJob(JobStatus.Idle, _Base.AddMinutes(2));
+        wfRoot.WorkflowId = wfRoot.Id;
+        var hidden = _TimeJob(JobStatus.Idle, _Base.AddMinutes(2), function: JobContract.WorkflowCompletionFunction);
+        hidden.WorkflowId = wfRoot.Id;
+        var instance = new JobWorkflowInstanceEntity
+        {
+            Id = wfRoot.Id,
+            RootFunction = wfRoot.Function,
+            Status = JobWorkflowStatus.Running,
+            CreatedAt = _Now,
+        };
+        await _Store(store).AddWorkflowAsync(instance, wfRoot, hidden, seeder: null, AbortToken);
+        var o1 = await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, _Base.AddMinutes(3));
+        var missing = Guid.NewGuid();
+
+        // when: in-memory override
+        var timeRuns = await _Store(store)
+            .GetJobRunsAsync(JobRunKind.TimeJob, [t1, t2, t1, wfRoot.Id, hidden.Id, missing, o1], AbortToken);
+        var occRuns = await _Store(store)
+            .GetJobRunsAsync(JobRunKind.CronJobOccurrence, [o1, o1, missing, t1], AbortToken);
+        var emptyRuns = await _Store(store).GetJobRunsAsync(JobRunKind.TimeJob, [], AbortToken);
+
+        // then
+        timeRuns.Keys.Should().BeEquivalentTo([t1, t2, wfRoot.Id]);
+        occRuns.Keys.Should().BeEquivalentTo([o1]);
+        emptyRuns.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_stop_a_count_at_ten_thousand_and_report_it_capped()
     {
         // given

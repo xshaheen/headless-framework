@@ -38,7 +38,12 @@ public class JobsDbContext<TTimeJob, TCronJob> : DbContext
             schema,
             style
         );
-        JobsLeaseModelConfiguration.Configure(modelBuilder, this);
+        JobsLeaseModelConfiguration.Configure(
+            modelBuilder,
+            typeof(TTimeJob),
+            typeof(CronJobOccurrenceEntity<TCronJob>),
+            this
+        );
     }
 }
 

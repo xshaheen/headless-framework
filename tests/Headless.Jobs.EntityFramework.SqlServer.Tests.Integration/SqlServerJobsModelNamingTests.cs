@@ -36,6 +36,7 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
             .Contain([
                 "IX_TimeJobs_ParentId",
                 "IX_TimeJobs_WorkflowId",
+                "IX_TimeJobs_ActiveLease",
                 "IX_TimeJobs_Status_ExecutionTime",
                 "IX_TimeJobs_TenantId_Status_ExecutionTime",
                 "UX_TimeJobs_KeyGeneration_Tenant",
@@ -82,6 +83,15 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
             .GetFilter()
             .Should()
             .Be("[Status] IN ('Idle', 'Queued', 'InProgress')");
+
+        occurrence
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "IX_CronJobOccurrences_ActiveLease", StringComparison.Ordinal)
+            )
+            .GetFilter()
+            .Should()
+            .Be("[LeaseState] = 1");
     }
 
     [Fact]
@@ -142,5 +152,47 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
         filterOf("UQ_CronJobOccurrences_CronJobId_ExecutionTime")
             .Should()
             .Be("[occurrence_status] IN ('Idle', 'Queued', 'InProgress')");
+    }
+
+    [Fact]
+    public void active_lease_filters_follow_a_lease_state_column_renamed_after_the_jobs_configuration()
+    {
+        var model = JobsModelNaming.BuildDesignTimeModel(
+            SqlServerDialect.Instance,
+            db => db.UseSqlServer("Server=localhost;Database=model_only"),
+            modelBuilder =>
+            {
+                modelBuilder
+                    .Entity<TimeJobEntity>()
+                    .ComplexProperty(x => x.Lease)
+                    .Property(x => x.State)
+                    .HasColumnName("job_lease_state");
+                modelBuilder
+                    .Entity<CronJobOccurrenceEntity<CronJobEntity>>()
+                    .ComplexProperty(x => x.Lease)
+                    .Property(x => x.State)
+                    .HasColumnName("occurrence_lease_state");
+            }
+        );
+
+        var timeJob = model.FindEntityType(typeof(TimeJobEntity))!;
+        var occurrence = model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!;
+
+        timeJob
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "IX_TimeJobs_ActiveLease", StringComparison.Ordinal)
+            )
+            .GetFilter()
+            .Should()
+            .Be("[job_lease_state] = 1");
+        occurrence
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "IX_CronJobOccurrences_ActiveLease", StringComparison.Ordinal)
+            )
+            .GetFilter()
+            .Should()
+            .Be("[occurrence_lease_state] = 1");
     }
 }
