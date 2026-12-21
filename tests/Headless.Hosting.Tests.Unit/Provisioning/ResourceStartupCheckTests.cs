@@ -60,7 +60,9 @@ public sealed class ResourceStartupCheckTests : TestBase
     public async Task should_verify_a_fail_start_resource_after_the_startup_provisioning_creates_it()
     {
         // given
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddResourceProvisioner(_ => new RecordingProvisioner("Schema", "orders", _log)
         {
             StartupCheck = ResourceStartupCheck.FailStart,

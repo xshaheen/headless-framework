@@ -21,6 +21,9 @@ internal sealed class ResourceProvisioningStartupService(
 
     public override async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
+        // Before any write: this service starts ahead of the startup validators, so the guard they run would come too late.
+        ProductionGuardStartupValidator.ThrowIfViolated(services);
+
         var purge = options.Value.Resources == ResourceStartupAction.ProvisionAndPurge;
 
         // Checked when the host starts, not at registration: the environment is only known once the host is built.
