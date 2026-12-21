@@ -21,7 +21,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     public Task<JobStoredStepResult> ReadWorkflowStepResultAsync(
         Guid workflowId,
         Guid readerJobId,
-        string? readerTenantId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
         string resultName,
         CancellationToken cancellationToken = default
     )
@@ -52,7 +53,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     .FirstOrDefaultAsync(ct)
                     .ConfigureAwait(false);
 
-                if (reader is null || !string.Equals(reader.TenantId, readerTenantId, StringComparison.Ordinal))
+                if (
+                    reader is null
+                    || !JobContract.IsWorkflowTenantAllowed(reader.TenantId, callerTenantId, rejectCrossTenant)
+                )
                 {
                     return JobStoredStepResult.Unauthorized;
                 }
@@ -113,7 +117,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     public Task<IReadOnlyList<JobStoredJoinBranchResult>> ReadWorkflowJoinBranchResultsAsync(
         Guid workflowId,
         Guid readerJobId,
-        string? readerTenantId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
         string resultName,
         int maxTotalPayloadBytes,
         CancellationToken cancellationToken = default
@@ -143,7 +148,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     .FirstOrDefaultAsync(ct)
                     .ConfigureAwait(false);
 
-                if (reader is null || !string.Equals(reader.TenantId, readerTenantId, StringComparison.Ordinal))
+                if (
+                    reader is null
+                    || !JobContract.IsWorkflowTenantAllowed(reader.TenantId, callerTenantId, rejectCrossTenant)
+                )
                 {
                     return [];
                 }

@@ -416,10 +416,34 @@ public sealed class JobStepValuesAndFailTests : TestBase
             };
             await store.AddWorkflowAsync(instance, root, completion, seeder: null, AbortToken);
 
-            var crossTenant = await store.ReadWorkflowStepResultAsync(wfId, step2Id, "tenant-b", "s1", AbortToken);
-            crossTenant.Authorized.Should().BeFalse();
+            var crossTenantRejected = await store.ReadWorkflowStepResultAsync(
+                wfId,
+                step2Id,
+                callerTenantId: "tenant-b",
+                rejectCrossTenant: true,
+                "s1",
+                AbortToken
+            );
+            crossTenantRejected.Authorized.Should().BeFalse();
 
-            var sameTenant = await store.ReadWorkflowStepResultAsync(wfId, step2Id, "tenant-a", "s1", AbortToken);
+            var crossTenantPermissive = await store.ReadWorkflowStepResultAsync(
+                wfId,
+                step2Id,
+                callerTenantId: "tenant-b",
+                rejectCrossTenant: false,
+                "s1",
+                AbortToken
+            );
+            crossTenantPermissive.Authorized.Should().BeTrue();
+
+            var sameTenant = await store.ReadWorkflowStepResultAsync(
+                wfId,
+                step2Id,
+                callerTenantId: "tenant-a",
+                rejectCrossTenant: true,
+                "s1",
+                AbortToken
+            );
             sameTenant.Authorized.Should().BeTrue();
         }
         finally
@@ -733,7 +757,8 @@ public sealed class JobStepValuesAndFailTests : TestBase
                 store.ReadWorkflowJoinBranchResultsAsync(
                     wfId,
                     join.Id,
-                    readerTenantId: null,
+                    callerTenantId: null,
+                    rejectCrossTenant: false,
                     JobsStepValuesScenarios.FanOutGroupKey.Name,
                     maxTotalPayloadBytes: 32,
                     AbortToken

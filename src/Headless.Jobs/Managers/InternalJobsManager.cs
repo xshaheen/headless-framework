@@ -9,6 +9,7 @@ using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Jobs.Managers;
 
@@ -2453,6 +2454,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         _WakeSchedulerFor(earliest);
     }
 
+    private bool _RejectCrossTenant() =>
+        serviceProvider.GetService<IOptions<JobsTenancyOptions>>()?.Value.RejectCrossTenantEnqueue ?? false;
+
     public async Task<JobStepResult<T>> ReadStepResultAsync<T>(
         Guid workflowId,
         Guid readerJobId,
@@ -2464,7 +2468,14 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         Argument.IsNotNull(key);
 
         var stored = await persistenceProvider
-            .ReadWorkflowStepResultAsync(workflowId, readerJobId, readerTenantId, key.Name, cancellationToken)
+            .ReadWorkflowStepResultAsync(
+                workflowId,
+                readerJobId,
+                readerTenantId,
+                _RejectCrossTenant(),
+                key.Name,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         if (!stored.Authorized)
@@ -2511,6 +2522,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 workflowId,
                 readerJobId,
                 readerTenantId,
+                _RejectCrossTenant(),
                 key.Name,
                 maxTotalBytes,
                 cancellationToken

@@ -351,7 +351,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         var skippedRead = await store.ReadWorkflowStepResultAsync(
             wf2Id,
             wf2Reader.Id,
-            null,
+            callerTenantId: null,
+            rejectCrossTenant: false,
             _ReserveKey.Name,
             AbortToken
         );
@@ -375,7 +376,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         var failedRead = await store.ReadWorkflowStepResultAsync(
             wf3Id,
             wf3Reader.Id,
-            null,
+            callerTenantId: null,
+            rejectCrossTenant: false,
             _ReserveKey.Name,
             AbortToken
         );

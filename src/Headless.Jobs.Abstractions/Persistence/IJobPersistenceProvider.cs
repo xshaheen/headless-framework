@@ -1507,20 +1507,23 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
 
     /// <summary>
     /// Reads a workflow step's durable result for <paramref name="resultName"/> after verifying that
-    /// <paramref name="readerJobId"/> belongs to <paramref name="workflowId"/> under <paramref name="readerTenantId"/>
-    /// and is authorized to read the producer (a strict predecessor for a scalar producer, or the branch's own row for
-    /// a branch of a typed fan-out group). Returns <see cref="JobStoredStepResult.Unauthorized"/> when the key is
-    /// unknown, names another fan-out group, or the reader is not authorized.
+    /// <paramref name="readerJobId"/> belongs to <paramref name="workflowId"/> under
+    /// <see cref="JobContract.IsWorkflowTenantAllowed"/> and is authorized to read the producer (a strict predecessor
+    /// for a scalar producer, or the branch's own row for a branch of a typed fan-out group). Returns
+    /// <see cref="JobStoredStepResult.Unauthorized"/> when the key is unknown, names another fan-out group, or the
+    /// reader is not authorized.
     /// </summary>
     /// <param name="workflowId">Identifier of the workflow instance.</param>
     /// <param name="readerJobId">Identifier of the executing workflow step requesting the read.</param>
-    /// <param name="readerTenantId">Tenant scope of the executing workflow step, or <see langword="null"/> for system scope.</param>
+    /// <param name="callerTenantId">Caller tenant scope, or <see langword="null"/> for system scope.</param>
+    /// <param name="rejectCrossTenant">Whether cross-tenant access is refused under <see cref="JobContract.IsWorkflowTenantAllowed"/>.</param>
     /// <param name="resultName">Ordinal step output name to look up.</param>
     /// <param name="cancellationToken">Token that aborts the read.</param>
     Task<JobStoredStepResult> ReadWorkflowStepResultAsync(
         Guid workflowId,
         Guid readerJobId,
-        string? readerTenantId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
         string resultName,
         CancellationToken cancellationToken = default
     );
@@ -1529,11 +1532,12 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Reads every branch's metadata, status, and optional persisted output for the typed fan-out group identified by
     /// <paramref name="resultName"/> in one bounded left join, ordered by branch identifier. Returns an empty list when
     /// <paramref name="resultName"/> is unknown, identifies a scalar step, or <paramref name="readerJobId"/> is neither
-    /// the group's join nor a descendant of that join under <paramref name="readerTenantId"/>.
+    /// the group's join nor a descendant of that join under <see cref="JobContract.IsWorkflowTenantAllowed"/>.
     /// </summary>
     /// <param name="workflowId">Identifier of the workflow instance.</param>
     /// <param name="readerJobId">Identifier of the executing workflow step requesting the read.</param>
-    /// <param name="readerTenantId">Tenant scope of the executing workflow step, or <see langword="null"/> for system scope.</param>
+    /// <param name="callerTenantId">Caller tenant scope, or <see langword="null"/> for system scope.</param>
+    /// <param name="rejectCrossTenant">Whether cross-tenant access is refused under <see cref="JobContract.IsWorkflowTenantAllowed"/>.</param>
     /// <param name="resultName">Ordinal fan-out output name to look up.</param>
     /// <param name="maxTotalPayloadBytes">Maximum total stored payload bytes allowed across all returned branches.</param>
     /// <param name="cancellationToken">Token that aborts the read.</param>
@@ -1541,7 +1545,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     Task<IReadOnlyList<JobStoredJoinBranchResult>> ReadWorkflowJoinBranchResultsAsync(
         Guid workflowId,
         Guid readerJobId,
-        string? readerTenantId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
         string resultName,
         int maxTotalPayloadBytes,
         CancellationToken cancellationToken = default

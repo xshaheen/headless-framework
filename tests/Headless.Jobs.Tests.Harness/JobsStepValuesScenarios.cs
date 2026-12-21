@@ -225,14 +225,28 @@ public static class JobsStepValuesScenarios
         var wfRoot = (await store.GetTimeJobByIdAsync(wfId, ct))!;
         var wfChildId = wfRoot.Children.Single().Id;
 
-        var storedBeforeDelete = await store.ReadWorkflowStepResultAsync(wfId, wfChildId, null, StepOneKey.Name, ct);
+        var storedBeforeDelete = await store.ReadWorkflowStepResultAsync(
+            wfId,
+            wfChildId,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            StepOneKey.Name,
+            ct
+        );
         storedBeforeDelete.Authorized.Should().BeTrue();
         storedBeforeDelete.Payload.Should().NotBeNull();
         storedBeforeDelete.SavedAt.Should().NotBeNull();
 
         // Remove the finished workflow via its root ID and confirm JobValues rows are gone.
         (await store.RemoveTimeJobsAsync([wfId], ct)).Should().BePositive();
-        var afterDelete = await store.ReadWorkflowStepResultAsync(wfId, wfChildId, null, StepOneKey.Name, ct);
+        var afterDelete = await store.ReadWorkflowStepResultAsync(
+            wfId,
+            wfChildId,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            StepOneKey.Name,
+            ct
+        );
         afterDelete.Authorized.Should().BeFalse();
         afterDelete.Payload.Should().BeNull();
     }
@@ -453,7 +467,14 @@ public static class JobsStepValuesScenarios
             .Should()
             .BeNull("fresh Succeeded must clear checkpoints");
 
-        var afterFirst = await store.ReadWorkflowStepResultAsync(wfId, readerId, null, "out", ct);
+        var afterFirst = await store.ReadWorkflowStepResultAsync(
+            wfId,
+            readerId,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            "out",
+            ct
+        );
         afterFirst.Authorized.Should().BeTrue();
         Encoding.UTF8.GetString(afterFirst.Payload!).Should().Be("\"first\"");
         afterFirst.SavedAt.Should().NotBeNull();
@@ -489,7 +510,14 @@ public static class JobsStepValuesScenarios
 
         (await store.UpdateTimeJobAsync(replayedSettlement, ct)).Should().Be(1);
 
-        var afterReplay = await store.ReadWorkflowStepResultAsync(wfId, readerId, null, "out", ct);
+        var afterReplay = await store.ReadWorkflowStepResultAsync(
+            wfId,
+            readerId,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            "out",
+            ct
+        );
         Encoding
             .UTF8.GetString(afterReplay.Payload!)
             .Should()

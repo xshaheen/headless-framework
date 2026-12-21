@@ -24,7 +24,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     public Task<JobStoredStepResult> ReadWorkflowStepResultAsync(
         Guid workflowId,
         Guid readerJobId,
-        string? readerTenantId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
         string resultName,
         CancellationToken cancellationToken = default
     )
@@ -37,7 +38,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (
                 !_timeJobs.TryGetValue(readerJobId, out var reader)
                 || reader.WorkflowId != workflowId
-                || !string.Equals(reader.TenantId, readerTenantId, StringComparison.Ordinal)
+                || !JobContract.IsWorkflowTenantAllowed(reader.TenantId, callerTenantId, rejectCrossTenant)
                 || !_workflowMembers.TryGetValue(workflowId, out var memberIds)
             )
             {
@@ -85,7 +86,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     public Task<IReadOnlyList<JobStoredJoinBranchResult>> ReadWorkflowJoinBranchResultsAsync(
         Guid workflowId,
         Guid readerJobId,
-        string? readerTenantId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
         string resultName,
         int maxTotalPayloadBytes,
         CancellationToken cancellationToken = default
@@ -100,7 +102,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (
                 !_timeJobs.TryGetValue(readerJobId, out var reader)
                 || reader.WorkflowId != workflowId
-                || !string.Equals(reader.TenantId, readerTenantId, StringComparison.Ordinal)
+                || !JobContract.IsWorkflowTenantAllowed(reader.TenantId, callerTenantId, rejectCrossTenant)
                 || !_workflowMembers.TryGetValue(workflowId, out var memberIds)
             )
             {
