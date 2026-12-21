@@ -65,6 +65,8 @@ public static class SandboxScenarios
             "Three-step chain whose second step fails: the first succeeds and the third never runs.",
         ["fan-out-join"] =
             "Workflow that fans out three branches after its first step: one succeeds, one fails, one reports progress for about 60 s; the join runs once all three end.",
+        ["workflow-decision"] =
+            "Workflow whose decider selects the approve path, running its continuation while durably pruning the review path and its descendants.",
         ["cron-no-overlap-failing"] =
             "Cron definition every 10 s under the skip overlap policy whose occurrences run 15 s, then fail: skipped and failed occurrences.",
         ["cron-paused"] = "Cron definition every 5 minutes, paused as soon as it is created.",
@@ -170,6 +172,7 @@ public static class SandboxScenarios
             "failures-by-id" => await _EnqueueOrderSyncFailuresAsync(jobs, cancellationToken),
             "chain-failed-middle" => [_Id(await jobs.EnqueueAsync(_FailedMiddleChain(), cancellationToken))],
             "fan-out-join" => [_Id(await jobs.EnqueueAsync(_FanOutJoin(), cancellationToken))],
+            "workflow-decision" => [_Id(await jobs.EnqueueAsync(_WorkflowDecision(), cancellationToken))],
             "cron-no-overlap-failing" => [_Id(await _AddNoOverlapFailingCronAsync(cronJobs, cancellationToken))],
             "cron-paused" => [_Id(await _AddPausedCronAsync(jobs, cancellationToken))],
             "cancel-stubborn" => [_Id(await jobs.EnqueueAsync<StubbornJob>(_NoRetries, cancellationToken))],
@@ -310,6 +313,26 @@ public static class SandboxScenarios
                     )
             )
             .Join(new ChainStepArgs("ship order", Fails: false), JoinPolicy.AllCompleted, _NoRetries);
+
+        return workflow.Build();
+    }
+
+    private static JobWorkflow _WorkflowDecision()
+    {
+        var workflow = JobWorkflow
+            .Named("order-risk-routing")
+            .Start(new WorkflowRiskDeciderArgs(OrderId: 9601, Approve: true), _NoRetries);
+        workflow.Root.Decide(paths =>
+        {
+            paths
+                .Path(SandboxWorkflowKeys.Approve, path =>
+                    path.Then(new ChainStepArgs("ship approved order", Fails: false), _NoRetries)
+                )
+                .Path(SandboxWorkflowKeys.Review, path =>
+                    path.Then(new ChainStepArgs("hold for manual review", Fails: false), _NoRetries)
+                        .Then(new ChainStepArgs("notify compliance", Fails: false), _NoRetries)
+                );
+        });
 
         return workflow.Build();
     }

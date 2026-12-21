@@ -96,6 +96,24 @@ public class JobExecutionState
     public string? ResultVersion { get; set; }
 
     /// <summary>
+    /// Declared decision path name when this row is the root of a decision path, carried from
+    /// <see cref="TimeJobEntity{TTicker}.DecisionPath"/>.
+    /// </summary>
+    public string? DecisionPath { get; set; }
+
+    /// <summary>
+    /// Frozen declared decision path names when this row is a decider step, carried from
+    /// <see cref="TimeJobEntity{TTicker}.DeclaredDecisionPaths"/>.
+    /// </summary>
+    public string[]? DeclaredDecisionPaths { get; set; }
+
+    /// <summary>
+    /// Selected decision path recorded by this decider attempt and persisted atomically only on a fresh fenced
+    /// <see cref="JobStatus.Succeeded"/> or <see cref="JobStatus.DueDone"/> transition.
+    /// </summary>
+    public string? SelectedDecisionPath { get; set; }
+
+    /// <summary>
     /// Buffered step output produced by this attempt and persisted atomically only on a fresh fenced
     /// <see cref="JobStatus.Succeeded"/> or <see cref="JobStatus.DueDone"/> transition. Never persisted on any other
     /// status or on a replayed settlement.

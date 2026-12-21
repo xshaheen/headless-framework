@@ -974,6 +974,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             WorkflowId = x.WorkflowId,
             JoinId = x.JoinId,
             JoinPolicy = x.JoinPolicy,
+            DecisionPath = x.DecisionPath,
+            SelectedDecisionPath = x.SelectedDecisionPath,
             BusinessKey = x.BusinessKey,
             CancelRequested = x.CancelRequested,
         });

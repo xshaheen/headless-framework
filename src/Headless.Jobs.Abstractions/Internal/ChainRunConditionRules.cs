@@ -19,6 +19,30 @@ internal static class ChainRunConditionRules
     internal const string RunConditionMismatchReason = "Rule RunCondition did not match!";
 
     /// <summary>
+    /// The skip-reason detail written when a child gated by <see cref="RunCondition.OnDecision"/> was skipped because
+    /// its parent decider did not select its declared decision path (or did not succeed).
+    /// </summary>
+    internal const string DecisionPathNotSelectedReason = "Decision path was not selected.";
+
+    /// <summary>
+    /// The cascade skip-reason detail written on descendants of a rejected decision path.
+    /// </summary>
+    internal const string DecisionDescendantSkippedReason =
+        "Ancestor job was skipped because its decision path was not selected.";
+
+    /// <summary>
+    /// The cascade skip-reason detail written on descendants of a job whose parent's run condition did not match.
+    /// </summary>
+    internal const string AncestorSkippedReason =
+        "Ancestor job was skipped after its parent's run condition did not match.";
+
+    /// <summary>
+    /// The skip-reason detail written when the bounded sweep finishes an interrupted skip cascade whose parent was
+    /// already <see cref="JobStatus.Skipped"/>.
+    /// </summary>
+    internal const string InterruptedCascadeSkippedReason = "Ancestor job was skipped.";
+
+    /// <summary>
     /// The terminal states a running/succeeded/failed/cancelled/skipped job can settle into; a
     /// non-terminal parent is never a gate target.
     /// </summary>
@@ -51,14 +75,20 @@ internal static class ChainRunConditionRules
                 or RunCondition.OnFailure
                 or RunCondition.OnCancelled
                 or RunCondition.OnFailureOrCancelled
-                or RunCondition.OnAnyCompletedStatus;
+                or RunCondition.OnAnyCompletedStatus
+                or RunCondition.OnDecision;
 
     /// <summary>
     /// Whether a parent that reached <paramref name="parentStatus"/> satisfies the child's
     /// <paramref name="runCondition"/> — the terminal arms of the executor's <c>_ShouldRunChild</c>. Only
     /// meaningful when <paramref name="parentStatus"/> is terminal.
     /// </summary>
-    public static bool ParentTerminalMatches(RunCondition? runCondition, JobStatus parentStatus) =>
+    public static bool ParentTerminalMatches(
+        RunCondition? runCondition,
+        JobStatus parentStatus,
+        string? parentSelectedDecisionPath = null,
+        string? childDecisionPath = null
+    ) =>
         runCondition switch
         {
             RunCondition.OnSuccess => parentStatus is JobStatus.Succeeded or JobStatus.DueDone,
@@ -70,6 +100,72 @@ internal static class ChainRunConditionRules
                     or JobStatus.DueDone
                     or JobStatus.Failed
                     or JobStatus.Cancelled,
+            RunCondition.OnDecision => parentStatus is JobStatus.Succeeded or JobStatus.DueDone
+                && parentSelectedDecisionPath is not null
+                && childDecisionPath is not null
+                && string.Equals(parentSelectedDecisionPath, childDecisionPath, StringComparison.Ordinal),
             _ => false,
         };
+
+    /// <summary>
+    /// Validates workflow step and decision metadata on a node before persistence. Shared across manager enqueue and
+    /// persistence providers so direct provider writes enforce the exact same invariants as scheduler enqueues.
+    /// </summary>
+    public static void ValidateWorkflowStepMetadata(
+        string function,
+        string? stepName,
+        string? resultName,
+        string? resultVersion,
+        string? selectedDecisionPath,
+        string? decisionPath,
+        string[]? declaredDecisionPaths,
+        Func<string, Exception> createError
+    )
+    {
+        if (stepName is not null)
+        {
+            JobContract.ValidateName(stepName);
+        }
+
+        if ((resultName is null) != (resultVersion is null))
+        {
+            throw createError($"Workflow step '{function}' must specify both ResultName and ResultVersion or neither.");
+        }
+
+        if (resultName is not null)
+        {
+            JobContract.ValidateName(resultName);
+            JobContract.ValidateVersion(resultVersion!);
+        }
+
+        if (selectedDecisionPath is not null)
+        {
+            throw createError($"Workflow step '{function}' cannot supply SelectedDecisionPath at enqueue.");
+        }
+
+        if (decisionPath is not null)
+        {
+            JobContract.ValidateName(decisionPath);
+        }
+
+        if (declaredDecisionPaths is null)
+        {
+            return;
+        }
+
+        if (declaredDecisionPaths.Length == 0)
+        {
+            throw createError($"Workflow decider '{function}' must declare at least one decision path.");
+        }
+
+        var seenPaths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in declaredDecisionPaths)
+        {
+            var validated = JobContract.ValidateName(path);
+            if (!seenPaths.Add(validated))
+            {
+                throw createError($"Workflow decider '{function}' declares duplicate decision path '{validated}'.");
+            }
+        }
+    }
 }

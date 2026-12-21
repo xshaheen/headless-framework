@@ -276,4 +276,9 @@ internal interface IInternalJobManager
         JobExecutionState[] context,
         CancellationToken cancellationToken = default
     );
+
+    /// <summary>
+    /// Bounded sweep finishing skip cascades interrupted by a crash, returning the number of rows skipped.
+    /// </summary>
+    Task<int> FinishInterruptedSkipCascadesAsync(CancellationToken cancellationToken = default);
 }

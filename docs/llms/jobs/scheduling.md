@@ -302,6 +302,60 @@ public sealed class ChargeCardJob : IJob<ChargeCardArgs>
 - **Strict-predecessor reads.** `context.GetStepResultAsync(key, ct)` returns `JobStepResult<T>` (`Availability`: `Missing`, `Incompatible`, or `Available`; `Value`; `Status`; `TryGetValue`). Unknown names, cross-tenant lookups, self reads, and non-predecessor reads return `Missing` with `Status == null`. A stored JSON `null` returns `Available` with `Value == null`. Version mismatches return `Incompatible` without deserializing.
 - **Checkpoints on any job.** `GetCheckpointAsync(key, ct)` returns `JobValue<T>` (`Availability`, `Value`, `SavedAt`, `TryGetValue`), and `SaveCheckpointAsync(key, value, ct)` writes in its own generation-fenced transaction (serialized per attempt; stale captured contexts throw). Checkpoints work on standalone time jobs, workflow steps, and cron occurrences, survive retry, reclaim, and requeue, and clear atomically on success, owner deletion, keyed supersede, or an in-place update that changes `Function`, `ContractVersion`, or `Request`. Up to 32 checkpoint keys are stored per row.
 
+#### Decider steps
+
+Use `Decide(...)` on a workflow node to choose one exclusive continuation path at run time. Declare each path once as a `JobDecisionPath` (validated by `JobContract.ValidateName`, ordinal equality, no implicit string conversion) and share those constants between the workflow builder and the decider handler.
+
+```csharp
+using Headless.Jobs;
+
+public sealed record ScoreRiskArgs(string OrderId);
+public sealed record HoldForReviewArgs(string OrderId);
+
+public static class OrderDecisionPaths
+{
+    public static readonly JobDecisionPath Approve = new("approve");
+    public static readonly JobDecisionPath Review = new("review");
+    public static readonly JobDecisionPath SkipFulfilment = new("skip-fulfilment");
+}
+
+[Job("orders.score-risk")]
+public sealed class ScoreRiskJob : IJob<ScoreRiskArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<ScoreRiskArgs> context, CancellationToken ct)
+    {
+        context.Decide(OrderDecisionPaths.Approve);
+        return ValueTask.CompletedTask;
+    }
+}
+
+public static class RiskWorkflowFactory
+{
+    public static JobWorkflow Build(string orderId)
+    {
+        var workflow = JobWorkflow.Named("order-risk").Start(new ScoreRiskArgs(orderId));
+        workflow
+            .Root.Decide(paths =>
+            {
+                paths
+                    .Path(
+                        OrderDecisionPaths.Approve,
+                        path => path.Then(new ChargeCard(orderId)).Then(new ShipOrder(orderId))
+                    )
+                    .Path(OrderDecisionPaths.Review, path => path.Then(new HoldForReviewArgs(orderId)))
+                    .Path(OrderDecisionPaths.SkipFulfilment); // empty path: valid terminal choice
+            })
+            .Catch(new CancelOrder(orderId)); // Decide returns the decider node, so Catch can still follow
+
+        return workflow.Build();
+    }
+}
+```
+
+- **Exclusive paths, no merge, no implicit default.** `Decide(...)` occupies the node's success edge (mutually exclusive with `Then` and `FanOut`) and returns the decider node so `Catch(...)` can still follow. Each `Path(path, configure)` takes a `JobDecisionPathBuilder` whose `Then` overloads mirror `JobWorkflowNodeBuilder` (timed `DateTimeOffset` overloads included); the first `Then` is the path root. `Path(path)` with no callback declares an empty path.
+- **Build-time and runtime validation.** `Decide(...)` and `Path(...)` immediately reject empty `Decide(...)` blocks, duplicate path names (empty paths included), invalid path names, and callbacks that add no step; `Build()` validates the completed workflow graph. `EnqueueAsync` enforces `SchedulerOptionsBuilder.MaxDecisionPaths` (default 64) per decider. At run time, `context.Decide(path)` requires a forward workflow step on a decider node; choosing an undeclared path, choosing a second conflicting path, or finishing `Succeeded`/`DueDone` without calling `Decide(...)` (including via `TerminateExecutionException`) records a non-retryable fatal verdict (`JobFailureFingerprints.InvalidDecision`). Repeating the same choice in one attempt is idempotent.
+- **Durable pruning.** When a decider succeeds, `SelectedDecisionPath` is persisted atomically with its `Succeeded`/`DueDone` status. Every unselected path root and all of its descendants (joins included) are durably marked `Skipped` with persisted skip reasons without invoking any handler. A bounded sweep finishes any skip cascade interrupted by a worker crash.
+
 #### Fan out and join
 
 Run steps in parallel after one node succeeds, then continue once they all end. `FanOut(...)` adds the parallel branches, and `Join(...)` adds the step that runs after them. Pass a `JobStepKey<T>` to `FanOut(key, branches => ...)` to bind one output contract to every branch; branch labels (`b => b.Named("...")`) stay independent of the group key. A fan-out without a join throws `InvalidOperationException` at `Build()`.

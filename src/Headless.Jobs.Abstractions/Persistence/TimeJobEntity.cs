@@ -29,6 +29,7 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
         var clone = (TTicker)MemberwiseClone();
         clone.Request = Request?.ToArray();
         clone.RetryIntervals = RetryIntervals?.ToArray();
+        clone.DeclaredDecisionPaths = DeclaredDecisionPaths?.ToArray();
         clone.Children = [.. Children];
         return clone;
     }
@@ -199,4 +200,25 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// </summary>
     /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
     public virtual string? ResultVersion { get; set; }
+
+    /// <summary>
+    /// Declared decision path name when this row is the root of a decision path (gated by
+    /// <see cref="RunCondition.OnDecision"/>), or <see langword="null"/> otherwise. Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? DecisionPath { get; set; }
+
+    /// <summary>
+    /// Frozen declared decision path names (empty paths included) when this row is a decider step, or
+    /// <see langword="null"/> otherwise. Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string[]? DeclaredDecisionPaths { get; set; }
+
+    /// <summary>
+    /// Decision path name recorded when this decider step reached <see cref="JobStatus.Succeeded"/> or
+    /// <see cref="JobStatus.DueDone"/>, or <see langword="null"/> otherwise. Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can write and copy the column.</remarks>
+    public virtual string? SelectedDecisionPath { get; set; }
 }

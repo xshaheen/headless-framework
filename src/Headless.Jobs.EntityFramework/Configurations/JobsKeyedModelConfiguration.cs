@@ -102,7 +102,44 @@ internal static class JobsKeyedModelConfiguration
             .GetService<IRelationalTypeMappingSource>()
             .FindMapping(typeof(bool))!
             .GenerateSqlLiteral(value: true);
-        Configure(builder.Entity<TTimeJob>(), JobsStorageNaming.StyleOf(context), sql.DelimitIdentifier, trueLiteral);
+        var entity = builder.Entity<TTimeJob>();
+
+        // Consumer-managed models (IgnoreModelCustomizer) may configure TimeJobEntity without passing
+        // contractCollation; apply ordinal collation on workflow decision columns when unset, and reject an explicit
+        // incompatible collation so OnDecision SQL comparisons on SQL Server stay case-sensitive and never route to a
+        // rejected path.
+        if (JobsContractCollation.TryResolve(context.Database.ProviderName) is { } contractCollation)
+        {
+            foreach (
+                var propertyName in new[]
+                {
+                    nameof(TimeJobEntity.DecisionPath),
+                    nameof(TimeJobEntity.SelectedDecisionPath),
+                }
+            )
+            {
+                if (entity.Metadata.FindProperty(propertyName) is not { } property)
+                {
+                    continue;
+                }
+
+                var existingCollation = property.GetCollation();
+                if (existingCollation is null)
+                {
+                    property.SetCollation(contractCollation);
+                }
+                else if (!string.Equals(existingCollation, contractCollation, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"Workflow decision columns require explicit ordinal collation '{contractCollation}' for "
+                            + $"{typeof(TTimeJob).Name}.{propertyName}, but '{existingCollation}' was configured. "
+                            + "Remove the overriding collation or configure the required ordinal collation."
+                    );
+                }
+            }
+        }
+
+        Configure(entity, JobsStorageNaming.StyleOf(context), sql.DelimitIdentifier, trueLiteral);
     }
 
     internal static void Configure<TTimeJob>(
@@ -153,6 +190,15 @@ internal static class JobsKeyedModelConfiguration
             .HasIndex(nameof(TimeJobEntity.WorkflowId), nameof(TimeJobEntity.ResultName))
             .HasFilter($"{workflow} IS NOT NULL AND {resultName} IS NOT NULL")
             .HasDatabaseName(WorkflowResultNameIndexName(style, tableName));
+        // Interrupted skip-cascade probes look for Idle child rows whose parent is Skipped. Filtering to Idle child
+        // rows keeps the periodic probe bounded to the active backlog instead of scanning finished history. Pass a
+        // stable model index name (distinct from the database name) so EF adds this beside the unnamed ParentId FK
+        // index and overwrites its filter/database name when JobsModelCustomizer runs after consumer ToTable/HasColumnName
+        // renames.
+        builder
+            .HasIndex([nameof(TimeJobEntity.ParentId)], "IX_TimeJobs_ParentId_Idle")
+            .HasFilter($"{column(nameof(TimeJobEntity.Status))} = '{nameof(JobStatus.Idle)}' AND {parent} IS NOT NULL")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "ParentId", "Idle"));
         var tenantFilter = $"{key} IS NOT NULL AND {tenant} IS NOT NULL";
         var systemFilter = $"{key} IS NOT NULL AND {tenant} IS NULL";
         builder

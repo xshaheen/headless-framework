@@ -186,6 +186,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             if (_TryEnterStrandedSweep())
             {
                 await persistenceProvider.SkipStrandedTimedChildrenAsync(cancellationToken).ConfigureAwait(false);
+                await persistenceProvider
+                    .FinishInterruptedSkipCascadesAsync(_InterruptedCascadeBatchSize, cancellationToken)
+                    .ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -374,6 +377,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             StepName = timeJob.StepName,
             ResultName = timeJob.ResultName,
             ResultVersion = timeJob.ResultVersion,
+            DecisionPath = timeJob.DecisionPath,
+            DeclaredDecisionPaths = timeJob.DeclaredDecisionPaths,
+            SelectedDecisionPath = timeJob.SelectedDecisionPath,
             ExecutionTime = timeJob.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
             ClaimOwner = timeJob.Lease.Holder,
             ClaimGeneration = timeJob.Lease.Generation,
@@ -414,6 +420,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             StepName = child.StepName,
             ResultName = child.ResultName,
             ResultVersion = child.ResultVersion,
+            DecisionPath = child.DecisionPath,
+            DeclaredDecisionPaths = child.DeclaredDecisionPaths,
+            SelectedDecisionPath = child.SelectedDecisionPath,
             RunCondition = child.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,
             ClaimGeneration = child.Lease.Generation,
@@ -1755,49 +1764,129 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         return true;
     }
 
+    private const int _InterruptedCascadeBatchSize = 100;
+
     public async Task UpdateSkipTimeJobsWithUnifiedContextAsync(
         JobExecutionState[] resources,
         CancellationToken cancellationToken = default
     )
     {
         var now = timeProvider.GetUtcNow();
-        var skippedResources = await _ApplyUnifiedContextAsync(
-                resources,
-                claimOwner =>
-                    new JobExecutionState { FunctionName = string.Empty, ClaimOwner = claimOwner }
-                        .SetProperty(x => x.Status, JobStatus.Skipped)
-                        .SetProperty(x => x.ExecutedAt, now)
-                        .SetProperty(x => x.ExceptionDetails, ChainRunConditionRules.RunConditionMismatchReason),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        List<JobExecutionState> skippedResources = [];
 
-        foreach (var resource in skippedResources)
+        try
         {
-            resource.ExecutedAt = now;
-            resource.Status = JobStatus.Skipped;
-            resource.ExceptionDetails = ChainRunConditionRules.RunConditionMismatchReason;
-            _NotifyStateChanged(
-                resource.JobId,
-                resource.Type,
-                JobStatus.Skipped,
-                resource.ParentId,
-                resource.FunctionName,
-                resource.RetryCount,
-                resource.ExceptionDetails
-            );
-            if (resource.Type == JobType.TimeJob)
+            foreach (
+                var reasonGroup in resources.GroupBy(
+                    static r =>
+                        string.IsNullOrEmpty(r.ExceptionDetails)
+                            ? ChainRunConditionRules.RunConditionMismatchReason
+                            : r.ExceptionDetails,
+                    StringComparer.Ordinal
+                )
+            )
             {
-                await notificationHubSender.UpdateTimeJobFromExecutionState<TTimeJob>(resource).ConfigureAwait(false);
-            }
-            else
-            {
-                await notificationHubSender
-                    .UpdateCronOccurrenceFromExecutionState<TCronJob>(resource)
+                var reason = reasonGroup.Key;
+                var groupSkipped = await _ApplyUnifiedContextAsync(
+                        [.. reasonGroup],
+                        claimOwner =>
+                            new JobExecutionState { FunctionName = string.Empty, ClaimOwner = claimOwner }
+                                .SetProperty(x => x.Status, JobStatus.Skipped)
+                                .SetProperty(x => x.ExecutedAt, now)
+                                .SetProperty(x => x.ExceptionDetails, reason),
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
+
+                foreach (var resource in groupSkipped)
+                {
+                    resource.ExecutedAt = now;
+                    resource.Status = JobStatus.Skipped;
+                    resource.ExceptionDetails = reason;
+                    skippedResources.Add(resource);
+                }
+            }
+
+            // Durably prune any unhydrated descendants (for example timed steps, fan-out branches, joins, or nested
+            // deciders beneath an untimed rejected path root) right after skipping the in-tree roots. Failures here are
+            // non-fatal: FinishInterruptedSkipCascadesAsync recovers any unhydrated descendants on the safety-net sweep,
+            // and already-committed skip notifications and selected-path release must still proceed.
+            if (skippedResources.Count > 0)
+            {
+                foreach (
+                    var cascadeGroup in skippedResources.GroupBy(
+                        static r =>
+                            string.Equals(
+                                r.ExceptionDetails,
+                                ChainRunConditionRules.DecisionPathNotSelectedReason,
+                                StringComparison.Ordinal
+                            )
+                            || string.Equals(
+                                r.ExceptionDetails,
+                                ChainRunConditionRules.DecisionDescendantSkippedReason,
+                                StringComparison.Ordinal
+                            )
+                                ? ChainRunConditionRules.DecisionDescendantSkippedReason
+                                : ChainRunConditionRules.AncestorSkippedReason,
+                        StringComparer.Ordinal
+                    )
+                )
+                {
+                    var skippedParentIds = cascadeGroup
+                        .Where(static r => r.Type == JobType.TimeJob)
+                        .Select(static r => r.JobId)
+                        .ToArray();
+                    if (skippedParentIds.Length > 0)
+                    {
+                        try
+                        {
+                            await persistenceProvider
+                                .CascadeSkipDescendantsAsync(skippedParentIds, cascadeGroup.Key, cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.LogInterruptedSkipCascadeFailed(ex, skippedParentIds.Length);
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var resource in skippedResources)
+            {
+                _NotifyStateChanged(
+                    resource.JobId,
+                    resource.Type,
+                    JobStatus.Skipped,
+                    resource.ParentId,
+                    resource.FunctionName,
+                    resource.RetryCount,
+                    resource.ExceptionDetails
+                );
+                if (resource.Type == JobType.TimeJob)
+                {
+                    await notificationHubSender
+                        .UpdateTimeJobFromExecutionState<TTimeJob>(resource)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    await notificationHubSender
+                        .UpdateCronOccurrenceFromExecutionState<TCronJob>(resource)
+                        .ConfigureAwait(false);
+                }
             }
         }
     }
+
+    public Task<int> FinishInterruptedSkipCascadesAsync(CancellationToken cancellationToken = default) =>
+        persistenceProvider.FinishInterruptedSkipCascadesAsync(_InterruptedCascadeBatchSize, cancellationToken);
 
     // Applies one shared state to many rows and returns the resources whose rows took it, in input order. The
     // providers fence each row's write on the generation its claim holds, and the state carries the claim owner, so
@@ -2402,6 +2491,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         try
         {
             await _ReconcileAllTerminalTimedChildrenAsync(cancellationToken).ConfigureAwait(false);
+            await FinishInterruptedSkipCascadesAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -2772,5 +2862,16 @@ internal static partial class InternalJobsManagerLog
         string observerType,
         Guid jobId,
         JobStatus status
+    );
+
+    [LoggerMessage(
+        EventId = 3244,
+        Level = LogLevel.Warning,
+        Message = "Failed to cascade-skip descendants for {ParentCount} skipped time job(s); the interrupted-cascade safety-net sweep will finish pruning."
+    )]
+    internal static partial void LogInterruptedSkipCascadeFailed(
+        this ILogger logger,
+        Exception exception,
+        int parentCount
     );
 }

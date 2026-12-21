@@ -770,6 +770,8 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             + AcquirePredicateSql.Build(mapping.Status, mapping.Lease)
             + $" AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= {SqlDialectTokens.Now} + INTERVAL '{_DueSlackSeconds} second')"
             + " "
+            + TimedChildGateSql.Build(mapping)
+            + " "
             + JoinGroupGateSql.Build(mapping, "")
             + " "
             + WorkflowCompletionGateSql.Build(mapping, "");

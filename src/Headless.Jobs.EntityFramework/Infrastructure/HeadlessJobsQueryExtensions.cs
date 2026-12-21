@@ -234,13 +234,14 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(e =>
             e.ParentId == null
-            || e.ExecutionTime == null
+            || (e.ExecutionTime == null && e.RunCondition != RunCondition.OnDecision)
             || (
                 e.RunCondition != RunCondition.OnSuccess
                 && e.RunCondition != RunCondition.OnFailure
                 && e.RunCondition != RunCondition.OnCancelled
                 && e.RunCondition != RunCondition.OnFailureOrCancelled
                 && e.RunCondition != RunCondition.OnAnyCompletedStatus
+                && e.RunCondition != RunCondition.OnDecision
             )
             || allJobs.Any(parent =>
                 parent.Id == e.ParentId
@@ -263,6 +264,13 @@ public static class HeadlessJobsQueryExtensions
                             || parent.Status == JobStatus.Failed
                             || parent.Status == JobStatus.Cancelled
                         )
+                    )
+                    || (
+                        e.RunCondition == RunCondition.OnDecision
+                        && e.DecisionPath != null
+                        && parent.SelectedDecisionPath != null
+                        && (parent.Status == JobStatus.Succeeded || parent.Status == JobStatus.DueDone)
+                        && parent.SelectedDecisionPath == e.DecisionPath
                     )
                 )
             )
@@ -374,6 +382,13 @@ public static class HeadlessJobsQueryExtensions
                             || parent.Status == JobStatus.Failed
                             || parent.Status == JobStatus.Cancelled
                         )
+                    )
+                    || (
+                        e.RunCondition == RunCondition.OnDecision
+                        && e.DecisionPath != null
+                        && parent.SelectedDecisionPath != null
+                        && (parent.Status == JobStatus.Succeeded || parent.Status == JobStatus.DueDone)
+                        && parent.SelectedDecisionPath == e.DecisionPath
                     )
                 )
             )

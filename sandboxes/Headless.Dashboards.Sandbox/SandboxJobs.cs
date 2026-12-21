@@ -192,11 +192,29 @@ public sealed class TraceFollowUpJob : IJob<TraceFollowUpArgs>
         ValueTask.CompletedTask;
 }
 
-/// <summary>Shared workflow step-result and checkpoint keys demonstrated by the sandbox workflow jobs.</summary>
+/// <summary>Shared workflow step-result, checkpoint, and decision keys demonstrated by the sandbox workflow jobs.</summary>
 public static class SandboxWorkflowKeys
 {
     public static readonly JobStepKey<string> Quote = new("sandbox.quote", "v1");
     public static readonly JobCheckpointKey<int> ProgressCursor = new("sandbox.cursor", "v1");
+    public static readonly JobDecisionPath Approve = new("approve");
+    public static readonly JobDecisionPath Review = new("review");
+}
+
+/// <summary>Input for <see cref="WorkflowRiskDeciderJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order being scored.</param>
+/// <param name="Approve">Whether to select <see cref="SandboxWorkflowKeys.Approve"/> instead of <see cref="SandboxWorkflowKeys.Review"/>.</param>
+public sealed record WorkflowRiskDeciderArgs(int OrderId, bool Approve);
+
+/// <summary>Decider step that routes an order workflow down the approved or manual-review path.</summary>
+[Job(SandboxJobIds.WorkflowRiskDecider)]
+public sealed class WorkflowRiskDeciderJob : IJob<WorkflowRiskDeciderArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<WorkflowRiskDeciderArgs> context, CancellationToken cancellationToken)
+    {
+        context.Decide(context.Request.Approve ? SandboxWorkflowKeys.Approve : SandboxWorkflowKeys.Review);
+        return ValueTask.CompletedTask;
+    }
 }
 
 /// <summary>Input for <see cref="WorkflowQuoteStepJob"/>.</summary>
@@ -255,4 +273,5 @@ public static class SandboxJobIds
     public const string TraceFollowUp = "sandbox.trace-follow-up";
     public const string WorkflowQuoteStep = "sandbox.workflow-quote";
     public const string WorkflowChargeStep = "sandbox.workflow-charge";
+    public const string WorkflowRiskDecider = "sandbox.workflow-risk-decider";
 }

@@ -1,10 +1,16 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
+using System.Data.Common;
 using Headless.Caching;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
+using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 
 #pragma warning disable MA0133 // EF must keep DateTime.UtcNow in expression trees so providers translate the database clock before the DateTimeOffset assignment.
@@ -541,19 +547,23 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         return await write(dbContext, cancellationToken).ConfigureAwait(false) != ClaimedWriteOutcome.Rejected ? 1 : 0;
     }
 
-    public Task<Guid[]> UpdateTimeJobsWithUnifiedContextAsync(
+    public async Task<Guid[]> UpdateTimeJobsWithUnifiedContextAsync(
         FencedRow<Guid>[] rows,
         JobExecutionState functionContext,
         CancellationToken cancellationToken = default
     )
     {
-        return _ApplyClaimedWritesAsync(
-            rows,
-            functionContext,
-            static context => JobsLeaseRows.TimeJobs<TTimeJob>(context),
-            static (context, state) => MappingExtensions.TimeJobWrite<TTimeJob>(context, state),
-            cancellationToken
-        );
+        var updated = await _ApplyClaimedWritesAsync(
+                rows,
+                functionContext,
+                static context => JobsLeaseRows.TimeJobs<TTimeJob>(context),
+                static (context, state) => MappingExtensions.TimeJobWrite<TTimeJob>(context, state),
+                cancellationToken,
+                onApplied: functionContext.Status == JobStatus.Skipped ? OnPrunedRowsSkippedAsync : null
+            )
+            .ConfigureAwait(false);
+
+        return updated;
     }
 
     // #316 claim→start ownership recheck: every unified write is fenced on each row's claim generation. A start
@@ -565,7 +575,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         Func<DbContext, FencedRowTable<Guid>> table,
         Func<DbContext, JobExecutionState, JobsRowSet> render,
         CancellationToken cancellationToken,
-        Func<DbContext, Guid[], CancellationToken, Task<bool>>? startGuard = null
+        Func<DbContext, Guid[], CancellationToken, Task<bool>>? startGuard = null,
+        Func<TDbContext, IReadOnlyCollection<Guid>, CancellationToken, Task>? onApplied = null
     )
     {
         Argument.IsNotNull(rows);
@@ -588,7 +599,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // Key order, so two writers over the same rows lock them in the same order and cannot deadlock.
         var ordered = rows.DistinctBy(x => x.Key).OrderBy(x => x.Key).ToArray();
 
-        if (ordered.Length == 1 && guard is null)
+        if (ordered.Length == 1 && guard is null && onApplied is null)
         {
             // One row needs no shared transaction: the transition commits on its own.
             await using var dbContext = await DbContextFactory
@@ -617,6 +628,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     var context = attempt.DbContext;
                     var descriptor = table(context);
                     var updated = new List<Guid>(ordered.Length);
+                    var freshlyApplied = onApplied is null ? null : new List<Guid>(ordered.Length);
 
                     if (
                         guard is not null
@@ -635,7 +647,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         if (outcome != ClaimedWriteOutcome.Rejected)
                         {
                             updated.Add(row.Key);
+                            if (outcome == ClaimedWriteOutcome.Applied)
+                            {
+                                freshlyApplied?.Add(row.Key);
+                            }
                         }
+                    }
+
+                    if (onApplied is not null && freshlyApplied is { Count: > 0 })
+                    {
+                        await onApplied(context, freshlyApplied, ct).ConfigureAwait(false);
                     }
 
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
@@ -1144,6 +1165,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         .SetProperty(x => x.ExceptionMessage, _ => null)
                         .SetProperty(x => x.FailureFingerprint, _ => null)
                         .SetProperty(x => x.SkippedReason, _ => null)
+                        .SetProperty(x => x.SelectedDecisionPath, _ => null)
                         .EndLease(RowLeaseState.Revoked)
                         .SetProperty(x => x.ExecutedAt, _ => null)
                         .SetProperty(x => x.ElapsedTime, 0L)
@@ -1215,13 +1237,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
     }
 
-    private static Task _ApplyCancelledParentRunConditionsAsync(
+    private Task _ApplyCancelledParentRunConditionsAsync(
         TDbContext dbContext,
         Guid parentId,
         CancellationToken cancellationToken
     ) => _ApplyCancelledParentRunConditionsAsync(dbContext, [parentId], cancellationToken);
 
-    private static async Task _ApplyCancelledParentRunConditionsAsync(
+    private async Task _ApplyCancelledParentRunConditionsAsync(
         TDbContext dbContext,
         Guid[] parentIds,
         CancellationToken cancellationToken
@@ -1278,21 +1300,36 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return;
         }
 
-        await _SkipCancellationBranchAsync(
-                jobs,
+        var skippedCollector = new List<Guid>(rejectedIds.Length);
+        var actualSkipped = await _SkipIdleRowsAsync(
+                dbContext,
                 rejectedIds,
                 "Parent cancellation did not satisfy the job run condition.",
+                RowLeaseState.Revoked,
+                excludeLiveLeases: false,
+                SkipIdleGuardKind.None,
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        await _CascadeSkipSubtreeAsync(
-                jobs,
-                rejectedIds,
-                "Ancestor job was skipped after parent cancellation.",
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        if (actualSkipped.Length > 0)
+        {
+            skippedCollector.AddRange(actualSkipped);
+            await _CascadeSkipSubtreeAsync(
+                    dbContext,
+                    actualSkipped,
+                    "Ancestor job was skipped after parent cancellation.",
+                    excludeUngatedTimed: false,
+                    cancellationToken,
+                    skippedCollector
+                )
+                .ConfigureAwait(false);
+        }
+
+        if (skippedCollector.Count > 0)
+        {
+            await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private const string _EndedOutsideExecutorReason =
@@ -1308,7 +1345,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     // timed-child reconcile releases it when the parent's state matches its run condition and skips its subtree when
     // it does not. A child the gate does not hold (no run condition, or one that runs alongside the parent) would run
     // without waiting, so it is skipped with its subtree, as the executor skips it after a terminal parent.
-    private static async Task _SettleUntimedChildrenOfEndedRowsAsync(TDbContext dbContext, List<Guid> endedIds)
+    private async Task _SettleUntimedChildrenOfEndedRowsAsync(TDbContext dbContext, List<Guid> endedIds)
     {
         if (endedIds.Count == 0)
         {
@@ -1330,6 +1367,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 || x.RunCondition == RunCondition.OnCancelled
                 || x.RunCondition == RunCondition.OnFailureOrCancelled
                 || x.RunCondition == RunCondition.OnAnyCompletedStatus
+                || x.RunCondition == RunCondition.OnDecision
             )
             .ExecuteUpdateAsync(
                 setters =>
@@ -1354,11 +1392,36 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return;
         }
 
-        await _SkipCancellationBranchAsync(jobs, ungatedIds, _EndedOutsideExecutorReason, CancellationToken.None)
+        var skippedCollector = new List<Guid>(ungatedIds.Length);
+        var actualSkipped = await _SkipIdleRowsAsync(
+                dbContext,
+                ungatedIds,
+                _EndedOutsideExecutorReason,
+                RowLeaseState.Revoked,
+                excludeLiveLeases: false,
+                SkipIdleGuardKind.None,
+                CancellationToken.None
+            )
             .ConfigureAwait(false);
 
-        await _CascadeSkipSubtreeAsync(jobs, ungatedIds, _AncestorEndedOutsideExecutorReason, CancellationToken.None)
-            .ConfigureAwait(false);
+        if (actualSkipped.Length > 0)
+        {
+            skippedCollector.AddRange(actualSkipped);
+            await _CascadeSkipSubtreeAsync(
+                    dbContext,
+                    actualSkipped,
+                    _AncestorEndedOutsideExecutorReason,
+                    excludeUngatedTimed: false,
+                    CancellationToken.None,
+                    skippedCollector
+                )
+                .ConfigureAwait(false);
+        }
+
+        if (skippedCollector.Count > 0)
+        {
+            await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, CancellationToken.None).ConfigureAwait(false);
+        }
     }
 
     // Settles any Idle untimed child of an already-terminal parent whose claim lapsed or was released. Once a parent's
@@ -1368,7 +1431,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     // abandoned so the post-reclaim reconcile runs matching children and skips mismatched subtrees; an ungated child
     // is skipped with its subtree. Any child holding a live lease is untouched so its owner's generation fence stays
     // intact, and a never-claimed row (RowLeaseState.Idle, such as a node below MaxChainDepth) is never promoted.
-    private static async Task _SettleStrandedUntimedChildrenAsync(TDbContext dbContext)
+    private async Task _SettleStrandedUntimedChildrenAsync(TDbContext dbContext)
     {
         var jobs = dbContext.Set<TTimeJob>();
         var stranded = jobs.Where(
@@ -1400,6 +1463,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 || x.RunCondition == RunCondition.OnCancelled
                 || x.RunCondition == RunCondition.OnFailureOrCancelled
                 || x.RunCondition == RunCondition.OnAnyCompletedStatus
+                || x.RunCondition == RunCondition.OnDecision
             )
             .ExecuteUpdateAsync(
                 setters =>
@@ -1424,96 +1488,421 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return;
         }
 
-        foreach (var chunk in ungatedIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+        var skippedCollector = new List<Guid>(ungatedIds.Length);
+        var skippedIds = await _SkipIdleRowsAsync(
+                dbContext,
+                ungatedIds,
+                ChainRunConditionRules.RunConditionMismatchReason,
+                RowLeaseState.Abandoned,
+                excludeLiveLeases: true,
+                SkipIdleGuardKind.StrandedUntimedUngated,
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+
+        if (skippedIds.Length > 0)
         {
-            var skipped = await stranded
-                .Where(x =>
-                    ((IEnumerable<Guid>)chunk).Contains(x.Id)
-                    && (x.RunCondition == null || x.RunCondition == RunCondition.InProgress)
+            skippedCollector.AddRange(skippedIds);
+            await _CascadeSkipSubtreeAsync(
+                    dbContext,
+                    skippedIds,
+                    _AncestorSkippedReason,
+                    excludeUngatedTimed: false,
+                    CancellationToken.None,
+                    skippedCollector
                 )
+                .ConfigureAwait(false);
+        }
+
+        if (skippedCollector.Count > 0)
+        {
+            await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Test seam invoked whenever pruned workflow rows transition to <see cref="JobStatus.Skipped"/> inside the
+    /// pruning transaction. Null in production.
+    /// </summary>
+    internal Func<IReadOnlyCollection<Guid>, CancellationToken, Task>? OnPrunedRowsSkipped { get; set; }
+
+    /// <summary>
+    /// Extension hook invoked inside the pruning transaction right after rejected workflow rows transition to
+    /// <see cref="JobStatus.Skipped"/>. Waits and signal-key closure will attach here to close reserved signal keys
+    /// atomically with the prune.
+    /// </summary>
+    protected virtual Task OnPrunedRowsSkippedAsync(
+        TDbContext dbContext,
+        IReadOnlyCollection<Guid> skippedJobIds,
+        CancellationToken cancellationToken
+    )
+    {
+        return OnPrunedRowsSkipped is { } hook && skippedJobIds.Count > 0
+            ? hook(skippedJobIds, cancellationToken)
+            : Task.CompletedTask;
+    }
+
+    // Cascades the Idle-only skip from a set of already-skipped root ids down through their whole subtree, frontier by
+    // frontier, tagging each descendant with <paramref name="reason"/>. The root ids themselves are skipped by the
+    // caller before invoking this. Returns the number of rows skipped in the cascade and records only the exact ids
+    // transitioned when a collector is provided.
+    private static async Task<int> _CascadeSkipSubtreeAsync(
+        TDbContext dbContext,
+        Guid[] rootIds,
+        string reason,
+        bool excludeUngatedTimed,
+        CancellationToken cancellationToken,
+        List<Guid>? skippedCollector = null
+    )
+    {
+        var jobs = dbContext.Set<TTimeJob>();
+        var skipped = 0;
+        var frontier = rootIds;
+
+        while (frontier.Length != 0)
+        {
+            var nextFrontier = new List<Guid>();
+            foreach (var parentChunk in frontier.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+            {
+                IQueryable<TTimeJob> query = jobs.AsNoTracking()
+                    .Where(x => x.ParentId != null && ((IEnumerable<Guid>)parentChunk).Contains(x.ParentId.Value))
+                    .Where(x => x.Status == JobStatus.Idle);
+
+                if (excludeUngatedTimed)
+                {
+                    query = query.Where(x =>
+                        x.ExecutionTime == null || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress)
+                    );
+                }
+
+                var childIds = await query.Select(x => x.Id).ToArrayAsync(cancellationToken).ConfigureAwait(false);
+                if (childIds.Length > 0)
+                {
+                    nextFrontier.AddRange(childIds);
+                }
+            }
+
+            if (nextFrontier.Count == 0)
+            {
+                break;
+            }
+
+            var actualSkipped = await _SkipIdleRowsAsync(
+                    dbContext,
+                    [.. nextFrontier],
+                    reason,
+                    RowLeaseState.Revoked,
+                    excludeLiveLeases: false,
+                    excludeUngatedTimed
+                        ? SkipIdleGuardKind.SkippedParentGatedOrUntimedDescendant
+                        : SkipIdleGuardKind.SkippedParentDescendant,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            skipped += actualSkipped.Length;
+            if (skippedCollector is not null && actualSkipped.Length > 0)
+            {
+                skippedCollector.AddRange(actualSkipped);
+            }
+
+            frontier = actualSkipped;
+        }
+
+        return skipped;
+    }
+
+    private enum SkipIdleGuardKind
+    {
+        None = 0,
+        StrandedUntimedUngated = 1,
+        SkippedParentDescendant = 2,
+        SkippedParentGatedOrUntimedDescendant = 3,
+    }
+
+    // Transitions Idle rows in <paramref name="jobIds"/> to Skipped in bounded chunks and returns only the exact IDs
+    // transitioned by THIS statement (via PostgreSQL/SQLite RETURNING, SQL Server OUTPUT INSERTED, or exact single-row
+    // conditional updates on other portable dialects), re-evaluating <paramref name="guardKind"/> atomically in the
+    // UPDATE WHERE clause so concurrent reschedules or reparenting commits cannot be discarded by stale candidate IDs.
+    private static async Task<Guid[]> _SkipIdleRowsAsync(
+        TDbContext dbContext,
+        Guid[] jobIds,
+        string reason,
+        RowLeaseState endLeaseState,
+        bool excludeLiveLeases,
+        SkipIdleGuardKind guardKind,
+        CancellationToken cancellationToken
+    )
+    {
+        if (jobIds.Length == 0)
+        {
+            return [];
+        }
+
+        var provider = dbContext.Database.ProviderName;
+        if (
+            string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
+            || string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal)
+            || string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal)
+        )
+        {
+            return await _SkipIdleRowsReturningAsync(
+                    dbContext,
+                    provider!,
+                    jobIds,
+                    reason,
+                    endLeaseState,
+                    excludeLiveLeases,
+                    guardKind,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        // Portable fallback for any other EF provider: single-row conditional updates guarantee exact moved IDs and
+        // recheck the same eligibility predicate at write time.
+        var jobs = dbContext.Set<TTimeJob>();
+        var movedIds = new List<Guid>(jobIds.Length);
+        foreach (var id in jobIds)
+        {
+            IQueryable<TTimeJob> query = jobs.Where(x => x.Id == id && x.Status == JobStatus.Idle);
+            if (excludeLiveLeases)
+            {
+                query = query.Where(JobsLeaseExpressions.Expand<TTimeJob>(x => !JobsLeaseExpressions.IsLive(x.Lease)));
+            }
+
+            query = guardKind switch
+            {
+                SkipIdleGuardKind.StrandedUntimedUngated => query.Where(x =>
+                    x.ExecutionTime == null
+                    && x.ParentId != null
+                    && x.Lease.State != RowLeaseState.Idle
+                    && (x.RunCondition == null || x.RunCondition == RunCondition.InProgress)
+                    && jobs.Any(parent =>
+                        parent.Id == x.ParentId
+                        && (
+                            parent.Status == JobStatus.Succeeded
+                            || parent.Status == JobStatus.DueDone
+                            || parent.Status == JobStatus.Failed
+                            || parent.Status == JobStatus.Cancelled
+                            || parent.Status == JobStatus.Skipped
+                        )
+                    )
+                ),
+                SkipIdleGuardKind.SkippedParentDescendant => query.Where(x =>
+                    x.ParentId != null
+                    && jobs.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped)
+                ),
+                SkipIdleGuardKind.SkippedParentGatedOrUntimedDescendant => query.Where(x =>
+                    x.ParentId != null
+                    && (
+                        x.ExecutionTime == null || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress)
+                    )
+                    && jobs.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped)
+                ),
+                _ => query,
+            };
+
+            var moved = await query
                 .ExecuteUpdateAsync(
                     setters =>
                         setters
                             .SetChangedAt()
                             .SetProperty(x => x.Status, JobStatus.Skipped)
                             .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
-                            .EndLease(RowLeaseState.Abandoned)
-                            .SetProperty(x => x.SkippedReason, ChainRunConditionRules.RunConditionMismatchReason)
+                            .EndLease(endLeaseState)
+                            .SetProperty(x => x.SkippedReason, reason)
                             .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
-                    CancellationToken.None
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
 
-            if (skipped > 0)
+            if (moved == 1)
             {
-                var skippedIds =
-                    skipped == chunk.Length
-                        ? chunk
-                        : await jobs.AsNoTracking()
-                            .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id) && x.Status == JobStatus.Skipped)
-                            .Select(x => x.Id)
-                            .ToArrayAsync(CancellationToken.None)
-                            .ConfigureAwait(false);
-
-                if (skippedIds.Length > 0)
-                {
-                    await _CascadeSkipSubtreeAsync(jobs, skippedIds, _AncestorSkippedReason, CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
+                movedIds.Add(id);
             }
         }
+
+        return [.. movedIds];
     }
 
-    // Cascades the Idle-only skip from a set of already-skipped root ids down through their whole subtree, frontier by
-    // frontier, tagging each descendant with <paramref name="reason"/>. The root ids themselves are skipped by the
-    // caller before invoking this. Returns the number of rows skipped in the cascade.
-    private static async Task<int> _CascadeSkipSubtreeAsync(
-        DbSet<TTimeJob> jobs,
-        Guid[] rootIds,
+    private static string _BuildSkipIdleGuardSql(TimeJobRelationalMapping mapping, SkipIdleGuardKind guardKind)
+    {
+        if (guardKind == SkipIdleGuardKind.None)
+        {
+            return string.Empty;
+        }
+
+        var outerIdentifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            TimedChildGateSql.UnquoteIdentifier(mapping.ParentId),
+        };
+        var parentIdAlias = TimedChildGateSql.UniqueAlias("skip_parent_id", outerIdentifiers);
+        var parentStatusAlias = TimedChildGateSql.UniqueAlias("skip_parent_status", outerIdentifiers);
+
+        string parentStatusIn(string statuses) =>
+            $"EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {parentIdAlias}, {mapping.Status} AS {parentStatusAlias} FROM {mapping.Table}) AS skip_parent WHERE skip_parent.{parentIdAlias} = {mapping.ParentId} AND skip_parent.{parentStatusAlias} IN ({statuses}))";
+
+        const string inProgress = nameof(RunCondition.InProgress);
+        const string succeeded = nameof(JobStatus.Succeeded);
+        const string dueDone = nameof(JobStatus.DueDone);
+        const string failed = nameof(JobStatus.Failed);
+        const string cancelled = nameof(JobStatus.Cancelled);
+        const string skipped = nameof(JobStatus.Skipped);
+        var idleLeaseState = ((int)RowLeaseState.Idle).ToString(CultureInfo.InvariantCulture);
+
+        return guardKind switch
+        {
+            SkipIdleGuardKind.StrandedUntimedUngated => $" AND {mapping.ExecutionTime} IS NULL"
+                + $" AND {mapping.ParentId} IS NOT NULL"
+                + $" AND {mapping.Lease.State} <> {idleLeaseState}"
+                + $" AND ({mapping.RunCondition} IS NULL OR {mapping.RunCondition} = '{inProgress}')"
+                + $" AND {parentStatusIn($"'{succeeded}', '{dueDone}', '{failed}', '{cancelled}', '{skipped}'")}",
+            SkipIdleGuardKind.SkippedParentDescendant => $" AND {mapping.ParentId} IS NOT NULL"
+                + $" AND {parentStatusIn($"'{skipped}'")}",
+            SkipIdleGuardKind.SkippedParentGatedOrUntimedDescendant => $" AND {mapping.ParentId} IS NOT NULL"
+                + $" AND ({mapping.ExecutionTime} IS NULL OR ({mapping.RunCondition} IS NOT NULL AND {mapping.RunCondition} <> '{inProgress}'))"
+                + $" AND {parentStatusIn($"'{skipped}'")}",
+            _ => string.Empty,
+        };
+    }
+
+    private static async Task<Guid[]> _SkipIdleRowsReturningAsync(
+        TDbContext dbContext,
+        string provider,
+        Guid[] jobIds,
         string reason,
+        RowLeaseState endLeaseState,
+        bool excludeLiveLeases,
+        SkipIdleGuardKind guardKind,
         CancellationToken cancellationToken
     )
     {
-        var skipped = 0;
-        var frontier = rootIds;
+        var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        var entity = dbContext.Model.FindEntityType(typeof(TTimeJob))!;
+        var tableName = entity.GetTableName()!;
+        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
+        var sqlHelper = dbContext.GetService<ISqlGenerationHelper>();
+        var idTypeMapping = entity.FindProperty(nameof(TimeJobEntity.Id))!.GetRelationalTypeMapping()!;
+        var executedAt = sqlHelper.DelimitIdentifier(
+            entity.FindProperty(nameof(TimeJobEntity.ExecutedAt))!.GetColumnName(store)!
+        );
+        var skippedReason = sqlHelper.DelimitIdentifier(
+            entity.FindProperty(nameof(TimeJobEntity.SkippedReason))!.GetColumnName(store)!
+        );
 
-        while (frontier.Length != 0)
+        var isPostgres = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal);
+        var isSqlite = string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal);
+        var activeState = ((int)RowLeaseState.Active).ToString(CultureInfo.InvariantCulture);
+        var guardSql = _BuildSkipIdleGuardSql(mapping, guardKind);
+        var connection = JobsLeaseRows.Connection(dbContext);
+        var transaction = JobsLeaseRows.Transaction(dbContext);
+        var movedIds = new List<Guid>(jobIds.Length);
+
+        foreach (var chunk in jobIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
         {
-            var parentIds = frontier;
-            frontier = await jobs.AsNoTracking()
-                .Where(x => x.ParentId != null && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value))
-                .Where(x => x.Status == JobStatus.Idle)
-                .Select(x => x.Id)
-                .ToArrayAsync(cancellationToken)
-                .ConfigureAwait(false);
-            if (frontier.Length != 0)
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+
+            var paramNames = new string[chunk.Length];
+            for (var i = 0; i < chunk.Length; i++)
             {
-                skipped += await _SkipCancellationBranchAsync(jobs, frontier, reason, cancellationToken)
-                    .ConfigureAwait(false);
+                var paramName = string.Create(CultureInfo.InvariantCulture, $"@p{i}");
+                paramNames[i] = paramName;
+                command.Parameters.Add(idTypeMapping.CreateParameter(command, paramName, chunk[i]));
+            }
+
+            var reasonParam = command.CreateParameter();
+            reasonParam.ParameterName = "@reason";
+            reasonParam.DbType = DbType.String;
+            reasonParam.Value = reason;
+            command.Parameters.Add(reasonParam);
+
+            var leaseParam = command.CreateParameter();
+            leaseParam.ParameterName = "@endLeaseState";
+            leaseParam.DbType = DbType.Int32;
+            leaseParam.Value = (int)endLeaseState;
+            command.Parameters.Add(leaseParam);
+
+            var idList = string.Join(", ", paramNames);
+            if (isPostgres)
+            {
+                var liveGuard = excludeLiveLeases
+                    ? $" AND NOT ({mapping.Lease.State} = {activeState} AND {mapping.Lease.ExpiresAt} > clock_timestamp())"
+                    : string.Empty;
+#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
+                command.CommandText = $"""
+                    UPDATE {mapping.Table}
+                    SET {mapping.Status} = 'Skipped',
+                        {executedAt} = clock_timestamp(),
+                        {mapping.Lease.State} = CASE WHEN {mapping.Lease.State} = {activeState} THEN @endLeaseState ELSE {mapping.Lease.State} END,
+                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN 0 ELSE {mapping.Lease.TakeoverCount} END,
+                        {skippedReason} = @reason,
+                        {mapping.UpdatedAt} = clock_timestamp(),
+                        {mapping.ChangedAt} = GREATEST(clock_timestamp(), {mapping.ChangedAt} + INTERVAL '1 microsecond')
+                    WHERE {mapping.Id} IN ({idList})
+                      AND {mapping.Status} = 'Idle'{liveGuard}{guardSql}
+                    RETURNING {mapping.Id}
+                    """;
+#pragma warning restore CA2100
+            }
+            else if (isSqlite)
+            {
+                const string sqliteDateTimeOffsetNow = "(strftime('%Y-%m-%d %H:%M:%f', 'now') || '000+00:00')";
+                const string sqliteChangedAtNow = "rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'), '0'), '.')";
+                var liveGuard = excludeLiveLeases
+                    ? $" AND NOT ({mapping.Lease.State} = {activeState} AND {mapping.Lease.ExpiresAt} > {sqliteDateTimeOffsetNow})"
+                    : string.Empty;
+#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
+                command.CommandText = $"""
+                    UPDATE {mapping.Table}
+                    SET {mapping.Status} = 'Skipped',
+                        {executedAt} = {sqliteDateTimeOffsetNow},
+                        {mapping.Lease.State} = CASE WHEN {mapping.Lease.State} = {activeState} THEN @endLeaseState ELSE {mapping.Lease.State} END,
+                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN 0 ELSE {mapping.Lease.TakeoverCount} END,
+                        {skippedReason} = @reason,
+                        {mapping.UpdatedAt} = {sqliteDateTimeOffsetNow},
+                        {mapping.ChangedAt} = {sqliteChangedAtNow}
+                    WHERE {mapping.Id} IN ({idList})
+                      AND {mapping.Status} = 'Idle'{liveGuard}{guardSql}
+                    RETURNING {mapping.Id}
+                    """;
+#pragma warning restore CA2100
+            }
+            else
+            {
+                var liveGuard = excludeLiveLeases
+                    ? $" AND NOT ({mapping.Lease.State} = {activeState} AND {mapping.Lease.ExpiresAt} > TODATETIMEOFFSET(SYSUTCDATETIME(), 0))"
+                    : string.Empty;
+#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
+                command.CommandText = $"""
+                    UPDATE {mapping.Table}
+                    SET {mapping.Status} = 'Skipped',
+                        {executedAt} = TODATETIMEOFFSET(SYSUTCDATETIME(), 0),
+                        {mapping.Lease.State} = CASE WHEN {mapping.Lease.State} = {activeState} THEN @endLeaseState ELSE {mapping.Lease.State} END,
+                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN 0 ELSE {mapping.Lease.TakeoverCount} END,
+                        {skippedReason} = @reason,
+                        {mapping.UpdatedAt} = TODATETIMEOFFSET(SYSUTCDATETIME(), 0),
+                        {mapping.ChangedAt} = CASE WHEN DATEADD(nanosecond, 100, {mapping.ChangedAt}) > SYSUTCDATETIME()
+                                                   THEN DATEADD(nanosecond, 100, {mapping.ChangedAt}) ELSE SYSUTCDATETIME() END
+                    OUTPUT INSERTED.{mapping.Id}
+                    WHERE {mapping.Id} IN ({idList})
+                      AND {mapping.Status} = 'Idle'{liveGuard}{guardSql}
+                    """;
+#pragma warning restore CA2100
+            }
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var raw = reader.GetValue(0);
+                movedIds.Add(
+                    raw is Guid guid ? guid : Guid.Parse(Convert.ToString(raw, CultureInfo.InvariantCulture)!)
+                );
             }
         }
 
-        return skipped;
+        return [.. movedIds];
     }
-
-    private static Task<int> _SkipCancellationBranchAsync(
-        DbSet<TTimeJob> jobs,
-        Guid[] jobIds,
-        string reason,
-        CancellationToken cancellationToken
-    ) =>
-        jobs.Where(x => ((IEnumerable<Guid>)jobIds).Contains(x.Id) && x.Status == JobStatus.Idle)
-            .ExecuteUpdateAsync(
-                setters =>
-                    setters
-                        .SetChangedAt()
-                        .SetProperty(x => x.Status, JobStatus.Skipped)
-                        .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
-                        .EndLease(RowLeaseState.Revoked)
-                        .SetProperty(x => x.SkippedReason, reason)
-                        .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
-                cancellationToken
-            );
 
     // Cascade skip-reason for descendants of a timed child whose parent's run condition did not match; the
     // direct-child mismatch reason is the shared ChainRunConditionRules.RunConditionMismatchReason.
@@ -1545,7 +1934,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             || parent.Status == JobStatus.DueDone
                             || parent.Status == JobStatus.Failed
                             || parent.Status == JobStatus.Cancelled
-                            || parent.Status == JobStatus.Skipped
+                            || (x.WorkflowId == null && parent.Status == JobStatus.Skipped)
                         )
                     )
                 );
@@ -1624,6 +2013,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             var jobs = probeContext.Set<TTimeJob>();
             var hasMismatchedCandidate = await _TimedChildReconcileCandidates(jobs)
                 .AsNoTracking()
+                .Where(x =>
+                    x.WorkflowId == null
+                    || !jobs.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped)
+                )
                 .WhereParentTerminalRunConditionMismatched(jobs)
                 .AnyAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -1651,6 +2044,271 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
     }
 
+    public async Task<int> CascadeSkipDescendantsAsync(
+        Guid[] skippedParentIds,
+        string reason,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(skippedParentIds);
+        Argument.IsNotNullOrWhiteSpace(reason);
+
+        if (skippedParentIds.Length == 0)
+        {
+            return 0;
+        }
+
+        await using (
+            var probeContext = await DbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false)
+        )
+        {
+            var hasIdleChildren = false;
+            foreach (var parentChunk in skippedParentIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+            {
+                if (
+                    await probeContext
+                        .Set<TTimeJob>()
+                        .AsNoTracking()
+                        .Where(x =>
+                            x.ParentId != null
+                            && ((IEnumerable<Guid>)parentChunk).Contains(x.ParentId.Value)
+                            && x.Status == JobStatus.Idle
+                            && (
+                                x.ExecutionTime == null
+                                || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress)
+                            )
+                        )
+                        .AnyAsync(cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                {
+                    hasIdleChildren = true;
+                    break;
+                }
+            }
+
+            if (!hasIdleChildren)
+            {
+                return 0;
+            }
+        }
+
+        return await _ExecuteSkipCascadeWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, ct) =>
+                {
+                    var dbContext = attempt.DbContext;
+                    var skippedCollector = new List<Guid>();
+
+                    var skipped = await _CascadeSkipSubtreeAsync(
+                            dbContext,
+                            skippedParentIds,
+                            reason,
+                            excludeUngatedTimed: true,
+                            ct,
+                            skippedCollector
+                        )
+                        .ConfigureAwait(false);
+
+                    if (skippedCollector.Count > 0)
+                    {
+                        await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, ct).ConfigureAwait(false);
+                    }
+
+                    markCommitStarted();
+                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+                    return skipped;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private static IQueryable<TTimeJob> _InterruptedSkipCascadeCandidates(DbSet<TTimeJob> jobs)
+    {
+        // Exclude ungated timed rows (RunCondition null or InProgress), which run independently of a Skipped parent
+        // in manual chains, and exclude rows carrying a live lease so an active worker finishing a multi-reason
+        // in-tree skip is never raced by the recovery sweep.
+        return jobs.Where(
+                JobsLeaseExpressions.Expand<TTimeJob>(x =>
+                    x.Status == JobStatus.Idle
+                    && x.ParentId != null
+                    && (
+                        x.ExecutionTime == null || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress)
+                    )
+                    && !JobsLeaseExpressions.IsLive(x.Lease)
+                )
+            )
+            .Where(x => jobs.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped));
+    }
+
+    public async Task<int> FinishInterruptedSkipCascadesAsync(
+        int maxBatchSize,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsPositive(maxBatchSize);
+
+        await using (
+            var probeContext = await DbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false)
+        )
+        {
+            var hasOrphanedCascade = await _InterruptedSkipCascadeCandidates(probeContext.Set<TTimeJob>())
+                .AsNoTracking()
+                .AnyAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            if (!hasOrphanedCascade)
+            {
+                return 0;
+            }
+        }
+
+        return await _ExecuteSkipCascadeWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, ct) =>
+                {
+                    var dbContext = attempt.DbContext;
+                    var jobs = dbContext.Set<TTimeJob>();
+                    var totalSkipped = 0;
+                    var skippedCollector = new List<Guid>();
+                    var affectedWorkflows = new HashSet<Guid>();
+
+                    while (totalSkipped < maxBatchSize)
+                    {
+                        var remaining = maxBatchSize - totalSkipped;
+                        var candidates = await _InterruptedSkipCascadeCandidates(jobs)
+                            .AsNoTracking()
+                            .OrderBy(x => x.Id)
+                            .Take(remaining)
+                            .Select(x => new { x.Id, x.WorkflowId })
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
+
+                        if (candidates.Length == 0)
+                        {
+                            break;
+                        }
+
+                        var candidateIds = candidates.Select(static c => c.Id).ToArray();
+                        var actualSkipped = await _SkipIdleRowsAsync(
+                                dbContext,
+                                candidateIds,
+                                ChainRunConditionRules.InterruptedCascadeSkippedReason,
+                                RowLeaseState.Revoked,
+                                excludeLiveLeases: true,
+                                SkipIdleGuardKind.SkippedParentGatedOrUntimedDescendant,
+                                ct
+                            )
+                            .ConfigureAwait(false);
+
+                        if (actualSkipped.Length == 0)
+                        {
+                            break;
+                        }
+
+                        totalSkipped += actualSkipped.Length;
+                        skippedCollector.AddRange(actualSkipped);
+
+                        var actualSet = actualSkipped.ToHashSet();
+                        foreach (var candidate in candidates)
+                        {
+                            if (candidate.WorkflowId is { } workflowId && actualSet.Contains(candidate.Id))
+                            {
+                                affectedWorkflows.Add(workflowId);
+                            }
+                        }
+                    }
+
+                    if (skippedCollector.Count > 0)
+                    {
+                        await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, ct).ConfigureAwait(false);
+
+                        foreach (
+                            var workflowChunk in affectedWorkflows.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement)
+                        )
+                        {
+                            await jobs.Where(x =>
+                                    x.WorkflowId != null
+                                    && ((IEnumerable<Guid>)workflowChunk).Contains(x.WorkflowId.Value)
+                                    && x.Function == JobContract.WorkflowCompletionFunction
+                                    && x.Status == JobStatus.Idle
+                                )
+                                .WhereWorkflowCompletionReady(jobs)
+                                .ExecuteUpdateAsync(
+                                    setters =>
+                                        setters
+                                            .SetChangedAt()
+                                            .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                                            .EndLease(RowLeaseState.Revoked)
+                                            .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                                    ct
+                                )
+                                .ConfigureAwait(false);
+                        }
+                    }
+
+                    markCommitStarted();
+                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+                    return totalSkipped;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private const int _MaxSkipCascadeDeadlockAttempts = 5;
+
+    private async Task<int> _ExecuteSkipCascadeWithDeadlockRetryAsync(
+        Func<JobsStoreTransactionAttempt<TDbContext>, Action, CancellationToken, Task<int>> body,
+        CancellationToken cancellationToken
+    )
+    {
+        for (var retry = 0; ; retry++)
+        {
+            ISqlDialect? dialect = null;
+            var commitStarted = false;
+            try
+            {
+                return await JobsStoreTransaction
+                    .ExecuteAsync<TDbContext, int>(
+                        DbContextFactory,
+                        (attempt, ct) =>
+                        {
+                            dialect = JobsSqlDialects.Resolve(attempt.DbContext);
+                            return body(attempt, () => commitStarted = true, ct);
+                        },
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+                when (!commitStarted
+                    && retry + 1 < _MaxSkipCascadeDeadlockAttempts
+                    && !cancellationToken.IsCancellationRequested
+                    && dialect is not null
+                    && _IsSkipCascadeDeadlock(dialect, ex)
+                )
+            {
+                // Backoff waits real time (TimeProvider.System, never the fakeable app TimeProvider) so a frozen test
+                // clock cannot hang deadlock recovery.
+                await Task.Delay(TimeSpan.FromMilliseconds(10 * (retry + 1)), TimeProvider.System, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static bool _IsSkipCascadeDeadlock(ISqlDialect dialect, Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is DbException dbEx && dialect.Classify(dbEx) == SqlErrorKind.Deadlock)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     // The poll-time safety net's BOUNDED skip pass. Selects only the rows it mutates — IDLE gated timed
     // children whose parent reached a NON-matching terminal state — ordered and capped at the same batch size as the
     // sibling poll queries. Because every selected row leaves the candidate set once skipped, a large stranded backlog
@@ -1660,38 +2318,105 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     // cascade would strand non-timed descendants under a Skipped ancestor with no path that ever re-selects them.
     // The per-parent reconcile (ApplyParentTerminalRunConditionsAsync) stays exhaustive and unbounded; this
     // bound is the all-parents sweep's alone.
-    private static async Task<int> _SkipStrandedTimedChildrenBoundedAsync(
+    private async Task<int> _SkipStrandedTimedChildrenBoundedAsync(
         TDbContext dbContext,
         CancellationToken cancellationToken
     )
     {
         var jobs = dbContext.Set<TTimeJob>();
 
-        var mismatchedIds = await _TimedChildReconcileCandidates(jobs)
+        // Workflow children whose parent is already Skipped drain through the bounded
+        // FinishInterruptedSkipCascadesAsync pass instead of expanding an unbounded subtree cascade here.
+        var mismatched = await _TimedChildReconcileCandidates(jobs)
             .AsNoTracking()
+            .Where(x =>
+                x.WorkflowId == null
+                || !jobs.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped)
+            )
             .WhereParentTerminalRunConditionMismatched(jobs)
             .OrderBy(x => x.ExecutionTime)
             .ThenBy(x => x.Id)
             .Take(JobsClaimStrategyDefaults.MaxClaimBatchSize)
-            .Select(x => x.Id)
+            .Select(x => new { x.Id, x.RunCondition })
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        if (mismatchedIds.Length == 0)
+        if (mismatched.Length == 0)
         {
             return 0;
         }
 
-        var skipped = await _SkipCancellationBranchAsync(
-                jobs,
-                mismatchedIds,
-                ChainRunConditionRules.RunConditionMismatchReason,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        var skippedCollector = new List<Guid>(mismatched.Length);
+        var skipped = 0;
 
-        skipped += await _CascadeSkipSubtreeAsync(jobs, mismatchedIds, _AncestorSkippedReason, cancellationToken)
-            .ConfigureAwait(false);
+        var decisionIds = mismatched
+            .Where(static x => x.RunCondition == RunCondition.OnDecision)
+            .Select(static x => x.Id)
+            .ToArray();
+        if (decisionIds.Length > 0)
+        {
+            var actualDecisionSkipped = await _SkipIdleRowsAsync(
+                    dbContext,
+                    decisionIds,
+                    ChainRunConditionRules.DecisionPathNotSelectedReason,
+                    RowLeaseState.Revoked,
+                    excludeLiveLeases: false,
+                    SkipIdleGuardKind.None,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            skipped += actualDecisionSkipped.Length;
+            if (actualDecisionSkipped.Length > 0)
+            {
+                skippedCollector.AddRange(actualDecisionSkipped);
+                skipped += await _CascadeSkipSubtreeAsync(
+                        dbContext,
+                        actualDecisionSkipped,
+                        ChainRunConditionRules.DecisionDescendantSkippedReason,
+                        excludeUngatedTimed: false,
+                        cancellationToken,
+                        skippedCollector
+                    )
+                    .ConfigureAwait(false);
+            }
+        }
+
+        var otherIds = mismatched
+            .Where(static x => x.RunCondition != RunCondition.OnDecision)
+            .Select(static x => x.Id)
+            .ToArray();
+        if (otherIds.Length > 0)
+        {
+            var actualOtherSkipped = await _SkipIdleRowsAsync(
+                    dbContext,
+                    otherIds,
+                    ChainRunConditionRules.RunConditionMismatchReason,
+                    RowLeaseState.Revoked,
+                    excludeLiveLeases: false,
+                    SkipIdleGuardKind.None,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            skipped += actualOtherSkipped.Length;
+            if (actualOtherSkipped.Length > 0)
+            {
+                skippedCollector.AddRange(actualOtherSkipped);
+                skipped += await _CascadeSkipSubtreeAsync(
+                        dbContext,
+                        actualOtherSkipped,
+                        _AncestorSkippedReason,
+                        excludeUngatedTimed: false,
+                        cancellationToken,
+                        skippedCollector
+                    )
+                    .ConfigureAwait(false);
+            }
+        }
+
+        if (skippedCollector.Count > 0)
+        {
+            await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, cancellationToken).ConfigureAwait(false);
+        }
 
         return skipped;
     }
@@ -1711,6 +2436,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 || x.RunCondition == RunCondition.OnCancelled
                 || x.RunCondition == RunCondition.OnFailureOrCancelled
                 || x.RunCondition == RunCondition.OnAnyCompletedStatus
+                || x.RunCondition == RunCondition.OnDecision
             )
         );
     }
@@ -1725,7 +2451,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     // Returns the earliest execution time among matching children (for RestartIfNeeded) and the number of
     // rows skipped. DB-clock discipline: DateTime.UtcNow is inside the ExecuteUpdate expression tree (translated to the
     // server clock), never a pre-evaluated local.
-    private static async Task<(DateTime? Earliest, int Skipped)> _ReconcileParentTerminalTimedChildrenAsync(
+    private async Task<(DateTime? Earliest, int Skipped)> _ReconcileParentTerminalTimedChildrenAsync(
         TDbContext dbContext,
         Guid? parentId,
         CancellationToken cancellationToken
@@ -1739,15 +2465,24 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         {
             candidates = candidates.Where(x => x.ParentId == target);
         }
+        else
+        {
+            // All-parents reconciliation leaves workflow children of already-Skipped parents to the bounded
+            // FinishInterruptedSkipCascadesAsync sweep so a large interrupted cascade stays bounded.
+            candidates = candidates.Where(x =>
+                x.WorkflowId == null
+                || !jobs.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped)
+            );
+        }
 
         // The children whose parent ended in a state their run condition rejects, selected directly rather than as
         // "terminal minus matching". A matching child can be claimed, or claimed and handed back, between two reads,
         // so a difference of reads would count it as rejected and skip the subtree it is about to run. A rejected
         // child fails the claim gate, so nothing moves it between this read and the skip below.
-        var skipIds = await candidates
+        var mismatched = await candidates
             .AsNoTracking()
             .WhereParentTerminalRunConditionMismatched(jobs)
-            .Select(x => x.Id)
+            .Select(x => new { x.Id, x.RunCondition })
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
 
@@ -1762,18 +2497,78 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // SKIP the non-matching children and cascade the skip to their subtrees (mirror of the cancellation reconcile).
         var skipped = 0;
-        if (skipIds.Length != 0)
+        if (mismatched.Length != 0)
         {
-            skipped += await _SkipCancellationBranchAsync(
-                    jobs,
-                    skipIds,
-                    ChainRunConditionRules.RunConditionMismatchReason,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            var skippedCollector = new List<Guid>(mismatched.Length);
 
-            skipped += await _CascadeSkipSubtreeAsync(jobs, skipIds, _AncestorSkippedReason, cancellationToken)
-                .ConfigureAwait(false);
+            var decisionIds = mismatched
+                .Where(static x => x.RunCondition == RunCondition.OnDecision)
+                .Select(static x => x.Id)
+                .ToArray();
+            if (decisionIds.Length > 0)
+            {
+                var actualDecisionSkipped = await _SkipIdleRowsAsync(
+                        dbContext,
+                        decisionIds,
+                        ChainRunConditionRules.DecisionPathNotSelectedReason,
+                        RowLeaseState.Revoked,
+                        excludeLiveLeases: false,
+                        SkipIdleGuardKind.None,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                skipped += actualDecisionSkipped.Length;
+                if (actualDecisionSkipped.Length > 0)
+                {
+                    skippedCollector.AddRange(actualDecisionSkipped);
+                    skipped += await _CascadeSkipSubtreeAsync(
+                            dbContext,
+                            actualDecisionSkipped,
+                            ChainRunConditionRules.DecisionDescendantSkippedReason,
+                            excludeUngatedTimed: false,
+                            cancellationToken,
+                            skippedCollector
+                        )
+                        .ConfigureAwait(false);
+                }
+            }
+
+            var otherIds = mismatched
+                .Where(static x => x.RunCondition != RunCondition.OnDecision)
+                .Select(static x => x.Id)
+                .ToArray();
+            if (otherIds.Length > 0)
+            {
+                var actualOtherSkipped = await _SkipIdleRowsAsync(
+                        dbContext,
+                        otherIds,
+                        ChainRunConditionRules.RunConditionMismatchReason,
+                        RowLeaseState.Revoked,
+                        excludeLiveLeases: false,
+                        SkipIdleGuardKind.None,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                skipped += actualOtherSkipped.Length;
+                if (actualOtherSkipped.Length > 0)
+                {
+                    skippedCollector.AddRange(actualOtherSkipped);
+                    skipped += await _CascadeSkipSubtreeAsync(
+                            dbContext,
+                            actualOtherSkipped,
+                            _AncestorSkippedReason,
+                            excludeUngatedTimed: false,
+                            cancellationToken,
+                            skippedCollector
+                        )
+                        .ConfigureAwait(false);
+                }
+            }
+
+            if (skippedCollector.Count > 0)
+            {
+                await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         if (matchingChildIds.Length == 0)

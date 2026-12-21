@@ -21,7 +21,8 @@ public sealed class JobWorkflowNodeBuilder
         object? payload,
         Type? payloadType,
         JobOptions? options,
-        DateTimeOffset? executionTime
+        DateTimeOffset? executionTime,
+        string? decisionPath = null
     )
     {
         _owner = owner;
@@ -30,6 +31,7 @@ public sealed class JobWorkflowNodeBuilder
         PayloadType = payloadType;
         Options = options;
         ExecutionTime = executionTime;
+        DecisionPath = decisionPath;
     }
 
     /// <summary>
@@ -313,6 +315,46 @@ public sealed class JobWorkflowNodeBuilder
         return new JobWorkflowFanOutBuilder(this);
     }
 
+    /// <summary>
+    /// Turns this node into a decider step that selects one of the declared <see cref="JobDecisionPath"/> outcomes at
+    /// run time via <see cref="JobContext.Decide(JobDecisionPath)"/>. A decision takes the place of <c>Then</c> or
+    /// <c>FanOut</c> on this node and returns this decider node so <c>Catch</c> can still follow it.
+    /// </summary>
+    /// <param name="configure">Declares each allowed decision path (including empty paths).</param>
+    /// <returns>This decider node handle, so <c>Catch</c> or <c>Named</c> can follow it.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// This node already has a success edge, fan-out, or decision, <paramref name="configure"/> declared no path or
+    /// duplicate paths, or the owning workflow has already been built.
+    /// </exception>
+    public JobWorkflowNodeBuilder Decide([InstantHandle] Action<JobDecisionPathsBuilder> configure)
+    {
+        Argument.IsNotNull(configure);
+        _owner.EnsureNotBuilt();
+        _EnsureSuccessEdgeFree();
+
+        var paths = new JobDecisionPathsBuilder(_owner);
+        try
+        {
+            configure(paths);
+        }
+        finally
+        {
+            paths.Close();
+        }
+
+        _owner.EnsureNotBuilt();
+        _EnsureSuccessEdgeFree();
+
+        if (paths.Entries.Count == 0)
+        {
+            throw new InvalidOperationException("A decision needs at least one path; declare one with Path(...).");
+        }
+
+        DecisionPaths = [.. paths.Entries];
+        return this;
+    }
+
     internal string? StepName { get; private set; }
 
     internal bool HasExplicitLabel { get; private set; }
@@ -320,6 +362,8 @@ public sealed class JobWorkflowNodeBuilder
     internal string? ResultName { get; private set; }
 
     internal string? ResultVersion { get; private set; }
+
+    internal string? DecisionPath { get; }
 
     internal void BindGroupResult(string resultName, string resultVersion)
     {
@@ -342,6 +386,9 @@ public sealed class JobWorkflowNodeBuilder
     internal JobWorkflowNodeBuilder? OnFailureNode { get; private set; }
 
     internal IReadOnlyList<JobWorkflowNodeBuilder> Branches { get; private set; } = [];
+
+    internal IReadOnlyList<(JobDecisionPath Path, JobWorkflowNodeBuilder? Root)> DecisionPaths { get; private set; } =
+    [];
 
     internal JoinPolicy? JoinPolicy { get; private set; }
 
@@ -383,6 +430,13 @@ public sealed class JobWorkflowNodeBuilder
             );
         }
 
+        if (DecisionPaths.Count != 0)
+        {
+            throw new InvalidOperationException(
+                "This workflow node already declares a decision; each node allows at most one success continuation, fan-out, or decision."
+            );
+        }
+
         if (OnSuccessNode is not null)
         {
             throw new InvalidOperationException(
@@ -390,6 +444,14 @@ public sealed class JobWorkflowNodeBuilder
             );
         }
     }
+
+    internal JobWorkflowNodeBuilder AddSuccessStep(
+        Type? jobType,
+        object? payload,
+        Type? payloadType,
+        JobOptions? options,
+        DateTimeOffset? executionTime
+    ) => _AddSuccess(jobType, payload, payloadType, options, executionTime);
 
     private JobWorkflowNodeBuilder _AddSuccess(
         Type? jobType,

@@ -250,6 +250,8 @@ internal sealed record JobsRunView(
     Guid? WorkflowId,
     Guid? JoinId,
     JoinPolicy? JoinPolicy,
+    string? DecisionPath,
+    string? SelectedDecisionPath,
     string? BusinessKey,
     bool CancelRequested,
     string Version
@@ -293,6 +295,8 @@ internal sealed record JobsRunView(
             run.WorkflowId,
             run.JoinId,
             run.JoinPolicy,
+            run.DecisionPath,
+            run.SelectedDecisionPath,
             run.BusinessKey,
             run.CancelRequested,
             run.ChangedAt.Ticks.ToString(CultureInfo.InvariantCulture)

@@ -78,4 +78,11 @@ public static class JobFailureFingerprints
     /// assignment, oversized payload, or outside a forward workflow step).
     /// </summary>
     public const string InvalidStepOutput = VersionPrefix + "invalid-step-output";
+
+    /// <summary>
+    /// The handler attempted an invalid <see cref="JobContext.Decide(JobDecisionPath)"/> call (unknown path,
+    /// conflicting choices, non-decider step, or outside a forward workflow step) or a decider step succeeded without
+    /// choosing a declared path.
+    /// </summary>
+    public const string InvalidDecision = VersionPrefix + "invalid-decision";
 }

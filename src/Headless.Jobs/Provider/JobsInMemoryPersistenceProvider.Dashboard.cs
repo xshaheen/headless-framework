@@ -678,6 +678,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             WorkflowId = job.WorkflowId,
             JoinId = job.JoinId,
             JoinPolicy = job.JoinPolicy,
+            DecisionPath = job.DecisionPath,
+            SelectedDecisionPath = job.SelectedDecisionPath,
             BusinessKey = job.BusinessKey,
             CancelRequested = job.CancelRequested,
         };

@@ -168,6 +168,85 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         _stubRegistry.StubByFunction(functionName, handler);
     }
 
+    /// <summary>
+    /// Stubs the decider step carrying display label <paramref name="label"/> to select <paramref name="path"/>
+    /// inside a real attempt via <see cref="JobContext.Decide(JobDecisionPath)"/>.
+    /// </summary>
+    public void StubDecision(string label, JobDecisionPath path)
+    {
+        Argument.IsNotNullOrWhiteSpace(label);
+        Argument.IsNotNull(path);
+        _stubRegistry.StubByLabel(label, (context, _) =>
+        {
+            context.Decide(path);
+            return ValueTask.CompletedTask;
+        });
+    }
+
+    /// <summary>
+    /// Stubs the decider step carrying display label <paramref name="label"/> using <paramref name="selector"/> and
+    /// records its returned <see cref="JobDecisionPath"/> via <see cref="JobContext.Decide(JobDecisionPath)"/>.
+    /// </summary>
+    public void StubDecision(string label, Func<JobContext, CancellationToken, ValueTask<JobDecisionPath>> selector)
+    {
+        Argument.IsNotNullOrWhiteSpace(label);
+        Argument.IsNotNull(selector);
+        _stubRegistry.StubByLabel(label, async (context, ct) =>
+        {
+            var path = await selector(context, ct).ConfigureAwait(false);
+            context.Decide(path);
+        });
+    }
+
+    /// <summary>Stubs the decider job row <paramref name="jobId"/> to select <paramref name="path"/>.</summary>
+    public void StubDecisionById(Guid jobId, JobDecisionPath path)
+    {
+        Argument.IsNotNull(path);
+        _stubRegistry.StubById(jobId, (context, _) =>
+        {
+            context.Decide(path);
+            return ValueTask.CompletedTask;
+        });
+    }
+
+    /// <summary>Stubs the decider job row <paramref name="jobId"/> using <paramref name="selector"/>.</summary>
+    public void StubDecisionById(Guid jobId, Func<JobContext, CancellationToken, ValueTask<JobDecisionPath>> selector)
+    {
+        Argument.IsNotNull(selector);
+        _stubRegistry.StubById(jobId, async (context, ct) =>
+        {
+            var path = await selector(context, ct).ConfigureAwait(false);
+            context.Decide(path);
+        });
+    }
+
+    /// <summary>Stubs any execution of decider function <paramref name="functionName"/> to select <paramref name="path"/>.</summary>
+    public void StubDecisionForFunction(string functionName, JobDecisionPath path)
+    {
+        Argument.IsNotNullOrWhiteSpace(functionName);
+        Argument.IsNotNull(path);
+        _stubRegistry.StubByFunction(functionName, (context, _) =>
+        {
+            context.Decide(path);
+            return ValueTask.CompletedTask;
+        });
+    }
+
+    /// <summary>Stubs any execution of decider function <paramref name="functionName"/> using <paramref name="selector"/>.</summary>
+    public void StubDecisionForFunction(
+        string functionName,
+        Func<JobContext, CancellationToken, ValueTask<JobDecisionPath>> selector
+    )
+    {
+        Argument.IsNotNullOrWhiteSpace(functionName);
+        Argument.IsNotNull(selector);
+        _stubRegistry.StubByFunction(functionName, async (context, ct) =>
+        {
+            var path = await selector(context, ct).ConfigureAwait(false);
+            context.Decide(path);
+        });
+    }
+
     /// <summary>Removes all registered step stubs.</summary>
     public void ClearStubs() => _stubRegistry.ClearStubs();
 
@@ -380,6 +459,71 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         return await provider.GetTimeJobByIdAsync(jobId, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Reads the persisted <see cref="JobDecisionPath"/> selected by decider job <paramref name="jobId"/>, or
+    /// <see langword="null"/> when no decision has been persisted on that row.
+    /// </summary>
+    public async Task<JobDecisionPath?> GetSelectedDecisionAsync(
+        Guid jobId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+        var job = await GetTimeJobAsync(jobId, cancellationToken).ConfigureAwait(false);
+        return job?.SelectedDecisionPath is { } selected ? new JobDecisionPath(selected) : null;
+    }
+
+    /// <summary>
+    /// Reads the persisted <see cref="JobDecisionPath"/> selected by the uniquely labeled decider step
+    /// <paramref name="label"/> in workflow <paramref name="workflowId"/>, or <see langword="null"/> when not set.
+    /// </summary>
+    public async Task<JobDecisionPath?> GetSelectedDecisionAsync(
+        Guid workflowId,
+        string label,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+        Argument.IsNotNullOrWhiteSpace(label);
+
+        var steps = await GetWorkflowStepsAsync(workflowId, cancellationToken).ConfigureAwait(false);
+        TimeJobEntity? match = null;
+        foreach (var step in steps)
+        {
+            if (!string.Equals(step.StepName, label, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (match is not null)
+            {
+                throw new InvalidOperationException(
+                    $"Workflow '{workflowId:D}' has multiple steps with label '{label}'; use GetSelectedDecisionAsync(Guid jobId)."
+                );
+            }
+
+            match = step;
+        }
+
+        return match?.SelectedDecisionPath is { } selected ? new JobDecisionPath(selected) : null;
+    }
+
+    /// <summary>
+    /// Returns all non-internal <see cref="JobStatus.Skipped"/> steps belonging to workflow
+    /// <paramref name="workflowId"/>, ordered by ID, with each row's <see cref="TimeJobEntity{TTicker}.SkippedReason"/>
+    /// populated and <see cref="TimeJobEntity{TTicker}.DecisionPath"/> set for decision path roots (or
+    /// <see langword="null"/> for deeper descendants).
+    /// </summary>
+    public async Task<IReadOnlyList<TimeJobEntity>> GetSkippedWorkflowStepsAsync(
+        Guid workflowId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+        var steps = await GetWorkflowStepsAsync(workflowId, cancellationToken).ConfigureAwait(false);
+        return [.. steps.Where(static step => step.Status == JobStatus.Skipped)];
+    }
+
     /// <summary>Returns all non-internal step rows belonging to workflow <paramref name="workflowId"/>, ordered by ID.</summary>
     public async Task<IReadOnlyList<TimeJobEntity>> GetWorkflowStepsAsync(
         Guid workflowId,
@@ -394,11 +538,12 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
                 cancellationToken
             )
             .ConfigureAwait(false);
+        var seen = new HashSet<Guid>();
         var flattened = new List<TimeJobEntity>();
         var pending = new Stack<TimeJobEntity>(roots);
         while (pending.TryPop(out var node))
         {
-            if (JobContract.IsWorkflowCompletionFunction(node.Function))
+            if (JobContract.IsWorkflowCompletionFunction(node.Function) || !seen.Add(node.Id))
             {
                 continue;
             }

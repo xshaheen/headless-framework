@@ -53,6 +53,8 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         nameof(TimeJobEntity.StepName),
         nameof(TimeJobEntity.ResultName),
         nameof(TimeJobEntity.ResultVersion),
+        nameof(TimeJobEntity.DecisionPath),
+        nameof(TimeJobEntity.DeclaredDecisionPaths),
         nameof(TimeJobEntity.Parent),
         nameof(TimeJobEntity.Children),
         nameof(TimeJobEntity.Request),

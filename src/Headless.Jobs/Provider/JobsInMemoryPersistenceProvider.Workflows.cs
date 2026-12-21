@@ -98,23 +98,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 JobContract.ValidateName(node.Function);
                 JobContract.ValidateVersion(node.ContractVersion);
-                if (node.StepName is not null)
-                {
-                    JobContract.ValidateName(node.StepName);
-                }
-
-                if ((node.ResultName is null) != (node.ResultVersion is null))
-                {
-                    throw new InvalidOperationException(
-                        $"Workflow step '{node.Function}' must specify both ResultName and ResultVersion or neither."
-                    );
-                }
-
-                if (node.ResultName is not null)
-                {
-                    JobContract.ValidateName(node.ResultName);
-                    JobContract.ValidateVersion(node.ResultVersion!);
-                }
+                ChainRunConditionRules.ValidateWorkflowStepMetadata(
+                    node.Function,
+                    node.StepName,
+                    node.ResultName,
+                    node.ResultVersion,
+                    node.SelectedDecisionPath,
+                    node.DecisionPath,
+                    node.DeclaredDecisionPaths,
+                    static message => new InvalidOperationException(message)
+                );
 
                 _RejectKeyedParent(node.ParentId);
                 _RejectFanOutAttach(node, addedToStoredParent: false);
@@ -492,6 +485,39 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             return Task.FromResult<DateTime?>(null);
+        }
+    }
+
+    // Re-stamps a ready Idle completion row to now (past or future) inside a cascade-recovery sweep so the main peek
+    // picks it up promptly once the final stranded descendants are skipped.
+    private void _ReleaseReadyWorkflowCompletion(Guid workflowId, DateTimeOffset now)
+    {
+        if (!_workflowMembers.TryGetValue(workflowId, out var memberIds))
+        {
+            return;
+        }
+
+        foreach (var memberId in memberIds.Keys)
+        {
+            if (
+                _timeJobs.TryGetValue(memberId, out var member)
+                && JobContract.IsWorkflowCompletionFunction(member.Function)
+                && member.Status == JobStatus.Idle
+                && _WorkflowCompletionAllowsClaim(member)
+            )
+            {
+                var updated = _CloneTicker(member);
+                updated.ExecutionTime = now.UtcDateTime;
+                updated.Lease = _Revoked(member.Lease);
+                updated.UpdatedAt = now;
+                updated.ChangedAt = _NextChangeMarker();
+                if (_TryUpdateTimeJob(member.Id, updated, member))
+                {
+                    _SyncReconcileCandidate(updated);
+                }
+
+                break;
+            }
         }
     }
 

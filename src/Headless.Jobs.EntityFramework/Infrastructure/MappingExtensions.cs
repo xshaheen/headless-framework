@@ -82,6 +82,9 @@ internal static class MappingExtensions
             StepName = e.StepName,
             ResultName = e.ResultName,
             ResultVersion = e.ResultVersion,
+            DecisionPath = e.DecisionPath,
+            DeclaredDecisionPaths = e.DeclaredDecisionPaths,
+            SelectedDecisionPath = e.SelectedDecisionPath,
             OnNodeDeath = e.OnNodeDeath,
             // The run fences its settling writes on the generation its claim granted each node, so the lease must
             // survive the reload, children included.
@@ -353,6 +356,7 @@ internal static class MappingExtensions
                     || x.RunCondition == RunCondition.OnCancelled
                     || x.RunCondition == RunCondition.OnFailureOrCancelled
                     || x.RunCondition == RunCondition.OnAnyCompletedStatus
+                    || x.RunCondition == RunCondition.OnDecision
                 )
                     ? (DateTime?)DateTime.UtcNow
                     : x.ExecutionTime
@@ -427,6 +431,14 @@ internal static class MappingExtensions
             if (functionContext.Status == JobStatus.Skipped)
             {
                 set.Value(nameof(TimeJobEntity.SkippedReason), functionContext.ExceptionDetails);
+            }
+
+            if (
+                functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.SelectedDecisionPath))
+                && functionContext.Status is JobStatus.Succeeded or JobStatus.DueDone
+            )
+            {
+                set.Value(nameof(TimeJobEntity.SelectedDecisionPath), functionContext.SelectedDecisionPath);
             }
         }
 

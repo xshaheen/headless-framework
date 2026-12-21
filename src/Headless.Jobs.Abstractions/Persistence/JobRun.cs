@@ -219,6 +219,12 @@ public sealed record JobRunSummary
     /// <summary>Gets a fan-out join's policy; <see langword="null"/> for every row that is not a join.</summary>
     public JoinPolicy? JoinPolicy { get; init; }
 
+    /// <summary>Gets the declared decision path name when this run is a decision path root, or <see langword="null"/>.</summary>
+    public string? DecisionPath { get; init; }
+
+    /// <summary>Gets the selected decision path recorded on a decider when it succeeded, or <see langword="null"/>.</summary>
+    public string? SelectedDecisionPath { get; init; }
+
     /// <summary>Gets a keyed time job's business key.</summary>
     public string? BusinessKey { get; init; }
 

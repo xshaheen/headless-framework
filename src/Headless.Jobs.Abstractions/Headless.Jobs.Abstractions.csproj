@@ -13,6 +13,7 @@
     <InternalsVisibleTo Include="Headless.Jobs.EntityFramework.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Jobs.EntityFramework.SqlServer" />
     <InternalsVisibleTo Include="Headless.Jobs.EntityFramework.Tests.Harness" />
+    <InternalsVisibleTo Include="Headless.Jobs.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.Jobs.Testing" />
     <InternalsVisibleTo Include="Headless.Jobs.Testing.Tests.Unit" />
     <!-- Lets NSubstitute proxy internal types. -->

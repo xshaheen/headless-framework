@@ -21,9 +21,11 @@ internal sealed class JobAttemptState : IDisposable
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly Func<object?, Type, byte[]>? _serializeValue;
     private readonly Action? _onLeaseLost;
+    private readonly HashSet<string>? _declaredDecisionPaths;
     private bool _invalidated;
     private bool _disposed;
     private JobPendingStepResult? _bufferedResult;
+    private string? _selectedDecisionPath;
     private FatalFailure? _fatalVerdict;
 
     internal JobAttemptState(
@@ -35,7 +37,8 @@ internal sealed class JobAttemptState : IDisposable
         string? resultVersion,
         int maxValueBytes,
         Func<object?, Type, byte[]> serializeValue,
-        Action? onLeaseLost = null
+        Action? onLeaseLost = null,
+        IReadOnlyCollection<string>? declaredDecisionPaths = null
     )
     {
         JobId = jobId;
@@ -47,6 +50,9 @@ internal sealed class JobAttemptState : IDisposable
         MaxValueBytes = Argument.IsPositive(maxValueBytes);
         _serializeValue = Argument.IsNotNull(serializeValue);
         _onLeaseLost = onLeaseLost;
+        _declaredDecisionPaths = declaredDecisionPaths is { Count: > 0 }
+            ? new HashSet<string>(declaredDecisionPaths, StringComparer.Ordinal)
+            : null;
     }
 
     internal Guid JobId { get; }
@@ -62,6 +68,8 @@ internal sealed class JobAttemptState : IDisposable
     internal string? ResultVersion { get; }
 
     internal int MaxValueBytes { get; }
+
+    internal bool IsDecider => _declaredDecisionPaths is not null;
 
     internal bool IsInvalidated
     {
@@ -92,6 +100,17 @@ internal sealed class JobAttemptState : IDisposable
             lock (_stateLock)
             {
                 return _bufferedResult;
+            }
+        }
+    }
+
+    internal string? SelectedDecisionPath
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _selectedDecisionPath;
             }
         }
     }
@@ -173,6 +192,79 @@ internal sealed class JobAttemptState : IDisposable
                 Version = key.Version,
                 Payload = payload,
             };
+        }
+    }
+
+    /// <summary>
+    /// Buffers the selected decision path for this attempt, enforcing forward workflow step eligibility, decider node
+    /// membership, declared path validity, and no conflicting choice. Invalid calls record a fatal non-retryable
+    /// verdict before throwing so catching middleware cannot turn an invalid decision into a success or retry.
+    /// </summary>
+    internal void Decide(JobDecisionPath path)
+    {
+        Argument.IsNotNull(path);
+
+        lock (_stateLock)
+        {
+            _EnsureMutableLocked();
+
+            if (WorkflowId is null || JobType != JobType.TimeJob)
+            {
+                throw _RecordInvalidDecisionLocked(
+                    "Decisions can only be recorded inside a forward workflow decider step."
+                );
+            }
+
+            if (_declaredDecisionPaths is null)
+            {
+                throw _RecordInvalidDecisionLocked(
+                    $"This workflow step is not a decider node and cannot select decision path '{path.Name}'."
+                );
+            }
+
+            if (!_declaredDecisionPaths.Contains(path.Name))
+            {
+                throw _RecordInvalidDecisionLocked(
+                    $"Decision path '{path.Name}' is not declared on this decider step."
+                );
+            }
+
+            if (_selectedDecisionPath is not null)
+            {
+                if (!string.Equals(_selectedDecisionPath, path.Name, StringComparison.Ordinal))
+                {
+                    throw _RecordInvalidDecisionLocked(
+                        $"Conflicting decision: path '{_selectedDecisionPath}' was already selected on this attempt; cannot select '{path.Name}'."
+                    );
+                }
+
+                return;
+            }
+
+            _selectedDecisionPath = path.Name;
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a decider step selected a path before succeeding. When missing, records a fatal non-retryable
+    /// <see cref="JobFailureFingerprints.InvalidDecision"/> verdict and returns it.
+    /// </summary>
+    internal FatalFailure? RecordMissingDecisionIfNeeded()
+    {
+        lock (_stateLock)
+        {
+            if (_fatalVerdict is { } existing)
+            {
+                return existing;
+            }
+
+            if (_declaredDecisionPaths is null || _selectedDecisionPath is not null)
+            {
+                return null;
+            }
+
+            _ = _RecordInvalidDecisionLocked("Decider step completed without selecting a declared decision path.");
+            return _fatalVerdict;
         }
     }
 
@@ -332,6 +424,13 @@ internal sealed class JobAttemptState : IDisposable
 
         _fatalVerdict ??= new FatalFailure(message, JobFailureFingerprints.InvalidStepOutput, exception);
 
+        return exception;
+    }
+
+    private InvalidOperationException _RecordInvalidDecisionLocked(string message)
+    {
+        var exception = new InvalidOperationException(message);
+        _fatalVerdict ??= new FatalFailure(message, JobFailureFingerprints.InvalidDecision, exception);
         return exception;
     }
 

@@ -520,7 +520,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
             }
 
-            if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(candidate.Entity))
+            if (
+                candidate.State == EntityState.Added
+                    ? TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(candidate.Entity)
+                    : TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(candidate.Entity)
+            )
             {
                 throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
             }
@@ -656,6 +660,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             entry.Property(nameof(TimeJobEntity.StepName)).IsModified = false;
                             entry.Property(nameof(TimeJobEntity.ResultName)).IsModified = false;
                             entry.Property(nameof(TimeJobEntity.ResultVersion)).IsModified = false;
+                            entry.Property(nameof(TimeJobEntity.DecisionPath)).IsModified = false;
+                            entry.Property(nameof(TimeJobEntity.DeclaredDecisionPaths)).IsModified = false;
                         }
 
                         if (entry.State == EntityState.Modified)
@@ -947,7 +953,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
             }
 
-            if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(current))
+            if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(current))
             {
                 throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
             }

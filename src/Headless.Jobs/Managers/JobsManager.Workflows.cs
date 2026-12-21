@@ -294,25 +294,18 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
             if (allowStepMetadata)
             {
-                if (node.StepName is not null)
-                {
-                    JobContract.ValidateName(node.StepName);
-                }
-
-                if ((node.ResultName is null) != (node.ResultVersion is null))
-                {
-                    throw new JobValidatorException(
-                        $"Workflow step '{node.Function}' must specify both ResultName and ResultVersion or neither."
-                    );
-                }
-
-                if (node.ResultName is not null)
-                {
-                    JobContract.ValidateName(node.ResultName);
-                    JobContract.ValidateVersion(node.ResultVersion!);
-                }
+                ChainRunConditionRules.ValidateWorkflowStepMetadata(
+                    node.Function,
+                    node.StepName,
+                    node.ResultName,
+                    node.ResultVersion,
+                    node.SelectedDecisionPath,
+                    node.DecisionPath,
+                    node.DeclaredDecisionPaths,
+                    static message => new JobValidatorException(message)
+                );
             }
-            else if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(node))
+            else if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(node))
             {
                 throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
             }

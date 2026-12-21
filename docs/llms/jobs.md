@@ -64,6 +64,7 @@ The default path:
 | Deduplicate repeated enqueues for a while | `JobOptions.IdempotencyKey` plus `IdempotencyTtl` | A keyed schedule |
 | One deadline per business key, replaceable | `ScheduleKeyedAsync`, `ReplaceKeyedAsync`, `CancelKeyedAsync` | An idempotency key |
 | Run step B after A succeeds or fails | `JobWorkflow` with `Then` and `Catch` | Scheduling B from inside A |
+| Branch exclusively onto one named workflow path | `Decide(...)`, `JobDecisionPath`, and `context.Decide(path)` | Conditional enqueueing or empty-step flags |
 | Pass durable typed data between workflow steps | `JobStepKey<T>`, `Named(key)`, `SetResult`, `GetStepResultAsync`, or typed `FanOut(key, ...)` + `GetJoinBranchResultsAsync` | Stashing results in an ad-hoc table or mutating arguments |
 | Resume a long job across retries or crashes | `JobCheckpointKey<T>`, `SaveCheckpointAsync`, `GetCheckpointAsync` | Storing progress in static or in-memory state |
 | Bring back a failed run | `RequeueAsync` or `RequeueOccurrenceAsync` | Re-enqueueing a copy |
@@ -153,6 +154,7 @@ builder.Services.AddHeadlessJobs(options =>
         scheduler.StartMode = JobsStartMode.Immediate; // or Manual
         scheduler.MaxChainDepth = 10; // default: 10; range 1..JobWorkflow.MaxStructuralDepth (64)
         scheduler.MaxWorkflowNodes = 512; // default: 512; total nodes allowed per workflow enqueue
+        scheduler.MaxDecisionPaths = 64; // default: 64; maximum declared paths per decider step
         scheduler.NodeId = "my-node"; // in-memory store only; the durable store uses the coordination owner tag
     });
 

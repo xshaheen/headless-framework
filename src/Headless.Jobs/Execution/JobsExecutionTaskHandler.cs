@@ -208,7 +208,7 @@ internal sealed class JobsExecutionTaskHandler
                             continue;
                         }
 
-                        if (_ShouldRunChild(child, context.Status))
+                        if (_ShouldRunChild(child, context))
                         {
                             tasks.Add(_RunChildWithLifecycleAsync(child, isDue, runNow, cancellationToken));
                         }
@@ -343,14 +343,23 @@ internal sealed class JobsExecutionTaskHandler
 
     private void _SkipChild(JobExecutionState child, JobExecutionState parent, List<JobExecutionState> childrenToSkip)
     {
+        var isDecisionMismatch = child.RunCondition == RunCondition.OnDecision;
+        var directReason = isDecisionMismatch
+            ? ChainRunConditionRules.DecisionPathNotSelectedReason
+            : ChainRunConditionRules.RunConditionMismatchReason;
+        var cascadeReason = isDecisionMismatch
+            ? ChainRunConditionRules.DecisionDescendantSkippedReason
+            : ChainRunConditionRules.AncestorSkippedReason;
+
         _jobsInstrumentation.LogJobSkipped(
             child.JobId,
             child.FunctionName,
             $"Condition {child.RunCondition} not met (Parent status: {parent.Status})"
         );
         child.ParentId = parent.JobId;
+        child.ExceptionDetails = directReason;
         childrenToSkip.Add(child);
-        _GatherDescendantsToSkip(child, childrenToSkip);
+        _GatherDescendantsToSkip(child, cascadeReason, childrenToSkip);
     }
 
     // A root that never commits to invoking its handler leaves its alongside children idle under the claim.
@@ -1137,7 +1146,8 @@ internal sealed class JobsExecutionTaskHandler
                                 {
                                     context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
                                     _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
-                                }
+                                },
+                                declaredDecisionPaths: context.DeclaredDecisionPaths
                             );
                             lastAttemptState = attemptState;
 
@@ -1161,6 +1171,7 @@ internal sealed class JobsExecutionTaskHandler
                                 StepName = context.StepName,
                                 ResultName = context.ResultName,
                                 ResultVersion = context.ResultVersion,
+                                DecisionPath = context.DecisionPath,
                                 Lateness = queueLateness,
                                 ProgressSink = progressReporter,
                                 AttemptState = attemptState,
@@ -1231,11 +1242,17 @@ internal sealed class JobsExecutionTaskHandler
                                     }
                                 }
 
-                                // A fatal verdict recorded via JobContext.Fail or invalid SetResult survives even when
-                                // middleware catches the thrown exception and returns normally.
+                                // A fatal verdict recorded via JobContext.Fail, invalid SetResult, or invalid Decide
+                                // survives even when middleware catches the thrown exception and returns normally.
+                                // A decider that returns normally without selecting a path also records a fatal verdict.
                                 if (attemptState.FatalVerdict is { } fatal)
                                 {
                                     throw fatal.Exception;
+                                }
+
+                                if (attemptState.RecordMissingDecisionIfNeeded() is { } missingDecision)
+                                {
+                                    throw missingDecision.Exception;
                                 }
 
                                 success = true;
@@ -1396,8 +1413,15 @@ internal sealed class JobsExecutionTaskHandler
             catch (TerminateExecutionException ex)
             {
                 // A fatal verdict recorded on this attempt overrides a TerminateExecutionException thrown by
-                // middleware after catching the fatal failure.
-                if (lastAttemptState?.FatalVerdict is { } fatal)
+                // middleware after catching the fatal failure. A decider succeeding via TerminateExecutionException
+                // without selecting a declared path is also rejected as a fatal InvalidDecision failure.
+                var fatalOnTerminate = lastAttemptState?.FatalVerdict
+                    ?? (
+                        ex.Status is JobStatus.Succeeded or JobStatus.DueDone
+                            ? lastAttemptState?.RecordMissingDecisionIfNeeded()
+                            : null
+                    );
+                if (fatalOnTerminate is { } fatal)
                 {
                     lastException = fatal.Exception;
                     deferral = null;
@@ -1421,12 +1445,17 @@ internal sealed class JobsExecutionTaskHandler
                             attemptEnd(_AttemptOutcomeOf(ex.Status), terminatedAt, terminateReason)
                         );
 
-                    if (
-                        ex.Status is JobStatus.Succeeded or JobStatus.DueDone
-                        && lastAttemptState?.BufferedResult is { } bufferedOnTerminate
-                    )
+                    if (ex.Status is JobStatus.Succeeded or JobStatus.DueDone)
                     {
-                        context.SetProperty(x => x.PendingStepResult, bufferedOnTerminate);
+                        if (lastAttemptState?.BufferedResult is { } bufferedOnTerminate)
+                        {
+                            context.SetProperty(x => x.PendingStepResult, bufferedOnTerminate);
+                        }
+
+                        if (lastAttemptState?.SelectedDecisionPath is { } selectedOnTerminate)
+                        {
+                            context.SetProperty(x => x.SelectedDecisionPath, selectedOnTerminate);
+                        }
                     }
 
                     context.SetProperty(x => x.ExceptionDetails, terminateReason);
@@ -1520,6 +1549,11 @@ internal sealed class JobsExecutionTaskHandler
                 if (lastAttemptState?.BufferedResult is { } pendingStepResult)
                 {
                     context.SetProperty(x => x.PendingStepResult, pendingStepResult);
+                }
+
+                if (lastAttemptState?.SelectedDecisionPath is { } selectedDecisionPath)
+                {
+                    context.SetProperty(x => x.SelectedDecisionPath, selectedDecisionPath);
                 }
 
                 // Add success tags to activity
@@ -2556,25 +2590,26 @@ internal sealed class JobsExecutionTaskHandler
             _ => JobAttemptOutcome.Skipped,
         };
 
-    private static bool _ShouldRunChild(JobExecutionState childContext, JobStatus parentStatus)
+    private static bool _ShouldRunChild(JobExecutionState childContext, JobExecutionState parentContext)
     {
-        return childContext.RunCondition switch
+        if (childContext.RunCondition == RunCondition.InProgress)
         {
-            RunCondition.InProgress => parentStatus == JobStatus.InProgress,
-            RunCondition.OnSuccess => parentStatus is JobStatus.Succeeded or JobStatus.DueDone,
-            RunCondition.OnFailure => parentStatus == JobStatus.Failed,
-            RunCondition.OnCancelled => parentStatus == JobStatus.Cancelled,
-            RunCondition.OnFailureOrCancelled => parentStatus is JobStatus.Failed or JobStatus.Cancelled,
-            RunCondition.OnAnyCompletedStatus => parentStatus
-                is JobStatus.Succeeded
-                    or JobStatus.DueDone
-                    or JobStatus.Failed
-                    or JobStatus.Cancelled,
-            _ => false,
-        };
+            return parentContext.Status == JobStatus.InProgress;
+        }
+
+        return ChainRunConditionRules.ParentTerminalMatches(
+            childContext.RunCondition,
+            parentContext.Status,
+            parentContext.SelectedDecisionPath,
+            childContext.DecisionPath
+        );
     }
 
-    private static void _GatherDescendantsToSkip(JobExecutionState parent, List<JobExecutionState> skipList)
+    private static void _GatherDescendantsToSkip(
+        JobExecutionState parent,
+        string cascadeReason,
+        List<JobExecutionState> skipList
+    )
     {
         if (parent.TimeJobChildren.Count == 0)
         {
@@ -2583,10 +2618,11 @@ internal sealed class JobsExecutionTaskHandler
 
         foreach (var child in parent.TimeJobChildren)
         {
+            child.ExceptionDetails = cascadeReason;
             skipList.Add(child);
 
             // Recursively gather grandchildren
-            _GatherDescendantsToSkip(child, skipList);
+            _GatherDescendantsToSkip(child, cascadeReason, skipList);
         }
     }
 
