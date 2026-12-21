@@ -13,5 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="..\..\eng\ConfigurationSchemaAttribute.cs" Link="ConfigurationSchemaAttribute.cs" />
+    <None Include="..\..\eng\ConfigurationSchema.targets" Link="ConfigurationSchema.targets" />
+    <None Include="..\..\eng\ConfigurationSchema.Package.targets" Link="ConfigurationSchema.Package.targets" />
   </ItemGroup>
 </Project>

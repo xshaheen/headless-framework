@@ -134,6 +134,7 @@ def load_graph() -> dict[str, Project]:
                 if _is_private_analyzer_reference(element):
                     project.private_analyzer_references.add(target_key)
     _add_implicit_resources_generator_references(projects)
+    _add_implicit_configuration_schema_references(projects)
     _add_nested_probe_references(projects)
     # The repository-root pnpm workspace files sit outside every project directory, yet they decide what a member
     # dashboard's SPA build installs, so they select that project and enter its proof's input key.
@@ -150,6 +151,12 @@ PROJECT_DIRECTORY_PROPERTIES = ("$(MSBuildThisFileDirectory)", "$(MSBuildProject
 
 
 RESOURCES_GENERATOR = "src/Headless.Generator.Resources/Headless.Generator.Resources.csproj"
+CONFIGURATION_SCHEMA_TARGETS = "eng/ConfigurationSchema.targets"
+CONFIGURATION_SCHEMA_GENERATOR = "src/Headless.ConfigurationSchema.Generator/Headless.ConfigurationSchema.Generator.csproj"
+CONFIGURATION_SCHEMA_LINKED_FILES = {
+    "eng/ConfigurationSchemaAttribute.cs",
+    "eng/ConfigurationSchema.Package.targets",
+}
 
 
 def _add_implicit_resources_generator_references(projects: dict[str, Project]) -> None:
@@ -167,6 +174,20 @@ def _add_implicit_resources_generator_references(projects: dict[str, Project]) -
         project.references.add(RESOURCES_GENERATOR)
         project.private_analyzer_references.add(RESOURCES_GENERATOR)
         projects[RESOURCES_GENERATOR].dependents.add(key)
+
+
+def _add_implicit_configuration_schema_references(projects: dict[str, Project]) -> None:
+    """Mirror eng/ConfigurationSchema.targets, which links the attribute/package targets and privately
+    references Headless.ConfigurationSchema.Generator for every project that imports it."""
+    if CONFIGURATION_SCHEMA_GENERATOR not in projects:
+        return
+    for key, project in projects.items():
+        if key == CONFIGURATION_SCHEMA_GENERATOR or CONFIGURATION_SCHEMA_TARGETS not in project.linked_inputs:
+            continue
+        project.references.add(CONFIGURATION_SCHEMA_GENERATOR)
+        project.private_analyzer_references.add(CONFIGURATION_SCHEMA_GENERATOR)
+        project.linked_inputs.update(CONFIGURATION_SCHEMA_LINKED_FILES)
+        projects[CONFIGURATION_SCHEMA_GENERATOR].dependents.add(key)
 
 
 def _add_nested_probe_references(projects: dict[str, Project]) -> None:
