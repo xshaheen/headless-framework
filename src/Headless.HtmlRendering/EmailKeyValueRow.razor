@@ -1,0 +1,5 @@
+@inherits HtmlComponentBase
+<tr>
+<td dir="@ResolvedDirection" align="@LabelAlign" valign="top" width="@ResolvedLabelWidth" style="@LabelCellStyle">@Label</td>
+<td dir="@ResolvedDirection" align="@ValueAlign" valign="top" style="@ValueCellStyle">@if (ChildContent is not null){@ChildContent}else if (ValueLtr){<span dir="ltr" style="direction:ltr;unicode-bidi:isolate;">@Value</span>}else{@Value}</td>
+</tr>

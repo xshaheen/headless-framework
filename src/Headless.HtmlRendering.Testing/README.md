@@ -1,10 +1,10 @@
 # Headless.HtmlRendering.Testing
 
-Standalone Razor HTML test renderer and cross-platform HTML snapshot normalizer for unit and snapshot tests.
+Standalone Razor HTML test renderer, cross-platform HTML snapshot normalizer, and offline email compatibility validator for unit and snapshot tests.
 
 ## Why use this package
 
-Renders typed `.razor` components in unit and snapshot tests (such as Verify or AwesomeAssertions) with explicit culture and DI service overrides, without booting an ASP.NET Core host or pulling any test-framework dependency.
+Renders typed `.razor` components in unit and snapshot tests (such as Verify or AwesomeAssertions) with explicit culture and DI service overrides, and validates rendered email HTML against email-client limits and CSS/markup traps (`EmailCompatibilityValidator`), without booting an ASP.NET Core host or pulling any test-framework dependency.
 
 ## Install
 
