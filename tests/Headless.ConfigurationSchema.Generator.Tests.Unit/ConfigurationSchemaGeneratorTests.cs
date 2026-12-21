@@ -409,6 +409,146 @@ public sealed class ConfigurationSchemaGeneratorTests : IDisposable
         using var missingInputWriter = new StringWriter();
         ProgramRunner.Run(["--output", outputPath], missingInputWriter).Should().Be(2);
         missingInputWriter.ToString().Should().Contain("--input");
+
+        using var missingOutputWriter = new StringWriter();
+        ProgramRunner.Run(["--input", dllPath], missingOutputWriter).Should().Be(2);
+        missingOutputWriter.ToString().Should().Contain("--output");
+
+        using var missingValWriter = new StringWriter();
+        ProgramRunner.Run(["--input", dllPath, "--output", outputPath, "--reference"], missingValWriter).Should().Be(2);
+        missingValWriter.ToString().Should().Contain("Missing value");
+
+        using var missingRspWriter = new StringWriter();
+        ProgramRunner.Run(["@" + Path.Combine(_tempDir, "does-not-exist.rsp")], missingRspWriter).Should().Be(2);
+        missingRspWriter.ToString().Should().Contain("Response file not found");
+
+        using var missingDllWriter = new StringWriter();
+        ProgramRunner
+            .Run(["--input", Path.Combine(_tempDir, "missing.dll"), "--output", outputPath], missingDllWriter)
+            .Should()
+            .Be(1);
+        missingDllWriter.ToString().Should().Contain("Failed to generate");
+    }
+
+    [Fact]
+    public void should_emit_scalar_date_uri_guid_version_binary_and_xml_doc_elements()
+    {
+        const string source = """
+            using System;
+            using System.Globalization;
+            using Headless.ConfigurationSchema;
+
+            [assembly: ConfigurationSchema("Headless:Scalars", typeof(Scalars.ScalarOptions))]
+
+            namespace Scalars;
+
+            /// <summary>
+            /// <para>Options covering primitive and BCL scalar types.</para>
+            /// <para>See <see href="https://example.test/docs"/> for details.</para>
+            /// </summary>
+            public sealed class ScalarOptions
+            {
+                /// <summary>Byte value.</summary>
+                public byte ByteVal { get; set; } = 1;
+
+                /// <summary>Signed byte value.</summary>
+                public sbyte SByteVal { get; set; } = -1;
+
+                /// <summary>Short value.</summary>
+                public short ShortVal { get; set; } = 2;
+
+                /// <summary>Unsigned short value.</summary>
+                public ushort UShortVal { get; set; } = 3;
+
+                /// <summary>Unsigned int value.</summary>
+                public uint UIntVal { get; set; } = 4;
+
+                /// <summary>Long value.</summary>
+                public long LongVal { get; set; } = 5L;
+
+                /// <summary>Unsigned long value.</summary>
+                public ulong ULongVal { get; set; } = 6UL;
+
+                /// <summary>Float value.</summary>
+                public float FloatVal { get; set; } = 1.5f;
+
+                /// <summary>Double value.</summary>
+                public double DoubleVal { get; set; } = 2.5d;
+
+                /// <summary>Decimal value.</summary>
+                public decimal DecimalVal { get; set; } = 3.5m;
+
+                /// <summary>Char value.</summary>
+                public char Separator { get; set; } = ':';
+
+                /// <summary>Guid value.</summary>
+                public Guid CorrelationId { get; set; } = Guid.Empty;
+
+                /// <summary>Uri value.</summary>
+                public Uri Endpoint { get; set; } = new Uri("https://example.test/");
+
+                /// <summary>Version value.</summary>
+                public Version ApiVersion { get; set; } = new Version(1, 2);
+
+                /// <summary>DateOnly value.</summary>
+                public DateOnly EffectiveOn { get; set; } = new DateOnly(2026, 1, 2);
+
+                /// <summary>TimeOnly value.</summary>
+                public TimeOnly CutOff { get; set; } = new TimeOnly(8, 30, 0);
+
+                /// <summary>DateTime value.</summary>
+                public DateTime Created { get; set; } = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+
+                /// <summary>DateTimeOffset value.</summary>
+                public DateTimeOffset UpdatedAt { get; set; } = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
+
+                /// <summary>Culture value.</summary>
+                public CultureInfo Culture { get; set; } = CultureInfo.InvariantCulture;
+
+                /// <summary>Binary payload encoded as base64.</summary>
+                public byte[]? RawKey { get; set; }
+
+                /// <summary>Array of strings.</summary>
+                public string[]? Aliases { get; set; }
+            }
+            """;
+
+        var (dllPath, refs) = _CompileAssembly("ScalarProvider", source);
+        var schemaJson = ConfigurationSchemaGenerator.Generate(dllPath, refs, refs);
+        schemaJson.Should().NotBeNullOrWhiteSpace();
+
+        using var doc = JsonDocument.Parse(schemaJson!);
+        var section = doc
+            .RootElement.GetProperty("properties")
+            .GetProperty("Headless")
+            .GetProperty("properties")
+            .GetProperty("Scalars");
+
+        section.GetProperty("description").GetString().Should().Contain("https://example.test/docs");
+
+        var props = section.GetProperty("properties");
+        props.GetProperty("ByteVal").GetProperty("default").GetInt32().Should().Be(1);
+        props.GetProperty("DoubleVal").GetProperty("default").GetDouble().Should().Be(2.5);
+        props.GetProperty("DecimalVal").GetProperty("default").GetDecimal().Should().Be(3.5m);
+        props.GetProperty("Separator").GetProperty("default").GetString().Should().Be(":");
+        props.GetProperty("Endpoint").GetProperty("default").GetString().Should().Be("https://example.test/");
+        props.GetProperty("ApiVersion").GetProperty("default").GetString().Should().Be("1.2");
+        props.GetProperty("EffectiveOn").GetProperty("default").GetString().Should().Be("2026-01-02");
+        props.GetProperty("CutOff").GetProperty("default").GetString().Should().Be("08:30:00.0000000");
+        props
+            .GetProperty("RawKey")
+            .GetProperty("type")
+            .EnumerateArray()
+            .Select(static x => x.GetString())
+            .Should()
+            .Contain("string");
+        props
+            .GetProperty("Aliases")
+            .GetProperty("type")
+            .EnumerateArray()
+            .Select(static x => x.GetString())
+            .Should()
+            .Contain("array");
     }
 
     private (string DllPath, string[] ReferencePaths) _CompileAssembly(string assemblyName, string source)
