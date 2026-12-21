@@ -213,7 +213,7 @@ public sealed class InMemoryDecisionConformanceTests : TestBase
                 services.AddHeadlessJobs(jobs =>
                 {
                     jobs.AddModule<DecisionTestModule>();
-                    jobs.ConfigureScheduler(scheduler => scheduler.LeaseDuration = TimeSpan.FromMilliseconds(150));
+                    jobs.ConfigureScheduler(scheduler => scheduler.LeaseDuration = TimeSpan.FromSeconds(1));
                     jobs.DisableBackgroundServices();
                 });
             })

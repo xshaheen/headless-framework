@@ -176,11 +176,14 @@ internal static class JobsKeyedModelConfiguration
             .HasFilter($"{workflow} IS NOT NULL AND {resultName} IS NOT NULL")
             .HasDatabaseName(WorkflowResultNameIndexName(style, tableName));
         // Interrupted skip-cascade probes look for Idle child rows whose parent is Skipped. Filtering to Idle child
-        // rows keeps the periodic probe bounded to the active backlog instead of scanning finished history.
+        // rows keeps the periodic probe bounded to the active backlog instead of scanning finished history. Pass an
+        // explicit model index name so EF adds this beside the existing unnamed FK index on ParentId instead of
+        // replacing it.
+        var idleParentIndexName = HeadlessStorageNaming.IndexName(style, tableName, "ParentId", "Idle");
         builder
-            .HasIndex(nameof(TimeJobEntity.ParentId))
+            .HasIndex([nameof(TimeJobEntity.ParentId)], idleParentIndexName)
             .HasFilter($"{column(nameof(TimeJobEntity.Status))} = '{nameof(JobStatus.Idle)}' AND {parent} IS NOT NULL")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "ParentId", "Idle"));
+            .HasDatabaseName(idleParentIndexName);
         var tenantFilter = $"{key} IS NOT NULL AND {tenant} IS NOT NULL";
         var systemFilter = $"{key} IS NOT NULL AND {tenant} IS NULL";
         builder

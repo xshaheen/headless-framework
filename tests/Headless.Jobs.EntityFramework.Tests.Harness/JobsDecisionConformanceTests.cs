@@ -362,7 +362,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
             configureJobs: static jobs =>
             {
                 jobs.AddModule<DecisionTestModule>();
-                jobs.ConfigureScheduler(scheduler => scheduler.LeaseDuration = TimeSpan.FromMilliseconds(150));
+                jobs.ConfigureScheduler(scheduler => scheduler.LeaseDuration = TimeSpan.FromSeconds(1));
             },
             runBackgroundServices: false,
             cancellationToken: ct

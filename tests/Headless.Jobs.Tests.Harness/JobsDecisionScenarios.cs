@@ -473,23 +473,35 @@ public static class JobsDecisionScenarios
         settle.SetProperty(static x => x.ExecutedAt, services.GetRequiredService<TimeProvider>().GetUtcNow());
         (await store.UpdateTimeJobAsync(settle, ct)).Should().Be(1);
 
-        // Wait for the stopped host's short LeaseDuration (150ms) to lapse on both InMemory and DB clocks.
-        // real-wait: EF lease deadlines are evaluated by the database server clock.
-        await Task.Delay(TimeSpan.FromMilliseconds(350), ct);
+        // Poll stalled reclaim until the stopped host's short LeaseDuration (1s) lapses on the store clock and
+        // promotes the stranded untimed OnDecision children to timed children with abandoned leases.
+        using var reclaimBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        reclaimBudget.CancelAfter(TimeSpan.FromSeconds(10));
+        TimeJobEntity matchChild;
+        TimeJobEntity mismatchChild;
+        TimeJobEntity mismatchGrandchild;
+        while (true)
+        {
+            await store.ReclaimStalledTimeJobsAsync(reclaimBudget.Token);
+            var stepsAfterReclaim = await _LoadWorkflowStepsAsync(store, workflowId, reclaimBudget.Token);
+            matchChild = stepsAfterReclaim.Single(s =>
+                string.Equals(s.StepName, "match-child", StringComparison.Ordinal)
+            );
+            mismatchChild = stepsAfterReclaim.Single(s =>
+                string.Equals(s.StepName, "mismatch-child", StringComparison.Ordinal)
+            );
+            mismatchGrandchild = stepsAfterReclaim.Single(s =>
+                string.Equals(s.StepName, "mismatch-grandchild", StringComparison.Ordinal)
+            );
 
-        // 1. Stalled reclaim promotes both stranded untimed OnDecision children to timed children with abandoned leases.
-        await store.ReclaimStalledTimeJobsAsync(ct);
+            if (matchChild.ExecutionTime is not null && mismatchChild.ExecutionTime is not null)
+            {
+                break;
+            }
 
-        var stepsAfterReclaim = await _LoadWorkflowStepsAsync(store, workflowId, ct);
-        var matchChild = stepsAfterReclaim.Single(s =>
-            string.Equals(s.StepName, "match-child", StringComparison.Ordinal)
-        );
-        var mismatchChild = stepsAfterReclaim.Single(s =>
-            string.Equals(s.StepName, "mismatch-child", StringComparison.Ordinal)
-        );
-        var mismatchGrandchild = stepsAfterReclaim.Single(s =>
-            string.Equals(s.StepName, "mismatch-grandchild", StringComparison.Ordinal)
-        );
+            // real-wait: EF lease deadlines are evaluated by the database server clock.
+            await Task.Delay(TimeSpan.FromMilliseconds(100), reclaimBudget.Token);
+        }
 
         matchChild.ExecutionTime.Should().NotBeNull();
         matchChild.Status.Should().Be(JobStatus.Idle);
