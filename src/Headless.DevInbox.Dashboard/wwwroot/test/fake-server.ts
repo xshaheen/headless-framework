@@ -27,6 +27,7 @@ export function email(overrides: Partial<EmailDetail> = {}): EmailDetail {
     to: [{ address: 'ada@example.com' }],
     cc: [],
     bcc: [],
+    replyTo: [],
     subject: 'Welcome aboard',
     hasHtml: false,
     textBody: 'Hello there.',

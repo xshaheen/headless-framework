@@ -46,6 +46,7 @@ export interface EmailAttachment {
   contentType: string
   sizeBytes: number
   isOmitted: boolean
+  contentId?: string | null
 }
 
 export interface EmailDetail extends CaptureRow {
@@ -53,6 +54,10 @@ export interface EmailDetail extends CaptureRow {
   to: Address[]
   cc: Address[]
   bcc: Address[]
+  replyTo?: Address[]
+  headers?: Record<string, string> | null
+  tags?: Record<string, string> | null
+  idempotencyKey?: string | null
   subject: string
   hasHtml: boolean
   textBody?: string | null

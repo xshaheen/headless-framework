@@ -129,18 +129,18 @@ Routes sit under `{base}/api/dev-inbox`, behind the module's view policy. Every 
 | `GET templates/{id}/html` | The rendered HTML through `DashboardResults.HtmlPreview`, `404` when unregistered or empty, or `400` for unknown `sample` / `culture` |
 
 - A channel whose store is absent answers `404` with a problem whose `code` is `dev_inbox:channel_unconfigured`.
-- A list row carries no body, HTML, payload, or attachment bytes. The detail lists each attachment's `index`, `fileName`, `contentType`, `sizeBytes`, and `isOmitted`.
+- A list row carries no body, HTML, payload, or attachment bytes. An email detail includes `replyTo`, optional `headers`, `tags`, and `idempotencyKey` (omitted when empty), and lists each attachment's `index`, `fileName`, `contentType`, `sizeBytes`, `isOmitted`, and optional `contentId`.
 - An SMS detail's `segmentation` gives `encoding` (`gsm7` or `ucs2`), `length` in that encoding's units, and `parts`. GSM-7 counts septets, and an extension character such as `€` takes two. UCS-2 counts UTF-16 code units. The view labels them `septets` and `UTF-16 code units`, never characters.
 - A push detail gives `payloadSizeBytes`, `exceedsPayloadLimit` (over 4,096 bytes, which Firebase Cloud Messaging and APNs would likely reject), and only the delivery options the app set.
 - Downloads send `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and `Cache-Control: no-store`. An attachment captured as an HTML, XML, SVG, or script type downloads as `application/octet-stream`.
 
 ### HTML preview and inline images
 
-The preview inlines each `cid:` image the HTML references, in an `src` attribute or a CSS `url()`, as a `data:` URI of a kept attachment. Captures carry no Content-ID, so a reference matches the attachment whose file name equals it, or equals the part before an `@`, ignoring case: `cid:logo.png` and `cid:logo.png@example.com` both match `logo.png`.
+The preview inlines each `cid:` image the HTML references, in an `src` attribute or a CSS `url()`, as a `data:` URI of a kept attachment. A reference matches an attachment's `ContentId` first (trimming optional `<...>` angle brackets, ignoring case). When no attachment matches by `ContentId`, it falls back to kept attachments without a `ContentId` whose file name equals the reference or the part before an `@` (`cid:logo.png` and `cid:logo.png@example.com` both match `logo.png`), ignoring case.
 
 - Only kept raster images inline. An SVG, an omitted attachment, or an unmatched reference stays as `cid:` and shows as a missing image.
 - One preview generates at most 4 MiB of `data:` URIs. References past that budget stay unresolved, so an email that repeats a large image many times cannot exhaust the host's memory.
-- The preview can show an image a real mail client would show only as a file, because matching is by file name.
+- Attachments captured without a `ContentId` still fall back to file-name matching, so the preview can show an image a real mail client would show only as a file when no `ContentId` was set.
 
 ### Commands
 

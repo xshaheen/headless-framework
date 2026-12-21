@@ -144,11 +144,85 @@ public sealed class CidImageInlinerTests : TestBase
         return count;
     }
 
-    private static CapturedEmailAttachment _Kept(string fileName, string? contentType) =>
+    [Fact]
+    public void should_inline_a_kept_png_attachment_matched_by_explicit_content_id_even_when_file_name_differs()
+    {
+        var html = CidImageInliner.Inline(
+            """<img src="cid:brand-logo">""",
+            [_Kept("logo.png", "image/png", contentId: "brand-logo")]
+        );
+
+        html.Should().Be($"""<img src="{_PngUri}">""");
+    }
+
+    [Fact]
+    public void should_match_content_id_ignoring_case_and_surrounding_angle_brackets()
+    {
+        var html = CidImageInliner.Inline(
+            """<img src="cid:brand-logo@example.com">""",
+            [_Kept("logo.png", "image/png", contentId: " <BRAND-LOGO@example.com> ")]
+        );
+
+        html.Should().Be($"""<img src="{_PngUri}">""");
+    }
+
+    [Fact]
+    public void should_prefer_explicit_content_id_over_another_attachment_matching_by_file_name()
+    {
+        byte[] secondPng = [0x89, 0x50, 0x4E, 0x47, 9, 9, 9];
+        var secondUri = "data:image/png;base64," + Convert.ToBase64String(secondPng);
+
+        var html = CidImageInliner.Inline(
+            """<img src="cid:hero.png">""",
+            [
+                _Kept("hero.png", "image/png"),
+                new()
+                {
+                    FileName = "different.png",
+                    ContentType = "image/png",
+                    ContentId = "hero.png",
+                    SizeBytes = secondPng.Length,
+                    Content = secondPng,
+                },
+            ]
+        );
+
+        html.Should().Be($"""<img src="{secondUri}">""");
+    }
+
+    [Fact]
+    public void should_not_match_an_attachment_by_file_name_when_it_carries_a_different_content_id()
+    {
+        const string html = """<img src="cid:logo.png">""";
+
+        CidImageInliner.Inline(html, [_Kept("logo.png", "image/png", contentId: "brand-logo")]).Should().Be(html);
+    }
+
+    [Fact]
+    public void should_leave_omitted_and_svg_attachments_with_matching_content_id_unchanged()
+    {
+        const string html = """<img src="cid:big"><img src="cid:vector">""";
+        CapturedEmailAttachment[] attachments =
+        [
+            new()
+            {
+                FileName = "big.png",
+                ContentType = "image/png",
+                ContentId = "big",
+                SizeBytes = 10_000,
+            },
+            _Kept("icon.svg", "image/svg+xml", contentId: "vector"),
+        ];
+
+        CidImageInliner.Inline(html, attachments).Should().Be(html);
+    }
+
+    private static CapturedEmailAttachment _Kept(string fileName, string? contentType, string? contentId = null) =>
         new()
         {
             FileName = fileName,
             ContentType = contentType,
+            ContentId = contentId,
             SizeBytes = _Png.Length,
             Content = _Png,
         };

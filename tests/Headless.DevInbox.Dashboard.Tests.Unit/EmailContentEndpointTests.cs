@@ -54,6 +54,42 @@ public sealed class EmailContentEndpointTests : TestBase
     }
 
     [Fact]
+    public async Task should_inline_cid_images_by_explicit_attachment_content_id()
+    {
+        // given
+        await using var app = await DevInboxTestHost.StartAsync(AbortToken);
+        using var client = DevInboxTestHost.Client(app);
+        var email = await DevInboxTestHost.SendEmailAsync(
+            app,
+            "Branded",
+            AbortToken,
+            html: """<img src="cid:brand-logo" alt="Brand">""",
+            attachments:
+            [
+                new()
+                {
+                    Name = "header-asset.png",
+                    File = _Png,
+                    ContentType = "image/png",
+                    ContentId = "<brand-logo>",
+                },
+            ]
+        );
+
+        // when
+        using var response = await DevInboxTestHost.GetAsync(
+            client,
+            $"{DevInboxTestHost.Api}/emails/{email.Id}/html",
+            AbortToken
+        );
+        var html = await response.Content.ReadAsStringAsync(AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        html.Should().Contain("data:image/png;base64," + Convert.ToBase64String(_Png)).And.NotContain("cid:");
+    }
+
+    [Fact]
     public async Task should_answer_not_found_for_the_html_of_an_email_without_an_html_body()
     {
         // given

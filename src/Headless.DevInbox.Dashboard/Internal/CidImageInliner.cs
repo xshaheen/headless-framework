@@ -10,9 +10,11 @@ namespace Headless.DevInbox.Dashboard.Internal;
 /// attachments, so the sandboxed preview, which loads only <c>data:</c> images, shows them.
 /// </summary>
 /// <remarks>
-/// A capture carries no Content-ID, so a reference matches the attachment whose file name equals it, or equals the
-/// part before an <c>@</c> (the common <c>name@domain</c> form), ignoring case. Only kept raster images inline: an SVG
-/// would carry script into the document. An unmatched reference stays as it is and shows as a missing image.
+/// A reference matches an attachment's <see cref="CapturedEmailAttachment.ContentId"/> first (trimming optional
+/// surrounding angle brackets and ignoring case). When no attachment matches by Content-ID, it falls back to kept
+/// attachments without a Content-ID whose file name equals the reference or the part before an <c>@</c> (the common
+/// <c>name@domain</c> form), ignoring case. Only kept raster images inline: an SVG would carry script into the
+/// document. An unmatched reference stays as it is and shows as a missing image.
 /// </remarks>
 internal static partial class CidImageInliner
 {
@@ -63,13 +65,30 @@ internal static partial class CidImageInliner
 
     private static InlineImage? _Resolve(string token, IReadOnlyList<CapturedEmailAttachment> attachments)
     {
+        var normalizedToken = _NormalizeContentId(token);
+
+        if (normalizedToken is not null)
+        {
+            foreach (var attachment in attachments)
+            {
+                if (
+                    _NormalizeContentId(attachment.ContentId) is { } contentId
+                    && string.Equals(contentId, normalizedToken, StringComparison.OrdinalIgnoreCase)
+                    && _TryCreateInlineImage(attachment) is { } image
+                )
+                {
+                    return image;
+                }
+            }
+        }
+
         var at = token.IndexOf('@', StringComparison.Ordinal);
         var name = at > 0 ? token[..at] : token;
 
         foreach (var attachment in attachments)
         {
             if (
-                attachment.Content is not { } content
+                _NormalizeContentId(attachment.ContentId) is not null
                 || (
                     !string.Equals(attachment.FileName, token, StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(attachment.FileName, name, StringComparison.OrdinalIgnoreCase)
@@ -79,20 +98,49 @@ internal static partial class CidImageInliner
                 continue;
             }
 
-            var type = EmailAttachmentTypes.Resolve(attachment);
-
-            if (!EmailAttachmentTypes.IsInlineImage(type))
+            if (_TryCreateInlineImage(attachment) is { } image)
             {
-                continue;
+                return image;
             }
-
-            var uriLength =
-                (long)"data:".Length + type.Length + ";base64,".Length + (((long)content.Length + 2) / 3 * 4);
-
-            return new InlineImage(attachment, type, content, uriLength);
         }
 
         return null;
+    }
+
+    private static InlineImage? _TryCreateInlineImage(CapturedEmailAttachment attachment)
+    {
+        if (attachment.Content is not { } content)
+        {
+            return null;
+        }
+
+        var type = EmailAttachmentTypes.Resolve(attachment);
+
+        if (!EmailAttachmentTypes.IsInlineImage(type))
+        {
+            return null;
+        }
+
+        var uriLength = (long)"data:".Length + type.Length + ";base64,".Length + (((long)content.Length + 2) / 3 * 4);
+
+        return new InlineImage(attachment, type, content, uriLength);
+    }
+
+    private static string? _NormalizeContentId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var span = value.AsSpan().Trim();
+
+        if (span.Length >= 2 && span[0] == '<' && span[^1] == '>')
+        {
+            span = span[1..^1].Trim();
+        }
+
+        return span.IsEmpty ? null : span.ToString();
     }
 
     private readonly record struct InlineImage(
