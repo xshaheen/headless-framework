@@ -108,6 +108,28 @@ public sealed class TusMetricsTests : TestBase
     }
 
     [Fact]
+    public async Task should_count_a_creating_request_that_declares_more_than_the_maximum_size()
+    {
+        // given
+        await using var host = await TusEndpointTestHost.StartAsync(setup: null, AbortToken);
+        using var capture = _Capture(host);
+
+        // when
+        using var response = await host.CreateAsync(TusEndpointTestHost.DefaultMaxSize + 1);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        capture.Of(TusMetrics.UploadsCreatedName).Should().BeEmpty();
+        capture
+            .Of(TusMetrics.UploadsRefusedName)
+            .Should()
+            .ContainSingle()
+            .Which.Tag(TusMetrics.TagStage)
+            .Should()
+            .Be(TusMetrics.StageCreate);
+    }
+
+    [Fact]
     public async Task should_count_a_refused_write_when_the_first_bytes_are_not_an_allowed_format()
     {
         // given - the endpoint takes PNG images only
