@@ -25,7 +25,7 @@ public sealed class ConfigurationSchemaAndConfigureSectionTests
 
         var assemblyAttr = new ConfigurationSchemaAttribute("Headless:Sample", typeof(TestSectionOptions));
         assemblyAttr.Path.Should().Be("Headless:Sample");
-        assemblyAttr.Type.Should().Be(typeof(TestSectionOptions));
+        assemblyAttr.Type.Should().Be<TestSectionOptions>();
         assemblyAttr.AllowNamedSections.Should().BeFalse();
         assemblyAttr.ExclusionPaths.Should().BeNull();
     }
@@ -54,10 +54,7 @@ public sealed class ConfigurationSchemaAndConfigureSectionTests
         monitor.CurrentValue.Host.Should().Be("smtp.default.local");
 
         var act = () => monitor.Get("marketing");
-        act.Should()
-            .Throw<OptionsValidationException>()
-            .Which.Message.Should()
-            .Contain("Headless:Sample:marketing:Host");
+        act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Sample:marketing:Host*");
     }
 
     private sealed class TestSectionOptions
