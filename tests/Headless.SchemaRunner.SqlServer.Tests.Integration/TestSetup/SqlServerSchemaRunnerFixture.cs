@@ -29,11 +29,11 @@ public sealed partial class SqlServerSchemaRunnerFixture
 {
     public ISchemaDialect Dialect => SqlServerSchemaDialect.Instance;
 
-    // Sequences 1, Idempotency 1, Coordination 2.
-    public int ExpectedStepCount => 4;
+    // Sequences 1, Idempotency 2, Coordination 2.
+    public int ExpectedStepCount => 5;
 
-    // Sequences, IdempotencyRecords, three coordination tables, and the history table.
-    public int ExpectedTableCount => 6;
+    // Sequences, IdempotencyRecords, IdempotencyRecordTags, three coordination tables, and the history table.
+    public int ExpectedTableCount => 7;
 
     // The runner's sys.schemas guard waits on the uncommitted foreign schema and then sees it committed, so the race
     // resolves without an error; the test still asserts the outcome but not a re-run.
@@ -77,6 +77,8 @@ public sealed partial class SqlServerSchemaRunnerFixture
         return _ExecuteAsync(
             $"""
             DECLARE @drop nvarchar(max) = N'';
+            SELECT @drop += N'ALTER TABLE [{schema}].' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + N' DROP CONSTRAINT ' + QUOTENAME(fk.name) + N'; '
+            FROM sys.foreign_keys fk WHERE fk.schema_id = SCHEMA_ID(N'{schema}');
             SELECT @drop += N'DROP TABLE [{schema}].' + QUOTENAME(t.name) + N'; '
             FROM sys.tables t WHERE t.schema_id = SCHEMA_ID(N'{schema}');
             SELECT @drop += N'DROP SEQUENCE [{schema}].' + QUOTENAME(s.name) + N'; '

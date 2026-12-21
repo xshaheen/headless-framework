@@ -278,4 +278,163 @@ internal sealed class IdempotentOperations(
 
         return store.GetResultAsync(recordKey, cancellationToken);
     }
+
+    public async ValueTask AddTagsAsync(
+        IdempotentAdmission admission,
+        IReadOnlyCollection<string> tags,
+        CancellationToken cancellationToken = default
+    )
+    {
+        // Validate before opening an owned unit so invalid input never allocates a database connection or transaction.
+        _ = IdempotencyRequestResolver.ResolveAdmitted(admission);
+        var validatedTags = IdempotencyRequestResolver.ValidateTags(tags);
+
+        await _RetryOnConflictAsync(
+                async ct =>
+                {
+                    await _AddTagsOnceAsync(admission, validatedTags, ct).ConfigureAwait(false);
+
+                    return true;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public ValueTask<bool> ReplaceResultAsync(
+        string key,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _ = resolver.ResolveReplaceByKey(key, contract, expectedContract);
+
+        return _RetryOnConflictAsync(
+            ct => _ReplaceResultOnceAsync(key, result, contract, expectedContract, ct),
+            cancellationToken
+        );
+    }
+
+    public ValueTask<int> ReplaceResultsByTagAsync(
+        string tag,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _ = resolver.ResolveReplaceByTag(tag, contract, expectedContract);
+
+        return _RetryOnConflictAsync(
+            ct => _ReplaceResultsByTagOnceAsync(tag, result, contract, expectedContract, ct),
+            cancellationToken
+        );
+    }
+
+    private async ValueTask _AddTagsOnceAsync(
+        IdempotentAdmission admission,
+        IReadOnlyCollection<string> tags,
+        CancellationToken cancellationToken
+    )
+    {
+        var unit = await store.BeginOwnedUnitAsync(cancellationToken).ConfigureAwait(false);
+
+        await using (unit.ConfigureAwait(false))
+        {
+            try
+            {
+                await enlisted.AddTagsAsync(unit, admission, tags, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await unit.RollbackAsync().ConfigureAwait(false);
+
+                throw;
+            }
+
+            await unit.CompleteAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask<bool> _ReplaceResultOnceAsync(
+        string key,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract,
+        CancellationToken cancellationToken
+    )
+    {
+        var unit = await store.BeginOwnedUnitAsync(cancellationToken).ConfigureAwait(false);
+
+        await using (unit.ConfigureAwait(false))
+        {
+            bool replaced;
+
+            try
+            {
+                replaced = await enlisted
+                    .ReplaceResultAsync(unit, key, result, contract, expectedContract, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+                await unit.RollbackAsync().ConfigureAwait(false);
+
+                throw;
+            }
+
+            if (!replaced)
+            {
+                await unit.RollbackAsync().ConfigureAwait(false);
+
+                return false;
+            }
+
+            await unit.CompleteAsync(CancellationToken.None).ConfigureAwait(false);
+
+            return true;
+        }
+    }
+
+    private async ValueTask<int> _ReplaceResultsByTagOnceAsync(
+        string tag,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract,
+        CancellationToken cancellationToken
+    )
+    {
+        var unit = await store.BeginOwnedUnitAsync(cancellationToken).ConfigureAwait(false);
+
+        await using (unit.ConfigureAwait(false))
+        {
+            int replaced;
+
+            try
+            {
+                replaced = await enlisted
+                    .ReplaceResultsByTagAsync(unit, tag, result, contract, expectedContract, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+                await unit.RollbackAsync().ConfigureAwait(false);
+
+                throw;
+            }
+
+            if (replaced == 0)
+            {
+                await unit.RollbackAsync().ConfigureAwait(false);
+
+                return 0;
+            }
+
+            await unit.CompleteAsync(CancellationToken.None).ConfigureAwait(false);
+
+            return replaced;
+        }
+    }
 }

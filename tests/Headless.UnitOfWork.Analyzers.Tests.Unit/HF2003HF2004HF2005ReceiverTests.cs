@@ -173,6 +173,10 @@ public sealed class HF2003HF2004HF2005ReceiverTests : TestBase
                             await idempotency.CompleteAsync(admission, new Receipt(1), typeInfo, "v1", cancellationToken: token);
                             await idempotency.SetRecoveryPointAsync(admission, "charged", ReadOnlyMemory<byte>.Empty, "v1", token);
                             await idempotency.ReleaseAsync(admission, token);
+                            await idempotency.AddTagAsync(admission, "subject:1", token);
+                            await idempotency.AddTagsAsync(admission, ["subject:1"], token);
+                            await idempotency.ReplaceResultAsync("order-1", ReadOnlyMemory<byte>.Empty, "v1", cancellationToken: token);
+                            await idempotency.ReplaceResultsByTagAsync("subject:1", ReadOnlyMemory<byte>.Empty, "v1", cancellationToken: token);
                         }, cancellationToken: ct);
                 }
                 """,
@@ -198,6 +202,18 @@ public sealed class HF2003HF2004HF2005ReceiverTests : TestBase
                 "await unit.Idempotency.SetRecoveryPointAsync(admission, \"charged\", ReadOnlyMemory<byte>.Empty, \"v1\", token);"
             );
         fixedSource.Should().Contain("await unit.Idempotency.ReleaseAsync(admission, token);");
+        fixedSource.Should().Contain("await unit.Idempotency.AddTagAsync(admission, \"subject:1\", token);");
+        fixedSource.Should().Contain("await unit.Idempotency.AddTagsAsync(admission, [\"subject:1\"], token);");
+        fixedSource
+            .Should()
+            .Contain(
+                "await unit.Idempotency.ReplaceResultAsync(\"order-1\", ReadOnlyMemory<byte>.Empty, \"v1\", cancellationToken: token);"
+            );
+        fixedSource
+            .Should()
+            .Contain(
+                "await unit.Idempotency.ReplaceResultsByTagAsync(\"subject:1\", ReadOnlyMemory<byte>.Empty, \"v1\", cancellationToken: token);"
+            );
     }
 
     [Fact]

@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Idempotency;
 
 /// <summary>
@@ -19,6 +21,12 @@ namespace Headless.Idempotency;
 /// <c>unit.Idempotency.SetRecoveryPointAsync(context.Admission, "done", resultState, contract)</c>. The retry that
 /// takes the key over reads it from <see cref="RecoveryPoint" /> and rebuilds its response from that state instead of
 /// running the work again. A multi-step handler records one point per step the same way and resumes after the last.
+/// </para>
+/// <para>
+/// Call <see cref="AddTag" /> or <see cref="AddTags" /> while handling the request to associate subject or resource
+/// identifiers with the settled response so it can later be scrubbed by tag without scanning stored payloads. Tags
+/// attached here are persisted before the middleware settles the captured response, and are discarded if the response
+/// is not cached or the handler throws.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -61,11 +69,35 @@ public interface IHttpIdempotencyContext
     /// <see langword="null" /> when none did. The same value as <c>Admission.RecoveryPoint</c>.
     /// </summary>
     IdempotentRecoveryPoint? RecoveryPoint { get; }
+
+    /// <summary>Gets the distinct tags attached to this request context so far.</summary>
+    IReadOnlyList<string> Tags { get; }
+
+    /// <summary>
+    /// Attaches a tag (such as a subject or resource identifier) to be stored with the settled response when the
+    /// middleware completes the admission. Duplicate tags are ignored.
+    /// </summary>
+    /// <param name="tag">The tag to associate with the settled response.</param>
+    /// <exception cref="ArgumentException"><paramref name="tag" /> is blank, not a portable key, or exceeds the tag limits.</exception>
+    void AddTag(string tag);
+
+    /// <summary>
+    /// Attaches one or more tags to be stored with the settled response when the middleware completes the admission.
+    /// Duplicate tags are ignored.
+    /// </summary>
+    /// <param name="tags">The tags to associate with the settled response.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="tags" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException">Any tag is blank, not a portable key, or exceeds the tag limits.</exception>
+    void AddTags(IEnumerable<string> tags);
 }
 
 internal sealed class HttpIdempotencyContext(string headerKey, string scope, string key, IdempotentAdmission admission)
     : IHttpIdempotencyContext
 {
+    private readonly Lock _tagsGate = new();
+    private HashSet<string>? _tagSet;
+    private List<string>? _tags;
+
     public string HeaderKey { get; } = headerKey;
 
     public string Scope { get; } = scope;
@@ -79,4 +111,78 @@ internal sealed class HttpIdempotencyContext(string headerKey, string scope, str
     public bool IsTakeover => Admission.IsTakeover;
 
     public IdempotentRecoveryPoint? RecoveryPoint => Admission.RecoveryPoint;
+
+    public IReadOnlyList<string> Tags
+    {
+        get
+        {
+            lock (_tagsGate)
+            {
+                return _tags is { Count: > 0 } ? [.. _tags] : [];
+            }
+        }
+    }
+
+    public void AddTag(string tag)
+    {
+        _ValidateTag(tag, nameof(tag));
+
+        lock (_tagsGate)
+        {
+            _AddValidatedTag(tag, nameof(tag));
+        }
+    }
+
+    public void AddTags(IEnumerable<string> tags)
+    {
+        Argument.IsNotNull(tags);
+
+        var validated = new List<string>();
+
+        foreach (var tag in tags)
+        {
+            _ValidateTag(tag, nameof(tags));
+            validated.Add(tag);
+        }
+
+        if (validated.Count == 0)
+        {
+            return;
+        }
+
+        lock (_tagsGate)
+        {
+            foreach (var tag in validated)
+            {
+                _AddValidatedTag(tag, nameof(tags));
+            }
+        }
+    }
+
+    private static void _ValidateTag(string tag, string paramName)
+    {
+        IdempotencyTagValidation.ValidateTag(tag, paramName);
+    }
+
+    private void _AddValidatedTag(string tag, string paramName)
+    {
+        _tagSet ??= new HashSet<string>(StringComparer.Ordinal);
+        _tags ??= [];
+
+        if (_tagSet.Contains(tag))
+        {
+            return;
+        }
+
+        if (_tagSet.Count >= IdempotencyTagValidation.MaxTagsPerCall)
+        {
+            throw new ArgumentException(
+                $"At most {IdempotencyTagValidation.MaxTagsPerCall} distinct tags may be attached to an idempotent HTTP request.",
+                paramName
+            );
+        }
+
+        _tagSet.Add(tag);
+        _tags.Add(tag);
+    }
 }

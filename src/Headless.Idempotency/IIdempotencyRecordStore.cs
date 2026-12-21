@@ -278,4 +278,76 @@ public interface IIdempotencyRecordStore
     /// <param name="cancellationToken">Token used to cancel the database call.</param>
     /// <returns>The number of rows deleted.</returns>
     ValueTask<int> PurgeAsync(TimeSpan olderThan, int limit, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Atomically verifies under the row's update-intent lock that <paramref name="generation" /> still holds a live
+    /// lease and associates <paramref name="tags" /> with the record idempotently. Throws
+    /// <see cref="StaleAdmissionException" /> and writes nothing when the attempt no longer owns the key.
+    /// </summary>
+    /// <param name="unitOfWork">The unit of work, already accepted by <see cref="ValidateEnlistment" />.</param>
+    /// <param name="key">The record key.</param>
+    /// <param name="generation">The tagging attempt's generation.</param>
+    /// <param name="tags">The validated, deduplicated non-empty tags to associate with the record.</param>
+    /// <param name="cancellationToken">Token used to cancel the store commands.</param>
+    /// <returns>A task that completes when the tags are written.</returns>
+    /// <exception cref="StaleAdmissionException">The attempt no longer owns the key.</exception>
+    ValueTask AddTagsAsync(
+        IUnitOfWork unitOfWork,
+        IdempotencyRecordKey key,
+        long generation,
+        IReadOnlyList<string> tags,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Replaces the stored result and contract of <paramref name="key" />'s settled record inside
+    /// <paramref name="unitOfWork" />'s transaction, keeping its fingerprint, lease state, generation, and retention
+    /// intact. Writes nothing and returns <see langword="false" /> when no record exists, the record is not settled,
+    /// or <paramref name="expectedContract" /> is specified and does not match the stored contract.
+    /// </summary>
+    /// <param name="unitOfWork">The unit of work, already accepted by <see cref="ValidateEnlistment" />.</param>
+    /// <param name="key">The record key.</param>
+    /// <param name="result">The replacement result bytes.</param>
+    /// <param name="contract">The replacement contract tag.</param>
+    /// <param name="expectedContract">
+    /// When specified, replaces the record only if its stored contract matches; <see langword="null" /> matches any
+    /// contract.
+    /// </param>
+    /// <param name="cancellationToken">Token used to cancel the store commands.</param>
+    /// <returns><see langword="true" /> when a settled record was updated; otherwise <see langword="false" />.</returns>
+    ValueTask<bool> ReplaceResultAsync(
+        IUnitOfWork unitOfWork,
+        IdempotencyRecordKey key,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Replaces the stored result and contract of every settled record in <paramref name="tenantId" /> carrying
+    /// <paramref name="tag" /> inside <paramref name="unitOfWork" />'s transaction, keeping each record's fingerprint,
+    /// lease state, generation, and retention intact. When <paramref name="expectedContract" /> is specified, only
+    /// settled records stored under that contract are updated.
+    /// </summary>
+    /// <param name="unitOfWork">The unit of work, already accepted by <see cref="ValidateEnlistment" />.</param>
+    /// <param name="tenantId">The normalized tenant id (<see cref="string.Empty" /> for the host scope).</param>
+    /// <param name="tag">The validated tag to match.</param>
+    /// <param name="result">The replacement result bytes.</param>
+    /// <param name="contract">The replacement contract tag.</param>
+    /// <param name="expectedContract">
+    /// When specified, replaces only settled records stored under this contract; <see langword="null" /> matches any
+    /// contract.
+    /// </param>
+    /// <param name="cancellationToken">Token used to cancel the store commands.</param>
+    /// <returns>The number of settled records whose result was replaced.</returns>
+    ValueTask<int> ReplaceResultsByTagAsync(
+        IUnitOfWork unitOfWork,
+        string tenantId,
+        string tag,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract,
+        CancellationToken cancellationToken
+    );
 }

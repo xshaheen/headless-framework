@@ -76,6 +76,12 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
     private readonly string _resultSql;
     private readonly string _inspectSql;
     private readonly string _purgeSql;
+    private readonly string _insertTagIfAbsentSql;
+    private readonly string _deleteTagsForRecordSql;
+    private readonly string _replaceResultSql;
+    private readonly string _replaceResultWithContractSql;
+    private readonly string _replaceResultsByTagSql;
+    private readonly string _replaceResultsByTagWithContractSql;
 
     // The units this store began for its autonomous calls, tracked only when enlisted admissions are refused.
     private static readonly object _OwnUnit = new();
@@ -251,6 +257,38 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
                 "Limit"
             )
         );
+
+        var settled = IdempotencyTable.StateLiteral(RowLeaseState.Settled);
+
+        // Inserts a tag row idempotently without raising a duplicate-key error inside a caller's transaction.
+        _insertTagIfAbsentSql = _dialect.Render(
+            new SqlInsertIfAbsent(
+                t.TagsTable,
+                [new(t.TenantId, "TenantId"), new(t.Tag, "Tag"), new(t.Key, "IdempotencyKey")],
+                [],
+                [],
+                [t.Tag]
+            )
+        );
+
+        _deleteTagsForRecordSql =
+            $"DELETE FROM {t.TagsTable} WHERE {t.TenantId} = @TenantId AND {t.Key} = @IdempotencyKey;";
+
+        _replaceResultSql =
+            $"UPDATE {t.Table} SET {t.Result} = @Result, {t.ResultContract} = @ResultContract WHERE {t.TenantId} = @TenantId AND {t.Key} = @IdempotencyKey AND {t.LeaseState} = {settled};";
+
+        _replaceResultWithContractSql =
+            $"UPDATE {t.Table} SET {t.Result} = @Result, {t.ResultContract} = @ResultContract WHERE {t.TenantId} = @TenantId AND {t.Key} = @IdempotencyKey AND {t.LeaseState} = {settled} AND {t.ResultContract} = @ExpectedContract;";
+
+        // Uses the (TenantId, Tag, IdempotencyKey) primary key index on the tags table rather than scanning payloads.
+        var byTagPredicate =
+            $"{t.TenantId} = @TenantId AND {t.LeaseState} = {settled} AND {t.Key} IN (SELECT {t.Key} FROM {t.TagsTable} WHERE {t.TenantId} = @TenantId AND {t.Tag} = @Tag)";
+
+        _replaceResultsByTagSql =
+            $"UPDATE {t.Table} SET {t.Result} = @Result, {t.ResultContract} = @ResultContract WHERE {byTagPredicate};";
+
+        _replaceResultsByTagWithContractSql =
+            $"UPDATE {t.Table} SET {t.Result} = @Result, {t.ResultContract} = @ResultContract WHERE {byTagPredicate} AND {t.ResultContract} = @ExpectedContract;";
     }
 
     #region Owned units and enlistment
@@ -483,7 +521,7 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
 
         var admitted = await _ExecuteAsync(command, _ReadGrantAsync, cancellationToken).ConfigureAwait(false);
 
-        return admitted.Match(
+        var grant = admitted.Match(
             accepted: static (grant, _) => grant,
             rejected: _ =>
                 throw new InvalidOperationException(
@@ -491,6 +529,15 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
                         + "live attempt inside the transaction that locked it and found it free."
                 )
         );
+
+        // When retention elapsed and the record is reset for a new operation, clear tags belonging to the earlier one.
+        if (!keepRecoveryPoint)
+        {
+            await using var clearTags = _Command(_deleteTagsForRecordSql, connection, transaction, key);
+            _ = await _NonQueryAsync(clearTags, cancellationToken).ConfigureAwait(false);
+        }
+
+        return grant;
     }
 
     public async ValueTask CompleteAsync(
@@ -857,6 +904,119 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
 
     #endregion
 
+    #region Tags and result replacement
+
+    public async ValueTask AddTagsAsync(
+        IUnitOfWork unitOfWork,
+        IdempotencyRecordKey key,
+        long generation,
+        IReadOnlyList<string> tags,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(tags);
+        var (connection, transaction) = _RequireLive(Argument.IsNotNull(unitOfWork));
+
+        // Lock the record row and verify the attempt still owns its lease by the database clock before writing tags.
+        var record = await _LockAsync(connection, transaction, key, cancellationToken).ConfigureAwait(false);
+        var status = record?.ClassifyFor(generation) ?? IdempotentLeaseStatus.Stale;
+
+        if (status != IdempotentLeaseStatus.Current)
+        {
+            throw new StaleAdmissionException(key.ToKey(), generation, status);
+        }
+
+        foreach (var tag in tags)
+        {
+            await using var command = _Command(_insertTagIfAbsentSql, connection, transaction, key);
+            _dialect.AddParameter(command, "Tag", SqlColumnType.KeyText(IdempotencyFieldLimits.TagMaxLength), tag);
+            _ = await _ExecuteAsync(command, static (_, _) => ValueTask.FromResult(true), cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    public async ValueTask<bool> ReplaceResultAsync(
+        IUnitOfWork unitOfWork,
+        IdempotencyRecordKey key,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(contract);
+        var (connection, transaction) = _RequireLive(Argument.IsNotNull(unitOfWork));
+
+        var sql = expectedContract is null ? _replaceResultSql : _replaceResultWithContractSql;
+        await using var command = _Command(sql, connection, transaction, key);
+        _dialect.AddParameter(command, "Result", SqlColumnType.Binary, result);
+        _dialect.AddParameter(
+            command,
+            "ResultContract",
+            SqlColumnType.KeyText(IdempotencyFieldLimits.ContractMaxLength),
+            contract
+        );
+
+        if (expectedContract is not null)
+        {
+            _dialect.AddParameter(
+                command,
+                "ExpectedContract",
+                SqlColumnType.KeyText(IdempotencyFieldLimits.ContractMaxLength),
+                expectedContract
+            );
+        }
+
+        return await _NonQueryAsync(command, cancellationToken).ConfigureAwait(false) > 0;
+    }
+
+    public async ValueTask<int> ReplaceResultsByTagAsync(
+        IUnitOfWork unitOfWork,
+        string tenantId,
+        string tag,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(tenantId);
+        Argument.IsNotNull(tag);
+        Argument.IsNotNull(contract);
+        var (connection, transaction) = _RequireLive(Argument.IsNotNull(unitOfWork));
+
+        var sql = expectedContract is null ? _replaceResultsByTagSql : _replaceResultsByTagWithContractSql;
+        await using var command = _Command(sql, connection, transaction);
+        _dialect.AddParameter(
+            command,
+            "TenantId",
+            SqlColumnType.KeyText(IdempotencyFieldLimits.TenantIdMaxLength),
+            tenantId
+        );
+        _dialect.AddParameter(command, "Tag", SqlColumnType.KeyText(IdempotencyFieldLimits.TagMaxLength), tag);
+        _dialect.AddParameter(command, "Result", SqlColumnType.Binary, result);
+        _dialect.AddParameter(
+            command,
+            "ResultContract",
+            SqlColumnType.KeyText(IdempotencyFieldLimits.ContractMaxLength),
+            contract
+        );
+
+        if (expectedContract is not null)
+        {
+            _dialect.AddParameter(
+                command,
+                "ExpectedContract",
+                SqlColumnType.KeyText(IdempotencyFieldLimits.ContractMaxLength),
+                expectedContract
+            );
+        }
+
+        return await _NonQueryAsync(command, cancellationToken).ConfigureAwait(false);
+    }
+
+    #endregion
+
     #region Helpers
 
     private string _Transition(string fence, string set, IReadOnlyList<string> returning)
@@ -995,6 +1155,18 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
         try
         {
             return await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
+    }
+
+    private static async Task<int> _NonQueryAsync(DbCommand command, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (DbException ex) when (cancellationToken.IsCancellationRequested)
         {

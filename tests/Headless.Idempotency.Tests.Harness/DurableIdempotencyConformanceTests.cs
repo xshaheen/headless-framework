@@ -106,4 +106,10 @@ public abstract class DurableIdempotencyConformanceTests<TFixture>(TFixture fixt
     {
         return base.should_clear_the_recovery_point_when_the_operation_completes();
     }
+
+    [Fact]
+    public override Task should_commit_and_roll_back_enlisted_tag_and_result_replacement_atomically()
+    {
+        return base.should_commit_and_roll_back_enlisted_tag_and_result_replacement_atomically();
+    }
 }

@@ -46,7 +46,7 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
             ["DistributedLocks"] = [],
             ["Features"] = ["feature_definitions", "feature_group_definitions", "feature_values"],
             ["Fencing"] = ["fencing_leases"],
-            ["Idempotency"] = ["idempotency_records"],
+            ["Idempotency"] = ["idempotency_records", "idempotency_record_tags"],
             ["Messaging"] =
             [
                 "messaging_inbox_audit",

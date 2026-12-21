@@ -162,4 +162,91 @@ public sealed class UnitOfWorkIdempotency
     {
         return _idempotency.FenceAsync(_unitOfWork, admission, cancellationToken);
     }
+
+    /// <summary>
+    /// Associates one or more caller-supplied tags with the admitted operation's record inside the bound unit's
+    /// transaction, so the tags commit or roll back with the operation's own writes.
+    /// </summary>
+    /// <param name="admission">The admitted operation.</param>
+    /// <param name="tags">The non-empty collection of tags to associate with the record.</param>
+    /// <param name="cancellationToken">Token used to cancel the store commands.</param>
+    /// <returns>A task that completes when the tags are written.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException">The admission is not admitted, or any tag is invalid or exceeds the tag limits.</exception>
+    /// <exception cref="InvalidOperationException">The bound unit is no longer active or cannot host the write.</exception>
+    /// <exception cref="StaleAdmissionException">
+    /// The attempt no longer owns the key; nothing was written. Let it roll the unit back.
+    /// </exception>
+    public ValueTask AddTagsAsync(
+        IdempotentAdmission admission,
+        IReadOnlyCollection<string> tags,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _idempotency.AddTagsAsync(_unitOfWork, admission, tags, cancellationToken);
+    }
+
+    /// <summary>
+    /// Replaces the stored result payload and contract of the settled record for <paramref name="key" /> in the
+    /// current tenant inside the bound unit's transaction, keeping its admission row, fingerprint, lease state,
+    /// generation, and retention intact.
+    /// </summary>
+    /// <param name="key">The idempotency key.</param>
+    /// <param name="result">The replacement result bytes.</param>
+    /// <param name="contract">The contract tag the replacement bytes are written under.</param>
+    /// <param name="expectedContract">
+    /// When specified, replaces the record only if its currently stored result uses this contract;
+    /// <see langword="null" /> matches any contract.
+    /// </param>
+    /// <param name="cancellationToken">Token used to cancel the store commands.</param>
+    /// <returns>
+    /// <see langword="true" /> when a settled record matched and its result was replaced; otherwise
+    /// <see langword="false" />.
+    /// </returns>
+    /// <exception cref="ArgumentException">The key, contract, expected contract, or current tenant id is invalid.</exception>
+    /// <exception cref="InvalidOperationException">The bound unit is no longer active or cannot host the write.</exception>
+    public ValueTask<bool> ReplaceResultAsync(
+        string key,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _idempotency.ReplaceResultAsync(_unitOfWork, key, result, contract, expectedContract, cancellationToken);
+    }
+
+    /// <summary>
+    /// Replaces the stored result payload and contract of every settled record in the current tenant associated with
+    /// <paramref name="tag" /> inside the bound unit's transaction, keeping each record's admission row, fingerprint,
+    /// lease state, generation, and retention intact.
+    /// </summary>
+    /// <param name="tag">The tag to match.</param>
+    /// <param name="result">The replacement result bytes.</param>
+    /// <param name="contract">The contract tag the replacement bytes are written under.</param>
+    /// <param name="expectedContract">
+    /// When specified, replaces only settled records whose currently stored result uses this contract;
+    /// <see langword="null" /> matches any contract.
+    /// </param>
+    /// <param name="cancellationToken">Token used to cancel the store commands.</param>
+    /// <returns>The number of settled records whose result was replaced.</returns>
+    /// <exception cref="ArgumentException">The tag, contract, expected contract, or current tenant id is invalid.</exception>
+    /// <exception cref="InvalidOperationException">The bound unit is no longer active or cannot host the write.</exception>
+    public ValueTask<int> ReplaceResultsByTagAsync(
+        string tag,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _idempotency.ReplaceResultsByTagAsync(
+            _unitOfWork,
+            tag,
+            result,
+            contract,
+            expectedContract,
+            cancellationToken
+        );
+    }
 }
