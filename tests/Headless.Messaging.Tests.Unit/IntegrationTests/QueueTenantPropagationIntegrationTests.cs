@@ -88,7 +88,9 @@ public sealed class QueueTenantPropagationIntegrationTests : TestBase
 
     private async Task<ServiceProvider> _CreateStartedProviderAsync(bool propagateTenant)
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddLogging(logging =>
         {
             logging.AddProvider(LoggerProvider);

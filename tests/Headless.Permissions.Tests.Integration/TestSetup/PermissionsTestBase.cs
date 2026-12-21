@@ -32,7 +32,9 @@ public abstract class PermissionsTestBase(PermissionsTestFixture fixture) : Test
 
     protected HostApplicationBuilder CreateHostBuilder()
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         ConfigurePermissionsServices(builder);
 
         return builder;

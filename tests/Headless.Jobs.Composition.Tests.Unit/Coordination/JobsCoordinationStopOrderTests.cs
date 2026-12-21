@@ -33,7 +33,9 @@ public sealed class JobsCoordinationStopOrderTests : TestBase
         var events = new ConcurrentQueue<string>();
         var store = new RecordingMembershipStore(events);
         var draining = new DrainingService(events);
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.ClearProviders();
         builder.Services.Configure<HostOptions>(options =>
         {

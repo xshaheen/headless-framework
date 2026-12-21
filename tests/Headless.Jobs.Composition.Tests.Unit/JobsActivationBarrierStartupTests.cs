@@ -280,6 +280,7 @@ public sealed class JobsActivationBarrierStartupTests : TestBase
     private static IHost _BuildHost(ManagerProbe probe, bool startConcurrently)
     {
         return new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.Configure<HostOptions>(options => options.ServicesStartConcurrently = startConcurrently);

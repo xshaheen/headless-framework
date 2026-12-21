@@ -722,7 +722,9 @@ public sealed class RequestClientTests : TestBase
     public async Task should_stamp_the_ambient_tenant_and_round_trip_it_when_the_host_propagates_tenants()
     {
         // given
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
         await using var provider = await _StartHostAsync(services: builder.Services);
         _responder.OnRequest = request => new ValueTask(Replies.SendOkAsync(provider, request, new PriceQuote(7m)));

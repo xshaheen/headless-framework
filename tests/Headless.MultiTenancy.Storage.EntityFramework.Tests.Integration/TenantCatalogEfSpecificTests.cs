@@ -63,7 +63,9 @@ public abstract class TenantCatalogEfSpecificTests<TFixture>(TFixture fixture) :
             await db.SaveChangesAsync(AbortToken);
         }
 
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.ClearProviders();
 
         if (pooled)

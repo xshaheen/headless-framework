@@ -375,7 +375,9 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     public async Task should_run_the_responder_under_the_request_tenant_when_the_host_propagates_tenants()
     {
         // given — the responder records the tenant it observes while it answers
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
         await using var host = ResponderExecutorHost.Create(realInvoker: true, services: builder.Services);
         string? observedTenant = null;
@@ -406,7 +408,9 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     public async Task should_run_a_plain_queue_consumer_under_the_envelope_tenant_when_the_host_propagates_tenants()
     {
         // given — a plain Queue consumer, not a responder, records the tenant it observes
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
         await using var host = ResponderExecutorHost.Create(realInvoker: true, services: builder.Services);
         string? observedTenant = null;
@@ -436,7 +440,9 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     public async Task should_run_a_plain_queue_consumer_under_the_envelope_tenant_on_the_transactional_tier()
     {
         // given — the attempt scope's services resolve under the envelope tenant, as the inbox runner's DbContext would
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
         RecordingReplyTransport? replies = null;
         FakeInboxTransactionRunner? runner = null;

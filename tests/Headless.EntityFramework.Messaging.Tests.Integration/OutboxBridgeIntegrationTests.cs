@@ -785,7 +785,9 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         bool useTenancySeamPropagation = false
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         var services = builder.Services;
         services.AddLogging();
         if (useTenancySeamPropagation)

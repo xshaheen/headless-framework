@@ -54,7 +54,9 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
     )
     {
         var state = new ExecutionState { ExplicitSave = explicitSave };
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         var services = builder.Services;
         services.AddLogging();
         services.AddSingleton(state);

@@ -253,6 +253,7 @@ public sealed class JobsHealthCheckTests : TestBase
     )
     {
         return new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 // Keeps the test from installing the process-wide Ctrl+C / ProcessExit handlers ConsoleLifetime adds.

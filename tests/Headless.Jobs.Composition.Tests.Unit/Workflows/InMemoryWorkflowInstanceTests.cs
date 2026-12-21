@@ -61,6 +61,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
     public async Task tenant_access_rules_apply_to_get_and_cancel_workflow()
     {
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.Configure<JobsTenancyOptions>(options =>
@@ -95,6 +96,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
     {
         var clock = new FakeTimeProvider(_Start);
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton<TimeProvider>(clock);
@@ -170,6 +172,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
     public async Task fully_filtered_run_only_host_still_completes_workflows()
     {
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
                 services.AddHeadlessJobs(jobs =>
                 {
@@ -212,6 +215,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
     {
         var clock = new FakeTimeProvider(_Start);
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton<TimeProvider>(clock);
@@ -296,6 +300,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
     {
         var clock = new FakeTimeProvider(_Start);
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton<TimeProvider>(clock);
@@ -347,6 +352,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
     {
         var clock = new FakeTimeProvider(_Start);
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton<TimeProvider>(clock);
@@ -462,6 +468,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
     private async Task _RunLiveAsync(Func<IServiceProvider, CancellationToken, Task> scenario)
     {
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
                 services.AddHeadlessJobs(jobs =>
                     jobs.AddModule<WorkflowInstanceTestModule>()
@@ -488,6 +495,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
     private async Task _RunStoppedAsync(Func<IServiceProvider, CancellationToken, Task> scenario)
     {
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
                 services.AddHeadlessJobs(jobs =>
                 {

@@ -30,6 +30,7 @@ public sealed class JobsStoreHostManifestTests : TestBase
     {
         // given
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddDbContext<ApplicationContext>(db => db.UseNpgsql(_UnreachableDatabase));

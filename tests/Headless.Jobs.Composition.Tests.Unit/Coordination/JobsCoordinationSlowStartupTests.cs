@@ -26,7 +26,9 @@ public sealed class JobsCoordinationSlowStartupTests : TestBase
         var timeProvider = new TimerSignalingFakeTimeProvider();
         var options = new CoordinationOptions();
         var store = new ClockedMembershipStore(timeProvider, options.DeadThreshold);
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.ClearProviders();
         builder.Services.AddKeyedSingleton<TimeProvider>(CoordinationRealTimeClock.ServiceKey, timeProvider);
         builder.Services.AddSingleton(store);

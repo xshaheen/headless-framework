@@ -481,7 +481,9 @@ public sealed class BatchConsumerTuningTests : TestBase
     public void should_start_a_batch_consumer_on_a_host_that_propagates_tenants()
     {
         // given: tenant propagation registers consume middleware on both lanes
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
         _AddFailingStore(builder.Services);
         builder.Services.AddHeadlessMessaging(setup => setup.AddModule<QueueBatchModule>().AddModule<BusBatchModule>());

@@ -47,7 +47,9 @@ internal static class LeasesDashboardHost
         Func<HeadlessDashboardSetupBuilder, HeadlessDashboardSetupBuilder>? addLeases = null
     )
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<TimeProvider>(time ?? new FakeTimeProvider(Now));

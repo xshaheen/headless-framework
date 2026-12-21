@@ -33,6 +33,7 @@ public sealed class InMemoryJoinTests : TestBase
     private async Task _RunAsync(Func<IServiceProvider, CancellationToken, Task> scenario)
     {
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
                 services.AddHeadlessJobs(jobs =>
                     jobs.AddModule<JoinJobsModule>()

@@ -75,7 +75,9 @@ public sealed class SqlServerAuditLogModelParityTests(SqlServerAuditLogFixture f
 
     private IHost _CreateHost()
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddHeadlessAuditLog(setup =>
         {
             setup.ConfigureStorage(options => options.Schema = _Schema);
