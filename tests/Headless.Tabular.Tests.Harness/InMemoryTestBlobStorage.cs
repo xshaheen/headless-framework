@@ -1,0 +1,139 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Collections.Concurrent;
+using Headless.Blobs;
+using Headless.Primitives;
+
+namespace Tests;
+
+/// <summary>Thread-safe in-memory <see cref="IBlobStorage" /> with optional presigned URLs and failure injection for tests.</summary>
+public sealed class InMemoryTestBlobStorage : IBlobStorage, IPresignedUrlBlobStorage
+{
+    private readonly ConcurrentDictionary<(string Container, string Path), StoredBlob> _blobs = new();
+
+    public bool FailDeletes { get; set; }
+
+    public bool RequiresContainerProvisioning => false;
+
+    public PresignedUploadConstraintKinds SupportedUploadConstraints =>
+        PresignedUploadConstraintKinds.ContentType | PresignedUploadConstraintKinds.MaxLength;
+
+    public async ValueTask UploadAsync(
+        BlobLocation location,
+        Stream content,
+        string? contentType = null,
+        IReadOnlyDictionary<string, string>? metadata = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (content.CanSeek)
+        {
+            content.Position = 0;
+        }
+
+        using var ms = new MemoryStream();
+        await content.CopyToAsync(ms, cancellationToken).ConfigureAwait(false);
+        var bytes = ms.ToArray();
+        var meta = metadata is null ? null : new Dictionary<string, string>(metadata, StringComparer.Ordinal);
+        _blobs[(location.Container, location.Path)] = new StoredBlob(bytes, contentType, meta);
+    }
+
+    public ValueTask<IReadOnlyList<BlobBulkResult>> BulkUploadAsync(
+        string container,
+        IReadOnlyCollection<BlobUploadRequest> blobs,
+        CancellationToken cancellationToken = default
+    ) => throw new NotSupportedException();
+
+    public ValueTask<bool> DeleteAsync(BlobLocation location, CancellationToken cancellationToken = default)
+    {
+        if (FailDeletes)
+        {
+            throw new IOException("Simulated transient blob delete failure.");
+        }
+
+        return ValueTask.FromResult(_blobs.TryRemove((location.Container, location.Path), out _));
+    }
+
+    public ValueTask<IReadOnlyList<BlobBulkResult>> BulkDeleteAsync(
+        string container,
+        IReadOnlyCollection<string> paths,
+        CancellationToken cancellationToken = default
+    ) => throw new NotSupportedException();
+
+    public ValueTask<int> DeleteAllAsync(BlobQuery query, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public ValueTask<bool> MoveAsync(
+        BlobLocation source,
+        BlobLocation destination,
+        CancellationToken cancellationToken = default
+    ) => throw new NotSupportedException();
+
+    public ValueTask<bool> CopyAsync(
+        BlobLocation source,
+        BlobLocation destination,
+        CancellationToken cancellationToken = default
+    ) => throw new NotSupportedException();
+
+    public ValueTask<bool> ExistsAsync(BlobLocation location, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(_blobs.ContainsKey((location.Container, location.Path)));
+
+    public ValueTask<BlobDownloadResult?> OpenReadStreamAsync(
+        BlobLocation location,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!_blobs.TryGetValue((location.Container, location.Path), out var blob))
+        {
+            return ValueTask.FromResult<BlobDownloadResult?>(null);
+        }
+
+        var stream = new MemoryStream(blob.Bytes, writable: false);
+        return ValueTask.FromResult<BlobDownloadResult?>(
+            new BlobDownloadResult(stream, location.Path, blob.Metadata, blob.Bytes.Length, blob.ContentType)
+        );
+    }
+
+    public ValueTask<BlobInfo?> GetBlobInfoAsync(BlobLocation location, CancellationToken cancellationToken = default)
+    {
+        if (!_blobs.TryGetValue((location.Container, location.Path), out var blob))
+        {
+            return ValueTask.FromResult<BlobInfo?>(null);
+        }
+
+        return ValueTask.FromResult<BlobInfo?>(
+            new BlobInfo
+            {
+                BlobKey = location.Path,
+                Created = DateTimeOffset.UnixEpoch,
+                Modified = DateTimeOffset.UnixEpoch,
+                Size = blob.Bytes.Length,
+                Metadata = blob.Metadata,
+            }
+        );
+    }
+
+    public ValueTask<BlobPage> ListAsync(BlobQuery query, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public ValueTask<Uri> GetPresignedDownloadUrlAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedDownloadOptions? options = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        ValueTask.FromResult(
+            new Uri($"https://blobs.test/{location.Container}/{location.Path}?expires={(int)expiry.TotalSeconds}")
+        );
+
+    public ValueTask<Uri> GetPresignedUploadUrlAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedUploadConstraints? constraints = null,
+        CancellationToken cancellationToken = default
+    ) => ValueTask.FromResult(new Uri($"https://blobs.test/upload/{location.Container}/{location.Path}"));
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    private sealed record StoredBlob(byte[] Bytes, string? ContentType, IReadOnlyDictionary<string, string>? Metadata);
+}

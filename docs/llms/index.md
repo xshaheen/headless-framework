@@ -91,6 +91,7 @@ Package READMEs only route to these guides; they are not API reference.
 | Find the country, city, or network owner of an IP address | [IP Geolocation](ip-geolocation.md) |
 | Trust Cloudflare edge addresses and headers, take the visitor's address behind Cloudflare, lock the origin to Cloudflare, set Cloudflare cache headers and tags, purge a Cloudflare zone's cache, or authenticate users from Cloudflare Access tokens | [Cloudflare](cloudflare.md) |
 | Extract text from documents for indexing | [Media Indexing](media.md) |
+| Import or export CSV and `.xlsx` files with streaming, zip/encoding guards, and a preview-then-confirm pipeline | [Tabular Import and Export](tabular.md) |
 
 ### Foundations and tooling
 
