@@ -3,6 +3,7 @@
 using Amazon;
 using Amazon.Runtime;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Messaging.Aws;
 
@@ -14,8 +15,14 @@ namespace Headless.Messaging.Aws;
 /// the AWS SDK resolves credentials through its standard chain (environment variables,
 /// shared credentials file, IAM instance/task roles, etc.).
 /// </remarks>
+[ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(Region), nameof(Credentials), nameof(CustomHeadersBuilder)])]
 public sealed class AmazonSqsMessagingOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Amazon SQS/SNS messaging options (<c>Headless:Messaging:Aws</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:Aws";
+
     /// <summary>The AWS region endpoint where SQS queues and SNS topics reside.</summary>
     public required RegionEndpoint Region { get; set; }
 

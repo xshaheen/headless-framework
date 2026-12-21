@@ -34,6 +34,22 @@ public static class SetupMessagingAzureServiceBus
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
+        /// Registers Azure Service Bus as the message transport, binding and validating
+        /// <see cref="AzureServiceBusMessagingOptions"/> from the
+        /// <see cref="AzureServiceBusMessagingOptions.SectionPath"/> (<c>Headless:Messaging:AzureServiceBus</c>)
+        /// configuration section.
+        /// </summary>
+        /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
+        public MessagingSetupBuilder UseAzureServiceBus()
+        {
+            return _RegisterAzureServiceBus(setup, static services =>
+                services.Configure<AzureServiceBusMessagingOptions, AzureServiceBusMessagingOptionsValidator>(
+                    AzureServiceBusMessagingOptions.SectionPath
+                )
+            );
+        }
+
+        /// <summary>
         /// Registers Azure Service Bus as the message transport using a shared-access-signature
         /// namespace connection string.
         /// </summary>

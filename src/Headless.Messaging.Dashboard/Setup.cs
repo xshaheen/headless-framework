@@ -25,10 +25,12 @@ public static class SetupMessagingDashboard
     extension(HeadlessDashboardSetupBuilder dashboard)
     {
         /// <summary>
-        /// Adds the Messaging module to the unified dashboard under <see cref="MessagingDashboardOptions.ModuleId"/>:
-        /// published and received messages of the main store and every additional outbox <c>AddHeadlessMessaging</c>
-        /// configured, with Needs you, Overview figures, sidebar counts, id lookup, payloads, and live changes from
-        /// every node.
+        /// Adds the Messaging module to the unified dashboard under <see cref="MessagingDashboardOptions.ModuleId"/>,
+        /// binding <see cref="MessagingDashboardOptions"/> from the
+        /// <see cref="MessagingDashboardOptions.SectionPath"/> (<c>Headless:Messaging:Dashboard</c>) configuration
+        /// section when <see cref="IConfiguration"/> is registered: published and received messages of the main store
+        /// and every additional outbox <c>AddHeadlessMessaging</c> configured, with Needs you, Overview figures,
+        /// sidebar counts, id lookup, payloads, and live changes from every node.
         /// </summary>
         /// <remarks>
         /// The module reads the stores <c>AddHeadlessMessaging</c> registered, so it takes none. A host that adds it
@@ -38,7 +40,9 @@ public static class SetupMessagingDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>messaging</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddMessaging()
         {
-            return dashboard.AddMessaging(static _ => { });
+            _BindDashboardOptions(dashboard.Services);
+
+            return _AddMessagingModule(dashboard);
         }
 
         /// <summary>Adds the Messaging module configured by <paramref name="setupAction"/>.</summary>
@@ -88,6 +92,20 @@ public static class SetupMessagingDashboard
             dashboard.Services.Configure<MessagingDashboardOptions, MessagingDashboardOptionsValidator>(configuration);
 
             return _AddMessagingModule(dashboard);
+        }
+
+        /// <summary>
+        /// Adds the Messaging module to a dashboard-only host, binding <see cref="MessagingDashboardOptions"/> from
+        /// the <see cref="MessagingDashboardOptions.SectionPath"/> (<c>Headless:Messaging:Dashboard</c>) configuration
+        /// section when <see cref="IConfiguration"/> is registered.
+        /// </summary>
+        /// <returns>The same builder for chaining.</returns>
+        /// <exception cref="InvalidOperationException">A module with the id <c>messaging</c> is already added.</exception>
+        public HeadlessDashboardSetupBuilder AddMessagingStandalone()
+        {
+            _BindDashboardOptions(dashboard.Services);
+
+            return _AddMessagingModule(dashboard, standalone: true);
         }
 
         /// <summary>
@@ -153,12 +171,29 @@ public static class SetupMessagingDashboard
         }
     }
 
+    private static void _BindDashboardOptions(IServiceCollection services)
+    {
+        services
+            .AddOptions<MessagingDashboardOptions, MessagingDashboardOptionsValidator>()
+            .Configure<IServiceProvider>(
+                static (options, serviceProvider) =>
+                    serviceProvider
+                        .GetService<IConfiguration>()
+                        ?.GetSection(MessagingDashboardOptions.SectionPath)
+                        .Bind(options)
+            )
+            .TrackConfigurationSection(MessagingDashboardOptions.SectionPath);
+    }
+
     private static HeadlessDashboardSetupBuilder _AddMessagingModule(
         HeadlessDashboardSetupBuilder dashboard,
         bool standalone = false
     )
     {
         var services = dashboard.Services;
+        services.PostConfigure<MessagingDashboardOptions>(static options =>
+            options.NodeName ??= Environment.MachineName
+        );
 
         if (standalone)
         {
@@ -198,7 +233,7 @@ public static class SetupMessagingDashboard
             provider.GetRequiredService<ILogger<MessagingChangePublisher>>()
         ));
         services.TryAddSingleton(provider => new MessagingCircuitChanges(
-            provider.GetRequiredService<IOptions<MessagingDashboardOptions>>().Value.NodeName,
+            provider.GetRequiredService<IOptions<MessagingDashboardOptions>>().Value.EffectiveNodeName,
             provider.GetRequiredService<IDashboardEventPublisher>(),
             provider.GetRequiredService<TimeProvider>(),
             provider
@@ -238,7 +273,7 @@ public static class SetupMessagingDashboard
         {
             var directory = provider.GetRequiredService<PeerDirectory>();
             var options = provider.GetRequiredService<IOptions<MessagingDashboardOptions>>().Value;
-            directory.AddLocalName(options.NodeName);
+            directory.AddLocalName(options.EffectiveNodeName);
 
             return new MessagingForwarding(
                 directory,

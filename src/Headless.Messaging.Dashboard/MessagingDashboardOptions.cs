@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Dashboard;
 using Headless.Messaging.Persistence;
 
@@ -12,8 +13,14 @@ namespace Headless.Messaging.Dashboard;
 /// ids, and how the module reads its stores.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class MessagingDashboardOptions : DashboardModuleOptions, IDashboardPayloadPolicyOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Messaging dashboard options (<c>Headless:Messaging:Dashboard</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:Dashboard";
+
     /// <summary>The id the Messaging module serves under: its URL segment, API group, and stream topic prefix.</summary>
     public const string ModuleId = "messaging";
 
@@ -28,10 +35,12 @@ public sealed class MessagingDashboardOptions : DashboardModuleOptions, IDashboa
 
     /// <summary>
     /// Gets or sets the name of this node in the ids of the objects it serves, <c>{node}~{store}~{storage id}</c>.
-    /// Defaults to the machine name. Give every node of a deployment its own stable name, without <c>~</c> or white
-    /// space, so an id copied from one node still names the node that served it.
+    /// When <see langword="null"/>, defaults to the machine name at runtime. Give every node of a deployment its own
+    /// stable name, without <c>~</c> or white space, so an id copied from one node still names the node that served it.
     /// </summary>
-    public string NodeName { get; set; } = Environment.MachineName;
+    public string? NodeName { get; set; }
+
+    internal string EffectiveNodeName => NodeName ?? Environment.MachineName;
 
     /// <summary>
     /// Gets or sets how far back each change read of a store reads again, so a row whose transaction committed after
@@ -94,11 +103,15 @@ internal sealed class MessagingDashboardOptionsValidator : AbstractValidator<Mes
             .WithMessage("PayloadPolicy must name a host authorization policy, or be empty to use the view policy.");
 
         // The node name is the first part of every object id, and '~' separates the parts.
+        // Null defaults to Environment.MachineName in PostConfigure; validate the effective value even on direct validation.
         RuleFor(x => x.NodeName)
             .Must(static name =>
-                !string.IsNullOrEmpty(name)
-                && !name.Any(static c => c == '~' || char.IsWhiteSpace(c) || char.IsControl(c))
-            )
+            {
+                var effective = name ?? Environment.MachineName;
+
+                return !string.IsNullOrEmpty(effective)
+                    && !effective.Any(static c => c == '~' || char.IsWhiteSpace(c) || char.IsControl(c));
+            })
             .WithMessage("NodeName must be a non-empty name without '~', white space, or control characters.");
 
         RuleFor(x => x.ChangeOverlapWindow)

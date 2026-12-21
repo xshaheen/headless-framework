@@ -39,7 +39,7 @@ app.MapHeadlessDashboard();
 | --- | --- | --- |
 | `ViewPolicy`, `OperatePolicy` | the shell's | As for every module. |
 | `PayloadPolicy` | the module's view policy | The host policy a user must also pass to read message headers and bodies, search content, or run an Operation over a content search. White space is refused. See [Payload permission](../messaging/dashboard.md#payload-permission). |
-| `NodeName` | the machine name | This node's name in every object id. Give each node a stable name without `~` or white space. |
+| `NodeName` | `null` (the machine name at runtime) | This node's name in every object id. When `null`, defaults to `Environment.MachineName` at runtime. Give each node a stable name without `~` or white space. |
 | `ChangeOverlapWindow` | 5 s | How far back each change read of a store reads again. It must exceed the longest transaction that enlists an outbox write: a row that commits later than this after its write is not streamed, and shows on the next read of its list. |
 | `ChangePageSize` | 200 | The most changed rows one change read returns per store, 1 to 1000. |
 | `StoreTimeout` | 1.5 s | How long a read that covers several stores waits for one of them before naming it unavailable. Must be shorter than the shell's `AggregationTimeout` (2 s by default): otherwise the host fails to start with `StoreTimeout (…) must be shorter than the dashboard's AggregationTimeout (…)`. To raise it, raise `AggregationTimeout` above it first. |
@@ -53,7 +53,7 @@ app.MapHeadlessDashboard();
 | `Forwarding.MaxResponseBytes` | `4194304` (4 MiB) | The largest answer this node reads from a peer; a larger one fails the call as `not-answering`. Must be greater than 0. Raise it when a message payload shown through forwarding can be larger. |
 | `ForwardedAccess` | `View` | The most a call another node forwards here may do: `View` reads only, `Operate` also runs the commands the serving node decided its operator may run. |
 
-`AddMessaging(Action<MessagingDashboardOptions>)`, `AddMessaging(Action<MessagingDashboardOptions, IServiceProvider>)`, and `AddMessaging(IConfiguration)` configure them.
+`AddMessaging()` (binding `Headless:Messaging:Dashboard` / `MessagingDashboardOptions.SectionPath` when `IConfiguration` is registered), `AddMessaging(Action<MessagingDashboardOptions>)`, `AddMessaging(Action<MessagingDashboardOptions, IServiceProvider>)`, and `AddMessaging(IConfiguration)` configure them.
 
 ## Object kinds, ids, and topics
 
@@ -264,7 +264,7 @@ builder.Services.AddHeadlessDashboard(dashboard => dashboard
 
 **Verify:** without forwarding or a discovery provider the host fails to start, naming the missing piece. Once it starts, `GET {base}/api/messaging/nodes` lists the discovered nodes; with none reachable, a read without `?node=` answers `503`.
 
-`AddMessagingStandalone(Action<MessagingDashboardOptions>)`, its `IServiceProvider` and `IConfiguration` overloads, and the Kubernetes overload above take the same options.
+`AddMessagingStandalone()` (binding `Headless:Messaging:Dashboard` / `MessagingDashboardOptions.SectionPath` when `IConfiguration` is registered), `AddMessagingStandalone(Action<MessagingDashboardOptions>)`, its `IServiceProvider` and `IConfiguration` overloads, and the Kubernetes overload above take the same options.
 
 ## Migrate from `MapHeadlessMessagingDashboard`
 

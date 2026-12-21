@@ -73,7 +73,7 @@ dotnet MyApp.dll resources provision -k AmazonSqs
 
 ### Configuration
 
-Configure region, service URLs, and credentials through `AmazonSqsMessagingOptions` (or the AWS SDK default credential chain). Its other settings:
+`UseAws()` binds `AmazonSqsMessagingOptions` from `Headless:Messaging:Aws` (`AmazonSqsMessagingOptions.SectionPath`), alongside the `RegionEndpoint`, `IConfiguration`, `Action<AmazonSqsMessagingOptions>`, and `Action<AmazonSqsMessagingOptions, IServiceProvider>` overloads. `Headless.Messaging.Aws` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion under `Headless:Messaging:Aws`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion). Because `Region` (`RegionEndpoint`) is not JSON-bindable, supply it in code via `services.Configure<AmazonSqsMessagingOptions>(o => o.Region = ...)` when using `UseAws()` (or use the `RegionEndpoint` / delegate overload), and configure `Credentials` in code or through the AWS SDK default credential chain. Its JSON-bindable settings:
 
 | Option | Default | Effect |
 | --- | --- | --- |

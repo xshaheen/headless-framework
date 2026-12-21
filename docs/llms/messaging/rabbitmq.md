@@ -73,7 +73,7 @@ Verify that the old queue serves only as a dead-letter queue before draining it.
 
 ### Configuration
 
-Configure host, credentials, exchange, queue arguments, QoS, and custom headers through `RabbitMqMessagingOptions`. `UserName` and `Password` are `required`, and the validator rejects the RabbitMQ default `guest`/`guest`.
+`UseRabbitMq()` binds `RabbitMqMessagingOptions` from `Headless:Messaging:RabbitMq` (`RabbitMqMessagingOptions.SectionPath`) for the default transport and `Headless:Messaging:RabbitMq:{name}` in isolation for named transports (`setup.AddTransport(name).UseRabbitMq()`), alongside the host-name string, `IConfiguration`, `Action<RabbitMqMessagingOptions>`, and `Action<RabbitMqMessagingOptions, IServiceProvider>` overloads. `Headless.Messaging.RabbitMq` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion under `Headless:Messaging:RabbitMq`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion). Configure host, credentials, exchange, queue arguments, QoS, and custom headers through `RabbitMqMessagingOptions`. `UserName` and `Password` are `required`, and the validator rejects the RabbitMQ default `guest`/`guest`.
 
 | Option | Default | Effect |
 | --- | --- | --- |

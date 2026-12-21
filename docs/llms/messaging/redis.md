@@ -71,7 +71,7 @@ With neither `Configuration` nor `ConnectionMultiplexer` set, `UseRedis` shares 
 
 ### Configuration
 
-Configure Redis connection and stream behavior through `RedisMessagingOptions`:
+`UseRedis()` binds `RedisMessagingOptions` from `Headless:Messaging:Redis` (`RedisMessagingOptions.SectionPath`) when `IConfiguration` is registered, alongside the connection-string, `IConfiguration`, `Action<RedisMessagingOptions>`, and `Action<RedisMessagingOptions, IServiceProvider>` overloads. `Headless.Messaging.Redis` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion under `Headless:Messaging:Redis`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion). Configure Redis connection and stream behavior through `RedisMessagingOptions`:
 
 | Option | Default | Effect |
 | --- | --- | --- |
