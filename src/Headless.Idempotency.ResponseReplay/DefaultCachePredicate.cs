@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Primitives;
+using Microsoft.Net.Http.Headers;
 
 namespace Headless.Idempotency;
 
@@ -10,7 +12,8 @@ namespace Headless.Idempotency;
 /// authentication/authorization/not-found outcomes (401/403/404 — these are transient w.r.t.
 /// idempotency: a client whose token expires gets a 401, refreshes, and retries the same
 /// Idempotency-Key; caching the 401 would lock that client out for the full TTL), all 5xx,
-/// 1xx, and 3xx.
+/// 1xx, and 3xx. Whatever its status, a response marked <c>Cache-Control: no-store</c> or
+/// <c>private</c>, or one that sets a cookie, is never cached.
 /// </summary>
 internal static class DefaultCachePredicate
 {
@@ -21,9 +24,21 @@ internal static class DefaultCachePredicate
     /// is <see langword="null"/>. Replace via options for custom caching rules.
     /// </summary>
     public static readonly Func<HttpContext, bool> Instance = ctx =>
-    {
-        var status = ctx.Response.StatusCode;
+        ShouldCache(ctx, ctx.Response.Headers.CacheControl);
 
+    /// <summary>Decides with the <c>Cache-Control</c> the endpoint set, which can differ from the response's header.</summary>
+    /// <param name="context">The completed request.</param>
+    /// <param name="endpointCacheControl">
+    /// The <c>Cache-Control</c> the endpoint set, read before any wrapping middleware filled in its own default.
+    /// </param>
+    public static bool ShouldCache(HttpContext context, StringValues endpointCacheControl)
+    {
+        return _IsCacheableStatus(context.Response.StatusCode)
+            && _AllowsStoring(context.Response.Headers, endpointCacheControl);
+    }
+
+    private static bool _IsCacheableStatus(int status)
+    {
         if (status is >= 200 and <= 299)
         {
             return true;
@@ -35,5 +50,19 @@ internal static class DefaultCachePredicate
         }
 
         return false;
-    };
+    }
+
+    private static bool _AllowsStoring(IHeaderDictionary headers, StringValues cacheControl)
+    {
+        // The snapshot drops Set-Cookie, so a replay would answer without the cookie the handler meant to set.
+        if (!StringValues.IsNullOrEmpty(headers.SetCookie))
+        {
+            return false;
+        }
+
+        // A response that says it must not be stored (a TOTP secret, recovery codes, a fresh access token) would
+        // otherwise sit in the idempotency store for the whole retention window.
+        return !HeaderUtilities.ContainsCacheDirective(cacheControl, CacheControlHeaderValue.NoStoreString)
+            && !HeaderUtilities.ContainsCacheDirective(cacheControl, CacheControlHeaderValue.PrivateString);
+    }
 }

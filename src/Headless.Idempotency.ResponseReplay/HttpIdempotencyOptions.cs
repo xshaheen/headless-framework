@@ -157,7 +157,9 @@ public sealed class HttpIdempotencyOptions
     /// <summary>
     /// Determines whether a completed response is stored for replay. A rejected response releases the key, so an
     /// immediate retry runs the handler again.
-    /// When <see langword="null"/>, the built-in predicate is used (2xx and selected 4xx; never 5xx, 1xx, 3xx, or transient 4xx).
+    /// When <see langword="null"/>, the built-in predicate is used (2xx and selected 4xx; never 5xx, 1xx, 3xx, or transient 4xx,
+    /// and never a response marked <c>Cache-Control: no-store</c> or <c>private</c>, or one that sets a cookie).
+    /// A custom predicate replaces the built-in one whole, these exclusions included.
     /// </summary>
     public Func<HttpContext, bool>? ShouldCacheResponse { get; set; }
 
