@@ -13,11 +13,16 @@
   -->
 
   <PropertyGroup>
-    <ConfigurationSchemaGeneratorEnabled Condition="'$(ConfigurationSchemaGeneratorEnabled)' == ''">true</ConfigurationSchemaGeneratorEnabled>
-    <ConfigurationSchemaPath Condition="'$(ConfigurationSchemaPath)' == ''">$(MSBuildProjectDirectory)\ConfigurationSchema.json</ConfigurationSchemaPath>
-    <ConfigurationSchemaGeneratorProjectPath Condition="'$(ConfigurationSchemaGeneratorProjectPath)' == ''">$(MSBuildThisFileDirectory)..\src\Headless.ConfigurationSchema.Generator\Headless.ConfigurationSchema.Generator.csproj</ConfigurationSchemaGeneratorProjectPath>
-    <_HeadlessConfigurationSchemaDotNet Condition="'$(DotNetTool)' != ''">$(DotNetTool)</_HeadlessConfigurationSchemaDotNet>
-    <_HeadlessConfigurationSchemaDotNet Condition="'$(_HeadlessConfigurationSchemaDotNet)' == ''">dotnet</_HeadlessConfigurationSchemaDotNet>
+    <ConfigurationSchemaGeneratorEnabled Condition="'$(ConfigurationSchemaGeneratorEnabled)' == ''"
+      >true</ConfigurationSchemaGeneratorEnabled>
+    <ConfigurationSchemaPath Condition="'$(ConfigurationSchemaPath)' == ''"
+      >$(MSBuildProjectDirectory)\ConfigurationSchema.json</ConfigurationSchemaPath>
+    <ConfigurationSchemaGeneratorProjectPath Condition="'$(ConfigurationSchemaGeneratorProjectPath)' == ''"
+      >$(MSBuildThisFileDirectory)..\src\Headless.ConfigurationSchema.Generator\Headless.ConfigurationSchema.Generator.csproj</ConfigurationSchemaGeneratorProjectPath>
+    <_HeadlessConfigurationSchemaDotNet Condition="'$(DotNetTool)' != ''"
+      >$(DotNetTool)</_HeadlessConfigurationSchemaDotNet>
+    <_HeadlessConfigurationSchemaDotNet Condition="'$(_HeadlessConfigurationSchemaDotNet)' == ''"
+      >dotnet</_HeadlessConfigurationSchemaDotNet>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(ConfigurationSchemaGeneratorEnabled)' == 'true'">
@@ -54,7 +59,8 @@
     <PropertyGroup>
       <ConfigurationSchemaGeneratorRspPath>$(IntermediateOutputPath)$(AssemblyName).configschema.rsp</ConfigurationSchemaGeneratorRspPath>
       <GeneratedConfigurationSchemaOutputPath>$(IntermediateOutputPath)ConfigurationSchema.json</GeneratedConfigurationSchemaOutputPath>
-      <_HeadlessConfigSchemaDocInput Condition="'$(DocumentationFile)' != '' and Exists('$(DocumentationFile)')">$(DocumentationFile)</_HeadlessConfigSchemaDocInput>
+      <_HeadlessConfigSchemaDocInput Condition="'$(DocumentationFile)' != '' and Exists('$(DocumentationFile)')"
+        >$(DocumentationFile)</_HeadlessConfigSchemaDocInput>
     </PropertyGroup>
   </Target>
 
@@ -70,7 +76,10 @@
       <_HeadlessConfigSchemaRuntimeRef Include="@(ReferenceCopyLocalPaths)" Condition="'%(Extension)' == '.dll'" />
       <_HeadlessConfigSchemaArg Include="--input &quot;$(_HeadlessConfigSchemaInput)&quot;" />
       <_HeadlessConfigSchemaArg Include="--output &quot;$(GeneratedConfigurationSchemaOutputPath)&quot;" />
-      <_HeadlessConfigSchemaArg Include="--reference &quot;%(ReferencePath.FullPath)&quot;" Condition="'@(ReferencePath)' != ''" />
+      <_HeadlessConfigSchemaArg
+        Include="--reference &quot;%(ReferencePath.FullPath)&quot;"
+        Condition="'@(ReferencePath)' != ''"
+      />
       <_HeadlessConfigSchemaArg
         Include="--runtime-reference &quot;%(_HeadlessConfigSchemaRuntimeRef.FullPath)&quot;"
         Condition="'@(_HeadlessConfigSchemaRuntimeRef)' != ''"
@@ -106,12 +115,13 @@
     Inputs="$(_ConfigurationSchemaGeneratorPath);@(IntermediateAssembly);$(_HeadlessConfigSchemaDocInput);@(ReferencePath);$(ConfigurationSchemaGeneratorRspPath)"
     Outputs="$(GeneratedConfigurationSchemaOutputPath)"
   >
-    <Exec
-      Command="&quot;$(_HeadlessConfigurationSchemaDotNet)&quot; exec &quot;$(_ConfigurationSchemaGeneratorPath)&quot; @&quot;$(ConfigurationSchemaGeneratorRspPath)&quot;"
-    />
+    <Exec Command="&quot;$(_HeadlessConfigurationSchemaDotNet)&quot; exec &quot;$(_ConfigurationSchemaGeneratorPath)&quot; @&quot;$(ConfigurationSchemaGeneratorRspPath)&quot;" />
 
     <ItemGroup>
-      <FileWrites Include="$(GeneratedConfigurationSchemaOutputPath)" Condition="Exists('$(GeneratedConfigurationSchemaOutputPath)')" />
+      <FileWrites
+        Include="$(GeneratedConfigurationSchemaOutputPath)"
+        Condition="Exists('$(GeneratedConfigurationSchemaOutputPath)')"
+      />
     </ItemGroup>
   </Target>
 

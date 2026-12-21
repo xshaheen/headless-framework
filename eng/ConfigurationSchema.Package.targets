@@ -13,8 +13,10 @@
   </ItemGroup>
 
   <PropertyGroup>
-    <HeadlessMergeConfigurationSchema Condition="'$(HeadlessMergeConfigurationSchema)' == ''">true</HeadlessMergeConfigurationSchema>
-    <HeadlessMergedConfigurationSchemaPath Condition="'$(HeadlessMergedConfigurationSchemaPath)' == ''">$(BaseIntermediateOutputPath)headless.appsettings.schema.json</HeadlessMergedConfigurationSchemaPath>
+    <HeadlessMergeConfigurationSchema Condition="'$(HeadlessMergeConfigurationSchema)' == ''"
+      >true</HeadlessMergeConfigurationSchema>
+    <HeadlessMergedConfigurationSchemaPath Condition="'$(HeadlessMergedConfigurationSchemaPath)' == ''"
+      >$(BaseIntermediateOutputPath)headless.appsettings.schema.json</HeadlessMergedConfigurationSchemaPath>
   </PropertyGroup>
 
   <UsingTask
