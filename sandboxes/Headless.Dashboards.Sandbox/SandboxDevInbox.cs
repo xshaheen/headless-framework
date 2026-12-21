@@ -1,9 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Dashboard;
+using Headless.DevInbox.Dashboard;
 using Headless.Emails;
+using Headless.HtmlRendering;
 using Headless.PushNotifications;
 using Headless.Sms;
+using Microsoft.AspNetCore.Components.Rendering;
 
 namespace Headless.Dashboards.Sandbox;
 
@@ -53,6 +56,37 @@ public static class SandboxDevInbox
             setup.AddNamed(FailingSmsSender, instance => instance.UseDevelopment(AppContext.BaseDirectory));
         });
         builder.Services.AddHeadlessPushNotifications(setup => setup.UseDevelopment());
+        builder.Services.AddHeadlessHtmlRendering();
+        builder.Services.AddDevInboxTemplates(templates =>
+        {
+            templates
+                .AddCulture("en-US", label: "English (en-US)")
+                .AddCulture("ar-EG", label: "Arabic (ar-EG)")
+                .AddCulture("en-US", uiCulture: "ar-EG", label: "Arabic (Western digits)");
+
+            templates.Add<SandboxWelcomeTemplate, SandboxWelcomeModel>("welcome", "Welcome email", t =>
+                t.WithCategory("Identity")
+                    .WithDescription(
+                        "Onboarding email rendered in English (LTR) and Arabic (RTL) with auto-derived plain text."
+                    )
+                    .WithSubject(
+                        (model, ctx) =>
+                            ctx.IsRightToLeft
+                                ? $"مرحباً بك في Headless يا {model.RecipientName}"
+                                : $"Welcome to Headless, {model.RecipientName}"
+                    )
+                    .AddSample("default", "Standard signup", ctx => new SandboxWelcomeModel(
+                        ctx.IsRightToLeft ? "آدا لوفليس" : "Ada Lovelace",
+                        "https://example.com/confirm?token=sandbox",
+                        25.00m
+                    ))
+                    .AddSample("enterprise", "Enterprise onboarding", ctx => new SandboxWelcomeModel(
+                        ctx.IsRightToLeft ? "فريق المنصة" : "Platform Team",
+                        "https://example.com/confirm?token=enterprise",
+                        1250.50m
+                    ))
+            );
+        });
         dashboard.AddDevInbox();
     }
 
@@ -238,4 +272,67 @@ public static class SandboxDevInbox
             MessageText = text,
             Attachments = attachments ?? [],
         };
+
+    private sealed record SandboxWelcomeModel(string RecipientName, string ConfirmUrl, decimal CreditAmount);
+
+    private sealed class SandboxWelcomeTemplate : HtmlTemplateBase<SandboxWelcomeModel>
+    {
+        protected override void BuildRenderTree(RenderTreeBuilder builder)
+        {
+            var align = IsRightToLeft ? "right" : "left";
+            var heading = IsRightToLeft
+                ? $"مرحباً بك يا {Model.RecipientName}"
+                : $"Welcome aboard, {Model.RecipientName}";
+            var body = IsRightToLeft
+                ? "أكد بريدك الإلكتروني لإكمال التسجيل وتفعيل رصيدك الترحيبي."
+                : "Confirm your email address to finish signing up and activate your welcome credit.";
+            var creditLabel = IsRightToLeft ? "الرصيد الترحيبي" : "Welcome credit";
+            var cta = IsRightToLeft ? "تأكيد البريد الإلكتروني" : "Confirm email";
+
+            builder.OpenElement(0, "html");
+            builder.AddAttribute(1, "lang", Language);
+            builder.AddAttribute(2, "dir", Direction);
+            builder.OpenElement(3, "body");
+            builder.AddAttribute(
+                4,
+                "style",
+                $"margin:0;padding:24px;background:#f4f4f7;font-family:sans-serif;text-align:{align};"
+            );
+            builder.OpenElement(5, "div");
+            builder.AddAttribute(
+                6,
+                "style",
+                "max-width:520px;margin:0 auto;background:#ffffff;border-radius:8px;padding:24px;border:1px solid #e4e4e7;"
+            );
+            builder.OpenElement(7, "h1");
+            builder.AddAttribute(8, "style", "margin:0 0 12px;color:#4f46e5;font-size:20px;");
+            builder.AddContent(9, heading);
+            builder.CloseElement();
+            builder.OpenElement(10, "p");
+            builder.AddAttribute(11, "style", "margin:0 0 16px;color:#27272a;line-height:1.5;");
+            builder.AddContent(12, body);
+            builder.CloseElement();
+            builder.OpenElement(13, "p");
+            builder.AddAttribute(14, "style", "margin:0 0 20px;color:#52525b;font-size:14px;");
+            builder.AddContent(15, $"{creditLabel}: ");
+            builder.OpenElement(16, "span");
+            builder.AddAttribute(17, "dir", "ltr");
+            builder.AddAttribute(18, "style", "display:inline-block;font-weight:600;color:#18181b;");
+            builder.AddContent(19, Model.CreditAmount.ToString("N2", Culture));
+            builder.CloseElement();
+            builder.CloseElement();
+            builder.OpenElement(20, "a");
+            builder.AddAttribute(21, "href", Model.ConfirmUrl);
+            builder.AddAttribute(
+                22,
+                "style",
+                "display:inline-block;background:#4f46e5;color:#ffffff;padding:10px 18px;border-radius:6px;text-decoration:none;font-weight:600;"
+            );
+            builder.AddContent(23, cta);
+            builder.CloseElement();
+            builder.CloseElement();
+            builder.CloseElement();
+            builder.CloseElement();
+        }
+    }
 }

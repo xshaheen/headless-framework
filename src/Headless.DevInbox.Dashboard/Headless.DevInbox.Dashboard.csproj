@@ -16,6 +16,7 @@
     <ProjectReference Include="..\Headless.Dashboard\Headless.Dashboard.csproj" />
     <ProjectReference Include="..\Headless.Emails.Dev\Headless.Emails.Dev.csproj" />
     <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\Headless.HtmlRendering.Abstractions\Headless.HtmlRendering.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.PushNotifications.Dev\Headless.PushNotifications.Dev.csproj" />
     <ProjectReference Include="..\Headless.Sms.Dev\Headless.Sms.Dev.csproj" />
   </ItemGroup>

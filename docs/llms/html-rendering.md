@@ -16,6 +16,7 @@ Install `Headless.HtmlRendering.Abstractions` in projects that only inject `IHtm
 | Template contracts, `IHtmlRenderer`, and plain-text derivation | `Headless.HtmlRendering.Abstractions` | `IHtmlRenderer`, `IHtmlTemplate<TModel>`, `HtmlTemplateBase<TModel>`, `HtmlComponentBase`, `HtmlRenderOptions`, `HtmlRenderContext`, `HtmlPlainText`, `HtmlPlainTextOptions`, `RenderedEmail` |
 | Razor renderer, DI setup, RTL print & email layouts and primitives | `Headless.HtmlRendering` | `AddHeadlessHtmlRendering(...)`, `HtmlRenderingOptions`, `HtmlDocumentLayout`, `PrintDocumentLayout`, `EmailDocumentLayout`, `Ltr`, `EmailSection`, `EmailRow`, `EmailColumn`, `EmailHeading`, `EmailText`, `EmailLink`, `EmailImage`, `EmailKeyValueList`, `EmailKeyValueRow`, `EmailCodeBlock`, `EmailButton`, `EmailDivider` |
 | Standalone unit, snapshot, and email compatibility tests | `Headless.HtmlRendering.Testing` | `HtmlTestRenderer`, `HtmlSnapshotNormalizer`, `EmailCompatibilityValidator`, `EmailCompatibilityOptions`, `EmailCompatibilityReport`, `EmailCompatibilityException` |
+| Development-only browser preview (HTML, plain text, Desktop/Phone, RTL/LTR) | `Headless.DevInbox.Dashboard` | `AddDevInboxTemplates(...)` ([Dev inbox module](dashboards/dev-inbox-module.md#razor-template-previews)) |
 
 Use `Headless.NET.Sdk.Razor` for projects that contain `.razor` templates. Short localized text (email subjects, SMS, push notifications) stays in `Headless.Generator.Resources` catalogs ([Utilities](utilities.md#headlessgeneratorresources)).
 
