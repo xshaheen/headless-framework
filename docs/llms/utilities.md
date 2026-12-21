@@ -1117,11 +1117,13 @@ services.RequireSingletonService(
 
 ```csharp
 services.Configure<AppOptions, AppOptionsValidator>(configuration.GetSection("App"));
+// Or bind by section path when chaining on OptionsBuilder<TOptions>:
+services.AddOptions<AppOptions, AppOptionsValidator>().BindSection("App");
 ```
 
-When options are bound from an `IConfigurationSection` with a non-empty `Path`, FluentValidation failures report the bound configuration key path (for example `Sms:Twilio:From`, `App:Nested:Url`, or `App:Endpoints:0:Url`) in host startup failures and in `describe` / `check` error lines. Named instances of the same options type report their own section's key. Options configured only through delegates, or bound from a root `IConfiguration`, report `{TOptions}.{PropertyName}` (or `{TOptions}` for a root rule with an empty property name).
+When options are bound from an `IConfigurationSection` with a non-empty `Path` (or by section path via `BindSection`), FluentValidation failures report `Configuration key '<Section>:<Key>'` (for example `Sms:Twilio:From`, `App:Nested:Url`, or `App:Endpoints:0:Url`) in host startup failures and in `describe` / `check` error lines. When `IConfiguration` is registered in DI, each key failure also notes where the value came from (such as `from appsettings.Development.json` or `from environment variable Sms__Twilio__From`), or `not set; env: Sms__Twilio__From` when no provider supplies the key, without echoing secret values. Root rules report `Configuration section '<Section>'`, and unmappable paths (composite `OverridePropertyName` or dictionary `RuleForEach` paths) report `Configuration section '<Section>' (<PropertyName>)`. Named instances include `instance '<name>'` when section-bound and `{TOptions}[{name}].{PropertyName}` when configured only through delegates; default-named delegate-only or root-`IConfiguration` options report `{TOptions}.{PropertyName}` (or `{TOptions}` for a root rule with an empty property name).
 
-Custom builders that bind `IConfiguration` outside `Configure<TOptions, TValidator>(IConfiguration)` can record the section path without reflection by calling `optionsBuilder.TrackConfigurationSection(configuration)` or `services.TrackOptionsConfigurationSection<TOptions>(configuration, name)`.
+Builders that bind configuration outside `Configure<TOptions, TValidator>(IConfiguration)` can bind and track in one call with `optionsBuilder.BindSection(configuration)`, `optionsBuilder.BindSection("Section:Path")`, `services.BindOptions<TOptions>(configuration, name)`, or `services.BindOptions(instance, configuration)`. When source-generated binding (`EnableConfigurationBindingGenerator`) requires calling `services.Configure<TOptions>(configuration)` directly, record the section with the low-level `TrackOptionsConfigurationSection` / `TrackConfigurationSection` helpers.
 
 **Verify:** with an invalid value under `App:From`, the host start and `dotnet MyApp.dll describe` / `check` fail with an `OptionsValidationException` that names `App:From` and the failed rule.
 

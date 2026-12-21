@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using FluentValidation;
 using Headless.Checks;
@@ -50,8 +51,73 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         /// <summary>
-        /// Records the configuration section path that binds <typeparamref name="TOptions"/> so FluentValidation
-        /// errors report the configuration key (for example <c>Sms:Twilio:From</c>) instead of only the CLR type name.
+        /// Binds <typeparamref name="TOptions"/> to <paramref name="config"/> and records the configuration section
+        /// so FluentValidation errors report the exact configuration key and source.
+        /// </summary>
+        /// <typeparam name="TOptions">The options type being bound.</typeparam>
+        /// <param name="config">The configuration section to bind.</param>
+        /// <param name="name">The name of the options instance, or <see langword="null"/> for the default instance.</param>
+        /// <param name="configureBinder">Used to configure the binder options.</param>
+        /// <returns>The same service collection.</returns>
+        /// <exception cref="ArgumentNullException">
+        /// Thrown when <paramref name="services"/> or <paramref name="config"/> is <see langword="null"/>.
+        /// </exception>
+        [RequiresUnreferencedCode(HostingTrimmingMessages.ConfigurationBinding)]
+        [RequiresDynamicCode(HostingTrimmingMessages.ConfigurationBindingDynamicCode)]
+        public IServiceCollection BindOptions<
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions
+        >(IConfiguration config, string? name = null, Action<BinderOptions>? configureBinder = null)
+            where TOptions : class
+        {
+            Argument.IsNotNull(services);
+            Argument.IsNotNull(config);
+
+            var effectiveName = name ?? Options.Options.DefaultName;
+
+            services.Configure<TOptions>(effectiveName, config, configureBinder);
+            services.TrackOptionsConfigurationSection<TOptions>(config, effectiveName);
+
+            return services;
+        }
+
+        /// <summary>
+        /// Eagerly binds <paramref name="config"/> onto <paramref name="instance"/> and records the configuration
+        /// section so FluentValidation errors report the exact configuration key and source.
+        /// </summary>
+        /// <typeparam name="TOptions">The options type being bound.</typeparam>
+        /// <param name="instance">The options instance to bind into.</param>
+        /// <param name="config">The configuration section to bind.</param>
+        /// <param name="name">The name of the options instance, or <see langword="null"/> for the default instance.</param>
+        /// <param name="configureBinder">Used to configure the binder options.</param>
+        /// <returns>The same service collection.</returns>
+        /// <exception cref="ArgumentNullException">
+        /// Thrown when <paramref name="services"/>, <paramref name="instance"/>, or <paramref name="config"/> is <see langword="null"/>.
+        /// </exception>
+        [RequiresUnreferencedCode(HostingTrimmingMessages.ConfigurationBinding)]
+        [RequiresDynamicCode(HostingTrimmingMessages.ConfigurationBindingDynamicCode)]
+        public IServiceCollection BindOptions<TOptions>(
+            TOptions instance,
+            IConfiguration config,
+            string? name = null,
+            Action<BinderOptions>? configureBinder = null
+        )
+            where TOptions : class
+        {
+            Argument.IsNotNull(services);
+            Argument.IsNotNull(instance);
+            Argument.IsNotNull(config);
+
+            config.Bind(instance, configureBinder);
+            services.TrackOptionsConfigurationSection<TOptions>(config, name);
+
+            return services;
+        }
+
+        /// <summary>
+        /// Records the configuration section that binds <typeparamref name="TOptions"/> so FluentValidation
+        /// errors report the configuration key (for example <c>Sms:Twilio:From</c>) and source instead of only
+        /// the CLR type name. Prefer <see cref="BindOptions{TOptions}(IServiceCollection, IConfiguration, string?, Action{BinderOptions}?)"/>
+        /// unless source-generated or custom binding is required.
         /// </summary>
         /// <typeparam name="TOptions">The options type being bound.</typeparam>
         /// <param name="configuration">
@@ -61,6 +127,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
         /// <param name="name">The name of the options instance, or <see langword="null"/> for the default instance.</param>
         /// <returns>The same service collection.</returns>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="services"/> is <see langword="null"/>.</exception>
+        [EditorBrowsable(EditorBrowsableState.Never)]
         public IServiceCollection TrackOptionsConfigurationSection<TOptions>(
             IConfiguration? configuration,
             string? name = null
@@ -72,7 +139,43 @@ public static class HeadlessOptionsServiceCollectionExtensions
             if (configuration is IConfigurationSection { Path.Length: > 0 } section)
             {
                 services.AddSingleton(
-                    new OptionsConfigurationSection<TOptions>(name ?? Options.Options.DefaultName, section.Path)
+                    new OptionsConfigurationSection<TOptions>(
+                        name ?? Options.Options.DefaultName,
+                        section.Path,
+                        section
+                    )
+                );
+            }
+
+            return services;
+        }
+
+        /// <summary>
+        /// Records the configuration section path that binds <typeparamref name="TOptions"/> so FluentValidation
+        /// errors report the configuration key (for example <c>Sms:Twilio:From</c>) and source.
+        /// </summary>
+        /// <typeparam name="TOptions">The options type being bound.</typeparam>
+        /// <param name="sectionPath">
+        /// The colon-delimited configuration section path (for example <c>Sms:Twilio</c>). Empty or whitespace
+        /// paths are ignored.
+        /// </param>
+        /// <param name="name">The name of the options instance, or <see langword="null"/> for the default instance.</param>
+        /// <returns>The same service collection.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="services"/> is <see langword="null"/>.</exception>
+        [EditorBrowsable(EditorBrowsableState.Never)]
+        public IServiceCollection TrackOptionsConfigurationSection<TOptions>(string? sectionPath, string? name = null)
+            where TOptions : class
+        {
+            Argument.IsNotNull(services);
+
+            if (!string.IsNullOrWhiteSpace(sectionPath))
+            {
+                services.AddSingleton(
+                    new OptionsConfigurationSection<TOptions>(
+                        name ?? Options.Options.DefaultName,
+                        sectionPath,
+                        Section: null
+                    )
                 );
             }
 
@@ -364,8 +467,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
 
             services
                 .AddOptions<TOption>()
-                .Bind(config, configureBinder)
-                .TrackConfigurationSection(config)
+                .BindSection(config, configureBinder)
                 ._ValidateFunc(validation)
                 .ValidateFluentValidation()
                 .ValidateOnStart();
@@ -435,6 +537,64 @@ public static class HeadlessOptionsServiceCollectionExtensions
     )
         where TOptions : class
     {
+        #region Bind Section
+
+        /// <summary>
+        /// Binds <typeparamref name="TOptions"/> to <paramref name="config"/> and records the configuration section
+        /// so FluentValidation errors report the exact configuration key and source.
+        /// </summary>
+        /// <param name="config">The configuration section to bind.</param>
+        /// <param name="configureBinder">Used to configure the binder options.</param>
+        /// <returns>The <see cref="OptionsBuilder{TOptions}"/> so that additional calls can be chained.</returns>
+        /// <exception cref="ArgumentNullException">
+        /// Thrown when <paramref name="builder"/> or <paramref name="config"/> is <see langword="null"/>.
+        /// </exception>
+        [RequiresUnreferencedCode(HostingTrimmingMessages.ConfigurationBinding)]
+        [RequiresDynamicCode(HostingTrimmingMessages.ConfigurationBindingDynamicCode)]
+        public OptionsBuilder<TOptions> BindSection(
+            IConfiguration config,
+            Action<BinderOptions>? configureBinder = null
+        )
+        {
+            Argument.IsNotNull(builder);
+            Argument.IsNotNull(config);
+
+            builder.Bind(config, configureBinder);
+            builder.Services.TrackOptionsConfigurationSection<TOptions>(config, builder.Name);
+
+            return builder;
+        }
+
+        /// <summary>
+        /// Binds <typeparamref name="TOptions"/> to the configuration section at <paramref name="configSectionPath"/>
+        /// and records that path so FluentValidation errors report the exact configuration key and source.
+        /// </summary>
+        /// <param name="configSectionPath">
+        /// The colon-delimited configuration section path (for example <c>Sms:Twilio</c>).
+        /// </param>
+        /// <param name="configureBinder">Used to configure the binder options.</param>
+        /// <returns>The <see cref="OptionsBuilder{TOptions}"/> so that additional calls can be chained.</returns>
+        /// <exception cref="ArgumentNullException">
+        /// Thrown when <paramref name="builder"/> or <paramref name="configSectionPath"/> is <see langword="null"/>.
+        /// </exception>
+        [RequiresUnreferencedCode(HostingTrimmingMessages.ConfigurationBinding)]
+        [RequiresDynamicCode(HostingTrimmingMessages.ConfigurationBindingDynamicCode)]
+        public OptionsBuilder<TOptions> BindSection(
+            string configSectionPath,
+            Action<BinderOptions>? configureBinder = null
+        )
+        {
+            Argument.IsNotNull(builder);
+            Argument.IsNotNull(configSectionPath);
+
+            builder.BindConfiguration(configSectionPath, configureBinder);
+            builder.Services.TrackOptionsConfigurationSection<TOptions>(configSectionPath, builder.Name);
+
+            return builder;
+        }
+
+        #endregion
+
         #region Helpers
 
         private OptionsBuilder<TOptions> _ValidateFunc(Func<TOptions, bool>? validation)
@@ -473,7 +633,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
         {
             if (config is not null)
             {
-                builder.Bind(config, configureBinder).TrackConfigurationSection(config);
+                builder.BindSection(config, configureBinder);
             }
 
             return builder;

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel;
 using FluentValidation;
 using Headless.Checks;
 using Microsoft.Extensions.Configuration;
@@ -13,52 +14,68 @@ namespace Microsoft.Extensions.Options;
 [PublicAPI]
 public static class OptionsBuilderFluentValidationExtensions
 {
-    /// <summary>
-    /// Registers an <see cref="IValidateOptions{TOptions}"/> that resolves an
-    /// <c>IValidator&lt;TOptions&gt;</c> from DI and validates the options instance at startup (when
-    /// chained with <c>ValidateOnStart()</c>).
-    /// </summary>
-    /// <typeparam name="TOptions">The options type to be configured.</typeparam>
-    /// <param name="optionsBuilder">The options builder to add the services to.</param>
-    /// <returns>The <see cref="OptionsBuilder{TOptions}"/> so that additional calls can be chained.</returns>
-    /// <exception cref="ArgumentNullException">Thrown when <paramref name="optionsBuilder"/> is <see langword="null"/>.</exception>
-    public static OptionsBuilder<TOptions> ValidateFluentValidation<TOptions>(
-        this OptionsBuilder<TOptions> optionsBuilder
-    )
+    extension<TOptions>(OptionsBuilder<TOptions> optionsBuilder)
         where TOptions : class
     {
-        Argument.IsNotNull(optionsBuilder);
+        /// <summary>
+        /// Registers an <see cref="IValidateOptions{TOptions}"/> that resolves an
+        /// <c>IValidator&lt;TOptions&gt;</c> from DI and validates the options instance at startup (when
+        /// chained with <c>ValidateOnStart()</c>).
+        /// </summary>
+        /// <returns>The <see cref="OptionsBuilder{TOptions}"/> so that additional calls can be chained.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="optionsBuilder"/> is <see langword="null"/>.</exception>
+        public OptionsBuilder<TOptions> ValidateFluentValidation()
+        {
+            Argument.IsNotNull(optionsBuilder);
 
-        optionsBuilder.Services.AddTransient<IValidateOptions<TOptions>>(
-            provider => new FluentValidationValidateOptions<TOptions>(optionsBuilder.Name, provider)
-        );
+            optionsBuilder.Services.AddTransient<IValidateOptions<TOptions>>(
+                provider => new FluentValidationValidateOptions<TOptions>(optionsBuilder.Name, provider)
+            );
 
-        return optionsBuilder;
-    }
+            return optionsBuilder;
+        }
 
-    /// <summary>
-    /// Records the configuration section path that binds this options instance so FluentValidation errors report
-    /// the configuration key (for example <c>Sms:Twilio:From</c>) instead of only the CLR type name.
-    /// </summary>
-    /// <typeparam name="TOptions">The options type being bound.</typeparam>
-    /// <param name="optionsBuilder">The options builder receiving the configuration binding.</param>
-    /// <param name="configuration">
-    /// The configuration passed to <c>Bind</c>. Only an <see cref="IConfigurationSection"/> with a non-empty
-    /// <see cref="IConfigurationSection.Path"/> is recorded; a root <see cref="IConfiguration"/> or empty path is ignored.
-    /// </param>
-    /// <returns>The <see cref="OptionsBuilder{TOptions}"/> so that additional calls can be chained.</returns>
-    /// <exception cref="ArgumentNullException">Thrown when <paramref name="optionsBuilder"/> is <see langword="null"/>.</exception>
-    public static OptionsBuilder<TOptions> TrackConfigurationSection<TOptions>(
-        this OptionsBuilder<TOptions> optionsBuilder,
-        IConfiguration? configuration
-    )
-        where TOptions : class
-    {
-        Argument.IsNotNull(optionsBuilder);
+        /// <summary>
+        /// Records the configuration section bound to this options instance so FluentValidation errors report
+        /// the configuration key (for example <c>Sms:Twilio:From</c>) and source instead of only the CLR type name.
+        /// Prefer <c>BindSection</c> when binding and tracking together.
+        /// </summary>
+        /// <param name="configuration">
+        /// The configuration passed to <c>Bind</c>. Only an <see cref="IConfigurationSection"/> with a non-empty
+        /// <see cref="IConfigurationSection.Path"/> is recorded; a root <see cref="IConfiguration"/> or empty path is ignored.
+        /// </param>
+        /// <returns>The <see cref="OptionsBuilder{TOptions}"/> so that additional calls can be chained.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="optionsBuilder"/> is <see langword="null"/>.</exception>
+        [EditorBrowsable(EditorBrowsableState.Never)]
+        public OptionsBuilder<TOptions> TrackConfigurationSection(IConfiguration? configuration)
+        {
+            Argument.IsNotNull(optionsBuilder);
 
-        optionsBuilder.Services.TrackOptionsConfigurationSection<TOptions>(configuration, optionsBuilder.Name);
+            optionsBuilder.Services.TrackOptionsConfigurationSection<TOptions>(configuration, optionsBuilder.Name);
 
-        return optionsBuilder;
+            return optionsBuilder;
+        }
+
+        /// <summary>
+        /// Records the configuration section path bound to this options instance (for example after calling
+        /// <c>BindConfiguration</c>) so FluentValidation errors report the configuration key and source.
+        /// Prefer <c>BindSection</c> when binding and tracking together.
+        /// </summary>
+        /// <param name="sectionPath">
+        /// The colon-delimited configuration section path (for example <c>Sms:Twilio</c>). Empty or whitespace
+        /// paths are ignored.
+        /// </param>
+        /// <returns>The <see cref="OptionsBuilder{TOptions}"/> so that additional calls can be chained.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="optionsBuilder"/> is <see langword="null"/>.</exception>
+        [EditorBrowsable(EditorBrowsableState.Never)]
+        public OptionsBuilder<TOptions> TrackConfigurationSection(string? sectionPath)
+        {
+            Argument.IsNotNull(optionsBuilder);
+
+            optionsBuilder.Services.TrackOptionsConfigurationSection<TOptions>(sectionPath, optionsBuilder.Name);
+
+            return optionsBuilder;
+        }
     }
 
     private sealed class FluentValidationValidateOptions<TOptions>(string? optionName, IServiceProvider serviceProvider)
@@ -83,8 +100,6 @@ public static class OptionsBuilderFluentValidationExtensions
             // Ensure options are provided to validate against
             Argument.IsNotNull(options);
 
-            var builder = new ValidateOptionsResultBuilder();
-
             using var scope = serviceProvider.CreateScope();
             var validator = scope.ServiceProvider.GetService<IValidator<TOptions>>();
 
@@ -100,39 +115,52 @@ public static class OptionsBuilderFluentValidationExtensions
 
             var validationResult = validator.Validate(options);
 
-            if (!validationResult.IsValid)
+            if (validationResult.IsValid)
             {
-                var optionTypeName = typeof(TOptions).Name;
-                var sectionPath = _ResolveSectionPath(name);
-
-                foreach (var error in validationResult.Errors)
-                {
-                    var memberName = OptionsConfigurationKeyFormatter.Format(
-                        sectionPath,
-                        optionTypeName,
-                        error.PropertyName
-                    );
-                    builder.AddError(error.ErrorMessage, memberName);
-                }
+                return ValidateOptionsResult.Success;
             }
 
-            return builder.Build();
+            var optionTypeName = typeof(TOptions).Name;
+            var binding = _ResolveBinding(name);
+            var configuration = serviceProvider.GetService<IConfiguration>();
+            var configurationRoot = configuration as IConfigurationRoot;
+            var boundSection = binding?.Section
+                ?? (binding is not null ? configuration?.GetSection(binding.Path) : null);
+
+            var failures = new List<string>(validationResult.Errors.Count);
+
+            foreach (var error in validationResult.Errors)
+            {
+                failures.Add(
+                    OptionsConfigurationKeyFormatter.FormatFailure(
+                        binding?.Path,
+                        boundSection,
+                        configurationRoot,
+                        optionTypeName,
+                        name,
+                        error.PropertyName,
+                        error.ErrorMessage
+                    )
+                );
+            }
+
+            return ValidateOptionsResult.Fail(failures);
         }
 
-        private string? _ResolveSectionPath(string? name)
+        private OptionsConfigurationSection<TOptions>? _ResolveBinding(string? name)
         {
             var effectiveName = name ?? Options.DefaultName;
-            string? matchedPath = null;
+            OptionsConfigurationSection<TOptions>? matched = null;
 
             foreach (var registration in serviceProvider.GetServices<OptionsConfigurationSection<TOptions>>())
             {
                 if (string.Equals(registration.Name, effectiveName, StringComparison.Ordinal))
                 {
-                    matchedPath = registration.Path;
+                    matched = registration;
                 }
             }
 
-            return matchedPath;
+            return matched;
         }
     }
 }

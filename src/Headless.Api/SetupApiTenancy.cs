@@ -488,7 +488,7 @@ public sealed class HeadlessTenantCatalogResolutionBuilder
             HostTenantIdentifierSourceOptions,
             HostTenantIdentifierSourceOptionsValidator,
             HostTenantIdentifierSource
-        >(options => options.Bind(configuration).TrackConfigurationSection(configuration));
+        >(options => options.BindSection(configuration));
 
         return this;
     }
@@ -576,7 +576,7 @@ public sealed class HeadlessTenantCatalogResolutionBuilder
     {
         Argument.IsNotNull(configuration);
 
-        _AddRouteSourceCore(options => options.Bind(configuration).TrackConfigurationSection(configuration));
+        _AddRouteSourceCore(options => options.BindSection(configuration));
 
         return this;
     }
@@ -732,8 +732,7 @@ public sealed class HeadlessTenantCatalogResolutionBuilder
                         o.HeaderNames = [];
                     }
                 })
-                .Bind(configuration)
-                .TrackConfigurationSection(configuration)
+                .BindSection(configuration)
         );
 
         return this;

@@ -62,8 +62,7 @@ public static class SetupMessagingSqlServer
             return _AddSqlServerStorageCore(setup, services =>
                 services
                     .AddOptions<SqlServerOptions, SqlServerOptionsValidator>()
-                    .Bind(configuration)
-                    .TrackConfigurationSection(configuration)
+                    .BindSection(configuration)
                     .Configure(options => options.Version = setup.Options.Version)
             );
         }
@@ -116,9 +115,7 @@ public static class SetupMessagingSqlServer
         public MessagingSetupBuilder UseSqlServer(IConfiguration configuration)
         {
             Argument.IsNotNull(configuration);
-            return AddSqlServerOutboxCore(outbox, options =>
-                options.Bind(configuration).TrackConfigurationSection(configuration)
-            );
+            return AddSqlServerOutboxCore(outbox, options => options.BindSection(configuration));
         }
 
         /// <summary>Stores this additional outbox's published rows in SQL Server, configured by a delegate.</summary>

@@ -32,11 +32,7 @@ public static class SetupMaxMind
             Argument.IsNotNull(configuration);
 
             setup.RegisterExtension(
-                new MaxMindOptionsExtension(services =>
-                {
-                    services.Configure<MaxMindOptions>(configuration);
-                    services.TrackOptionsConfigurationSection<MaxMindOptions>(configuration);
-                })
+                new MaxMindOptionsExtension(services => services.BindOptions<MaxMindOptions>(configuration))
             );
 
             return setup;

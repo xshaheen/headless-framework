@@ -41,11 +41,7 @@ public static class SetupNetVips
             Argument.IsNotNull(configuration);
 
             setup.RegisterExtension(
-                new NetVipsOptionsExtension(services =>
-                {
-                    services.Configure<NetVipsOptions>(configuration);
-                    services.TrackOptionsConfigurationSection<NetVipsOptions>(configuration);
-                })
+                new NetVipsOptionsExtension(services => services.BindOptions<NetVipsOptions>(configuration))
             );
 
             return setup;

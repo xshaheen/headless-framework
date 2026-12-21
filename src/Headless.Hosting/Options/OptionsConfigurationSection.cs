@@ -1,23 +1,65 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text;
+using Microsoft.Extensions.Configuration;
 
 namespace Microsoft.Extensions.Options;
 
 /// <summary>
-/// Records the configuration section path bound to a specific named (or default) options instance so
-/// FluentValidation errors can report the exact configuration key instead of only the CLR type name.
+/// Records the configuration section bound to a specific named (or default) options instance so
+/// FluentValidation errors can report the configuration key and source instead of only the CLR type name.
 /// </summary>
-internal sealed record OptionsConfigurationSection<TOptions>(string Name, string Path)
+internal sealed record OptionsConfigurationSection<TOptions>(string Name, string Path, IConfigurationSection? Section)
     where TOptions : class;
 
 /// <summary>
-/// Maps a FluentValidation <c>PropertyName</c> onto a bound configuration section path using <c>:</c> separators,
-/// falling back cleanly when no section path is known or when the property path cannot be represented as a config key.
+/// Formats FluentValidation options failures using the bound configuration section key and source provenance
+/// when available, falling back cleanly when no section is bound or the property path cannot map to a config key.
 /// </summary>
 internal static class OptionsConfigurationKeyFormatter
 {
-    public static string Format(string? sectionPath, string optionTypeName, string? propertyName)
+    public static string FormatFailure(
+        string? sectionPath,
+        IConfigurationSection? boundSection,
+        IConfigurationRoot? configurationRoot,
+        string optionTypeName,
+        string? optionName,
+        string? propertyName,
+        string errorMessage
+    )
+    {
+        var hasOptionName = !string.IsNullOrEmpty(optionName);
+
+        if (string.IsNullOrEmpty(sectionPath))
+        {
+            var typeLabel = hasOptionName ? $"{optionTypeName}[{optionName}]" : optionTypeName;
+            var memberLabel = string.IsNullOrEmpty(propertyName) ? typeLabel : $"{typeLabel}.{propertyName}";
+            return $"Property {memberLabel}: {errorMessage}";
+        }
+
+        if (string.IsNullOrWhiteSpace(propertyName))
+        {
+            var suffix = hasOptionName ? $" (instance '{optionName}')" : string.Empty;
+            return $"Configuration section '{sectionPath}'{suffix}: {errorMessage}";
+        }
+
+        if (_TryMapPropertyPath(sectionPath, propertyName, boundSection, out var fullKey, out var relativeKey))
+        {
+            var provenance = _DescribeProvenance(fullKey, relativeKey, boundSection, configurationRoot);
+            var details = _FormatDetails(hasOptionName ? $"instance '{optionName}'" : null, provenance);
+            return $"Configuration key '{fullKey}'{details}: {errorMessage}";
+        }
+
+        var unmappableDetails = _FormatDetails(propertyName, hasOptionName ? $"instance '{optionName}'" : null);
+        return $"Configuration section '{sectionPath}'{unmappableDetails}: {errorMessage}";
+    }
+
+    internal static string Format(
+        string? sectionPath,
+        string optionTypeName,
+        string? propertyName,
+        IConfigurationSection? boundSection = null
+    )
     {
         if (string.IsNullOrEmpty(sectionPath))
         {
@@ -29,13 +71,147 @@ internal static class OptionsConfigurationKeyFormatter
             return sectionPath;
         }
 
-        return _TryMapPropertyPath(sectionPath, propertyName) ?? $"{sectionPath} ({propertyName})";
+        return _TryMapPropertyPath(sectionPath, propertyName, boundSection, out var fullKey, out _)
+            ? fullKey
+            : $"{sectionPath} ({propertyName})";
     }
 
-    private static string? _TryMapPropertyPath(string sectionPath, string propertyName)
+    private static string _FormatDetails(string? first, string? second)
     {
-        var sb = new StringBuilder(sectionPath.Length + propertyName.Length + 1);
-        sb.Append(sectionPath);
+        return (first, second) switch
+        {
+            (not null, not null) => $" ({first}, {second})",
+            (not null, null) => $" ({first})",
+            (null, not null) => $" ({second})",
+            _ => string.Empty,
+        };
+    }
+
+    private static string? _DescribeProvenance(
+        string fullKey,
+        string relativeKey,
+        IConfigurationSection? boundSection,
+        IConfigurationRoot? configurationRoot
+    )
+    {
+        var keySection = boundSection?.GetSection(relativeKey);
+        var hasSectionValue = keySection?.Value is not null;
+
+        if (configurationRoot is not null)
+        {
+            var providers = configurationRoot.Providers.ToList();
+
+            for (var i = providers.Count - 1; i >= 0; i--)
+            {
+                var provider = providers[i];
+
+                if (!provider.TryGet(fullKey, out var providerValue))
+                {
+                    continue;
+                }
+
+                // When the options were bound to a standalone section not backed by DI's root,
+                // avoid attributing a different value to DI's provider.
+                if (keySection is not null && !string.Equals(providerValue, keySection.Value, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                return _DescribeProvider(provider, fullKey);
+            }
+        }
+
+        if (keySection is null)
+        {
+            return null;
+        }
+
+        if (hasSectionValue || _HasAnyChildren(keySection))
+        {
+            return null;
+        }
+
+        return $"not set; env: {_ToEnvironmentVariableKey(fullKey)}";
+    }
+
+    private static string _DescribeProvider(IConfigurationProvider provider, string fullKey)
+    {
+        var typeName = provider.GetType().Name;
+        var text = provider.ToString();
+
+        if (string.Equals(typeName, "EnvironmentVariablesConfigurationProvider", StringComparison.Ordinal))
+        {
+            var prefix = _ExtractSingleQuotedAfter(text, "Prefix: '") ?? string.Empty;
+            return $"from environment variable {prefix}{_ToEnvironmentVariableKey(fullKey)}";
+        }
+
+        if (string.Equals(typeName, "CommandLineConfigurationProvider", StringComparison.Ordinal))
+        {
+            return "from command line";
+        }
+
+        if (string.Equals(typeName, "MemoryConfigurationProvider", StringComparison.Ordinal))
+        {
+            return "from in-memory configuration";
+        }
+
+        if (string.Equals(typeName, "ChainedConfigurationProvider", StringComparison.Ordinal))
+        {
+            return "from chained configuration";
+        }
+
+        var filePath = _ExtractSingleQuotedAfter(text, " for '");
+
+        if (!string.IsNullOrEmpty(filePath))
+        {
+            return $"from {filePath}";
+        }
+
+        if (
+            !string.IsNullOrWhiteSpace(text)
+            && !string.Equals(text, provider.GetType().FullName, StringComparison.Ordinal)
+        )
+        {
+            return $"from {text}";
+        }
+
+        return $"from {typeName}";
+    }
+
+    private static string? _ExtractSingleQuotedAfter(string? text, string marker)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return null;
+        }
+
+        var markerIndex = text.IndexOf(marker, StringComparison.Ordinal);
+
+        if (markerIndex < 0)
+        {
+            return null;
+        }
+
+        var start = markerIndex + marker.Length;
+        var end = text.IndexOf('\'', start);
+
+        return end < start ? null : text[start..end];
+    }
+
+    private static string _ToEnvironmentVariableKey(string configKey)
+    {
+        return configKey.Replace(ConfigurationPath.KeyDelimiter, "__", StringComparison.Ordinal);
+    }
+
+    private static bool _TryMapPropertyPath(
+        string sectionPath,
+        string propertyName,
+        IConfigurationSection? boundSection,
+        out string fullKey,
+        out string relativeKey
+    )
+    {
+        var relative = new StringBuilder(propertyName.Length);
 
         var i = 0;
         var length = propertyName.Length;
@@ -54,11 +230,17 @@ internal static class OptionsConfigurationKeyFormatter
 
                 if (i == segmentStart)
                 {
-                    return null;
+                    fullKey = string.Empty;
+                    relativeKey = string.Empty;
+                    return false;
                 }
 
-                sb.Append(':');
-                sb.Append(propertyName, segmentStart, i - segmentStart);
+                if (relative.Length > 0)
+                {
+                    relative.Append(':');
+                }
+
+                relative.Append(propertyName, segmentStart, i - segmentStart);
                 expectSegment = false;
             }
             else if (propertyName[i] == '.')
@@ -67,13 +249,17 @@ internal static class OptionsConfigurationKeyFormatter
 
                 if (i >= length)
                 {
-                    return null;
+                    fullKey = string.Empty;
+                    relativeKey = string.Empty;
+                    return false;
                 }
 
                 expectSegment = true;
             }
             else if (propertyName[i] == '[')
             {
+                var parentRelativeKey = relative.ToString();
+
                 i++;
                 var indexStart = i;
 
@@ -84,27 +270,98 @@ internal static class OptionsConfigurationKeyFormatter
 
                 if (i == indexStart || i >= length || propertyName[i] != ']')
                 {
-                    return null;
+                    fullKey = string.Empty;
+                    relativeKey = string.Empty;
+                    return false;
                 }
 
-                sb.Append(':');
-                sb.Append(propertyName, indexStart, i - indexStart);
+                var indexEnd = i;
                 i++; // consume ']'
 
                 // FluentValidation's RuleForEach over IDictionary<,> emits `Dict[0].Key` / `Dict[0].Value`
                 // (or `Dict[0].Value.Child`), where the numeric enumeration index is not a configuration key.
                 if (i < length && propertyName[i] == '.' && _StartsWithDictionaryMember(propertyName, i + 1))
                 {
-                    return null;
+                    fullKey = string.Empty;
+                    relativeKey = string.Empty;
+                    return false;
                 }
+
+                // RuleForEach over a dictionary's scalar entries emits `Dict[0]`; when the bound section
+                // holds non-numeric child keys under `Dict`, avoid fabricating a nonexistent `Dict:0` key.
+                if (boundSection is not null && _IsDictionarySection(boundSection, parentRelativeKey))
+                {
+                    fullKey = string.Empty;
+                    relativeKey = string.Empty;
+                    return false;
+                }
+
+                relative.Append(':');
+                relative.Append(propertyName, indexStart, indexEnd - indexStart);
             }
             else
             {
-                return null;
+                fullKey = string.Empty;
+                relativeKey = string.Empty;
+                return false;
             }
         }
 
-        return expectSegment ? null : sb.ToString();
+        if (expectSegment)
+        {
+            fullKey = string.Empty;
+            relativeKey = string.Empty;
+            return false;
+        }
+
+        relativeKey = relative.ToString();
+        fullKey = $"{sectionPath}:{relativeKey}";
+        return true;
+    }
+
+    private static bool _IsDictionarySection(IConfigurationSection boundSection, string parentRelativeKey)
+    {
+        var parentSection = string.IsNullOrEmpty(parentRelativeKey)
+            ? boundSection
+            : boundSection.GetSection(parentRelativeKey);
+
+        foreach (var child in parentSection.GetChildren())
+        {
+            if (!_IsAsciiNonNegativeInteger(child.Key))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool _HasAnyChildren(IConfigurationSection section)
+    {
+        foreach (var _ in section.GetChildren())
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool _IsAsciiNonNegativeInteger(string value)
+    {
+        if (value.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var ch in value)
+        {
+            if (!char.IsAsciiDigit(ch))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool _IsIdentifierChar(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';

@@ -103,8 +103,7 @@ public sealed class HeadlessCoordinationSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
-        Services.Configure<CoordinationStorageOptions>(configuration);
-        Services.TrackOptionsConfigurationSection<CoordinationStorageOptions>(configuration);
+        Services.BindOptions<CoordinationStorageOptions>(configuration);
 
         return this;
     }

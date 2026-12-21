@@ -52,7 +52,7 @@ public static class SetupCors
         public IServiceCollection AddHeadlessCors(string policyName, IConfiguration configuration)
         {
             Argument.IsNotNull(configuration);
-            _AddPolicy(services, policyName).Bind(configuration).TrackConfigurationSection(configuration);
+            _AddPolicy(services, policyName).BindSection(configuration);
 
             return services;
         }
