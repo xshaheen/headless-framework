@@ -1,0 +1,127 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using FluentValidation;
+using Headless.Fencing;
+using Headless.Hosting;
+
+namespace Headless.Notifications;
+
+/// <summary>Configuration options for the Headless notification dispatch layer.</summary>
+[PublicAPI]
+public sealed class NotificationsOptions
+{
+    /// <summary>
+    /// Gets or sets how long a worker holds an active send lease across a single provider call before the
+    /// abandonment sweep marks the in-flight attempt <see cref="NotificationSendStatus.Unknown"/>.
+    /// Defaults to 2 minutes.
+    /// </summary>
+    public TimeSpan SendLeaseDuration { get; set; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Gets or sets how long an unclaimed <see cref="NotificationSendStatus.Pending"/> or
+    /// <see cref="NotificationSendStatus.Retrying"/> row may remain idle before the sweep marks it
+    /// <see cref="NotificationSendStatus.Failed"/>. Defaults to 1 hour.
+    /// </summary>
+    public TimeSpan AbandonmentTimeout { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// Gets or sets the maximum total send attempts per ledger row before a retryable failure transitions to
+    /// <see cref="NotificationSendStatus.Failed"/>. Defaults to 5.
+    /// </summary>
+    public int MaxAttempts { get; set; } = 5;
+
+    /// <summary>
+    /// Gets or sets the maximum number of rows ended per phase of one abandonment sweep pass. Defaults to 100.
+    /// </summary>
+    public int SweepBatchSize { get; set; } = 100;
+
+    /// <summary>
+    /// Gets or sets whether each newly enqueued send generates a unique opaque callback token stored in
+    /// <c>callback_token</c>. Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool GenerateCallbackTokens { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets an optional absolute callback endpoint base URL (for example
+    /// <c>https://api.example.com/webhooks/notifications</c>). When set together with
+    /// <see cref="GenerateCallbackTokens"/>, <see cref="NotificationRenderContext.CallbackUrl"/> is populated by
+    /// appending <see cref="CallbackTokenQueryParameter"/>.
+    /// </summary>
+    public string? CallbackBaseUrl { get; set; }
+
+    /// <summary>
+    /// Gets or sets the query parameter name used when appending the callback token to
+    /// <see cref="CallbackBaseUrl"/>. Defaults to <c>token</c>.
+    /// </summary>
+    public string CallbackTokenQueryParameter { get; set; } = "token";
+
+    /// <summary>
+    /// Gets or sets an optional lease holder tag recorded on claimed sends. When <see langword="null"/>, defaults
+    /// to a host/process identifier.
+    /// </summary>
+    public string? LeaseHolder { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional fallback BCP-47 locale tag (for example <c>en-US</c> or <c>ar-EG</c>) used when
+    /// neither the request, recipient, <c>IRecipientLocaleResolver</c>, nor ambient culture provides a locale.
+    /// </summary>
+    public string? DefaultLocale { get; set; }
+}
+
+/// <summary>Validates <see cref="NotificationsOptions"/> at host startup.</summary>
+internal sealed class NotificationsOptionsValidator : AbstractValidator<NotificationsOptions>
+{
+    public NotificationsOptionsValidator()
+    {
+        RuleFor(x => x.SendLeaseDuration).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromHours(1));
+
+        RuleFor(x => x.AbandonmentTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromDays(30));
+
+        RuleFor(x => x.MaxAttempts).InclusiveBetween(1, 20);
+
+        RuleFor(x => x.SweepBatchSize).InclusiveBetween(1, 1000);
+
+        RuleFor(x => x.CallbackTokenQueryParameter)
+            .NotEmpty()
+            .MaximumLength(64)
+            .When(x => !string.IsNullOrWhiteSpace(x.CallbackBaseUrl));
+
+        RuleFor(x => x.CallbackBaseUrl)
+            .Must(static url =>
+                Uri.TryCreate(url, UriKind.Absolute, out var uri)
+                && (
+                    string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                )
+                && string.IsNullOrEmpty(uri.UserInfo)
+                && string.IsNullOrEmpty(uri.Fragment)
+            )
+            .When(x => x.CallbackBaseUrl is not null)
+            .WithMessage("CallbackBaseUrl must be an absolute HTTP or HTTPS URI without user info or a fragment.");
+
+        RuleFor(x => x.LeaseHolder)
+            .NotEmpty()
+            .MaximumLength(FencingFieldLimits.HolderMaxLength)
+            .Must(static holder =>
+                NotificationRequestResolver.IsValidPortableKey(holder, FencingFieldLimits.HolderMaxLength)
+            )
+            .When(x => x.LeaseHolder is not null)
+            .WithMessage(
+                "LeaseHolder must be a non-empty portable key without NUL, unpaired surrogates, or surrounding whitespace."
+            );
+
+        RuleFor(x => x.DefaultLocale)
+            .MaximumLength(NotificationFieldLimits.LocaleMaxLength)
+            .Must(static locale => CultureHelper.IsValidCultureCode(locale))
+            .When(x => x.DefaultLocale is not null)
+            .WithMessage("DefaultLocale must be a valid BCP-47 culture code.");
+    }
+}
+
+/// <summary>Storage options shared by relational notification ledger providers.</summary>
+[PublicAPI]
+public sealed class NotificationsStorageOptions
+{
+    /// <summary>Gets or sets the relational schema name holding the send ledger table. Defaults to <see cref="HeadlessStorageDefaults.Schema"/>.</summary>
+    public string Schema { get; set; } = HeadlessStorageDefaults.Schema;
+}

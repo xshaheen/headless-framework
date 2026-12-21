@@ -39,6 +39,11 @@ public abstract record MessageOptions
     /// </summary>
     public const int TenantIdMaxLength = 200;
 
+    /// <summary>
+    /// Maximum supported length for <see cref="Culture"/> and <see cref="UICulture"/> tags.
+    /// </summary>
+    public const int CultureMaxLength = 128;
+
     /// <summary>Gets the relative delay applied before the durably captured message is dispatched.</summary>
     /// <remarks>
     /// A delay requires durable capture: it is honored with <see cref="DeliveryMode.Durable"/>, and rejected
@@ -139,7 +144,7 @@ public abstract record MessageOptions
     /// <summary>Gets the identifier of the message that directly caused this message.</summary>
     public string? CausationId { get; init; }
 
-    /// <summary>Suppresses ambient correlation, causation, and tenant defaults when forwarding a captured business snapshot.</summary>
+    /// <summary>Suppresses ambient correlation, causation, tenant, and culture defaults when forwarding a captured business snapshot.</summary>
     /// <remarks>
     /// Defaults to false. Contract resolution and diagnostic trace propagation are unchanged.
     /// Required tenancy still rejects a missing explicit tenant; suppression never bypasses tenant enforcement.
@@ -210,6 +215,30 @@ public abstract record MessageOptions
     public string? TenantId { get; init; }
 
     /// <summary>
+    /// Gets the explicit formatting culture tag (<c>CultureInfo.CurrentCulture</c>) for this message, such as
+    /// <c>"en-US"</c> or <c>"ar-EG"</c>.
+    /// </summary>
+    /// <remarks>
+    /// When set with <see cref="UICulture"/> omitted, both <c>Headers.Culture</c> and <c>Headers.UICulture</c> are
+    /// stamped with this value (matching <c>CultureHelper.Use(culture, uiCulture: null)</c>). When both are
+    /// <see langword="null"/>, ambient culture propagation captures the current thread's cultures unless disabled
+    /// via <c>MessagingOptions.PropagateCulture</c>, <see cref="SuppressAmbientBusinessContext"/>, or
+    /// <see cref="IsSystemMessage"/>.
+    /// </remarks>
+    public string? Culture { get; init; }
+
+    /// <summary>
+    /// Gets the explicit UI culture tag (<c>CultureInfo.CurrentUICulture</c>) for this message, such as
+    /// <c>"ar-EG"</c>.
+    /// </summary>
+    /// <remarks>
+    /// Set alongside <see cref="Culture"/> when formatting and UI localization differ (for example, <c>"en-US"</c>
+    /// numbers with <c>"ar-EG"</c> text). When set alone with <see cref="Culture"/> omitted, the formatting culture
+    /// still follows ambient capture when enabled.
+    /// </remarks>
+    public string? UICulture { get; init; }
+
+    /// <summary>
     /// Determines whether the specified <see cref="MessageOptions"/> equals this instance
     /// using value semantics across every scalar field plus structural comparison on <see cref="Headers"/>.
     /// </summary>
@@ -249,6 +278,8 @@ public abstract record MessageOptions
             && MessageType == other.MessageType
             && string.Equals(CallbackName, other.CallbackName, StringComparison.Ordinal)
             && string.Equals(TenantId, other.TenantId, StringComparison.Ordinal)
+            && string.Equals(Culture, other.Culture, StringComparison.Ordinal)
+            && string.Equals(UICulture, other.UICulture, StringComparison.Ordinal)
             && HeadersEqual(Headers, other.Headers);
     }
 
@@ -275,6 +306,8 @@ public abstract record MessageOptions
         hash.Add(MessageType);
         hash.Add(CallbackName, StringComparer.Ordinal);
         hash.Add(TenantId, StringComparer.Ordinal);
+        hash.Add(Culture, StringComparer.Ordinal);
+        hash.Add(UICulture, StringComparer.Ordinal);
 
         if (Headers is not null)
         {

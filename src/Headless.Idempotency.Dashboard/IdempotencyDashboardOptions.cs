@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Dashboard;
 
 namespace Headless.Idempotency;
@@ -11,8 +12,15 @@ namespace Headless.Idempotency;
 /// it reads any tenant's record metadata.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class IdempotencyDashboardOptions : DashboardModuleOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Idempotency dashboard options
+    /// (<c>Headless:Idempotency:Dashboard</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Idempotency:Dashboard";
+
     /// <summary>The id the Idempotency module serves under: its URL segment and API group.</summary>
     public const string ModuleId = "idempotency";
 }

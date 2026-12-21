@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Cloudflare;
 
@@ -10,8 +11,12 @@ namespace Headless.Cloudflare;
 /// Cloudflare's <c>/client/v4/ips</c> list in the background.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class CloudflareIpRangeOptions
 {
+    /// <summary>The canonical configuration section path for Cloudflare IP range options (<c>Headless:Cloudflare:IpRanges</c>).</summary>
+    public const string SectionPath = "Headless:Cloudflare:IpRanges";
+
     /// <summary>
     /// Whether a background service fetches Cloudflare's current ranges after the host starts and then every
     /// <see cref="RefreshInterval"/>. Defaults to <see langword="false"/>: offline tests, purge-only workers, and

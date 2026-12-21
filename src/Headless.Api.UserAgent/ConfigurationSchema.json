@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Api": {
+          "type": "object",
+          "properties": {
+            "UserAgent": {
+              "type": "object",
+              "description": "Options for IUserAgentParser's private in-process memoization.",
+              "properties": {
+                "Duration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Absolute cap on a memoized entry regardless of how often it is read. Default 24 hours.",
+                  "default": "1.00:00:00"
+                },
+                "MaxEntries": {
+                  "type": "integer",
+                  "description": "Maximum number of distinct User-Agent strings held in the parser's memo. Default 1000.",
+                  "default": 1000
+                },
+                "MaxUserAgentLength": {
+                  "type": "integer",
+                  "description": "User-Agent values longer than this are truncated before parsing and before forming the cache key. Default 512, generous for real-world agents; anything longer is likely abuse, and the parser scans the whole string.",
+                  "default": 512
+                },
+                "SlidingExpiration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Sliding lifetime of a memoized entry: each hit extends it, so hot agents stay cached while rare or rotated ones fall out. Default 6 hours. Must not exceed Duration.",
+                  "default": "06:00:00"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

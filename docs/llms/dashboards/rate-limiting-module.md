@@ -41,7 +41,7 @@ app.MapHeadlessDashboard();
 | --- | --- | --- |
 | `ViewPolicy`, `OperatePolicy` | the shell's | As for every module. A white-space name fails options validation at startup. |
 
-`AddRateLimiting(Action<RateLimitingDashboardOptions>)`, `AddRateLimiting(Action<RateLimitingDashboardOptions, IServiceProvider>)`, and `AddRateLimiting(IConfiguration)` configure them.
+`AddRateLimiting()` binds `Headless:RateLimiting:Dashboard` (`RateLimitingDashboardOptions.SectionPath`) when `IConfiguration` is registered, or uses defaults; `AddRateLimiting(Action<RateLimitingDashboardOptions>)`, `AddRateLimiting(Action<RateLimitingDashboardOptions, IServiceProvider>)`, and `AddRateLimiting(IConfiguration)` configure them explicitly. `Headless.RateLimiting.Dashboard` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion).
 
 Declare every flow the app limits in `AttemptLimiterOptions.Purposes`. The screen lists only declared purposes, and a lookup or a reset of a declared purpose always uses its declared quota. An app that acquires a purpose with another window counts in another counter, so the screen reads zero for it.
 

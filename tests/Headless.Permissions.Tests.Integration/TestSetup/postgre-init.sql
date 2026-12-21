@@ -26,6 +26,8 @@ BEGIN
         is_enabled boolean NOT NULL,
         parent_name character varying(128),
         providers character varying(128),
+        is_security_critical boolean NOT NULL DEFAULT FALSE,
+        depends_on text,
         extra_properties text NOT NULL,
         CONSTRAINT pk_permission_definitions PRIMARY KEY (id)
     );

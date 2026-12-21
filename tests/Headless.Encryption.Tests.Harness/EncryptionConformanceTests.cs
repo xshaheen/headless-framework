@@ -189,6 +189,123 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
     }
 
     [Fact]
+    public virtual async Task should_report_whether_a_scope_is_shredded_across_shred_and_reopen()
+    {
+        await using var hostA = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
+        await using var hostB = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
+        var scope = _Scope("shred-query");
+        var emptyScope = _Scope("shred-empty");
+        var upper = scope.ToUpperInvariant();
+
+        // Unknown and live scopes are not shredded.
+        (await hostA.Manager.IsScopeShreddedAsync(scope, AbortToken)).Should().BeFalse();
+        (await hostA.Store.IsScopeShreddedAsync(scope, AbortToken)).Should().BeFalse();
+        await hostA.Manager.EnsureAsync(scope, AbortToken);
+        (await hostA.Manager.IsScopeShreddedAsync(scope, AbortToken)).Should().BeFalse();
+
+        // Shredding marks the scope shredded immediately across hosts, without waiting for cache expiry.
+        (await hostA.Manager.ShredAsync(scope, AbortToken)).Should().Be(2);
+        (await hostA.Manager.IsScopeShreddedAsync(scope, AbortToken)).Should().BeTrue();
+        (await hostB.Manager.IsScopeShreddedAsync(scope, AbortToken)).Should().BeTrue();
+        (await hostB.Store.IsScopeShreddedAsync(scope, AbortToken)).Should().BeTrue();
+        (await hostA.Manager.IsScopeShreddedAsync(upper, AbortToken)).Should().BeFalse();
+
+        // Shredding a scope that never had keys still marks it shredded.
+        (await hostA.Manager.ShredAsync(emptyScope, AbortToken)).Should().Be(0);
+        (await hostB.Manager.IsScopeShreddedAsync(emptyScope, AbortToken)).Should().BeTrue();
+
+        // Reopening via EnsureAsync clears the shredded marker.
+        await hostA.Manager.EnsureAsync(scope, AbortToken);
+        (await hostA.Manager.IsScopeShreddedAsync(scope, AbortToken)).Should().BeFalse();
+        (await hostB.Manager.IsScopeShreddedAsync(scope, AbortToken)).Should().BeFalse();
+
+        // Reopening directly via TryInsertAsync(reopenShreddedScope: true) also clears the shredded marker.
+        (await hostA.Store.TryInsertAsync(_Key(emptyScope, version: 1), reopenShreddedScope: true, AbortToken))
+            .Should()
+            .Be(DataKeyInsertResult.Inserted);
+        (await hostB.Store.IsScopeShreddedAsync(emptyScope, AbortToken)).Should().BeFalse();
+
+        // Direct store queries refuse malformed or overlong scopes before hitting the database so providers never
+        // disagree (for example, SQL Server trailing-space padding vs ordinal comparison).
+        await FluentActions
+            .Awaiting(() => hostA.Store.IsScopeShreddedAsync(null!, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("scope");
+        await FluentActions
+            .Awaiting(() => hostA.Store.IsScopeShreddedAsync(scope + " ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("scope");
+        await FluentActions
+            .Awaiting(() => hostA.Store.IsScopeShreddedAsync(" " + scope, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("scope");
+        await FluentActions
+            .Awaiting(() => hostA.Store.IsScopeShreddedAsync("nul\0char", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("scope");
+        await FluentActions
+            .Awaiting(() => hostA.Store.IsScopeShreddedAsync("a\uD800", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("scope");
+        await FluentActions
+            .Awaiting(() =>
+                hostA.Store.IsScopeShreddedAsync(new string('t', DataKeyFieldLimits.ScopeMaxLength + 1), AbortToken)
+            )
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("scope");
+    }
+
+    [Fact]
+    public virtual async Task should_list_only_currently_shredded_scopes()
+    {
+        var table = EncryptionFixtureExtensions.UniqueTable();
+        await using var hostA = await Fixture.CreateHostAsync(table, cancellationToken: AbortToken);
+        await using var hostB = await Fixture.CreateHostAsync(table, cancellationToken: AbortToken);
+        var live = _Scope("list-live");
+        var shreddedA = _Scope("list-shred-a");
+        var shreddedUpper = shreddedA.ToUpperInvariant();
+        var shreddedEmpty = _Scope("list-shred-empty");
+        var reopenedViaEnsure = _Scope("list-reopen-ensure");
+        var reopenedViaInsert = _Scope("list-reopen-insert");
+
+        // Prime both hosts before any shred so a second host must bypass caching to observe mutations.
+        (await hostA.Manager.ListShreddedScopesAsync(AbortToken)).Should().BeEmpty();
+        (await hostB.Manager.ListShreddedScopesAsync(AbortToken)).Should().BeEmpty();
+        (await hostA.Store.ListShreddedScopesAsync(AbortToken)).Should().BeEmpty();
+
+        await hostA.Manager.EnsureAsync(live, AbortToken);
+        await hostA.Manager.EnsureAsync(shreddedA, AbortToken);
+        await hostA.Manager.EnsureAsync(shreddedUpper, AbortToken);
+        await hostA.Manager.EnsureAsync(reopenedViaEnsure, AbortToken);
+
+        await hostA.Manager.ShredAsync(shreddedA, AbortToken);
+        await hostA.Manager.ShredAsync(shreddedEmpty, AbortToken);
+        await hostA.Manager.ShredAsync(reopenedViaEnsure, AbortToken);
+        await hostA.Manager.ShredAsync(reopenedViaInsert, AbortToken);
+
+        // Host B sees the shredded scopes immediately without advancing its clock.
+        (await hostB.Manager.ListShreddedScopesAsync(AbortToken))
+            .Should()
+            .BeEquivalentTo([shreddedA, shreddedEmpty, reopenedViaEnsure, reopenedViaInsert]);
+
+        await hostA.Manager.EnsureAsync(reopenedViaEnsure, AbortToken);
+        (await hostA.Store.TryInsertAsync(_Key(reopenedViaInsert, version: 1), reopenShreddedScope: true, AbortToken))
+            .Should()
+            .Be(DataKeyInsertResult.Inserted);
+
+        // Host B sees both reopens immediately without advancing its clock.
+        (await hostA.Manager.ListShreddedScopesAsync(AbortToken)).Should().BeEquivalentTo([shreddedA, shreddedEmpty]);
+        (await hostB.Manager.ListShreddedScopesAsync(AbortToken)).Should().BeEquivalentTo([shreddedA, shreddedEmpty]);
+        (await hostB.Store.ListShreddedScopesAsync(AbortToken)).Should().BeEquivalentTo([shreddedA, shreddedEmpty]);
+    }
+
+    [Fact]
     public virtual async Task should_rewrap_every_key_so_old_values_decrypt_under_the_new_key_encryption_key()
     {
         var table = EncryptionFixtureExtensions.UniqueTable();
@@ -204,7 +321,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
             var rotating = await Fixture.CreateHostAsync(
                 table,
                 EncryptionFixtureExtensions.UseBothKeysWithKeyTwoActive,
-                AbortToken
+                cancellationToken: AbortToken
             )
         )
         {
@@ -219,7 +336,7 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         await using var after = await Fixture.CreateHostAsync(
             table,
             EncryptionFixtureExtensions.UseKeyTwoOnly,
-            AbortToken
+            cancellationToken: AbortToken
         );
         (await after.Encryptor.DecryptStringAsync(encrypted, context, AbortToken)).Should().Be(_NationalId);
     }
@@ -252,14 +369,39 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
     {
         await using var host = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
         var scope = _Scope("retire");
+        var v2 = _Key(scope, version: 2, DataKeyKind.Lookup);
         await host.Store.TryInsertAsync(_Key(scope, version: 1, DataKeyKind.Lookup), false, AbortToken);
-        await host.Store.TryInsertAsync(_Key(scope, version: 2, DataKeyKind.Lookup), false, AbortToken);
+        await host.Store.TryInsertAsync(v2, false, AbortToken);
         await host.Store.TryInsertAsync(_Key(scope, version: 1), false, AbortToken);
 
-        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 2, AbortToken)).Should().BeFalse();
-        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Data, 1, AbortToken)).Should().BeFalse();
-        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 1, AbortToken)).Should().BeTrue();
-        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 1, AbortToken)).Should().BeFalse();
+        var negativeAge = () =>
+            host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 1, TimeSpan.FromSeconds(-1), AbortToken);
+        await negativeAge.Should().ThrowAsync<ArgumentOutOfRangeException>().WithParameterName("minimumSupersededAge");
+
+        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 2, TimeSpan.Zero, AbortToken))
+            .Status.Should()
+            .Be(DataKeyDeleteSupersededStatus.NotSuperseded);
+        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Data, 1, TimeSpan.Zero, AbortToken))
+            .Status.Should()
+            .Be(DataKeyDeleteSupersededStatus.NotSuperseded);
+
+        var storedV2 = (await host.Store.GetVersionAsync(scope, DataKeyKind.Lookup, 2, AbortToken))!;
+        var tooEarly = await host.Store.DeleteSupersededVersionAsync(
+            scope,
+            DataKeyKind.Lookup,
+            1,
+            TimeSpan.FromMinutes(5),
+            AbortToken
+        );
+        tooEarly.Status.Should().Be(DataKeyDeleteSupersededStatus.TooEarly);
+        tooEarly.EarliestRetryAt.Should().Be(storedV2.CreatedAt.ToUniversalTime() + TimeSpan.FromMinutes(5));
+
+        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 1, TimeSpan.Zero, AbortToken))
+            .Status.Should()
+            .Be(DataKeyDeleteSupersededStatus.Deleted);
+        (await host.Store.DeleteSupersededVersionAsync(scope, DataKeyKind.Lookup, 1, TimeSpan.Zero, AbortToken))
+            .Status.Should()
+            .Be(DataKeyDeleteSupersededStatus.NotSuperseded);
 
         var remaining = await host.Store.ListScopeAsync(scope, AbortToken);
         remaining
@@ -282,6 +424,8 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().BeNull();
         var first = await writer.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
 
+        // The reader's candidate lookups are warm at version 1 before the writer rotates.
+        (await reader.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken)).Should().Equal(first);
         await writer.Manager.RotateAsync(scope, DataKeyKind.Lookup, AbortToken);
         var second = await writer.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
         (await reader.BlindIndexer.GetActiveKeyVersionAsync(context, AbortToken)).Should().Be(2);
@@ -294,9 +438,36 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         both[1].Hash.Should().Equal(first.Hash);
         (await reader.BlindIndexer.RehashAsync(context, _NationalId, first.KeyVersion, AbortToken)).Should().Be(second);
 
-        (await writer.Manager.RetireAsync(scope, DataKeyKind.Lookup, 1, AbortToken)).Should().BeTrue();
+        var superseding = (await writer.Store.GetVersionAsync(scope, DataKeyKind.Lookup, 2, AbortToken))!;
+        var expectedDeadline = superseding.CreatedAt.ToUniversalTime() + TimeSpan.FromMinutes(5);
+
+        // Even a host clock skewed far ahead of the store cannot bypass the store-clock cache window.
+        writer.Clock.Advance(TimeSpan.FromHours(24));
+
+        var retireTooEarly = () => writer.Manager.RetireAsync(scope, DataKeyKind.Lookup, 1, AbortToken);
+        var refused = (await retireTooEarly.Should().ThrowAsync<LookupKeyRetirementTooEarlyException>()).Which;
+        refused.Scope.Should().Be(scope);
+        refused.Version.Should().Be(1);
+        refused.EarliestRetryAt.Should().Be(expectedDeadline);
+        (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().Be(first);
+
+        // Once the superseding key has aged past KeyCacheDuration on the store's clock, retirement succeeds even when
+        // the retiring host's own clock is skewed far behind.
+        var storeNow = await writer.Store.GetUtcNowAsync(AbortToken);
+        await Fixture.BackdateKeyCreatedAtAsync(
+            _SharedTable,
+            superseding.KeyId,
+            storeNow - TimeSpan.FromMinutes(6),
+            AbortToken
+        );
+        await using var slowHost = await Fixture.CreateHostAsync(
+            _SharedTable,
+            cancellationToken: AbortToken,
+            initialUtcNow: DateTimeOffset.Parse("2000-01-01T00:00:00Z", CultureInfo.InvariantCulture)
+        );
+
+        (await slowHost.Manager.RetireAsync(scope, DataKeyKind.Lookup, 1, AbortToken)).Should().BeTrue();
         (await reader.BlindIndexer.ComputeForVersionAsync(context, _NationalId, 1, AbortToken)).Should().BeNull();
-        reader.Clock.Advance(TimeSpan.FromMinutes(5));
         var remaining = await reader.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
 
         remaining.Should().ContainSingle().Which.Hash.Should().Equal(second.Hash);

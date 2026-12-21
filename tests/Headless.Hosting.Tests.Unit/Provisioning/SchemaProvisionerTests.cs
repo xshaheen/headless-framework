@@ -286,7 +286,9 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
     public async Task should_verify_only_after_provisioning_when_the_host_starts_its_services_concurrently()
     {
         // given a host that runs every StartingAsync at once, the verify included
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.Configure<HostOptions>(options => options.ServicesStartConcurrently = true);
         var contribution = _db.Contribution("Widgets", "s", _CreateWidgets);
         builder.Services.AddHeadlessSchemaContribution(_ => contribution);

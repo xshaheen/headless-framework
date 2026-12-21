@@ -36,9 +36,100 @@ public sealed class CultureHelperTests
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
-    public void should_reject_blank_input_when_is_valid_culture_code(string? code)
+    [InlineData(" en-US")]
+    [InlineData("en-US ")]
+    [InlineData("en-US\n")]
+    public void should_reject_blank_or_padded_input_when_is_valid_culture_code(string? code)
     {
         // when / then
         CultureHelper.IsValidCultureCode(code).Should().BeFalse();
+        CultureHelper.TryGetCultureInfo(code, out var culture).Should().BeFalse();
+        culture.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_return_resolved_culture_when_try_get_culture_info_succeeds()
+    {
+        // when
+        var found = CultureHelper.TryGetCultureInfo("ar-EG", out var culture);
+
+        // then
+        found.Should().BeTrue();
+        culture.Should().NotBeNull();
+        culture!.Name.Should().Be("ar-EG");
+    }
+
+    [Fact]
+    public void should_temporarily_apply_split_culture_and_ui_culture_and_restore_on_dispose()
+    {
+        // given
+        var originalCulture = CultureInfo.CurrentCulture;
+        var originalUiCulture = CultureInfo.CurrentUICulture;
+
+        // when
+        using (CultureHelper.Use("en-US", "ar-EG"))
+        {
+            CultureInfo.CurrentCulture.Name.Should().Be("en-US");
+            CultureInfo.CurrentUICulture.Name.Should().Be("ar-EG");
+        }
+
+        // then
+        CultureInfo.CurrentCulture.Should().BeSameAs(originalCulture);
+        CultureInfo.CurrentUICulture.Should().BeSameAs(originalUiCulture);
+    }
+
+    [Fact]
+    public void should_apply_partial_override_and_return_null_when_no_change_for_use_overrides()
+    {
+        using (CultureHelper.Use("en-US", "en-GB"))
+        {
+            CultureHelper.UseOverrides(culture: null, uiCulture: null).Should().BeNull();
+            CultureHelper
+                .UseOverrides(CultureInfo.GetCultureInfo("en-US"), CultureInfo.GetCultureInfo("en-GB"))
+                .Should()
+                .BeNull();
+
+            using (var scope = CultureHelper.UseOverrides(culture: null, CultureInfo.GetCultureInfo("ar-EG")))
+            {
+                scope.Should().NotBeNull();
+                CultureInfo.CurrentCulture.Name.Should().Be("en-US");
+                CultureInfo.CurrentUICulture.Name.Should().Be("ar-EG");
+            }
+
+            CultureInfo.CurrentCulture.Name.Should().Be("en-US");
+            CultureInfo.CurrentUICulture.Name.Should().Be("en-GB");
+        }
+    }
+
+    [Fact]
+    public void should_resolve_explicit_and_ambient_culture_tags_via_try_resolve_tags()
+    {
+        using (CultureHelper.Use("fr-FR", "ar-EG"))
+        {
+            // Explicit culture alone applies to both.
+            CultureHelper
+                .TryResolveTags("de-DE", null, captureAmbient: true, 128, out var c1, out var u1, out var bad1, out _)
+                .Should()
+                .BeTrue();
+            c1.Should().Be("de-DE");
+            u1.Should().Be("de-DE");
+            bad1.Should().BeNull();
+
+            // Explicit UI culture alone preserves ambient formatting culture when captureAmbient is true.
+            CultureHelper
+                .TryResolveTags(null, "ja-JP", captureAmbient: true, 128, out var c2, out var u2, out _, out _)
+                .Should()
+                .BeTrue();
+            c2.Should().Be("fr-FR");
+            u2.Should().Be("ja-JP");
+
+            // Invalid UI tag reports invalidIsUICulture = true.
+            CultureHelper
+                .TryResolveTags("en-US", "xx-ZZ", captureAmbient: true, 128, out _, out _, out var bad3, out var isUi3)
+                .Should()
+                .BeFalse();
+            bad3.Should().Be("xx-ZZ");
+            isUi3.Should().BeTrue();
+        }
     }
 }

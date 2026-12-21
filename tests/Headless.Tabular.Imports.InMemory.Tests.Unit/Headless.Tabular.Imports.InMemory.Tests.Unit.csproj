@@ -1,0 +1,13 @@
+<Project Sdk="Headless.NET.Sdk.Test">
+  <PropertyGroup>
+    <RootNamespace>Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3.mtp-v2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Tabular.Imports.InMemory\Headless.Tabular.Imports.InMemory.csproj" />
+    <ProjectReference Include="..\Headless.Tabular.Imports.Tests.Harness\Headless.Tabular.Imports.Tests.Harness.csproj" />
+  </ItemGroup>
+</Project>

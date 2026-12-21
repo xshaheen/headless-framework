@@ -8,8 +8,8 @@ using Microsoft.Data.SqlClient;
 namespace Tests.Core;
 
 /// <summary>
-/// The foreign-key, CHECK, NOT NULL, length, and numeric-overflow checks of <see cref="RelationalFaults" />, each read
-/// from the engine's own code space.
+/// The foreign-key, CHECK, exclusion, NOT NULL, length, and numeric-overflow checks of <see cref="RelationalFaults" />,
+/// each read from the engine's own code space.
 /// </summary>
 public sealed class RelationalConstraintFaultsTests : TestBase
 {
@@ -157,6 +157,42 @@ public sealed class RelationalConstraintFaultsTests : TestBase
     }
 
     [Fact]
+    public void should_recognize_a_postgresql_exclusion_violation_with_its_name()
+    {
+        var exception = new InvalidOperationException(
+            "save failed",
+            new Npgsql.PostgresException("23P01", "EX_Bookings_Room_During")
+        );
+
+        RelationalFaults.IsExclusionViolation(exception, out var constraintName).Should().BeTrue();
+        constraintName.Should().Be("EX_Bookings_Room_During");
+        RelationalFaults.IsUniqueViolation(exception).Should().BeFalse();
+        RelationalFaults.IsCheckViolation(exception).Should().BeFalse();
+        RelationalFaults.IsReferenceViolation(exception).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("23P01", true)]
+    [InlineData("23505", false)]
+    [InlineData("23514", false)]
+    [InlineData(null, false)]
+    public void should_recognize_an_exclusion_violation_by_sqlstate_alone(string? sqlState, bool expected)
+    {
+        var exception = new FakeDbException(sqlState: sqlState);
+
+        RelationalFaults.IsExclusionViolation(exception).Should().Be(expected);
+        RelationalFaults.IsExclusionViolation(exception, out var constraintName).Should().Be(expected);
+        constraintName.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_never_report_an_exclusion_violation_on_sql_server_or_sqlite()
+    {
+        RelationalFaults.IsExclusionViolation(new SqlException(new SqlError(547, _SqlServerCheck))).Should().BeFalse();
+        RelationalFaults.IsExclusionViolation(new Microsoft.Data.Sqlite.SqliteException(19, 2067)).Should().BeFalse();
+    }
+
+    [Fact]
     public void should_recognize_a_sqlite_check_violation_without_a_name()
     {
         var exception = new Microsoft.Data.Sqlite.SqliteException(19, 275);
@@ -220,11 +256,13 @@ public sealed class RelationalConstraintFaultsTests : TestBase
 
         RelationalFaults.IsReferenceViolation(exception, out var referenceName).Should().BeFalse();
         RelationalFaults.IsCheckViolation(exception, out var checkName).Should().BeFalse();
+        RelationalFaults.IsExclusionViolation(exception, out var exclusionName).Should().BeFalse();
         RelationalFaults.IsNotNullViolation(exception).Should().BeFalse();
         RelationalFaults.IsMaxLengthExceeded(exception).Should().BeFalse();
         RelationalFaults.IsNumericOverflow(exception).Should().BeFalse();
         referenceName.Should().BeNull();
         checkName.Should().BeNull();
+        exclusionName.Should().BeNull();
     }
 
     [Fact]
@@ -236,6 +274,8 @@ public sealed class RelationalConstraintFaultsTests : TestBase
             () => RelationalFaults.IsReferenceViolation(null!, out _),
             () => RelationalFaults.IsCheckViolation(null!),
             () => RelationalFaults.IsCheckViolation(null!, out _),
+            () => RelationalFaults.IsExclusionViolation(null!),
+            () => RelationalFaults.IsExclusionViolation(null!, out _),
             () => RelationalFaults.IsNotNullViolation(null!),
             () => RelationalFaults.IsMaxLengthExceeded(null!),
             () => RelationalFaults.IsNumericOverflow(null!),

@@ -28,6 +28,8 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
     private static readonly string[] _Lineage =
     [
         nameof(BaseJobEntity.TenantId),
+        nameof(BaseJobEntity.Culture),
+        nameof(BaseJobEntity.UICulture),
         nameof(BaseJobEntity.CorrelationId),
         nameof(BaseJobEntity.CausationId),
         nameof(TimeJobEntity.TraceParent),
@@ -48,6 +50,9 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         nameof(TimeJobEntity.WorkflowId),
         nameof(TimeJobEntity.JoinId),
         nameof(TimeJobEntity.JoinPolicy),
+        nameof(TimeJobEntity.StepName),
+        nameof(TimeJobEntity.ResultName),
+        nameof(TimeJobEntity.ResultVersion),
         nameof(TimeJobEntity.Parent),
         nameof(TimeJobEntity.Children),
         nameof(TimeJobEntity.Request),

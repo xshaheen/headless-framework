@@ -16,20 +16,20 @@ public sealed class IdempotentOperationsTests : TestBase
         var context = new IdempotencyTestContext();
         var unit = _GivenOwnedUnit(context);
         context
-            .Store.LockOrInsertAsync(unit, RecordKey, Fingerprint, context.Retention, AbortToken)
+            .Store.LockOrAdmitAsync(unit, RecordKey, Fingerprint, context.LeaseDuration, context.Retention, AbortToken)
             .Returns(Inserted());
-        context
-            .Store.AdmitAsync(unit, RecordKey, Fingerprint, context.LeaseDuration, context.Retention, false, AbortToken)
-            .Returns(Grant);
 
         // when
         var admission = await context.Operations.AdmitAsync(Key, Fingerprint, cancellationToken: AbortToken);
 
-        // then - the lock and the lease grant share the owned unit, which commits once
+        // then - first-time admission completes in one store call inside the owned unit, which commits once
         admission.Disposition.Should().Be(IdempotentDisposition.Admitted);
         await context
             .Store.Received(1)
-            .AdmitAsync(unit, RecordKey, Fingerprint, context.LeaseDuration, context.Retention, false, AbortToken);
+            .LockOrAdmitAsync(unit, RecordKey, Fingerprint, context.LeaseDuration, context.Retention, AbortToken);
+        await context
+            .Store.DidNotReceiveWithAnyArgs()
+            .AdmitAsync(default!, default, default!, default, default, default, AbortToken);
         await unit.Received(1).CompleteAsync(CancellationToken.None);
         await unit.DidNotReceive().RollbackAsync();
         unit.DidNotReceive().PreventRetry(Arg.Any<string>());
@@ -42,7 +42,7 @@ public sealed class IdempotentOperationsTests : TestBase
         var context = new IdempotencyTestContext();
         var unit = _GivenOwnedUnit(context);
         context
-            .Store.LockOrInsertAsync(unit, RecordKey, Fingerprint, context.Retention, AbortToken)
+            .Store.LockOrAdmitAsync(unit, RecordKey, Fingerprint, context.LeaseDuration, context.Retention, AbortToken)
             .Returns(Pending(generation: 5, isLeaseLive: true));
 
         // when
@@ -61,7 +61,7 @@ public sealed class IdempotentOperationsTests : TestBase
         var context = new IdempotencyTestContext();
         var unit = _GivenOwnedUnit(context);
         context
-            .Store.LockOrInsertAsync(unit, RecordKey, Fingerprint, context.Retention, AbortToken)
+            .Store.LockOrAdmitAsync(unit, RecordKey, Fingerprint, context.LeaseDuration, context.Retention, AbortToken)
             .Returns(Pending(generation: 5, new IdempotencyFingerprint("v9", [1])));
 
         // when
@@ -79,9 +79,6 @@ public sealed class IdempotentOperationsTests : TestBase
         // given
         var context = new IdempotencyTestContext();
         var unit = _GivenOwnedUnit(context);
-        context
-            .Store.LockAsync(unit, RecordKey, AbortToken)
-            .Returns(Pending(generation: Generation, isLeaseLive: true));
 
         // when
         await context.Operations.CompleteAsync(Admitted(), new byte[] { 1 }, "c/v1", cancellationToken: AbortToken);
@@ -100,8 +97,20 @@ public sealed class IdempotentOperationsTests : TestBase
         var context = new IdempotencyTestContext();
         var unit = _GivenOwnedUnit(context);
         context
-            .Store.LockAsync(unit, RecordKey, AbortToken)
-            .Returns(Pending(generation: Generation, isLeaseLive: false));
+            .Store.CompleteAsync(
+                unit,
+                RecordKey,
+                Generation,
+                Arg.Any<ReadOnlyMemory<byte>>(),
+                "c/v1",
+                TimeSpan.FromDays(7),
+                AbortToken
+            )
+            .Returns(
+                ValueTask.FromException(
+                    new StaleAdmissionException(Admitted().Key, Generation, IdempotentLeaseStatus.Expired)
+                )
+            );
 
         // when
         var act = async () =>
@@ -122,11 +131,11 @@ public sealed class IdempotentOperationsTests : TestBase
         var (refused, _) = ActiveUnit();
         context.Store.BeginOwnedUnitAsync(AbortToken).Returns(released, refused);
         context
-            .Store.LockAsync(released, RecordKey, AbortToken)
-            .Returns(Pending(generation: Generation, isLeaseLive: true));
+            .Store.ReleaseAsync(released, RecordKey, Generation, TimeSpan.FromDays(7), AbortToken)
+            .Returns(IdempotentLeaseStatus.Released);
         context
-            .Store.LockAsync(refused, RecordKey, AbortToken)
-            .Returns(Pending(generation: Generation, isLeaseLive: false));
+            .Store.ReleaseAsync(refused, RecordKey, Generation, TimeSpan.FromDays(7), AbortToken)
+            .Returns(IdempotentLeaseStatus.Expired);
 
         // when
         var first = await context.Operations.ReleaseAsync(Admitted(), AbortToken);

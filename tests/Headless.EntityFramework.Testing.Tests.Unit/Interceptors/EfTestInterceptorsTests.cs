@@ -229,6 +229,260 @@ public sealed class EfTestInterceptorsTests : TestBase
     }
 
     [Fact]
+    public async Task should_fire_command_race_after_execution_for_reader_non_query_and_scalar()
+    {
+        // Use a temp-file SQLite database in WAL mode so a competing write commits concurrently on its own connection
+        // while the caller's DbDataReader still reads its pre-race snapshot (just like PostgreSQL / SQL Server).
+        var dbPath = Path.Combine(Path.GetTempPath(), $"headless-ef-race-{Guid.NewGuid():N}.db");
+        var connectionString = new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString();
+
+        try
+        {
+            await using (var setup = _CreateContext(connectionString))
+            {
+                await setup.Database.EnsureCreatedAsync(AbortToken);
+                await setup.Database.ExecuteSqlRawAsync("PRAGMA journal_mode = WAL;", AbortToken);
+                setup.Items.Add(new Item { Name = "before-race" });
+                await setup.SaveChangesAsync(AbortToken);
+            }
+
+            // Reader AfterExecution: the caller's SELECT reads "before-race", then the callback writes "after-race"
+            // with suppressed ExecutionContext and atomic disarm so its own queries do not re-trigger.
+            var ambient = new AsyncLocal<string?>();
+            var readerRace = new DbCommandRaceInterceptor(DbFaultPoint.AfterExecution, "SELECT", "\"Items\"");
+            string? observedAmbient = "not-invoked";
+            var invocations = 0;
+
+            readerRace.IsArmed.Should().BeFalse();
+            readerRace.Arm(async ct =>
+            {
+                Interlocked.Increment(ref invocations);
+                observedAmbient = ambient.Value;
+                await using var competing = _CreateContext(connectionString, readerRace);
+                competing.Items.Add(new Item { Name = "after-race" });
+                await competing.SaveChangesAsync(ct);
+            });
+            readerRace.IsArmed.Should().BeTrue();
+
+            ambient.Value = "outer-scope";
+
+            await using (var db = _CreateContext(connectionString, readerRace))
+            {
+                _ = await db.Tags.ToListAsync(AbortToken);
+                readerRace.Fired.Should().BeFalse();
+                readerRace.IsArmed.Should().BeTrue();
+
+                // Because the callback runs AFTER the SELECT executed, the reader still holds only "before-race".
+                var seenByCaller = await db.Items.Select(i => i.Name).ToListAsync(AbortToken);
+                seenByCaller.Should().Equal("before-race");
+            }
+
+            readerRace.Fired.Should().BeTrue();
+            readerRace.IsArmed.Should().BeFalse();
+            invocations.Should().Be(1);
+            observedAmbient.Should().BeNull();
+
+            await using (var verify = _CreateContext(connectionString))
+            {
+                var persisted = await verify.Items.OrderBy(i => i.Id).Select(i => i.Name).ToListAsync(AbortToken);
+                persisted.Should().Equal("before-race", "after-race");
+            }
+
+            // NonQuery AfterExecution: the UPDATE is already visible in the DB when the callback runs.
+            var nonQueryRace = new DbCommandRaceInterceptor(
+                static cmd => cmd.CommandText.Contains("UPDATE", StringComparison.Ordinal),
+                DbCommandKinds.NonQuery,
+                DbFaultPoint.AfterExecution
+            );
+            string? nameSeenByCallback = null;
+            nonQueryRace.Arm(async ct =>
+            {
+                await using var check = _CreateContext(connectionString);
+                nameSeenByCallback = await check.Items.OrderBy(i => i.Id).Select(i => i.Name).FirstAsync(ct);
+            });
+
+            await using (var db = _CreateContext(connectionString, nonQueryRace))
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    "UPDATE \"Items\" SET \"Name\" = 'updated-first' WHERE \"Name\" = 'before-race'",
+                    AbortToken
+                );
+            }
+
+            nonQueryRace.Fired.Should().BeTrue();
+            nameSeenByCallback.Should().Be("updated-first");
+
+            // Scalar AfterExecution: RelationalCommand.ExecuteScalarAsync invokes ScalarExecutedAsync.
+            var scalarRace = new DbCommandRaceInterceptor(
+                static _ => true,
+                DbCommandKinds.Scalar,
+                DbFaultPoint.AfterExecution
+            );
+            var scalarFired = false;
+            scalarRace.Arm(() =>
+            {
+                scalarFired = true;
+                return Task.CompletedTask;
+            });
+
+            await using (var scalarDb = _CreateContext(connectionString, scalarRace))
+            {
+                var rawSql = scalarDb.GetService<IRawSqlCommandBuilder>();
+                var relationalConnection = scalarDb.GetService<IRelationalConnection>();
+                var commandLogger =
+                    scalarDb.GetService<Microsoft.EntityFrameworkCore.Diagnostics.IRelationalCommandDiagnosticsLogger>();
+                var count = await rawSql
+                    .Build("SELECT COUNT(*) FROM \"Items\";")
+                    .ExecuteScalarAsync(
+                        new RelationalCommandParameterObject(
+                            relationalConnection,
+                            parameterValues: null,
+                            readerColumns: null,
+                            context: scalarDb,
+                            logger: commandLogger
+                        ),
+                        AbortToken
+                    );
+                count.Should().Be(2L);
+            }
+
+            scalarFired.Should().BeTrue();
+            scalarRace.Fired.Should().BeTrue();
+        }
+        finally
+        {
+            foreach (var suffix in new[] { "", "-wal", "-shm" })
+            {
+                var file = dbPath + suffix;
+                if (File.Exists(file))
+                {
+                    File.Delete(file);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_dispose_reader_when_after_execution_race_callback_throws_and_support_per_arm_predicate()
+    {
+        await using var connection = await _OpenSqliteAsync();
+        await using (var setup = _CreateContext(connection))
+        {
+            await setup.Database.EnsureCreatedAsync(AbortToken);
+            setup.Items.Add(new Item { Name = "alpha" });
+            setup.Tags.Add(new Tag { Label = "t1" });
+            await setup.SaveChangesAsync(AbortToken);
+        }
+
+        // Shared-host pattern: one broad interceptor targeted per test via Arm(match, callback).
+        var sharedRace = new DbCommandRaceInterceptor(
+            static _ => true,
+            DbCommandKinds.Reads,
+            DbFaultPoint.AfterExecution
+        );
+
+        var tagCallbackRan = false;
+        sharedRace.Arm(
+            static cmd => cmd.CommandText.Contains("\"Tags\"", StringComparison.Ordinal),
+            () =>
+            {
+                tagCallbackRan = true;
+                return Task.CompletedTask;
+            }
+        );
+
+        await using var db = _CreateContext(connection, sharedRace);
+
+        // Items does not match the per-arm predicate, so the race stays armed.
+        _ = await db.Items.ToListAsync(AbortToken);
+        sharedRace.Fired.Should().BeFalse();
+        sharedRace.IsArmed.Should().BeTrue();
+
+        // Tags matches and fires once.
+        _ = await db.Tags.ToListAsync(AbortToken);
+        tagCallbackRan.Should().BeTrue();
+        sharedRace.Fired.Should().BeTrue();
+        sharedRace.IsArmed.Should().BeFalse();
+
+        // When the after-execution callback throws, the open reader is disposed so the connection stays usable.
+        sharedRace.Arm(
+            static cmd => cmd.CommandText.Contains("\"Items\"", StringComparison.Ordinal),
+            static _ => Task.FromException(new InvalidOperationException("race callback boom"))
+        );
+
+        var failingRead = () => db.Items.ToListAsync(AbortToken);
+        await failingRead.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("race callback boom");
+
+        (await db.Items.CountAsync(AbortToken)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_support_arm_and_disarm_on_save_changes_and_command_failure_interceptors()
+    {
+        await using var connection = await _OpenSqliteAsync();
+        await using (var setup = _CreateContext(connection))
+        {
+            await setup.Database.EnsureCreatedAsync(AbortToken);
+        }
+
+        var saveFault = new SaveChangesFailureInterceptor<Item>(
+            static _ => new InvalidOperationException("save boom"),
+            skipMatches: 1,
+            armed: false
+        );
+        var commandFault = new DbCommandFailureInterceptor(
+            static _ => new TimeoutException("command boom"),
+            static cmd => cmd.CommandText.Contains("UPDATE", StringComparison.Ordinal),
+            DbCommandKinds.NonQuery,
+            armed: false
+        );
+
+        saveFault.IsArmed.Should().BeFalse();
+        commandFault.IsArmed.Should().BeFalse();
+
+        await using var db = _CreateContext(connection, saveFault, commandFault);
+
+        // Disarmed: saves and commands succeed and do not increment MatchedCount.
+        db.Items.Add(new Item { Name = "unarmed" });
+        await db.SaveChangesAsync(AbortToken);
+        await db.Database.ExecuteSqlRawAsync("UPDATE \"Items\" SET \"Name\" = 'unarmed-2'", AbortToken);
+        saveFault.MatchedCount.Should().Be(0);
+        commandFault.MatchedCount.Should().Be(0);
+
+        // Arm saveFault: 1st match skipped (skipMatches = 1), Disarm ignores intermediate save, Arm throws on 2nd match.
+        saveFault.Arm();
+        saveFault.IsArmed.Should().BeTrue();
+        db.Items.Add(new Item { Name = "skipped" });
+        await db.SaveChangesAsync(AbortToken);
+        saveFault.MatchedCount.Should().Be(1);
+        saveFault.FailureCount.Should().Be(0);
+
+        saveFault.Disarm();
+        saveFault.IsArmed.Should().BeFalse();
+        db.Items.Add(new Item { Name = "disarmed-midway" });
+        await db.SaveChangesAsync(AbortToken);
+        saveFault.MatchedCount.Should().Be(1);
+
+        saveFault.Arm();
+        db.Items.Add(new Item { Name = "should-fail" });
+        var saveAct = () => db.SaveChangesAsync(AbortToken);
+        await saveAct.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("save boom");
+        saveFault.FailureCount.Should().Be(1);
+
+        // Arm commandFault: next matching UPDATE fails, Disarm lets subsequent updates pass after Reset.
+        commandFault.Arm();
+        commandFault.IsArmed.Should().BeTrue();
+        var cmdAct = () => db.Database.ExecuteSqlRawAsync("UPDATE \"Items\" SET \"Name\" = 'fail'", AbortToken);
+        await cmdAct.Should().ThrowExactlyAsync<TimeoutException>().WithMessage("command boom");
+        commandFault.FailureCount.Should().Be(1);
+
+        commandFault.Reset();
+        commandFault.Disarm();
+        await db.Database.ExecuteSqlRawAsync("UPDATE \"Items\" SET \"Name\" = 'after-disarm'", AbortToken);
+        commandFault.FailureCount.Should().Be(0);
+    }
+
+    [Fact]
     public async Task should_fail_matching_commands_respecting_skip_matches_and_max_failures()
     {
         await using var connection = await _OpenSqliteAsync();
@@ -478,6 +732,12 @@ public sealed class EfTestInterceptorsTests : TestBase
         var negativeSaveSkip = () => new SaveChangesFailureInterceptor(static _ => new Exception(), skipMatches: -1);
         var nullCommandPredicate = () => new DbCommandRaceInterceptor((Func<System.Data.Common.DbCommand, bool>)null!);
         var emptyCommandMarkers = () => new DbCommandRaceInterceptor();
+        var unknownRaceFaultPoint = () => new DbCommandRaceInterceptor(static _ => true, faultPoint: (DbFaultPoint)99);
+        var unknownMarkerRaceFaultPoint = () => new DbCommandRaceInterceptor((DbFaultPoint)99, "SELECT");
+        var race = new DbCommandRaceInterceptor(static _ => true);
+        var nullArmMatch = () => race.Arm(null!, () => Task.CompletedTask);
+        var nullArmCallback = () => race.Arm(static _ => true, (Func<CancellationToken, Task>)null!);
+        var nullArmTaskCallback = () => race.Arm(static _ => true, (Func<Task>)null!);
         var nullFailureFactory = () =>
             new DbCommandFailureInterceptor((Func<System.Data.Common.DbCommand, Exception>)null!);
         var nonPositiveMaxFailures = () => new DbCommandFailureInterceptor(static _ => new Exception(), maxFailures: 0);
@@ -493,6 +753,11 @@ public sealed class EfTestInterceptorsTests : TestBase
         negativeSaveSkip.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("skipMatches");
         nullCommandPredicate.Should().Throw<ArgumentNullException>().WithParameterName("match");
         emptyCommandMarkers.Should().Throw<ArgumentException>().WithParameterName("markers");
+        unknownRaceFaultPoint.Should().Throw<System.ComponentModel.InvalidEnumArgumentException>();
+        unknownMarkerRaceFaultPoint.Should().Throw<System.ComponentModel.InvalidEnumArgumentException>();
+        nullArmMatch.Should().Throw<ArgumentNullException>().WithParameterName("match");
+        nullArmCallback.Should().Throw<ArgumentNullException>().WithParameterName("callback");
+        nullArmTaskCallback.Should().Throw<ArgumentNullException>().WithParameterName("callback");
         nullFailureFactory.Should().Throw<ArgumentNullException>().WithParameterName("exceptionFactory");
         nonPositiveMaxFailures.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("maxFailures");
         negativeSkipMatches.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("skipMatches");
@@ -515,6 +780,19 @@ public sealed class EfTestInterceptorsTests : TestBase
     {
         var options = new DbContextOptionsBuilder<TestDbContext>()
             .UseSqlite(connection)
+            .AddInterceptors(interceptors)
+            .Options;
+
+        return new TestDbContext(options);
+    }
+
+    private static TestDbContext _CreateContext(
+        string connectionString,
+        params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors
+    )
+    {
+        var options = new DbContextOptionsBuilder<TestDbContext>()
+            .UseSqlite(connectionString)
             .AddInterceptors(interceptors)
             .Options;
 

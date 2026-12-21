@@ -1,0 +1,142 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Blobs.SshNet.SshBlobStorageOptions": {
+      "type": "object",
+      "description": "Configuration for the SFTP blob storage provider.",
+      "properties": {
+        "AllowNoneAuthentication": {
+          "type": "boolean",
+          "description": "Allow none-authentication fallback. When false (default), throws if no password or private key is provided. Set to true only if intentionally using passwordless authentication.",
+          "default": false
+        },
+        "ConnectionString": {
+          "type": "string",
+          "description": "SFTP connection URI in the form sftp://user:password@host:port. Required. The password is URL-decoded before use, so special characters must be percent-encoded."
+        },
+        "MaxConcurrentOperations": {
+          "type": "integer",
+          "description": "Maximum concurrent operations for bulk upload/delete. Default is 4. SSH/SFTP connections have limited channel capacity, so this should be kept low.",
+          "default": 4
+        },
+        "MaxPoolSize": {
+          "type": "integer",
+          "description": "Maximum pooled SFTP connections. Must be >= MaxConcurrentOperations. Each connection uses ~40-70KB memory. Default is 4.",
+          "default": 4
+        },
+        "MaxReadStreamConnections": {
+          "type": "integer",
+          "description": "Maximum SFTP connections held by open read streams, the results of OpenReadStreamAsync. Default is 4.",
+          "default": 4
+        },
+        "MaxUploadStreamConnections": {
+          "type": "integer",
+          "description": "Maximum SFTP connections held by uploads whose source is not a MemoryStream. Default is 4.",
+          "default": 4
+        },
+        "PrivateKeyPassPhrase": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Passphrase for the PrivateKey, or null for unencrypted keys."
+        },
+        "Proxy": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional proxy URI (http://user:pass@host:port or a SOCKS URI). When set, ProxyType is auto-detected from the scheme if left at ProxyTypes.None."
+        },
+        "ProxyType": {
+          "type": "string",
+          "enum": [
+            "None",
+            "Socks4",
+            "Socks5",
+            "Http"
+          ],
+          "description": "Proxy type to use with Proxy. Defaults to ProxyTypes.None. When a proxy URI is provided and this is ProxyTypes.None, HTTP proxy is auto-detected from the URI scheme.",
+          "default": "None"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Blobs": {
+          "type": "object",
+          "properties": {
+            "SshNet": {
+              "type": "object",
+              "description": "Configuration for the SFTP blob storage provider.",
+              "properties": {
+                "AllowNoneAuthentication": {
+                  "type": "boolean",
+                  "description": "Allow none-authentication fallback. When false (default), throws if no password or private key is provided. Set to true only if intentionally using passwordless authentication.",
+                  "default": false
+                },
+                "ConnectionString": {
+                  "type": "string",
+                  "description": "SFTP connection URI in the form sftp://user:password@host:port. Required. The password is URL-decoded before use, so special characters must be percent-encoded."
+                },
+                "MaxConcurrentOperations": {
+                  "type": "integer",
+                  "description": "Maximum concurrent operations for bulk upload/delete. Default is 4. SSH/SFTP connections have limited channel capacity, so this should be kept low.",
+                  "default": 4
+                },
+                "MaxPoolSize": {
+                  "type": "integer",
+                  "description": "Maximum pooled SFTP connections. Must be >= MaxConcurrentOperations. Each connection uses ~40-70KB memory. Default is 4.",
+                  "default": 4
+                },
+                "MaxReadStreamConnections": {
+                  "type": "integer",
+                  "description": "Maximum SFTP connections held by open read streams, the results of OpenReadStreamAsync. Default is 4.",
+                  "default": 4
+                },
+                "MaxUploadStreamConnections": {
+                  "type": "integer",
+                  "description": "Maximum SFTP connections held by uploads whose source is not a MemoryStream. Default is 4.",
+                  "default": 4
+                },
+                "PrivateKeyPassPhrase": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Passphrase for the PrivateKey, or null for unencrypted keys."
+                },
+                "Proxy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional proxy URI (http://user:pass@host:port or a SOCKS URI). When set, ProxyType is auto-detected from the scheme if left at ProxyTypes.None."
+                },
+                "ProxyType": {
+                  "type": "string",
+                  "enum": [
+                    "None",
+                    "Socks4",
+                    "Socks5",
+                    "Http"
+                  ],
+                  "description": "Proxy type to use with Proxy. Defaults to ProxyTypes.None. When a proxy URI is provided and this is ProxyTypes.None, HTTP proxy is auto-detected from the URI scheme.",
+                  "default": "None"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Blobs.SshNet.SshBlobStorageOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

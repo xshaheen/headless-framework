@@ -3,7 +3,8 @@
 namespace Headless.DistributedLocks;
 
 /// <summary>
-/// One entry in a reader-writer composite acquisition: a resource and the mode it is wanted in.
+/// One entry in a reader-writer composite or mixed transaction-scoped lock acquisition: a resource and the mode it is
+/// wanted in.
 /// </summary>
 /// <param name="Resource">The resource to lock. Must be non-null and non-whitespace.</param>
 /// <param name="Mode">

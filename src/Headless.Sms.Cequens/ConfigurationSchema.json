@@ -1,0 +1,92 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Sms.Cequens.CequensSmsOptions": {
+      "type": "object",
+      "description": "Options for the Cequens SMS provider.",
+      "properties": {
+        "ApiKey": {
+          "type": "string",
+          "description": "The Cequens API key used together with UserName to authenticate and obtain a JWT."
+        },
+        "SenderName": {
+          "type": "string",
+          "description": "The registered sender name displayed to the SMS recipient."
+        },
+        "SingleSmsEndpoint": {
+          "type": "string",
+          "description": "The Cequens REST endpoint for sending a single SMS. Defaults to the Cequens production URL.",
+          "default": "https://apis.cequens.com/sms/v1/messages"
+        },
+        "Token": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional static JWT to use instead of dynamically fetching one from TokenEndpoint. When set, the sender skips the sign-in call and uses this token directly. May be null to enable dynamic token management."
+        },
+        "TokenEndpoint": {
+          "type": "string",
+          "description": "The Cequens authentication endpoint used to exchange credentials for a JWT. Defaults to the Cequens production URL.",
+          "default": "https://apis.cequens.com/auth/v1/tokens"
+        },
+        "UserName": {
+          "type": "string",
+          "description": "The Cequens account username used together with ApiKey to authenticate and obtain a JWT."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Sms": {
+          "type": "object",
+          "properties": {
+            "Cequens": {
+              "type": "object",
+              "description": "Options for the Cequens SMS provider.",
+              "properties": {
+                "ApiKey": {
+                  "type": "string",
+                  "description": "The Cequens API key used together with UserName to authenticate and obtain a JWT."
+                },
+                "SenderName": {
+                  "type": "string",
+                  "description": "The registered sender name displayed to the SMS recipient."
+                },
+                "SingleSmsEndpoint": {
+                  "type": "string",
+                  "description": "The Cequens REST endpoint for sending a single SMS. Defaults to the Cequens production URL.",
+                  "default": "https://apis.cequens.com/sms/v1/messages"
+                },
+                "Token": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional static JWT to use instead of dynamically fetching one from TokenEndpoint. When set, the sender skips the sign-in call and uses this token directly. May be null to enable dynamic token management."
+                },
+                "TokenEndpoint": {
+                  "type": "string",
+                  "description": "The Cequens authentication endpoint used to exchange credentials for a JWT. Defaults to the Cequens production URL.",
+                  "default": "https://apis.cequens.com/auth/v1/tokens"
+                },
+                "UserName": {
+                  "type": "string",
+                  "description": "The Cequens account username used together with ApiKey to authenticate and obtain a JWT."
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Sms.Cequens.CequensSmsOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

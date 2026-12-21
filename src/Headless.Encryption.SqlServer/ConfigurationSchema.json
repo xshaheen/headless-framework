@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Encryption": {
+          "type": "object",
+          "properties": {
+            "SqlServer": {
+              "type": "object",
+              "description": "Connection, command, and table options for the SQL Server encryption key store.",
+              "properties": {
+                "CommandTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the database command timeout. The default is 30 seconds.",
+                  "default": "00:00:30"
+                },
+                "ConnectionString": {
+                  "type": "string",
+                  "description": "Gets or sets the connection string of the database that holds the wrapped data keys. By default this is the application's own database, so tenant creation and backups stay consistent with the data; a separate database is allowed. Required.",
+                  "default": ""
+                },
+                "Schema": {
+                  "type": "string",
+                  "description": "Gets or sets the schema that holds the key table. The default is HeadlessStorageDefaults.Schema (headless), the schema every Headless feature shares.",
+                  "default": "headless"
+                },
+                "ScopesTableName": {
+                  "type": "string",
+                  "description": "Gets or sets the name of the scopes table, one row per scope that ever had a key, which records when a scope was shredded. The default is encryption_scopes on PostgreSQL, EncryptionScopes on SQL Server.",
+                  "default": "EncryptionScopes"
+                },
+                "TableName": {
+                  "type": "string",
+                  "description": "Gets or sets the name of the key table. The default is encryption_keys on PostgreSQL, EncryptionKeys on SQL Server.",
+                  "default": "EncryptionKeys"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

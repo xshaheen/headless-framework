@@ -381,6 +381,7 @@ internal static class RetryHelper
         }
 
         using var tenantScope = TenantContextScope.ChangeFromEnvelope(services, message, logger);
+        using var cultureScope = CultureContextScope.ChangeFromEnvelope(message.Headers, logger);
         await InvokeOnTerminalAsync(
                 callback,
                 new TerminalMessageInfo

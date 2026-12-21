@@ -94,5 +94,22 @@ public sealed class AmazonSnsBusTransportTests(LocalStackTestFixture fixture) : 
         return base.should_handle_empty_message_body();
     }
 
+    [Fact]
+    public async Task should_report_a_body_over_the_sns_limit_as_refused_for_good()
+    {
+        // given — SNS takes at most 256 KiB per message
+        await using var transport = GetBusTransport();
+        var body = new byte[(256 * 1024) + 1];
+        body.AsSpan().Fill((byte)'x');
+
+        // when
+        var result = await transport.SendAsync(CreateMessage(body: body), AbortToken);
+
+        // then
+        result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().BeTrue($"no resend makes an oversized body fit: {result.Exception}");
+        result.IsBrokerUnreachable.Should().BeFalse();
+    }
+
     #endregion
 }

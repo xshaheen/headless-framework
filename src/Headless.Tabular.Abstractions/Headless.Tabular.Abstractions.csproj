@@ -1,0 +1,11 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Zero-database contracts for Headless tabular import and export (CSV and .xlsx): streaming reader/writer abstractions, multi-sheet workbook reader and template writer contracts, format and zip-budget guards, and localized error codes.</Description>
+    <PackageTags>headless;tabular;csv;xlsx;excel;workbook;import;export;dotnet</PackageTags>
+    <RootNamespace>Headless.Tabular</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+  </ItemGroup>
+</Project>

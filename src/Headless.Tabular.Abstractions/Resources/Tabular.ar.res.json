@@ -1,0 +1,17 @@
+{
+  "errors": {
+    "tabular_unsupported_format": "تنسيق الملف الجدولي '{@format}' غير مدعوم. يرجى رفع ملف CSV أو .xlsx.",
+    "tabular_invalid_encoding": "الملف ليس نص UTF-8 صالحاً. احفظ الملف بترميز UTF-8 أو حدد الترميز صراحة.",
+    "tabular_unsupported_encoding": "ترميز النص '{@encoding}' غير مدعوم أو غير مسجّل على هذا الخادم.",
+    "tabular_byte_limit_exceeded": "يتجاوز الملف الحد الأقصى المسموح به وهو {@maxBytes} بايت.",
+    "tabular_row_limit_exceeded": "يتجاوز الملف الحد الأقصى المسموح به وهو {@maxRows} صف.",
+    "tabular_column_limit_exceeded": "يتجاوز الملف الحد الأقصى المسموح به وهو {@maxColumns} عمود.",
+    "tabular_record_length_exceeded": "يتجاوز الصف {@rowNumber} الحد الأقصى المسموح به وهو {@maxRecordLength} حرف.",
+    "tabular_zip_entry_limit_exceeded": "يحتوي أرشيف .xlsx على أكثر من الحد الأقصى المسموح به وهو {@maxEntries} مدخل.",
+    "tabular_zip_uncompressed_limit_exceeded": "يتجاوز أرشيف .xlsx الحد الأقصى للحجم غير المضغوط وهو {@maxUncompressedBytes} بايت.",
+    "tabular_zip_ratio_exceeded": "يتجاوز أرشيف .xlsx الحد الأقصى لنسبة الضغط وهو {@maxCompressionRatio}.",
+    "tabular_invalid_archive": "الملف ليس أرشيف مصنف .xlsx صالحاً.",
+    "tabular_sheet_not_found": "ورقة العمل '{@sheet}' غير موجودة في المصنف.",
+    "tabular_malformed_record": "الصف {@rowNumber} غير سليم التنسيق وتعذّر تحليله."
+  }
+}

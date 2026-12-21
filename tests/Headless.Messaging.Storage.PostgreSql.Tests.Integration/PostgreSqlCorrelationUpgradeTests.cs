@@ -33,10 +33,10 @@ public sealed class PostgreSqlCorrelationUpgradeTests(PostgreSqlTestFixture fixt
             current.Schema,
             [
                 .. current.Steps.Where(static step =>
-                    !string.Equals(
-                        step.Version,
+                    int.Parse(step.Version, CultureInfo.InvariantCulture)
+                    < int.Parse(
                         PostgreSqlMessagingSchemaContribution.CorrelationStepVersion,
-                        StringComparison.Ordinal
+                        CultureInfo.InvariantCulture
                     )
                 ),
             ],
@@ -71,12 +71,14 @@ public sealed class PostgreSqlCorrelationUpgradeTests(PostgreSqlTestFixture fixt
             // then: the start fails and names the missing step
             (await start.Should().ThrowAsync<Exception>())
                 .Which.Message.Should()
-                .Contain($"Steps {PostgreSqlMessagingSchemaContribution.CorrelationStepVersion} of Messaging");
+                .Contain(
+                    $"Steps {PostgreSqlMessagingSchemaContribution.CorrelationStepVersion}, {PostgreSqlMessagingSchemaContribution.SequenceIndexStepVersion} of Messaging"
+                );
 
             // when: provisioning runs
             var provisioned = await new SchemaRunner([current]).ApplyAsync(AbortToken);
 
-            // then: only the new step ran, the recorded ones are untouched, and the columns and indexes exist
+            // then: only the new steps ran, the recorded ones are untouched, and the columns and indexes exist
             provisioned
                 .AppliedSteps.Should()
                 .Equal(
@@ -84,6 +86,11 @@ public sealed class PostgreSqlCorrelationUpgradeTests(PostgreSqlTestFixture fixt
                         schema,
                         "Messaging",
                         PostgreSqlMessagingSchemaContribution.CorrelationStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        "Messaging",
+                        PostgreSqlMessagingSchemaContribution.SequenceIndexStepVersion
                     )
                 );
             (await _ReadHistoryAsync(schema)).Take(historyBefore.Count).Should().Equal(historyBefore);

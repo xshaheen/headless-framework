@@ -1044,6 +1044,8 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
                 CultureInfo.InvariantCulture
             ),
             [MessagingHeaders.TenantId] = "tenant-42",
+            [MessagingHeaders.Culture] = "fr-FR",
+            [MessagingHeaders.UICulture] = "ar-EG",
             [MessagingHeaders.TraceParent] = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
         };
         var (message, delivery) = await _PublishAndReceiveAsync(
@@ -1215,19 +1217,12 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await session.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
 
         var overLimit = _CreateMessage(session.Destination, Guid.NewGuid().ToString("N"), _PatternBody(limit + 1));
-        bool refused;
-        try
-        {
-            refused = !(await session.PublishAsync(overLimit, AbortToken)).Succeeded;
-        }
-#pragma warning disable CA1031 // A provider may report the refusal by throwing or by a failed result; both are refusals.
-        catch (Exception exception) when (exception is not OperationCanceledException)
-#pragma warning restore CA1031
-        {
-            refused = true;
-        }
-
-        refused.Should().BeTrue("a body one byte over the limit must fail at publish");
+        var refusal = await session.PublishAsync(overLimit, AbortToken);
+        refusal.Succeeded.Should().BeFalse("a body one byte over the limit must fail at publish");
+        refusal
+            .IsPermanent.Should()
+            .BeTrue($"no resend makes an oversized body fit, so the outbox must not retry it: {refusal.Exception}");
+        refusal.IsBrokerUnreachable.Should().BeFalse("the broker answered the publish");
 
         // A publish reported as failed must also have left nothing behind: an oversized message the broker kept anyway
         // would reach the consumer, or break it, instead of the next message.

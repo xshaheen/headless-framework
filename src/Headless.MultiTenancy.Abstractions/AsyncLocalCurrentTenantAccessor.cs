@@ -18,17 +18,15 @@ public sealed class AsyncLocalCurrentTenantAccessor : ICurrentTenantAccessor
     /// </summary>
     public static AsyncLocalCurrentTenantAccessor Instance { get; } = new();
 
-    private readonly AmbientValue<TenantInformation> _current = new();
-
     private AsyncLocalCurrentTenantAccessor() { }
 
     /// <inheritdoc/>
-    public TenantInformation? Current => _current.Current;
+    public TenantInformation? Current => AmbientTenantAccessor.Current;
 
     /// <inheritdoc/>
     [MustDisposeResource]
     public IDisposable Change(TenantInformation? tenant)
     {
-        return _current.Push(tenant);
+        return AmbientTenantAccessor.Push(tenant);
     }
 }

@@ -23,7 +23,8 @@ public sealed class PostgreSqlDialectConformanceTests(NpgsqlTestFixture fixture)
                 flag boolean NULL,
                 id uuid NULL,
                 stamp timestamptz NULL,
-                owner varchar(64) NULL
+                owner varchar(64) NULL,
+                payload jsonb NULL
             );
             """;
     }

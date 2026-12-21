@@ -19,8 +19,10 @@ internal sealed class IdempotencyTable
         Schema = schema;
         TableName = dialect.Name("IdempotencyRecords");
         SequenceName = dialect.Name("IdempotencyRecordGenerations");
+        TagsTableName = dialect.Name("IdempotencyRecordTags");
         Table = dialect.Qualify(schema, TableName);
         Sequence = dialect.Qualify(schema, SequenceName);
+        TagsTable = dialect.Qualify(schema, TagsTableName);
 
         string column(string pascal) => dialect.Quote(dialect.Name(pascal));
 
@@ -48,6 +50,7 @@ internal sealed class IdempotencyTable
         RecoveryPoint = column("RecoveryPoint");
         RecoveryState = column("RecoveryState");
         RecoveryContract = column("RecoveryContract");
+        Tag = column("Tag");
 
         // The key parameter is not named "Key": T-SQL rejects a batch variable that shares a parameter's name, compared
         // case-insensitively, and @key is too likely a name for one.
@@ -76,9 +79,13 @@ internal sealed class IdempotencyTable
 
     public string SequenceName { get; }
 
+    public string TagsTableName { get; }
+
     public string Table { get; }
 
     public string Sequence { get; }
+
+    public string TagsTable { get; }
 
     public string TenantId { get; }
 
@@ -115,6 +122,8 @@ internal sealed class IdempotencyTable
     public string RecoveryState { get; }
 
     public string RecoveryContract { get; }
+
+    public string Tag { get; }
 
     public IReadOnlyList<SqlKeyColumn> KeyColumns { get; }
 

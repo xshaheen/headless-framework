@@ -69,7 +69,8 @@ public class JobExecutionState
     /// <summary>
     /// When <see langword="true"/>, the store write refuses to commit if <c>CancelRequested</c> is set on the row,
     /// leaving the lease active so the caller can settle the row <c>Cancelled</c> under the same generation fence.
-    /// Used by exhaustion and non-terminal release writes on workflow and fan-out group members.
+    /// Used by exhaustion and non-terminal release writes on workflow/fan-out members and by fatal failure writes on
+    /// any time job.
     /// </summary>
     public bool RequireNotCancelRequested { get; set; }
 
@@ -84,6 +85,22 @@ public class JobExecutionState
     /// the branch outcomes before it invokes a join.
     /// </summary>
     public JoinPolicy? JoinPolicy { get; set; }
+
+    /// <summary>Optional display label of this workflow step, carried from <see cref="TimeJobEntity{TTicker}.StepName"/>.</summary>
+    public string? StepName { get; set; }
+
+    /// <summary>Bound output key name of this workflow step, carried from <see cref="TimeJobEntity{TTicker}.ResultName"/>.</summary>
+    public string? ResultName { get; set; }
+
+    /// <summary>Bound output key version of this workflow step, carried from <see cref="TimeJobEntity{TTicker}.ResultVersion"/>.</summary>
+    public string? ResultVersion { get; set; }
+
+    /// <summary>
+    /// Buffered step output produced by this attempt and persisted atomically only on a fresh fenced
+    /// <see cref="JobStatus.Succeeded"/> or <see cref="JobStatus.DueDone"/> transition. Never persisted on any other
+    /// status or on a replayed settlement.
+    /// </summary>
+    public JobPendingStepResult? PendingStepResult { get; set; }
 
     /// <summary>Whether this row is a time job or a cron occurrence.</summary>
     public JobType Type { get; set; }
@@ -100,6 +117,18 @@ public class JobExecutionState
     /// silently drops the tenant.
     /// </summary>
     public string? TenantId { get; set; }
+
+    /// <summary>
+    /// Formatting culture tag restored around every execution attempt; <see langword="null"/> leaves host default
+    /// unchanged. Must be carried by every entity-to-state projection.
+    /// </summary>
+    public string? Culture { get; set; }
+
+    /// <summary>
+    /// UI culture tag restored around every execution attempt; <see langword="null"/> leaves host default unchanged.
+    /// Must be carried by every entity-to-state projection.
+    /// </summary>
+    public string? UICulture { get; set; }
 
     /// <summary>Current lifecycle status of the job row.</summary>
     public JobStatus Status { get; set; }
@@ -266,6 +295,7 @@ public class JobExecutionState
     public JobExecutionState ResetUpdateProps()
     {
         PropertiesToUpdate.Clear();
+        PendingStepResult = null;
         return this;
     }
 }

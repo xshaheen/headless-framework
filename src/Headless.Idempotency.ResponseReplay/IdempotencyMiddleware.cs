@@ -399,9 +399,13 @@ internal sealed partial class IdempotencyMiddleware(
 
         // Set synchronously before the handler runs: an HttpContext feature reaches every downstream component,
         // whereas ambient AsyncLocal state set in an async method would not flow back out of it.
-        context.Features.Set<IHttpIdempotencyContext>(
-            new HttpIdempotencyContext(request.HeaderKey, request.Scope, request.Key, admission)
+        var httpIdempotencyContext = new HttpIdempotencyContext(
+            request.HeaderKey,
+            request.Scope,
+            request.Key,
+            admission
         );
+        context.Features.Set<IHttpIdempotencyContext>(httpIdempotencyContext);
 
         var originalBody = context.Response.Body;
 
@@ -456,14 +460,16 @@ internal sealed partial class IdempotencyMiddleware(
             await renewalStop.CancelAsync().ConfigureAwait(false);
             await renewal.ConfigureAwait(false);
 
-            var cacheable = (options.ShouldCacheResponse ?? DefaultCachePredicate.Instance)(context);
+            var cacheable = options.ShouldCacheResponse is { } shouldCacheResponse
+                ? shouldCacheResponse(context)
+                : DefaultCachePredicate.ShouldCache(context, _EndpointCacheControl(context, captureStream));
 
             if (cacheable && captureStream.TruncatedCapture)
             {
                 // The handler succeeded and its side effects stand, but the body is too large to replay. Releasing
                 // the key here would let a retry run the handler a second time (a second charge, a second send), so
                 // the key settles on a stored 409 that says the request already ran.
-                await _CompleteAsync(admission, _UnreplayableResponse(context), request.Key, context, options)
+                await _CompleteAsync(admission, _UnreplayableResponse(context), request.Key, [], context, options)
                     .ConfigureAwait(false);
                 return;
             }
@@ -520,7 +526,8 @@ internal sealed partial class IdempotencyMiddleware(
             );
             var payload = frame.WrittenSpan.ToArray();
 
-            await _CompleteAsync(admission, payload, request.Key, context, options).ConfigureAwait(false);
+            await _CompleteAsync(admission, payload, request.Key, httpIdempotencyContext.Tags, context, options)
+                .ConfigureAwait(false);
         }
         finally
         {
@@ -559,6 +566,17 @@ internal sealed partial class IdempotencyMiddleware(
     /// options ask for it. Once the response started the client already has it, and throwing would only log a 500 it
     /// never sees.
     /// </summary>
+    // Once the response started, its Cache-Control may hold a default that a wrapping middleware added from
+    // Response.OnStarting (UseHeadless() adds no-store to every response without one), which would make every response
+    // uncacheable. The value the endpoint had set when its first byte left is what the endpoint asked for. Before the
+    // response starts, no such callback has run, so the live header is the endpoint's own.
+    private static StringValues _EndpointCacheControl(HttpContext context, CaptureStream captureStream)
+    {
+        return context.Response.HasStarted && captureStream.Forwarded
+            ? captureStream.CacheControlOfCapture
+            : context.Response.Headers.CacheControl;
+    }
+
     private static bool _ShouldRethrowAfterHandler(HttpContext context, HttpIdempotencyOptions options)
     {
         return !context.Response.HasStarted && options.OnStoreError == OnStoreErrorBehavior.Throw;
@@ -651,12 +669,20 @@ internal sealed partial class IdempotencyMiddleware(
         IdempotentAdmission admission,
         byte[] payload,
         string idempotencyKey,
+        IReadOnlyList<string> tags,
         HttpContext context,
         HttpIdempotencyOptions options
     )
     {
         try
         {
+            // Persist any context-collected tags BEFORE settling the response: if tagging fails, CompleteAsync does
+            // not run, so a response containing personal data is never stored as settled without its scrub tags.
+            if (tags.Count > 0)
+            {
+                await operations.AddTagsAsync(admission, tags, CancellationToken.None).ConfigureAwait(false);
+            }
+
             // CancellationToken.None: the handler already ran, so a client disconnect must not strand the admission
             // pending until its lease expires, which would turn every retry into a 409 for that long.
             await operations

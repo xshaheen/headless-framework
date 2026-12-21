@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Domain;
+using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 
 namespace Tests.Events;
@@ -86,15 +87,63 @@ public sealed class EventBufferTests : TestBase
         var buffer = new EventBuffer();
         buffer.Add(new Message("pending"));
         var snapshot = buffer.Snapshot();
+        Action nullOwner = () => _ = new EventBuffer(null!);
         Action nullPayload = () => buffer.Add(null!);
         Action nullContext = () => buffer.Add((EventContext<Message>)null!);
         Action nullBatch = () => buffer.Clear(null!);
 
+        nullOwner.Should().Throw<ArgumentNullException>();
         nullPayload.Should().Throw<ArgumentNullException>();
         nullContext.Should().Throw<ArgumentNullException>();
         nullBatch.Should().Throw<ArgumentNullException>();
         buffer.Snapshot().Should().Equal(snapshot);
     }
 
+    [Fact]
+    public void should_prefer_multi_tenant_owner_over_conflicting_ambient_tenant_and_preserve_explicit_system_scope()
+    {
+        var currentTenant = new CurrentTenant(AsyncLocalCurrentTenantAccessor.Instance);
+
+        using (currentTenant.Change("tenant-b"))
+        {
+            var ownedByA = new TenantOwner { TenantId = "tenant-a" };
+            var buffer = new EventBuffer(ownedByA);
+
+            buffer.Add(new Message("bypass-write"));
+
+            using (EventEmissionScope.Begin(new EventEmissionContext("sys-root", "sys-cause", TenantId: null)))
+            {
+                buffer.Add(new Message("explicit-scope-null"));
+            }
+
+            var forwarded = new EventContext<Message>(
+                new Message("forwarded-null"),
+                Guid.CreateVersion7().ToString(),
+                "fwd-root",
+                TenantId: null
+            );
+            buffer.Add(forwarded);
+
+            var snapshot = buffer.Snapshot();
+            snapshot.Should().HaveCount(3);
+            snapshot[0].TenantId.Should().Be("tenant-a");
+            snapshot[1].TenantId.Should().BeNull();
+            snapshot[2].TenantId.Should().BeNull();
+
+            var unstampedBuffer = new EventBuffer(new TenantOwner { TenantId = "" });
+            unstampedBuffer.Add(new Message("unstamped"));
+            unstampedBuffer.Snapshot().Single().TenantId.Should().Be("tenant-b");
+
+            var whitespaceBuffer = new EventBuffer(new TenantOwner { TenantId = "   " });
+            Action emitWhitespace = () => whitespaceBuffer.Add(new Message("whitespace"));
+            emitWhitespace.Should().Throw<ArgumentException>();
+        }
+    }
+
     private sealed record Message(string Value);
+
+    private sealed class TenantOwner : IMultiTenant
+    {
+        public string? TenantId { get; init; }
+    }
 }

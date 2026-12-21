@@ -94,7 +94,9 @@ public sealed class SqlServerAuditLogFailureModesTests(SqlServerAuditLogFixture 
         bool setupResources = true
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddHeadlessAuditLog(setup =>
         {
             setup.ConfigureStorage(options => options.Schema = schema);

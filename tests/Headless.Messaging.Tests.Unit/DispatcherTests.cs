@@ -1633,6 +1633,99 @@ public sealed class DispatcherTests : TestBase
         await _executor.DidNotReceiveWithAnyArgs().ExecuteAsync(default!, default!, default, AbortToken);
     }
 
+    [Fact]
+    public async Task should_defer_waiting_sequenced_messages_in_bulk_not_one_by_one()
+    {
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var firstEntered = _Tcs();
+        var releaseFirst = _Tcs();
+        var deferredBatch = new TaskCompletionSource<Guid[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var executor = Substitute.For<ISubscribeExecutor>();
+        executor
+            .ExecuteAsync(
+                Arg.Any<MediumMessage>(),
+                Arg.Any<IServiceProvider>(),
+                Arg.Any<ConsumerExecutorDescriptor?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(async _ =>
+            {
+                firstEntered.TrySetResult();
+                await releaseFirst.Task.ConfigureAwait(false);
+                return OperateResult.Success;
+            });
+
+        var storage = Substitute.For<IDataStorage>();
+        storage
+            .GetSequenceBlockAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<SequenceBlock?>((SequenceBlock?)null));
+        storage
+            .DeferReceivedDispatchesAsync(
+                Arg.Any<IReadOnlyList<MediumMessage>>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                var batch = call.Arg<IReadOnlyList<MediumMessage>>();
+                deferredBatch.TrySetResult([.. batch.Select(static m => m.StorageId)]);
+                return ValueTask.FromResult<IReadOnlyList<ReceivedRowResult>>([
+                    .. batch.Select(static m => new ReceivedRowResult
+                    {
+                        StorageId = m.StorageId,
+                        Outcome = ReceivedRowOutcome.Applied,
+                    }),
+                ]);
+            });
+
+        var grace = TimeSpan.FromSeconds(40);
+        var tick = TimeSpan.FromSeconds(10);
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            executor: executor,
+            storage: storage,
+            timeProvider: clock,
+            configure: o =>
+            {
+                o.RetryPolicy.InitialDispatchGrace = grace;
+                o.RetryPolicy.DispatchTimeout = TimeSpan.FromSeconds(90);
+                o.RetryPolicy.LeaseRenewalInterval = TimeSpan.FromSeconds(30);
+            }
+        );
+
+        var descriptor = new ConsumerExecutorDescriptor
+        {
+            Lane = MessageLane.Bus,
+            ConsumerType = typeof(DispatcherTests),
+            MessageName = "orders.created",
+            SubscriptionName = "orders.sequential",
+            ConsumerIdentity = "orders.sequential",
+            Sequential = true,
+            Concurrency = 1,
+        };
+
+        var first = _CreateTestMessage();
+        var second = _CreateTestMessage();
+        var third = _CreateTestMessage();
+        foreach (var msg in new[] { first, second, third })
+        {
+            msg.Origin.Headers[Headers.RoutingAffinityKey] = "order-99";
+            await dispatcher.EnqueueToExecute(msg, descriptor, AbortToken);
+        }
+
+        await firstEntered.Task.Bounded();
+
+        // WaitingRows holds unleased rows on the second pass that finds them waiting.
+        await clock.AdvanceOnTimerAsync(tick, AbortToken);
+        await clock.AdvanceOnTimerAsync(tick, AbortToken);
+        var deferredIds = await deferredBatch.Task.Bounded();
+
+        releaseFirst.TrySetResult();
+
+        deferredIds.Should().BeEquivalentTo([second.StorageId, third.StorageId]);
+        await storage.DidNotReceiveWithAnyArgs().DeferReceivedDispatchAsync(default!, default, AbortToken);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -2,6 +2,7 @@
 
 using FluentValidation;
 using Headless.Checks;
+using Headless.ConfigurationSchema;
 using NATS.Client.Core;
 using NATS.Client.JetStream;
 using NATS.Client.JetStream.Models;
@@ -11,8 +12,23 @@ namespace Headless.Messaging.Nats;
 /// <summary>
 /// Configuration options for the NATS JetStream messaging transport.
 /// </summary>
+[ConfigurationSchema(
+    SectionPath,
+    ExclusionPaths = [
+        nameof(Streams),
+        nameof(ConfigureConnection),
+        nameof(StreamOptions),
+        nameof(ConsumerOptions),
+        nameof(CustomHeadersBuilder),
+    ]
+)]
 public sealed class NatsMessagingOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for NATS JetStream messaging options (<c>Headless:Messaging:Nats</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:Nats";
+
     /// <summary>
     /// A NATS server URL or comma-separated list of server URLs used to establish the connection.
     /// The value may embed credentials (for example <c>nats://user:pass@host:4222</c>).

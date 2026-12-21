@@ -23,7 +23,7 @@ Package READMEs only route to these guides; they are not API reference.
 - Create tables, broker topology, and seed data as deploy steps, not at startup: run `resources provision` and `seed`, or `deploy` for both. The host only verifies those resources when it starts. Run `check` before you route traffic to a new build. [Utilities](utilities.md#resource-provisioning) owns the verbs.
 - When environments share one Redis, give each host a `Headless:Prefix`. Every key-value feature puts it in front of its names. Relational storage and blob containers separate environments by database, schema, or bucket instead. [Utilities](utilities.md#isolation-prefix) owns the contract and how to [prefix your own names](utilities.md#prefix-your-own-names) with `HeadlessPrefixOptions.Apply`.
 - Expect a readiness health check, tagged `ready` and `headless`, from each provider package with an external dependency. It stays off the liveness endpoint. Remove one with `RemoveHealthChecks`. [Utilities](utilities.md#health-checks) owns the list.
-- Use in-memory and `*.Dev` providers only for tests, development, or work you accept losing. They do not replace durable providers in production.
+- Use in-memory and `*.Dev` providers only for tests, development, or work you accept losing. They do not replace durable providers in production. A `Production` host that registers one fails to start until you replace it or acknowledge its rule; see [Production guard](utilities.md#production-guard).
 - Pass cancellation tokens end to end.
 - Use the registered `TimeProvider` for times the application records and for schedules a test drives by advancing a fake clock: due times, leases, and retention. Waits that ride out a failure (a retry back-off, a reconnect, an I/O timeout) run on `TimeProvider.System`, so a host whose fake clock never advances still recovers. Two exceptions change how you write tests:
   - Messaging takes its back-off waits from a separate clock registration (`MessagingOptions.BackoffClockServiceKey`, default `TimeProvider.System`), so a test can step through retries with its own fake clock. [Messaging](messaging.md) owns the list of waits.
@@ -44,7 +44,7 @@ Package READMEs only route to these guides; they are not API reference.
 | Use ASP.NET Core Identity as the user/password/lockout/passkey directory with the Headless EF pipeline | [Identity](identity.md) |
 | Resolve tenants from claims, host, route, or catalog; enforce tenant reads/writes | [Multi-tenancy](multi-tenancy.md) |
 | Define and evaluate runtime permissions; integrate with ASP.NET Core authorization | [Permissions](permissions.md) |
-| Serve the operations dashboard shell, write a dashboard module, add built-in modules (Jobs, Messaging, Cluster, Leases, Rate limits, Idempotency, Sequences, Dev inbox), or protect a dashboard a host writes | [Dashboards](dashboards.md) |
+| Serve the operations dashboard shell, write a dashboard module, add built-in modules (Jobs, Messaging, Notifications, Cluster, Leases, Rate limits, Idempotency, Sequences, Dev inbox), or protect a dashboard a host writes | [Dashboards](dashboards.md) |
 | Verify reCAPTCHA or Turnstile tokens, or require one on an endpoint | [CAPTCHA](captcha.md) |
 
 ### Data, state, and transactions
@@ -83,14 +83,17 @@ Package READMEs only route to these guides; they are not API reference.
 | Task | Read |
 | --- | --- |
 | Send email | [Email](emails.md) |
+| Render typed HTML documents (printable pages) and RTL/LTR email layouts from Razor components | [HTML Rendering](html-rendering.md) |
 | Send SMS | [SMS](sms.md) |
 | Send push notifications | [Push Notifications](push-notifications.md) |
+| Dispatch notifications with an at-most-once send ledger, channel preferences, outbox fan-out, and delivery-status webhooks | [Notifications](notifications.md) |
 | Process Paymob cash-in, cash-out, or service operations | [Payments](payments.md) |
 | Implement resumable TUS uploads | [TUS](tus.md) |
 | Resize, encode, or inspect images | [Imaging](imaging.md) |
 | Find the country, city, or network owner of an IP address | [IP Geolocation](ip-geolocation.md) |
 | Trust Cloudflare edge addresses and headers, take the visitor's address behind Cloudflare, lock the origin to Cloudflare, set Cloudflare cache headers and tags, purge a Cloudflare zone's cache, or authenticate users from Cloudflare Access tokens | [Cloudflare](cloudflare.md) |
 | Extract text from documents for indexing | [Media Indexing](media.md) |
+| Import or export CSV and `.xlsx` files with streaming, zip/encoding guards, and a preview-then-confirm pipeline | [Tabular Import and Export](tabular.md) |
 
 ### Foundations and tooling
 

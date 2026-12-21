@@ -210,12 +210,6 @@
         "resolved": "1.0.17",
         "contentHash": "Pwz0MD7CAM/G/fvJjM3ceOfI+S0IgjanHcK7evwyrW9qAWUG8fgiEXYfSX1/s3h2JUNDOw6ik0G8zp+RT61Y1g=="
       },
-      "Respawn": {
-        "type": "Direct",
-        "requested": "[7.0.0, )",
-        "resolved": "7.0.0",
-        "contentHash": "AyWlducZGOnmlEVz4PaL3Qv8wcY3ClPZS9CrlDnSVahGd/E9tTEgSFiC8yoV/F6o6P6IYm8xnHFa/vmWT8tfcw=="
-      },
       "SmartAnalyzers.MultithreadingAnalyzer": {
         "type": "Direct",
         "requested": "[1.1.31, )",
@@ -1140,6 +1134,14 @@
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.16, )",
           "Microsoft.Extensions.Logging": "[10.0.16, )",
           "Microsoft.Extensions.TimeProvider.Testing": "[10.11.1, )",
+          "xunit.v3.extensibility.core": "[4.0.4, )"
+        }
+      },
+      "headless.testing.database": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
           "xunit.v3.extensibility.core": "[4.0.4, )"
         }
       },

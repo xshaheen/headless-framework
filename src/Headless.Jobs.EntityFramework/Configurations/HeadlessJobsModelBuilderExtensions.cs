@@ -10,10 +10,11 @@ namespace Microsoft.EntityFrameworkCore;
 public static class HeadlessJobsModelBuilderExtensions
 {
     /// <summary>
-    /// Builds keyed Jobs indexes, check constraints, and the cron-occurrence status filters from the final table and
-    /// column mappings, maps the idempotency reservation table and the attempt history tables, and registers the
-    /// database clock that judges job leases. Names follow the <paramref name="context"/>'s database provider: snake_case on PostgreSQL, PascalCase
-    /// elsewhere, matching the style passed to the Jobs entity configurations.
+    /// Builds keyed Jobs indexes, check constraints, the cron-occurrence status filters, and the active-lease filtered
+    /// indexes from the final table and column mappings, maps the idempotency reservation table and the attempt history
+    /// tables, and registers the database clock that judges job leases. Names follow the <paramref name="context"/>'s
+    /// database provider: snake_case on PostgreSQL, PascalCase elsewhere, matching the style passed to the Jobs entity
+    /// configurations.
     /// </summary>
     /// <remarks>
     /// Call at the end of OnModelCreating after applying Jobs configurations and all consumer mappings when
@@ -42,13 +43,14 @@ public static class HeadlessJobsModelBuilderExtensions
         // from the mapped model.
         var occurrenceType = JobsAttemptModelConfiguration.FindOccurrenceType(builder);
         JobsOccurrenceModelConfiguration.Configure(builder, occurrenceType, context);
-        JobsLeaseModelConfiguration.Configure(builder, context);
+        JobsLeaseModelConfiguration.Configure(builder, typeof(TTimeJob), occurrenceType, context);
         // The reservation table is not generic, so this is the one place a consumer-managed model maps it. It takes
         // its schema from the same option as every other Jobs table so an override cannot strand it in the default
         // schema.
         var contractCollation = JobsContractCollation.TryResolve(context.Database.ProviderName);
         JobsIdempotencyModelConfiguration.Configure(builder, schema, style, contractCollation);
         WorkflowInstanceConfigurations.Configure(builder, schema, style, contractCollation);
+        JobValueConfigurations.Configure(builder, schema, style, contractCollation);
         JobsAttemptModelConfiguration.Configure(builder, typeof(TTimeJob), occurrenceType, schema, style);
         return builder;
     }

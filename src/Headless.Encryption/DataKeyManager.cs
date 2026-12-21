@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using Headless.Checks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Encryption;
 
@@ -14,6 +15,7 @@ internal sealed class DataKeyManager(
     IKeyEncryptionKeyProvider kek,
     DataKeyCache cache,
     IServiceScopeFactory scopeFactory,
+    IOptions<EncryptionOptions> options,
     ILogger<DataKeyManager> logger
 ) : IDataKeyManager
 {
@@ -28,7 +30,6 @@ internal sealed class DataKeyManager(
         foreach (var kind in Enum.GetValues<DataKeyKind>())
         {
             cache.ForgetActive(scope, kind);
-            cache.ForgetVersions(scope, kind);
 
             using var _ = await ring.GetOrCreateActiveAsync(scope, kind, reopenShreddedScope: true, cancellationToken)
                 .ConfigureAwait(false);
@@ -44,7 +45,6 @@ internal sealed class DataKeyManager(
         var next = keys.Where(k => k.Kind == kind).Select(static k => k.Version).DefaultIfEmpty(0).Max() + 1;
 
         cache.ForgetActive(scope, kind);
-        cache.ForgetVersions(scope, kind);
 
         using (
             var created = await ring.TryCreateAsync(scope, kind, next, reopenShreddedScope: false, cancellationToken)
@@ -145,7 +145,7 @@ internal sealed class DataKeyManager(
             return false;
         }
 
-        if (versions.TrueForAll(k => k.Version <= version))
+        if (FindSupersedingVersion(versions, version) is not { } superseding)
         {
             throw new InvalidOperationException(
                 string.Create(
@@ -153,6 +153,17 @@ internal sealed class DataKeyManager(
                     $"Version {version} is the active {kind} key of the scope; rotate it before retiring it."
                 )
             );
+        }
+
+        // Another host can still cache the superseded version as active until KeyCacheDuration elapses from the
+        // rotation that superseded it, measured by the store's clock. Pre-check against the store clock before asking
+        // guards so premature calls skip guard queries; the store enforces the same window atomically on delete.
+        var keyCacheDuration = options.Value.KeyCacheDuration;
+        var earliestRetryAt = GetEarliestRetryAt(superseding, keyCacheDuration);
+
+        if (await store.GetUtcNowAsync(cancellationToken).ConfigureAwait(false) < earliestRetryAt)
+        {
+            throw new LookupKeyRetirementTooEarlyException(scope, version, earliestRetryAt);
         }
 
         // One scope for the count and the cleanup, so a guard over a scoped DbContext sees one unit of work.
@@ -168,17 +179,28 @@ internal sealed class DataKeyManager(
                 throw new LookupKeyInUseException(scope, version, blocking);
             }
 
-            // The store deletes only while a newer version exists, so a concurrent shred or retirement cannot leave the
-            // scope without its active key.
-            if (
-                !await store.DeleteSupersededVersionAsync(scope, kind, version, cancellationToken).ConfigureAwait(false)
-            )
+            // The store deletes only while a newer version exists and has aged past KeyCacheDuration on its own clock,
+            // so a concurrent shred, retirement, or fast host clock cannot leave the scope without its active key or
+            // retire a key whose cache window is still open.
+            var deleteResult = await store
+                .DeleteSupersededVersionAsync(scope, kind, version, keyCacheDuration, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (deleteResult.Status == DataKeyDeleteSupersededStatus.TooEarly)
+            {
+                throw new LookupKeyRetirementTooEarlyException(
+                    scope,
+                    version,
+                    deleteResult.EarliestRetryAt ?? earliestRetryAt
+                );
+            }
+
+            if (deleteResult.Status != DataKeyDeleteSupersededStatus.Deleted)
             {
                 return false;
             }
 
             cache.Forget(retired.KeyId);
-            cache.ForgetVersions(scope, kind);
             logger.LogDataKeyRetired(kind, retired.KeyId, version, scope);
 
             // Not cancellable: the version is already gone, so a guard skipped by a late cancellation would keep pointing
@@ -188,6 +210,17 @@ internal sealed class DataKeyManager(
 
         return true;
     }
+
+    /// <summary>
+    /// Finds the earliest remaining version strictly greater than <paramref name="version" />: the rotation that
+    /// superseded it (or the oldest surviving successor when intermediate versions were already retired).
+    /// </summary>
+    internal static StoredDataKey? FindSupersedingVersion(IReadOnlyList<StoredDataKey> versions, int version) =>
+        versions.Where(k => k.Version > version).MinBy(static k => k.Version);
+
+    /// <summary>Computes the earliest UTC instant at which retiring a superseded version may succeed.</summary>
+    internal static DateTimeOffset GetEarliestRetryAt(StoredDataKey superseding, TimeSpan keyCacheDuration) =>
+        superseding.CreatedAt.ToUniversalTime() + keyCacheDuration;
 
     /// <summary>
     /// Sums <see cref="ILookupKeyRetirementGuard.CountBlockingAsync" /> over <paramref name="guards" />, refusing a
@@ -264,6 +297,16 @@ internal sealed class DataKeyManager(
 
         return deleted;
     }
+
+    public Task<bool> IsScopeShreddedAsync(string scope, CancellationToken cancellationToken = default)
+    {
+        DataKeyScope.Validate(scope, nameof(scope));
+
+        return store.IsScopeShreddedAsync(scope, cancellationToken);
+    }
+
+    public Task<IReadOnlyList<string>> ListShreddedScopesAsync(CancellationToken cancellationToken = default) =>
+        store.ListShreddedScopesAsync(cancellationToken);
 
     private bool _IsCurrent(StoredDataKey stored, string? currentKekId) =>
         currentKekId is not null

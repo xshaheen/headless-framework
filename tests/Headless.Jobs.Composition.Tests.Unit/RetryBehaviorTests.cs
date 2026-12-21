@@ -689,13 +689,16 @@ public sealed class RetryBehaviorTests : TestBase
             invoked = true;
             return Task.CompletedTask;
         });
-        sut.Manager.IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(true));
+        sut.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult(JobLeaseRenewalResult.Cancelled));
 
         await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: true, cancellationToken: AbortToken);
 
         invoked.Should().BeFalse();
         sut.Context.Status.Should().Be(JobStatus.Cancelled);
+        await sut
+            .Manager.DidNotReceive()
+            .IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>());
         await sut
             .Manager.Received(1)
             .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Cancelled), CancellationToken.None);
@@ -799,7 +802,7 @@ public sealed class RetryBehaviorTests : TestBase
         sut.Context.Status.Should().Be(JobStatus.Cancelled);
         exhausted.Should().BeEmpty();
         await sut
-            .Manager.Received(2)
+            .Manager.Received(1)
             .IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>());
         await sut
             .Manager.DidNotReceive()
@@ -858,12 +861,12 @@ public sealed class RetryBehaviorTests : TestBase
             invoked = true;
             return Task.CompletedTask;
         });
-        var observationCount = 0;
-        sut.Manager.IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>())
-            .Returns(_ =>
-                Interlocked.Increment(ref observationCount) == 1
-                    ? Task.FromException<bool?>(new TimeoutException("store unavailable"))
-                    : Task.FromResult<bool?>(false)
+        var renewalCalls = 0;
+        sut.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+                Interlocked.Increment(ref renewalCalls) == 1
+                    ? Task.FromException<JobLeaseRenewalResult>(new TimeoutException("store unavailable"))
+                    : Task.FromResult(JobLeaseRenewalResult.Active)
             );
 
         await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
@@ -872,10 +875,20 @@ public sealed class RetryBehaviorTests : TestBase
         sut.Context.Status.Should().Be(JobStatus.InProgress);
         await sut.Manager.DidNotReceive().UpdateTickerAsync(Arg.Any<JobExecutionState>(), CancellationToken.None);
 
-        await sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
+        var recoveryContext = new JobExecutionState
+        {
+            JobId = sut.Context.JobId,
+            FunctionName = sut.Context.FunctionName,
+            Type = sut.Context.Type,
+            Status = JobStatus.InProgress,
+            Retries = sut.Context.Retries,
+            RetryIntervals = sut.Context.RetryIntervals,
+            CachedDelegate = sut.Context.CachedDelegate,
+        };
+        await sut.Handler.ExecuteTaskAsync(recoveryContext, isDue: false, cancellationToken: AbortToken);
 
         invoked.Should().BeTrue();
-        sut.Context.Status.Should().Be(JobStatus.Succeeded);
+        recoveryContext.Status.Should().Be(JobStatus.Succeeded);
         await sut
             .Manager.Received(1)
             .UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.Status == JobStatus.Succeeded), CancellationToken.None);
@@ -891,8 +904,7 @@ public sealed class RetryBehaviorTests : TestBase
             .Returns(_ =>
                 Interlocked.Increment(ref observationCount) switch
                 {
-                    1 => Task.FromResult<bool?>(false),
-                    2 => _TransientFailure(),
+                    1 => _TransientFailure(),
                     _ => Task.FromResult<bool?>(true),
                 }
             );
@@ -911,7 +923,7 @@ public sealed class RetryBehaviorTests : TestBase
         await execution.WaitAsync(AbortToken).Bounded();
 
         sut.Context.Status.Should().Be(JobStatus.Cancelled);
-        Volatile.Read(ref observationCount).Should().Be(3);
+        Volatile.Read(ref observationCount).Should().Be(2);
 
         Task<bool?> _TransientFailure()
         {
@@ -944,15 +956,11 @@ public sealed class RetryBehaviorTests : TestBase
         await execution.WaitAsync(AbortToken).Bounded();
 
         sut.Context.Status.Should().Be(JobStatus.Succeeded);
-        Volatile.Read(ref observationCount).Should().Be(2);
+        Volatile.Read(ref observationCount).Should().Be(1);
 
         async Task<bool?> observeCancellationAsync(CancellationToken cancellationToken)
         {
-            if (Interlocked.Increment(ref observationCount) == 1)
-            {
-                return false;
-            }
-
+            Interlocked.Increment(ref observationCount);
             observationBlocked.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return false;
@@ -1048,9 +1056,10 @@ public sealed class RetryBehaviorTests : TestBase
         sut.Context.LeaseLost.Should().BeFalse();
         sut.Context.Status.Should().Be(JobStatus.Cancelled);
         renewalCalls.Should().Be(2);
-        // Only the pre-execution initial check ran; no separate periodic observation loop polled during execution.
+        // Durable cancellation is read atomically by the pre-execution and periodic lease renewals; no separate
+        // cancellation observation query runs at start or during execution.
         await sut
-            .Manager.Received(1)
+            .Manager.DidNotReceive()
             .IsTimeJobCancellationRequestedAsync(sut.Context.JobId, Arg.Any<CancellationToken>());
     }
 
@@ -1273,8 +1282,8 @@ public sealed class RetryBehaviorTests : TestBase
         );
         if (cancelledPath)
         {
-            sut.Manager.IsTimeJobCancellationRequestedAsync(default, AbortToken)
-                .ReturnsForAnyArgs(Task.FromResult<bool?>(true));
+            sut.Manager.RenewLeaseAsync(default!, AbortToken)
+                .ReturnsForAnyArgs(Task.FromResult(JobLeaseRenewalResult.Cancelled));
             sut.Manager.UpdateTickerAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(0));
         }
         else
@@ -1379,7 +1388,7 @@ public sealed class RetryBehaviorTests : TestBase
         {
             fixture
                 .Manager.IsTimeJobCancellationRequestedAsync(fixture.Context.JobId, Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult<bool?>(false), Task.FromResult<bool?>(true));
+                .Returns(Task.FromResult<bool?>(true));
         }
 
         return (fixture, timeProvider);

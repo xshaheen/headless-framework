@@ -44,6 +44,19 @@ public sealed record JobOptions
     public string? TenantId { get; init; }
 
     /// <summary>
+    /// Explicit formatting culture tag (<c>CultureInfo.CurrentCulture</c>) to stamp on the scheduled job, such as
+    /// <c>"en-US"</c> or <c>"ar-EG"</c>. When set with <see cref="UICulture"/> omitted, both formatting and UI
+    /// culture use this value. <see langword="null"/> defers to ambient capture when culture propagation is enabled.
+    /// </summary>
+    public string? Culture { get; init; }
+
+    /// <summary>
+    /// Explicit UI culture tag (<c>CultureInfo.CurrentUICulture</c>) to stamp on the scheduled job, such as
+    /// <c>"ar-EG"</c>. Set alongside <see cref="Culture"/> when formatting and UI localization differ.
+    /// </summary>
+    public string? UICulture { get; init; }
+
+    /// <summary>
     /// Marks a deliberate system-scope (tenantless) job that bypasses the tenant-required check. Rejected when an
     /// ambient tenant is present or an explicit <see cref="TenantId"/> is supplied.
     /// </summary>

@@ -1,0 +1,162 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Data;
+using Headless.Hosting.Schema;
+using Headless.Messaging;
+using Headless.Messaging.Persistence;
+using Headless.Notifications;
+using Headless.UnitOfWork;
+using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Tests;
+
+[Collection<SqlServerNotificationLedgerFixture>]
+public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotificationLedgerFixture fixture)
+    : NotificationLedgerConformanceTests<SqlServerNotificationLedgerFixture>(fixture)
+{
+    [Fact]
+    public async Task should_commit_and_rollback_ledger_and_messaging_outbox_atomically_via_unit_notifications()
+    {
+        var observer = new RecordingObserver();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(m =>
+        {
+            m.UseInMemory();
+            m.UseSqlServer(Fixture.PooledConnectionString);
+        });
+        services.AddHeadlessNotifications(setup =>
+        {
+            Fixture.ConfigureNotifications(setup);
+            setup.Services.AddSingleton<INotificationSendObserver>(observer);
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        await new SchemaRunner(provider.GetServices<SchemaContribution>()).ApplyAsync(AbortToken);
+
+        var uowFactory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var inspector = provider.GetRequiredService<INotificationLedgerInspector>();
+        var publishedTable = provider.GetRequiredService<IStorageTableNames>().GetPublishedTableName();
+
+        // 1. Committed unit persists both ledger row and Messaging outbox row and notifies observer after commit.
+        var committedEventId = $"evt-atomic-{Guid.NewGuid():N}";
+        Guid committedSendId;
+
+        await using (var connection = new SqlConnection(Fixture.ConnectionString))
+        {
+            await connection.OpenAsync(AbortToken);
+            await using var unit = await uowFactory.BeginAsync(connection, AbortToken);
+
+            var dispatched = await unit.Notifications.DispatchAsync(
+                new NotificationRequest
+                {
+                    EventId = committedEventId,
+                    NotificationType = "orders.shipped",
+                    TemplateCode = "order_shipped",
+                    Recipients =
+                    [
+                        new NotificationRecipient
+                        {
+                            Kind = "user",
+                            Id = "u-sql",
+                            Email = "sql@example.com",
+                        },
+                    ],
+                },
+                AbortToken
+            );
+
+            var entry = dispatched
+                .Entries.Should()
+                .ContainSingle(e => e.Outcome == NotificationDispatchOutcome.Enqueued)
+                .Subject;
+            committedSendId = entry.SendId!.Value;
+            observer.DispatchedEventIds.Should().NotContain(committedEventId);
+
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        observer.DispatchedEventIds.Should().Contain(committedEventId);
+
+        var stored = await inspector.GetByKeyAsync(
+            null,
+            committedEventId,
+            NotificationChannels.Email,
+            "user",
+            "u-sql",
+            AbortToken
+        );
+        stored.Should().NotBeNull();
+        stored!.SendStatus.Should().Be(NotificationSendStatus.Pending);
+
+        (await _CountOutboxMessagesAsync(publishedTable, committedSendId)).Should().Be(1);
+
+        // 2. Rolled-back unit leaves neither ledger row nor outbox row and never notifies observer.
+        var rolledBackEventId = $"evt-rollback-{Guid.NewGuid():N}";
+        Guid rolledBackSendId;
+
+        await using (var connection = new SqlConnection(Fixture.ConnectionString))
+        {
+            await connection.OpenAsync(AbortToken);
+            await using var unit = await uowFactory.BeginAsync(connection, AbortToken);
+
+            var dispatched = await unit.Notifications.DispatchAsync(
+                new NotificationRequest
+                {
+                    EventId = rolledBackEventId,
+                    NotificationType = "orders.shipped",
+                    TemplateCode = "order_shipped",
+                    Recipients =
+                    [
+                        new NotificationRecipient
+                        {
+                            Kind = "user",
+                            Id = "u-sql-rb",
+                            Email = "sql-rb@example.com",
+                        },
+                    ],
+                },
+                AbortToken
+            );
+
+            rolledBackSendId = dispatched.Entries.Single().SendId!.Value;
+            await unit.RollbackAsync();
+        }
+
+        observer.DispatchedEventIds.Should().NotContain(rolledBackEventId);
+        (await inspector.GetByIdAsync(rolledBackSendId, AbortToken)).Should().BeNull();
+        (await _CountOutboxMessagesAsync(publishedTable, rolledBackSendId)).Should().Be(0);
+    }
+
+    private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)
+    {
+        await using var connection = new SqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+#pragma warning disable CA2100 // Table name comes from Messaging's IStorageTableNames, not user input.
+        await using var command = new SqlCommand(
+            $"SELECT COUNT(*) FROM {publishedTable} WHERE [MessageId] = @messageId;",
+            connection
+        );
+#pragma warning restore CA2100
+        command.Parameters.Add(new SqlParameter("messageId", SqlDbType.NVarChar, 200) { Value = sendId.ToString("N") });
+
+        return Convert.ToInt64(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture);
+    }
+
+    private sealed class RecordingObserver : INotificationSendObserver
+    {
+        public List<string> DispatchedEventIds { get; } = [];
+
+        public ValueTask OnDispatchedAsync(
+            NotificationRequest request,
+            NotificationDispatchResult result,
+            CancellationToken cancellationToken
+        )
+        {
+            DispatchedEventIds.Add(result.EventId);
+
+            return ValueTask.CompletedTask;
+        }
+    }
+}

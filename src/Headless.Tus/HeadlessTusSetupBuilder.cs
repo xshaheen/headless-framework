@@ -107,6 +107,44 @@ public sealed class HeadlessTusSetupBuilder
     }
 
     /// <summary>
+    /// Configures the job that removes expired incomplete uploads, binding
+    /// <see cref="TusExpiredUploadsCleanupOptions"/> from the
+    /// <see cref="TusExpiredUploadsCleanupOptions.SectionPath"/> (<c>Headless:Tus:ExpiredUploadsCleanup</c>)
+    /// configuration section.
+    /// </summary>
+    /// <returns>The builder for chaining.</returns>
+    public HeadlessTusSetupBuilder ConfigureExpiredUploadsCleanup()
+    {
+        // No validator here: AddHeadlessTus attaches it once, whether or not this member is called.
+        CrossCuttingExtensions.Add(static services =>
+            services
+                .AddOptions<TusExpiredUploadsCleanupOptions>()
+                .BindSection(TusExpiredUploadsCleanupOptions.SectionPath)
+        );
+
+        return this;
+    }
+
+    /// <summary>
+    /// Configures the job that removes expired incomplete uploads, binding
+    /// <see cref="TusExpiredUploadsCleanupOptions"/> from <paramref name="configuration"/>.
+    /// </summary>
+    /// <param name="configuration">The configuration section to bind <see cref="TusExpiredUploadsCleanupOptions"/> from.</param>
+    /// <returns>The builder for chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="configuration"/> is <see langword="null"/>.</exception>
+    public HeadlessTusSetupBuilder ConfigureExpiredUploadsCleanup(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        // No validator here: AddHeadlessTus attaches it once, whether or not this member is called.
+        CrossCuttingExtensions.Add(services =>
+            services.AddOptions<TusExpiredUploadsCleanupOptions>().BindSection(configuration)
+        );
+
+        return this;
+    }
+
+    /// <summary>
     /// Configures the job that removes expired incomplete uploads. The job runs by default; set
     /// <see cref="TusExpiredUploadsCleanupOptions.Enabled"/> to <see langword="false"/> to turn it off on this host.
     /// </summary>
@@ -121,6 +159,24 @@ public sealed class HeadlessTusSetupBuilder
         CrossCuttingExtensions.Add(services => services.Configure(configure));
 
         return this;
+    }
+
+    /// <summary>
+    /// Declares the default upload endpoint, binding <see cref="TusUploadEndpointOptions"/> from the
+    /// <see cref="TusUploadEndpointOptions.SectionPath"/> (<c>Headless:Tus:Endpoints</c>) configuration section
+    /// and validating it when the host starts. <c>MapHeadlessTus(pattern)</c> maps it to a route.
+    /// </summary>
+    /// <returns>The builder of the declared endpoint.</returns>
+    /// <remarks><inheritdoc cref="AddUploadEndpoint(IConfiguration)" path="/remarks"/></remarks>
+    /// <exception cref="InvalidOperationException">Thrown when the default upload endpoint is already declared.</exception>
+    public HeadlessTusUploadEndpointBuilder AddUploadEndpoint()
+    {
+        return _AddUploadEndpoint(Options.DefaultName, static services =>
+            services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(
+                TusUploadEndpointOptions.SectionPath,
+                Options.DefaultName
+            )
+        );
     }
 
     /// <summary>
@@ -178,6 +234,32 @@ public sealed class HeadlessTusSetupBuilder
                 configure,
                 Options.DefaultName
             )
+        );
+    }
+
+    /// <summary>
+    /// Declares the upload endpoint <paramref name="name"/>, binding <see cref="TusUploadEndpointOptions"/> from
+    /// the <c>Headless:Tus:Endpoints:{name}</c> configuration section and validating it when the host starts.
+    /// Named endpoints read only their own sub-section and never inherit values from the default section.
+    /// <c>MapHeadlessTus(pattern, name)</c> maps it to a route.
+    /// </summary>
+    /// <param name="name">
+    /// The endpoint's name, compared by ordinal. It is also the name of the endpoint's
+    /// <see cref="TusUploadEndpointOptions"/> instance.
+    /// </param>
+    /// <returns>The builder of the declared endpoint.</returns>
+    /// <remarks><inheritdoc cref="AddUploadEndpoint(IConfiguration)" path="/remarks"/></remarks>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="name"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="name"/> is empty or white space.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when an upload endpoint with this name is already declared.</exception>
+    public HeadlessTusUploadEndpointBuilder AddUploadEndpoint(string name)
+    {
+        Argument.IsNotNullOrWhiteSpace(name);
+
+        var sectionPath = ConfigurationPath.Combine(TusUploadEndpointOptions.SectionPath, name);
+
+        return _AddUploadEndpoint(name, services =>
+            services.Configure<TusUploadEndpointOptions, TusUploadEndpointOptionsValidator>(sectionPath, name)
         );
     }
 

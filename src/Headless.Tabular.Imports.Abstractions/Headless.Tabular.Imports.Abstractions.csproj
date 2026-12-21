@@ -1,0 +1,14 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Contracts for the Headless tabular preview-then-confirm import pipeline and multi-part blob exports: ITabularImportPipeline, ITabularImportHandler, ITabularImportInspector, ITabularImportSweeper, ITabularBlobExportService, enlisted unit.Tabular checkpointing, and localized import error codes.</Description>
+    <PackageTags>headless;tabular;imports;pipeline;csv;xlsx;blobs;unit-of-work;dotnet</PackageTags>
+    <RootNamespace>Headless.Tabular</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Blobs.Abstractions\Headless.Blobs.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\Headless.Tabular.Abstractions\Headless.Tabular.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

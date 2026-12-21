@@ -136,7 +136,9 @@ public sealed class ContributionOrderTests : TestBase
     public async Task should_keep_contributions_inert_when_the_host_never_adds_messaging()
     {
         // given
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.ConfigureMessaging(messaging => _ContributeBusHandler(messaging, concurrency: 1));
 
         // when

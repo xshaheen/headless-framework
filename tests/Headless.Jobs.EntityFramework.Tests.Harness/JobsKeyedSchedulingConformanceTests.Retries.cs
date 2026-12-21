@@ -178,7 +178,9 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
 
     private IHost _BuildRetryHost(IInterceptor interceptor)
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddHeadlessCoordination(Fixture.ConfigureCoordination);
         builder.Services.AddHeadlessJobs<RetryTimeJob, CronJobEntity>(options =>
         {

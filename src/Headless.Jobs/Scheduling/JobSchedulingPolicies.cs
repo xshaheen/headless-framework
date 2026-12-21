@@ -160,6 +160,8 @@ internal sealed class JobSchedulingPolicies
             || options.CausationId is not null
             || options.Description is not null
             || options.TenantId is not null
+            || options.Culture is not null
+            || options.UICulture is not null
             || options.IsSystemJob
             || options.IdempotencyKey is not null
         )

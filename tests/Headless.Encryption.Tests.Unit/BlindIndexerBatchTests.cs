@@ -3,7 +3,6 @@
 using Headless.Encryption;
 using Headless.MultiTenancy;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -140,7 +139,7 @@ public sealed class BlindIndexerBatchTests : TestBase
     }
 
     [Fact]
-    public async Task should_list_the_scope_once_and_reuse_cached_versions_across_batch_and_single_candidate_calls()
+    public async Task should_list_the_scope_once_for_a_batch_of_candidates_where_single_calls_list_it_per_value()
     {
         // given
         using var host = new EncryptionTestHost(_store);
@@ -160,11 +159,11 @@ public sealed class BlindIndexerBatchTests : TestBase
 
         // then
         batchListings.Should().Be(1);
-        singleListings.Should().Be(0);
+        singleListings.Should().Be(_Values.Length);
     }
 
     [Fact]
-    public async Task should_see_another_hosts_rotation_in_the_next_batch_of_candidates_after_cache_clear()
+    public async Task should_see_another_hosts_rotation_in_the_next_batch_of_candidates()
     {
         // given
         using var hostA = new EncryptionTestHost(_store);
@@ -176,7 +175,6 @@ public sealed class BlindIndexerBatchTests : TestBase
         // when
         await hostA.Manager.RotateAsync(_Scope, DataKeyKind.Lookup, AbortToken);
         var written = await hostA.BlindIndexer.ComputeAsync(context, _Values[1], AbortToken);
-        hostB.Services.GetRequiredService<IDataKeyCacheInvalidator>().Clear();
         var candidates = await hostB.BlindIndexer.ComputeAllCandidatesAsync(context, _Values, AbortToken);
 
         // then

@@ -14,6 +14,7 @@ public sealed class InMemoryChainChildStartTests : TestBase
     public async Task should_record_a_running_chain_childs_start()
     {
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
                 services.AddHeadlessJobs(jobs => jobs.AddModule<ChainChildStartJobsModule>())
             )

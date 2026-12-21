@@ -14,7 +14,9 @@ public static class SetupLeasesDashboard
     extension(HeadlessDashboardSetupBuilder dashboard)
     {
         /// <summary>
-        /// Adds the Leases module to the unified dashboard under <see cref="LeasesDashboardOptions.ModuleId"/>, in the
+        /// Adds the Leases module to the unified dashboard under <see cref="LeasesDashboardOptions.ModuleId"/>,
+        /// binding <see cref="LeasesDashboardOptions"/> from <see cref="LeasesDashboardOptions.SectionPath"/>
+        /// (<c>Headless:Leases:Dashboard</c>) when <see cref="IConfiguration"/> is registered, in the
         /// <c>platform</c> product: the fenced leases the fencing store holds, by state, tenant, and kind, and the
         /// distributed locks the registered lock provider can list. The module only reads; it never changes a lease or
         /// a lock.
@@ -29,7 +31,11 @@ public static class SetupLeasesDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>leases</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddLeases()
         {
-            return dashboard.AddLeases(static _ => { });
+            dashboard.Services.ConfigureOptionalSection<LeasesDashboardOptions, LeasesDashboardOptionsValidator>(
+                LeasesDashboardOptions.SectionPath
+            );
+
+            return _AddLeasesModule(dashboard);
         }
 
         /// <summary>Adds the Leases module configured by <paramref name="setupAction"/>.</summary>

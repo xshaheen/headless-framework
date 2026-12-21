@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "DistributedLocks": {
+          "type": "object",
+          "properties": {
+            "PostgreSql": {
+              "type": "object",
+              "description": "Configuration options for the PostgreSQL advisory-lock distributed-lock provider. Exactly one of ConnectionString or DataSource must be set; an injected DataSource is used as-is and is never disposed by the provider.",
+              "properties": {
+                "CommandTimeout": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Per-command timeout applied to every advisory-lock, release, count, fencing, and notify command. Bounds the wait independently of the supplied DataSource (whose own CommandTimeout may be 0/unbounded), so a half-open TCP connection cannot hang an acquire or release indefinitely.",
+                  "default": "00:00:30"
+                },
+                "ConnectionString": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the Npgsql connection string used to build the provider-owned NpgsqlDataSource. Ignored when DataSource is set."
+                },
+                "EnablePushWakeup": {
+                  "type": "boolean",
+                  "description": "Gets or sets a value indicating whether the provider publishes and listens for release signals over a PostgreSQL LISTEN/NOTIFY channel. When true (the default), a background LISTEN loop wakes blocked acquirers immediately on release rather than waiting for the next polling interval. When false, only the local in-process signal and the polling fallback are used.",
+                  "default": true
+                },
+                "KeepAlive": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "TCP keepalive interval applied when the provider builds its own NpgsqlDataSource from ConnectionString and the connection string does not already specify one. Connection-scoped locks detect a silently-dropped idle holder through Npgsql's StateChange event, which only fires promptly when keepalive probes are enabled. Set to TimeSpan.Zero to leave keepalive disabled (the Npgsql default). Ignored when an DataSource is injected — configure keepalive on that data source yourself.",
+                  "default": "00:00:30"
+                },
+                "KeyPrefix": {
+                  "type": "string",
+                  "description": "Gets or sets the prefix prepended to every resource name before it is encoded into an advisory-lock key. Defaults to DistributedLockOptions.DefaultKeyPrefix. Must not be empty.",
+                  "default": "distributed-lock:"
+                },
+                "PollingFallback": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the maximum duration a waiter sleeps between consecutive acquisition attempts when no push-based release signal arrives. Must be greater than TimeSpan.Zero and at most 30 seconds. Defaults to 100 ms.",
+                  "default": "00:00:00.1000000"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -420,6 +420,7 @@ internal sealed class SubscribeExecutor(
                 );
 
                 var startedAt = Stopwatch.GetTimestamp();
+                var resolvedCulture = CultureContextScope.Resolve(message.Origin.Headers, logger);
 
                 if (message.InboxKey is not null && _options.MinimumInboxGuarantee is InboxGuarantee.Transactional)
                 {
@@ -444,6 +445,7 @@ internal sealed class SubscribeExecutor(
                     using var tenantScope = propagateTenant
                         ? TenantContextScope.ChangeFromEnvelope(attemptServices, message.Origin, logger)
                         : null;
+                    using var cultureScope = CultureContextScope.Enter(resolvedCulture);
                     var transactionRunner = attemptServices.GetRequiredService<IInboxTransactionRunner>();
                     renewal = _StartLeaseRenewal(message, cancellationToken);
                     var leaseRenewal = renewal;
@@ -462,6 +464,7 @@ internal sealed class SubscribeExecutor(
                                                 descriptor,
                                                 attemptServices,
                                                 unitOfWork,
+                                                resolvedCulture,
                                                 ct
                                             )
                                             .ConfigureAwait(false);
@@ -498,12 +501,14 @@ internal sealed class SubscribeExecutor(
                 }
                 else
                 {
+                    using var cultureScope = CultureContextScope.Enter(resolvedCulture);
                     renewal = _StartLeaseRenewal(message, cancellationToken);
                     var pendingReply = await _InvokeConsumerMethodAsync(
                             message,
                             descriptor,
                             services: null,
                             unitOfWork: null,
+                            resolvedCulture,
                             renewal.AttemptToken
                         )
                         .ConfigureAwait(false);
@@ -1166,10 +1171,11 @@ internal sealed class SubscribeExecutor(
         ConsumerExecutorDescriptor descriptor,
         IServiceProvider? services,
         IUnitOfWork? unitOfWork,
+        ResolvedCulture resolvedCulture,
         CancellationToken cancellationToken
     )
     {
-        var consumerContext = new ConsumerContext(descriptor, message, unitOfWork);
+        var consumerContext = new ConsumerContext(descriptor, message, unitOfWork, resolvedCulture);
         // Resolved only when observed, so an unobserved host never touches the transport registrations here.
         var messagingSystem = _telemetry.IsEnabled ? _MessagingSystem(message.Lane) : null;
         var traceHandle = _TracingBefore(

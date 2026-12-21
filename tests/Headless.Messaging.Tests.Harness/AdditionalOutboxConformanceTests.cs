@@ -367,7 +367,9 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         bool setupResources = true
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         var services = builder.Services;
         services.AddLogging();
 

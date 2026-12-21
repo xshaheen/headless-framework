@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Coordination.Sqlite;
 
@@ -10,7 +11,15 @@ namespace Headless.Coordination.Sqlite;
 /// tables is configured through <see cref="CoordinationStorageOptions" />.
 /// </remarks>
 [PublicAPI]
-public sealed class SqliteCoordinationOptions : RelationalCoordinationOptions;
+[ConfigurationSchema(SectionPath)]
+public sealed class SqliteCoordinationOptions : RelationalCoordinationOptions
+{
+    /// <summary>
+    /// The canonical configuration section path for SQLite coordination options
+    /// (<c>Headless:Coordination:Sqlite</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Coordination:Sqlite";
+}
 
 internal sealed class SqliteCoordinationOptionsValidator
     : RelationalCoordinationOptionsValidator<SqliteCoordinationOptions>

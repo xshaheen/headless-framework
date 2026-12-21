@@ -34,6 +34,26 @@ public static class SetupMessagingAws
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
+        /// Registers Amazon SQS/SNS as the message transport, binding and validating
+        /// <see cref="AmazonSqsMessagingOptions"/> from the <see cref="AmazonSqsMessagingOptions.SectionPath"/>
+        /// (<c>Headless:Messaging:Aws</c>) configuration section.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="AmazonSqsMessagingOptions.Region"/> (<see cref="RegionEndpoint"/>) is not JSON-bindable; supply
+        /// it in code via <c>services.Configure&lt;AmazonSqsMessagingOptions&gt;(o =&gt; o.Region = ...)</c> alongside
+        /// this call, or use <c>UseAws(RegionEndpoint)</c> / <c>UseAws(Action&lt;AmazonSqsMessagingOptions&gt;)</c>.
+        /// </remarks>
+        /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
+        public MessagingSetupBuilder UseAws()
+        {
+            return _RegisterAws(setup, static services =>
+                services.Configure<AmazonSqsMessagingOptions, AmazonSqsMessagingOptionsValidator>(
+                    AmazonSqsMessagingOptions.SectionPath
+                )
+            );
+        }
+
+        /// <summary>
         /// Registers Amazon SQS/SNS as the message transport for the specified AWS region,
         /// using the default AWS credential chain.
         /// </summary>

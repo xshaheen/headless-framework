@@ -183,7 +183,9 @@ public sealed class PostgreSqlAuditLogRowsWrittenMetricsTests(PostgreSqlAuditLog
             $"""DROP SCHEMA IF EXISTS "{_AuditSchema}" CASCADE; DROP SCHEMA IF EXISTS "{MetricsAuditDbContext.Schema}" CASCADE;"""
         );
 
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddHeadlessDbContext<MetricsAuditDbContext>(options =>
             options.UseNpgsql(fixture.ConnectionString)
         );

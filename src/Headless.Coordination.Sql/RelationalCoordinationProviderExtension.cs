@@ -24,6 +24,7 @@ internal sealed class RelationalCoordinationProviderExtension<TOptions, TOptions
     private readonly IConfiguration? _configuration;
     private readonly Action<TOptions>? _configure;
     private readonly Action<TOptions, IServiceProvider>? _configureWithServices;
+    private readonly string? _sectionPath;
 
     public RelationalCoordinationProviderExtension(
         RelationalCoordinationProvider<TOptions> provider,
@@ -45,11 +46,13 @@ internal sealed class RelationalCoordinationProviderExtension<TOptions, TOptions
 
     public RelationalCoordinationProviderExtension(
         RelationalCoordinationProvider<TOptions> provider,
-        Action<TOptions, IServiceProvider> configure
+        Action<TOptions, IServiceProvider> configure,
+        string? sectionPath = null
     )
     {
         _provider = provider;
         _configureWithServices = configure;
+        _sectionPath = sectionPath;
     }
 
     public string ProviderName => _provider.ProviderName;
@@ -67,6 +70,11 @@ internal sealed class RelationalCoordinationProviderExtension<TOptions, TOptions
         else
         {
             services.Configure<TOptions, TOptionsValidator>(_configureWithServices);
+
+            if (_sectionPath is not null)
+            {
+                services.TrackOptionsConfigurationSection<TOptions>(_sectionPath);
+            }
         }
 
         services.AddOptions<CoordinationStorageOptions, TStorageValidator>();

@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Blobs.Azure.AzureStorageOptions": {
+      "type": "object",
+      "description": "Configuration for the Azure Blob Storage provider.",
+      "properties": {
+        "CacheControl": {
+          "type": "string",
+          "description": "Cache-Control header for uploaded blobs. Default is 90 days (max-age=7776000, must-revalidate).",
+          "default": "max-age=7776000, must-revalidate"
+        },
+        "ContainerPublicAccessType": {
+          "type": "string",
+          "enum": [
+            "None",
+            "BlobContainer",
+            "Blob"
+          ],
+          "description": "Access type applied when EnsureContainerAsync creates a new container.",
+          "default": "None"
+        },
+        "HealthCheckContainerName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A container the readiness check reads the properties of, instead of listing the account's containers. Set it when the identity holds the Storage Blob Data Reader role on one container only, or to prove that container exists. Default: null, list one page of containers."
+        },
+        "MaxBulkParallelism": {
+          "type": "integer",
+          "description": "Maximum degree of parallelism for bulk upload operations. Default is 10.",
+          "default": 10
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Blobs": {
+          "type": "object",
+          "properties": {
+            "Azure": {
+              "type": "object",
+              "description": "Configuration for the Azure Blob Storage provider.",
+              "properties": {
+                "CacheControl": {
+                  "type": "string",
+                  "description": "Cache-Control header for uploaded blobs. Default is 90 days (max-age=7776000, must-revalidate).",
+                  "default": "max-age=7776000, must-revalidate"
+                },
+                "ContainerPublicAccessType": {
+                  "type": "string",
+                  "enum": [
+                    "None",
+                    "BlobContainer",
+                    "Blob"
+                  ],
+                  "description": "Access type applied when EnsureContainerAsync creates a new container.",
+                  "default": "None"
+                },
+                "HealthCheckContainerName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "A container the readiness check reads the properties of, instead of listing the account's containers. Set it when the identity holds the Storage Blob Data Reader role on one container only, or to prove that container exists. Default: null, list one page of containers."
+                },
+                "MaxBulkParallelism": {
+                  "type": "integer",
+                  "description": "Maximum degree of parallelism for bulk upload operations. Default is 10.",
+                  "default": 10
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Blobs.Azure.AzureStorageOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

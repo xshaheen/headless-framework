@@ -25,6 +25,7 @@ internal sealed class JobsModelCustomizer<TTimeJob, TCronJob>(ModelCustomizerDep
         builder.ApplyConfiguration(new CronJobOccurrenceConfigurations<TCronJob>(schema, style, contractCollation));
         JobsIdempotencyModelConfiguration.Configure(builder, schema, style, contractCollation);
         WorkflowInstanceConfigurations.Configure(builder, schema, style, contractCollation);
+        JobValueConfigurations.Configure(builder, schema, style, contractCollation);
 
         base.Customize(builder, context);
         // Consumer OnModelCreating may rename any column. Build owned SQL only after those mappings have settled.
@@ -37,6 +38,11 @@ internal sealed class JobsModelCustomizer<TTimeJob, TCronJob>(ModelCustomizerDep
             schema,
             style
         );
-        JobsLeaseModelConfiguration.Configure(builder, context);
+        JobsLeaseModelConfiguration.Configure(
+            builder,
+            typeof(TTimeJob),
+            typeof(CronJobOccurrenceEntity<TCronJob>),
+            context
+        );
     }
 }

@@ -58,6 +58,11 @@ internal static class ConformanceCaseAllowList
         ),
         new(
             "CacheIdempotencyConformanceTests",
+            "should_commit_and_roll_back_enlisted_tag_and_result_replacement_atomically",
+            "Tags and replaces inside a unit of work; the cache provider refuses enlistment. The shared conformance suite covers the autonomous form."
+        ),
+        new(
+            "CacheIdempotencyConformanceTests",
             "should_draw_a_higher_generation_after_the_record_was_purged",
             "Asserts that PurgeAsync deletes the record; the cache's own entry expiry is the purge. The provider's own tests cover re-admission after the entry is gone."
         ),

@@ -154,41 +154,6 @@ public sealed class DataKeyCacheTests : TestBase
     }
 
     [Fact]
-    public void should_cache_expire_and_invalidate_scope_version_lists()
-    {
-        using var cache = _Cache(size: 10);
-        var id1 = Guid.CreateVersion7();
-        var id2 = Guid.CreateVersion7();
-        var genBeforeForget = cache.Generation;
-
-        cache.SetVersions("scope-a", DataKeyKind.Lookup, [id2, id1], genBeforeForget);
-        cache.GetVersions("scope-a", DataKeyKind.Lookup).Should().Equal(id2, id1);
-
-        // ForgetVersions invalidates the scope/kind and rejects late fills from an older generation
-        cache.ForgetVersions("scope-a", DataKeyKind.Lookup);
-        cache.GetVersions("scope-a", DataKeyKind.Lookup).Should().BeNull();
-        cache.SetVersions("scope-a", DataKeyKind.Lookup, [id1], genBeforeForget);
-        cache.GetVersions("scope-a", DataKeyKind.Lookup).Should().BeNull();
-
-        // New generation succeeds, then expires after KeyCacheDuration
-        cache.SetVersions("scope-a", DataKeyKind.Lookup, [id2, id1], cache.Generation);
-        cache.GetVersions("scope-a", DataKeyKind.Lookup).Should().Equal(id2, id1);
-
-        _clock.Advance(TimeSpan.FromMinutes(1));
-        cache.GetVersions("scope-a", DataKeyKind.Lookup).Should().BeNull();
-
-        // ForgetScope and Clear also remove cached version lists
-        cache.SetVersions("scope-a", DataKeyKind.Lookup, [id2], cache.Generation);
-        cache.SetVersions("scope-b", DataKeyKind.Lookup, [id1], cache.Generation);
-        cache.ForgetScope("scope-a");
-        cache.GetVersions("scope-a", DataKeyKind.Lookup).Should().BeNull();
-        cache.GetVersions("scope-b", DataKeyKind.Lookup).Should().Equal(id1);
-
-        cache.Clear();
-        cache.GetVersions("scope-b", DataKeyKind.Lookup).Should().BeNull();
-    }
-
-    [Fact]
     public void should_reject_stale_active_fill_after_forget_active()
     {
         using var cache = _Cache(size: 10);

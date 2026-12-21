@@ -236,6 +236,7 @@ public sealed class DstSoakTests : TestBase
 
     private static IHost _BuildHost(TimeProvider clock, CronFireLog log) =>
         new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton(clock);

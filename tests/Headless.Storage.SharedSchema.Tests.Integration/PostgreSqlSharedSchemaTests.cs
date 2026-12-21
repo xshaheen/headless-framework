@@ -46,7 +46,7 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
             ["DistributedLocks"] = [],
             ["Features"] = ["feature_definitions", "feature_group_definitions", "feature_values"],
             ["Fencing"] = ["fencing_leases"],
-            ["Idempotency"] = ["idempotency_records"],
+            ["Idempotency"] = ["idempotency_records", "idempotency_record_tags"],
             ["Messaging"] =
             [
                 "messaging_inbox_audit",
@@ -64,6 +64,7 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
         "cron_job_occurrence_attempts",
         "cron_job_occurrences",
         "cron_jobs",
+        "job_values",
         "time_job_attempts",
         "time_job_idempotency_reservations",
         "time_jobs",

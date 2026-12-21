@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.Fencing;
@@ -52,6 +53,11 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
     // overflow. No record can have been retained that long ago, so clamping the age deletes exactly the same rows.
     private static readonly TimeSpan _MaxPurgeAge = TimeSpan.FromDays(700_000);
 
+    // If first-time insert took at least this long (or a quarter of the lease, whichever is smaller), a concurrent
+    // uncommitted inserter may have delayed it after the statement captured its clock; refresh the lease under the
+    // insert's own row lock so the admitted attempt always receives a full post-wait lease.
+    private static readonly TimeSpan _MaxUnrefreshedInsertWait = TimeSpan.FromMilliseconds(50);
+
     private readonly RelationalIdempotencyStorage _storage;
     private readonly ISqlDialect _dialect;
     private readonly IdempotencyTable _t;
@@ -59,7 +65,8 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
     private readonly IUnitOfWorkFactory _unitOfWorkFactory;
     private readonly TimeProvider _timeProvider;
     private readonly string _lockSql;
-    private readonly string _insertSql;
+    private readonly string _insertAdmittedSql;
+    private readonly string _refreshInsertedLeaseSql;
     private readonly string _admitKeepingRecoveryPointSql;
     private readonly string _admitClearingRecoveryPointSql;
     private readonly string _completeSet;
@@ -69,6 +76,12 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
     private readonly string _resultSql;
     private readonly string _inspectSql;
     private readonly string _purgeSql;
+    private readonly string _insertTagIfAbsentSql;
+    private readonly string _deleteTagsForRecordSql;
+    private readonly string _replaceResultSql;
+    private readonly string _replaceResultWithContractSql;
+    private readonly string _replaceResultsByTagSql;
+    private readonly string _replaceResultsByTagWithContractSql;
 
     // The units this store began for its autonomous calls, tracked only when enlisted admissions are refused.
     private static readonly object _OwnUnit = new();
@@ -118,17 +131,46 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
                 )
             ) + _dialect.Render(new SqlClockedStatement($"SELECT {now};"));
 
-        // Runs only after a locking read found no row. On PostgreSQL its clock is read before any wait on a concurrent
-        // inserter, which can only shorten the retention by that wait; an admission extends it again under the lock.
-        // The lease columns take their defaults: idle, at generation 0, which no admission ever draws.
-        _insertSql = _dialect.Render(
+        // First-time admission: inserts the record already active with a newly drawn generation and lease in one
+        // statement, avoiding a prior locking SELECT and a separate UPDATE. On conflict (the key already exists),
+        // nothing is written and LockOrAdmitAsync falls back to _lockSql.
+        _insertAdmittedSql = _dialect.Render(
             new SqlInsertIfAbsent(
                 t.Table,
                 t.KeyColumns,
-                [t.FingerprintAlgorithm, t.Fingerprint, t.RetentionUntil],
-                ["@FingerprintAlgorithm", "@Fingerprint", _dialect.ShiftByDuration(now, "Retention")],
-                [t.RetentionUntil]
+                [
+                    t.FingerprintAlgorithm,
+                    t.Fingerprint,
+                    t.LeaseGeneration,
+                    t.LeaseState,
+                    t.LeaseExpiresAt,
+                    t.LeaseHolder,
+                    t.LeaseTakeoverCount,
+                    t.RetentionUntil,
+                ],
+                [
+                    "@FingerprintAlgorithm",
+                    "@Fingerprint",
+                    _dialect.NextSequenceValue(t.Sequence),
+                    active,
+                    _dialect.ShiftByDuration(now, "AdmitDuration"),
+                    "NULL",
+                    "0",
+                    _dialect.ShiftByDuration(now, "Retention"),
+                ],
+                [t.LeaseGeneration, t.LeaseExpiresAt, t.RetentionUntil]
             )
+        );
+
+        // Re-stamps a newly inserted row's lease and retention from a fresh post-lock database clock reading if
+        // _insertAdmittedSql waited on a concurrent uncommitted inserter that rolled back.
+        _refreshInsertedLeaseSql = _Transition(
+            $"{t.LeaseGeneration} = @LeaseGeneration",
+            $"""
+            {t.LeaseExpiresAt} = {_dialect.ShiftByDuration(now, "AdmitDuration")},
+                {t.RetentionUntil} = {_dialect.ShiftByDuration(now, "Retention")}
+            """,
+            [t.LeaseExpiresAt, t.RetentionUntil]
         );
 
         // Also the in-place reset of a record past its retention: every outcome column is overwritten. The fence
@@ -215,6 +257,38 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
                 "Limit"
             )
         );
+
+        var settled = IdempotencyTable.StateLiteral(RowLeaseState.Settled);
+
+        // Inserts a tag row idempotently without raising a duplicate-key error inside a caller's transaction.
+        _insertTagIfAbsentSql = _dialect.Render(
+            new SqlInsertIfAbsent(
+                t.TagsTable,
+                [new(t.TenantId, "TenantId"), new(t.Tag, "Tag"), new(t.Key, "IdempotencyKey")],
+                [],
+                [],
+                [t.Tag]
+            )
+        );
+
+        _deleteTagsForRecordSql =
+            $"DELETE FROM {t.TagsTable} WHERE {t.TenantId} = @TenantId AND {t.Key} = @IdempotencyKey;";
+
+        _replaceResultSql =
+            $"UPDATE {t.Table} SET {t.Result} = @Result, {t.ResultContract} = @ResultContract WHERE {t.TenantId} = @TenantId AND {t.Key} = @IdempotencyKey AND {t.LeaseState} = {settled};";
+
+        _replaceResultWithContractSql =
+            $"UPDATE {t.Table} SET {t.Result} = @Result, {t.ResultContract} = @ResultContract WHERE {t.TenantId} = @TenantId AND {t.Key} = @IdempotencyKey AND {t.LeaseState} = {settled} AND {t.ResultContract} = @ExpectedContract;";
+
+        // Uses the (TenantId, Tag, IdempotencyKey) primary key index on the tags table rather than scanning payloads.
+        var byTagPredicate =
+            $"{t.TenantId} = @TenantId AND {t.LeaseState} = {settled} AND {t.Key} IN (SELECT {t.Key} FROM {t.TagsTable} WHERE {t.TenantId} = @TenantId AND {t.Tag} = @Tag)";
+
+        _replaceResultsByTagSql =
+            $"UPDATE {t.Table} SET {t.Result} = @Result, {t.ResultContract} = @ResultContract WHERE {byTagPredicate};";
+
+        _replaceResultsByTagWithContractSql =
+            $"UPDATE {t.Table} SET {t.Result} = @Result, {t.ResultContract} = @ResultContract WHERE {byTagPredicate} AND {t.ResultContract} = @ExpectedContract;";
     }
 
     #region Owned units and enlistment
@@ -272,10 +346,11 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
 
     #region Lock
 
-    public async ValueTask<IdempotencyRecordState> LockOrInsertAsync(
+    public async ValueTask<IdempotencyRecordState> LockOrAdmitAsync(
         IUnitOfWork unitOfWork,
         IdempotencyRecordKey key,
         IdempotencyFingerprint fingerprint,
+        TimeSpan leaseDuration,
         TimeSpan retention,
         CancellationToken cancellationToken = default
     )
@@ -286,48 +361,74 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
         // connection in between, and a statement on either would fail with a less useful message or run outside it.
         var (connection, transaction) = _RequireLive(Argument.IsNotNull(unitOfWork));
 
+        var refreshThreshold = leaseDuration / 4;
+        if (refreshThreshold > _MaxUnrefreshedInsertWait)
+        {
+            refreshThreshold = _MaxUnrefreshedInsertWait;
+        }
+
         for (var round = 1; round <= _MaxLockRounds; round++)
         {
+            var started = Stopwatch.GetTimestamp();
+            SqlFenced<object, InsertedAdmissionRow> inserted;
+
+            await using (var command = _Command(_insertAdmittedSql, connection, transaction, key))
+            {
+                _AddFingerprint(command, fingerprint);
+                _dialect.AddDuration(command, "AdmitDuration", leaseDuration);
+                _dialect.AddDuration(command, "Retention", retention);
+                inserted = await _ExecuteAsync(command, _ReadInsertedAdmissionAsync, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            var insertedRow = inserted.Match<InsertedAdmissionRow?>(
+                accepted: static (row, _) => row,
+                rejected: static _ => null
+            );
+
+            if (insertedRow is not null)
+            {
+                // SqlInsertIfAbsent captures the database clock before blocking on a concurrent uncommitted inserter
+                // on PostgreSQL and SQL Server. If the command waited materially, re-stamp the lease and retention
+                // under the exclusive row lock this transaction now holds so the admitted lease is never already
+                // expired or truncated by the lock wait.
+                if (Stopwatch.GetElapsedTime(started) >= refreshThreshold)
+                {
+                    insertedRow = await _RefreshInsertedLeaseAsync(
+                            connection,
+                            transaction,
+                            key,
+                            insertedRow.Generation,
+                            leaseDuration,
+                            retention,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+
+                return new IdempotencyRecordState(
+                    Inserted: true,
+                    IdempotencyRecordStatus.Pending,
+                    fingerprint,
+                    insertedRow.Generation,
+                    insertedRow.LeaseExpiresAt,
+                    Result: null,
+                    insertedRow.RetentionUntil,
+                    // Lease and retention are positive and run from the database clock.
+                    IsRetentionElapsed: false,
+                    IsLeaseLive: true
+                );
+            }
+
+            // Conflict: the row already exists. Lock and read it; if it was purged in between, retry the insert.
             if (await _LockAsync(connection, transaction, key, cancellationToken).ConfigureAwait(false) is { } existing)
             {
                 return existing;
             }
-
-            SqlFenced<object, DateTimeOffset> inserted;
-
-            await using (var command = _Command(_insertSql, connection, transaction, key))
-            {
-                _AddFingerprint(command, fingerprint);
-                _dialect.AddDuration(command, "Retention", retention);
-                inserted = await _ExecuteAsync(command, _ReadTimestampAsync, cancellationToken).ConfigureAwait(false);
-            }
-
-            // Not inserted: another transaction committed the row after the locking read; the next round locks it.
-            var state = inserted.Match<IdempotencyRecordState?>(
-                accepted: (retentionUntil, _) =>
-                    new IdempotencyRecordState(
-                        Inserted: true,
-                        IdempotencyRecordStatus.Pending,
-                        fingerprint,
-                        Generation: null,
-                        LeaseExpiresAt: null,
-                        Result: null,
-                        retentionUntil,
-                        // The retention is positive and runs from the insert's own clock, so it has not passed yet.
-                        IsRetentionElapsed: false,
-                        IsLeaseLive: false
-                    ),
-                rejected: static _ => null
-            );
-
-            if (state is not null)
-            {
-                return state;
-            }
         }
 
         throw new InvalidOperationException(
-            $"The idempotency record '{key.Key}' changed between every locking read and insert for "
+            $"The idempotency record '{key.Key}' changed between every insert and locking read for "
                 + $"{_MaxLockRounds} rounds; the admission gave up instead of looping."
         );
     }
@@ -420,7 +521,7 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
 
         var admitted = await _ExecuteAsync(command, _ReadGrantAsync, cancellationToken).ConfigureAwait(false);
 
-        return admitted.Match(
+        var grant = admitted.Match(
             accepted: static (grant, _) => grant,
             rejected: _ =>
                 throw new InvalidOperationException(
@@ -428,6 +529,15 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
                         + "live attempt inside the transaction that locked it and found it free."
                 )
         );
+
+        // When retention elapsed and the record is reset for a new operation, clear tags belonging to the earlier one.
+        if (!keepRecoveryPoint)
+        {
+            await using var clearTags = _Command(_deleteTagsForRecordSql, connection, transaction, key);
+            _ = await _NonQueryAsync(clearTags, cancellationToken).ConfigureAwait(false);
+        }
+
+        return grant;
     }
 
     public async ValueTask CompleteAsync(
@@ -455,16 +565,28 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
             _dialect.AddDuration(command, "Retention", retention);
         });
 
-        var status = await _FencedAsync(
-                ct => FencedRows.SettleAsync(_leases, connection, transaction, _Token(key, generation), write, ct),
+        var settled = await _FencedAsync(
+                ct =>
+                    FencedRows.SettleAsync(
+                        _leases,
+                        connection,
+                        transaction,
+                        _Token(key, generation),
+                        write,
+                        static (_, _) => ValueTask.FromResult(true),
+                        ct
+                    ),
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        _RequireEnded(status, LeaseSettlementStatus.Settled, key, generation, "complete");
+        if (!settled.IsAccepted)
+        {
+            throw new StaleAdmissionException(key.ToKey(), generation, _ToLeaseStatus(settled.Before?.Status));
+        }
     }
 
-    public async ValueTask ReleaseAsync(
+    public async ValueTask<IdempotentLeaseStatus> ReleaseAsync(
         IUnitOfWork unitOfWork,
         IdempotencyRecordKey key,
         long generation,
@@ -484,7 +606,13 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
             )
             .ConfigureAwait(false);
 
-        _RequireEnded(status, LeaseSettlementStatus.Released, key, generation, "release");
+        return status switch
+        {
+            LeaseSettlementStatus.Released => IdempotentLeaseStatus.Released,
+            LeaseSettlementStatus.Expired => IdempotentLeaseStatus.Expired,
+            LeaseSettlementStatus.Settled => IdempotentLeaseStatus.Completed,
+            _ => IdempotentLeaseStatus.Stale,
+        };
     }
 
     public async ValueTask SetRecoveryPointAsync(
@@ -533,54 +661,21 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
             )
             .ConfigureAwait(false);
 
-        _ = written.Match(
-            accepted: static (_, _) => true,
-            rejected: before =>
-                before?.Status == LeaseFenceStatus.Expired
-                    ? throw _Expired(key, generation)
-                    : throw _NotOwned(key, "set the recovery point of", before?.Status.ToString() ?? "missing")
-        );
-    }
-
-    /// <summary>
-    /// The caller locked the record and found it held by this generation in this transaction, so only an attempt
-    /// that expired between that read and this write, a table changed outside this provider, or a caller that skipped
-    /// the lock reaches a refusal.
-    /// </summary>
-    private static void _RequireEnded(
-        LeaseSettlementStatus status,
-        LeaseSettlementStatus expected,
-        IdempotencyRecordKey key,
-        long generation,
-        string verb
-    )
-    {
-        if (status == LeaseSettlementStatus.Expired)
+        if (!written.IsAccepted)
         {
-            throw _Expired(key, generation);
-        }
-
-        if (status != expected)
-        {
-            throw _NotOwned(key, verb, status.ToString());
+            throw new StaleAdmissionException(key.ToKey(), generation, _ToLeaseStatus(written.Before?.Status));
         }
     }
 
-    /// <summary>
-    /// The attempt's lease ran out after the caller's lock read judged it current; it no longer owns the key, the same
-    /// answer that read would have given a moment later.
-    /// </summary>
-    private static StaleAdmissionException _Expired(IdempotencyRecordKey key, long generation)
+    private static IdempotentLeaseStatus _ToLeaseStatus(LeaseFenceStatus? status)
     {
-        return new StaleAdmissionException(key.ToKey(), generation, IdempotentLeaseStatus.Expired);
-    }
-
-    private static InvalidOperationException _NotOwned(IdempotencyRecordKey key, string verb, string found)
-    {
-        return new InvalidOperationException(
-            $"Could not {verb} the idempotency record '{key.Key}': its lease was not current at the expected "
-                + $"generation inside the transaction that locked it (found: {found})."
-        );
+        return status switch
+        {
+            LeaseFenceStatus.Expired => IdempotentLeaseStatus.Expired,
+            LeaseFenceStatus.Settled => IdempotentLeaseStatus.Completed,
+            LeaseFenceStatus.Released => IdempotentLeaseStatus.Released,
+            _ => IdempotentLeaseStatus.Stale,
+        };
     }
 
     #endregion
@@ -809,6 +904,119 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
 
     #endregion
 
+    #region Tags and result replacement
+
+    public async ValueTask AddTagsAsync(
+        IUnitOfWork unitOfWork,
+        IdempotencyRecordKey key,
+        long generation,
+        IReadOnlyList<string> tags,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(tags);
+        var (connection, transaction) = _RequireLive(Argument.IsNotNull(unitOfWork));
+
+        // Lock the record row and verify the attempt still owns its lease by the database clock before writing tags.
+        var record = await _LockAsync(connection, transaction, key, cancellationToken).ConfigureAwait(false);
+        var status = record?.ClassifyFor(generation) ?? IdempotentLeaseStatus.Stale;
+
+        if (status != IdempotentLeaseStatus.Current)
+        {
+            throw new StaleAdmissionException(key.ToKey(), generation, status);
+        }
+
+        foreach (var tag in tags)
+        {
+            await using var command = _Command(_insertTagIfAbsentSql, connection, transaction, key);
+            _dialect.AddParameter(command, "Tag", SqlColumnType.KeyText(IdempotencyFieldLimits.TagMaxLength), tag);
+            _ = await _ExecuteAsync(command, static (_, _) => ValueTask.FromResult(true), cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    public async ValueTask<bool> ReplaceResultAsync(
+        IUnitOfWork unitOfWork,
+        IdempotencyRecordKey key,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(contract);
+        var (connection, transaction) = _RequireLive(Argument.IsNotNull(unitOfWork));
+
+        var sql = expectedContract is null ? _replaceResultSql : _replaceResultWithContractSql;
+        await using var command = _Command(sql, connection, transaction, key);
+        _dialect.AddParameter(command, "Result", SqlColumnType.Binary, result);
+        _dialect.AddParameter(
+            command,
+            "ResultContract",
+            SqlColumnType.KeyText(IdempotencyFieldLimits.ContractMaxLength),
+            contract
+        );
+
+        if (expectedContract is not null)
+        {
+            _dialect.AddParameter(
+                command,
+                "ExpectedContract",
+                SqlColumnType.KeyText(IdempotencyFieldLimits.ContractMaxLength),
+                expectedContract
+            );
+        }
+
+        return await _NonQueryAsync(command, cancellationToken).ConfigureAwait(false) > 0;
+    }
+
+    public async ValueTask<int> ReplaceResultsByTagAsync(
+        IUnitOfWork unitOfWork,
+        string tenantId,
+        string tag,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(tenantId);
+        Argument.IsNotNull(tag);
+        Argument.IsNotNull(contract);
+        var (connection, transaction) = _RequireLive(Argument.IsNotNull(unitOfWork));
+
+        var sql = expectedContract is null ? _replaceResultsByTagSql : _replaceResultsByTagWithContractSql;
+        await using var command = _Command(sql, connection, transaction);
+        _dialect.AddParameter(
+            command,
+            "TenantId",
+            SqlColumnType.KeyText(IdempotencyFieldLimits.TenantIdMaxLength),
+            tenantId
+        );
+        _dialect.AddParameter(command, "Tag", SqlColumnType.KeyText(IdempotencyFieldLimits.TagMaxLength), tag);
+        _dialect.AddParameter(command, "Result", SqlColumnType.Binary, result);
+        _dialect.AddParameter(
+            command,
+            "ResultContract",
+            SqlColumnType.KeyText(IdempotencyFieldLimits.ContractMaxLength),
+            contract
+        );
+
+        if (expectedContract is not null)
+        {
+            _dialect.AddParameter(
+                command,
+                "ExpectedContract",
+                SqlColumnType.KeyText(IdempotencyFieldLimits.ContractMaxLength),
+                expectedContract
+            );
+        }
+
+        return await _NonQueryAsync(command, cancellationToken).ConfigureAwait(false);
+    }
+
+    #endregion
+
     #region Helpers
 
     private string _Transition(string fence, string set, IReadOnlyList<string> returning)
@@ -954,6 +1162,18 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
         }
     }
 
+    private static async Task<int> _NonQueryAsync(DbCommand command, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
+    }
+
     /// <summary>Reads the whole record a locking read returned, from ordinal 0.</summary>
     private static async Task<RecordRow> _ReadRecordAsync(DbDataReader reader, CancellationToken cancellationToken)
     {
@@ -991,12 +1211,55 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
         return new RecordRow(state, fingerprint, generation, leaseExpiresAt, result, retentionUntil, recoveryPoint);
     }
 
-    private static ValueTask<DateTimeOffset> _ReadTimestampAsync(
+    private async Task<InsertedAdmissionRow> _RefreshInsertedLeaseAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        IdempotencyRecordKey key,
+        long generation,
+        TimeSpan leaseDuration,
+        TimeSpan retention,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var command = _Command(_refreshInsertedLeaseSql, connection, transaction, key);
+        _dialect.AddParameter(command, "LeaseGeneration", SqlColumnType.Int64, generation);
+        _dialect.AddDuration(command, "AdmitDuration", leaseDuration);
+        _dialect.AddDuration(command, "Retention", retention);
+
+        var refreshed = await _ExecuteAsync(command, _ReadRefreshedLeaseAsync, cancellationToken).ConfigureAwait(false);
+
+        return refreshed.Match(
+            accepted: (timestamps, _) =>
+                new InsertedAdmissionRow(generation, timestamps.LeaseExpiresAt, timestamps.RetentionUntil),
+            rejected: _ =>
+                throw new InvalidOperationException(
+                    $"Could not refresh the newly inserted idempotency record '{key.Key}' inside the transaction that "
+                        + "inserted it."
+                )
+        );
+    }
+
+    private static async ValueTask<(
+        DateTimeOffset LeaseExpiresAt,
+        DateTimeOffset RetentionUntil
+    )> _ReadRefreshedLeaseAsync(DbDataReader reader, CancellationToken cancellationToken)
+    {
+        return (
+            await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken).ConfigureAwait(false),
+            await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken).ConfigureAwait(false)
+        );
+    }
+
+    private static async ValueTask<InsertedAdmissionRow> _ReadInsertedAdmissionAsync(
         DbDataReader reader,
         CancellationToken cancellationToken
     )
     {
-        return new(reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken));
+        return new InsertedAdmissionRow(
+            reader.GetInt64(1),
+            await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken).ConfigureAwait(false),
+            await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken).ConfigureAwait(false)
+        );
     }
 
     private static async ValueTask<IdempotencyRecordGrant> _ReadGrantAsync(
@@ -1055,6 +1318,13 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
     }
 
     #endregion
+
+    /// <summary>A newly inserted and admitted record returned by <see cref="_insertAdmittedSql" />.</summary>
+    private sealed record InsertedAdmissionRow(
+        long Generation,
+        DateTimeOffset LeaseExpiresAt,
+        DateTimeOffset RetentionUntil
+    );
 
     /// <summary>A record as a locking read found it.</summary>
     private sealed record RecordRow(

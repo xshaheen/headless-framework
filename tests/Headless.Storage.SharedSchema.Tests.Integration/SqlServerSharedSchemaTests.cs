@@ -44,7 +44,7 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
             ["DistributedLocks"] = [],
             ["Features"] = ["FeatureDefinitions", "FeatureGroupDefinitions", "FeatureValues"],
             ["Fencing"] = ["FencingLeases"],
-            ["Idempotency"] = ["IdempotencyRecords"],
+            ["Idempotency"] = ["IdempotencyRecords", "IdempotencyRecordTags"],
             ["Messaging"] =
             [
                 "MessagingInboxAudit",
@@ -62,6 +62,7 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
         "CronJobOccurrenceAttempts",
         "CronJobOccurrences",
         "CronJobs",
+        "JobValues",
         "TimeJobAttempts",
         "TimeJobIdempotencyReservations",
         "TimeJobs",

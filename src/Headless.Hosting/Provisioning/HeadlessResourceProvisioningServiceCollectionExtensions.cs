@@ -69,6 +69,31 @@ public static class HeadlessResourceProvisioningServiceCollectionExtensions
         return services.Configure<ResourceProvisioningOptions, ResourceProvisioningOptionsValidator>(configure);
     }
 
+    /// <summary>
+    /// Disables startup verification (<see cref="ResourceStartupCheck.FailStart" /> and
+    /// <see cref="ResourceStartupCheck.GateReadiness" />) for every registered <see cref="IResourceProvisioner" />,
+    /// clearing any earlier per-kind overrides.
+    /// </summary>
+    /// <remarks>
+    /// Intended for database-free host tests (middleware, routing, rate limits, CORS, OpenAPI, wire serialization)
+    /// that must start the host without external stores or knowledge of internal resource kind names. Later
+    /// <see cref="ConfigureResourceProvisioning" /> calls can still re-enable individual kinds via
+    /// <see cref="ResourceProvisioningOptions.StartupChecks" />.
+    /// </remarks>
+    /// <param name="services">The service collection.</param>
+    /// <returns>The same service collection.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="services" /> is null.</exception>
+    public static IServiceCollection DisableResourceStartupChecks(this IServiceCollection services)
+    {
+        Argument.IsNotNull(services);
+
+        return services.ConfigureResourceProvisioning(static options =>
+        {
+            options.DefaultStartupCheck = ResourceStartupCheck.None;
+            options.StartupChecks.Clear();
+        });
+    }
+
     // Once per host: the first provisioner brings the two startup checks that read every provisioner's StartupCheck.
     private static IServiceCollection _AddStartupChecks(this IServiceCollection services)
     {

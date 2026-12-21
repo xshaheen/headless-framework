@@ -234,6 +234,19 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
         return this;
     }
 
+    /// <summary>
+    /// Sets the maximum uncompressed UTF-8 JSON size in bytes for any single workflow step result or per-job checkpoint.
+    /// Defaults to 64 KiB (<c>65536</c> bytes).
+    /// </summary>
+    /// <param name="maxBytes">Positive maximum size in bytes before optional compression.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> is not positive.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetMaxJobValueBytes(int maxBytes)
+    {
+        SchedulerOptions.MaxJobValueBytes = Argument.IsPositive(maxBytes);
+        return this;
+    }
+
     /// <summary>The <c>DefaultFailurePolicy</c> authored so far, captured when <c>AddHeadlessJobs</c> returns.</summary>
     internal FailurePolicyDefinition? FreezeDefaultFailurePolicy() => _defaultFailurePolicy;
 
@@ -278,6 +291,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     {
         Argument.IsNotNull(configuration);
         Services.Configure<JobsStorageOptions>(configuration);
+        Services.TrackOptionsConfigurationSection<JobsStorageOptions>(configuration);
         return this;
     }
 
@@ -901,6 +915,22 @@ public sealed class SchedulerOptionsBuilder
     /// </summary>
     public int MaxFanOutWidth { get; set; } = DefaultMaxFanOutWidth;
 
+    /// <summary>The default value for <see cref="MaxWorkflowNodes"/> (512).</summary>
+    public const int DefaultMaxWorkflowNodes = JobValueLimits.DefaultMaxWorkflowNodes;
+
+    /// <summary>
+    /// The maximum total number of step nodes allowed in a single enqueued <see cref="JobWorkflow"/>. Enforced before
+    /// entity allocation and payload serialization. Must be at least <c>1</c>. Defaults to
+    /// <see cref="DefaultMaxWorkflowNodes"/>.
+    /// </summary>
+    public int MaxWorkflowNodes { get; set; } = DefaultMaxWorkflowNodes;
+
+    /// <summary>
+    /// Maximum uncompressed UTF-8 JSON size in bytes for any single step result or checkpoint. Defaults to 64 KiB
+    /// (<c>65536</c> bytes). Configured through <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetMaxJobValueBytes"/>.
+    /// </summary>
+    internal int MaxJobValueBytes { get; set; } = JobValueLimits.DefaultMaxJobValueBytes;
+
     /// <summary>
     /// Configured workflow retention duration in whole seconds stamped on workflows enqueued by this host, or
     /// <see langword="null"/> when retention purging is disabled. Configured through
@@ -918,6 +948,20 @@ public sealed class SchedulerOptionsBuilder
     /// job-execution correctness boundary.
     /// </summary>
     public bool UseStorageLock { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets whether scheduling a one-shot job captures the ambient
+    /// <see cref="System.Globalization.CultureInfo.CurrentCulture"/> and
+    /// <see cref="System.Globalization.CultureInfo.CurrentUICulture"/> when no explicit culture override is supplied.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    /// <remarks>
+    /// Setting this to <see langword="false"/> disables automatic ambient capture at schedule time; explicit
+    /// <see cref="JobOptions.Culture"/> / <see cref="JobOptions.UICulture"/> overrides still apply, and jobs carrying
+    /// stored culture tags are still restored when executed. Cron definitions never capture ambient culture regardless
+    /// of this setting.
+    /// </remarks>
+    public bool PropagateCulture { get; set; } = true;
 
     /// <summary>
     /// Resolves the effective lease-renewal cadence (#316): an explicit <see cref="LeaseRenewalInterval"/> when

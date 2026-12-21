@@ -68,6 +68,11 @@ public sealed class BatchConsumerExecutionTests : TestBase
 
         // then: the circuit heard one failure per attempt, not one per row
         _Circuit(host).ConsecutiveFailures.Should().Be(3);
+
+        // and: the two immediate retries reserved the already-leased rows in bulk instead of one by one
+        host.Storage.CallsFinished(StorageOperation.LeaseReceivesAndReserveAttempts).Should().Be(1);
+        host.Storage.CallsFinished(StorageOperation.ReserveReceiveAttempts).Should().Be(2);
+        host.Storage.CallsFinished(StorageOperation.ReserveReceiveAttempt).Should().Be(0);
     }
 
     [Fact]

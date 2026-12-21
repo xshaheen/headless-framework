@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Idempotency.PostgreSql;
 
@@ -11,7 +12,15 @@ namespace Headless.Idempotency.PostgreSql;
 /// through <see cref="IdempotencyStorageOptions" />.
 /// </remarks>
 [PublicAPI]
-public sealed class PostgreSqlIdempotencyOptions : RelationalIdempotencyOptions;
+[ConfigurationSchema(SectionPath)]
+public sealed class PostgreSqlIdempotencyOptions : RelationalIdempotencyOptions
+{
+    /// <summary>
+    /// The canonical configuration section path for PostgreSQL idempotency options
+    /// (<c>Headless:Idempotency:PostgreSql</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Idempotency:PostgreSql";
+}
 
 internal sealed class PostgreSqlIdempotencyOptionsValidator()
     : RelationalIdempotencyOptionsValidator<PostgreSqlIdempotencyOptions>("PostgreSQL");

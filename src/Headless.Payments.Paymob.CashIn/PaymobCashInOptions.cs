@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Payments.Paymob.CashIn;
 
@@ -14,8 +15,12 @@ namespace Headless.Payments.Paymob.CashIn;
 /// and test servers, and user information is rejected.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed record PaymobCashInOptions
 {
+    /// <summary>The canonical configuration section path for Paymob CashIn options (<c>Headless:Payments:Paymob:CashIn</c>).</summary>
+    public const string SectionPath = "Headless:Payments:Paymob:CashIn";
+
     /// <summary>
     /// Base URL for the legacy Paymob Accept API.
     /// Defaults to <c>https://accept.paymobsolutions.com/api</c>.

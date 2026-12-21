@@ -43,15 +43,17 @@ public sealed class HeadlessCloudflareSetupBuilder
     #region IP ranges
 
     /// <summary>
-    /// Registers <see cref="ICloudflareIpRangeProvider"/> with the compiled-in Cloudflare ranges and the default
-    /// <see cref="CloudflareIpRangeOptions"/>, so the ranges never refresh.
+    /// Registers <see cref="ICloudflareIpRangeProvider"/> with the compiled-in Cloudflare ranges, binding
+    /// <see cref="CloudflareIpRangeOptions"/> from the <see cref="CloudflareIpRangeOptions.SectionPath"/>
+    /// (<c>Headless:Cloudflare:IpRanges</c>) configuration section when <see cref="IConfiguration"/> is registered, or
+    /// using defaults.
     /// </summary>
     /// <returns>The builder for chaining.</returns>
     /// <exception cref="InvalidOperationException">The IP ranges are already configured.</exception>
     public HeadlessCloudflareSetupBuilder UseIpRanges() =>
         _UseIpRanges(static services =>
-            services.Configure<CloudflareIpRangeOptions, CloudflareIpRangeOptionsValidator>(
-                (Action<CloudflareIpRangeOptions>?)null
+            services.ConfigureOptionalSection<CloudflareIpRangeOptions, CloudflareIpRangeOptionsValidator>(
+                CloudflareIpRangeOptions.SectionPath
             )
         );
 
@@ -100,6 +102,21 @@ public sealed class HeadlessCloudflareSetupBuilder
     #endregion
 
     #region Default zone
+
+    /// <summary>
+    /// Registers an unkeyed <see cref="ICloudflareCachePurger"/> for one zone, binding
+    /// <see cref="CloudflareCachePurgerOptions"/> from the <see cref="CloudflareCachePurgerOptions.SectionPath"/>
+    /// (<c>Headless:Cloudflare:CachePurge</c>) configuration section.
+    /// </summary>
+    /// <returns>The builder for chaining.</returns>
+    /// <exception cref="InvalidOperationException">The default zone is already configured.</exception>
+    public HeadlessCloudflareSetupBuilder UseCachePurge() =>
+        _UseCachePurge(static services =>
+            services.Configure<CloudflareCachePurgerOptions, CloudflareCachePurgerOptionsValidator>(
+                CloudflareCachePurgerOptions.SectionPath,
+                CloudflareDefaults.DefaultCachePurgeSlot
+            )
+        );
 
     /// <summary>
     /// Registers an unkeyed <see cref="ICloudflareCachePurger"/> for one zone, binding
@@ -163,6 +180,27 @@ public sealed class HeadlessCloudflareSetupBuilder
     #endregion
 
     #region Named zones
+
+    /// <summary>
+    /// Adds a named zone, resolvable as a keyed <see cref="ICloudflareCachePurger"/> under <paramref name="name"/> or
+    /// through <see cref="ICloudflareCachePurgerProvider"/>, binding <see cref="CloudflareCachePurgerOptions"/> from
+    /// the <c>Headless:Cloudflare:CachePurge:{name}</c> configuration section. Named zones read only their own
+    /// sub-section and never inherit values from the default section.
+    /// </summary>
+    /// <param name="name">The zone name.</param>
+    /// <returns>The builder for chaining.</returns>
+    /// <exception cref="ArgumentException"><paramref name="name"/> is null or whitespace.</exception>
+    /// <exception cref="InvalidOperationException">A zone named <paramref name="name"/> is already configured.</exception>
+    public HeadlessCloudflareSetupBuilder AddNamedZone(string name)
+    {
+        Argument.IsNotNullOrWhiteSpace(name);
+
+        var sectionPath = ConfigurationPath.Combine(CloudflareCachePurgerOptions.SectionPath, name);
+
+        return _AddNamedZone(name, (services, slot) =>
+            services.Configure<CloudflareCachePurgerOptions, CloudflareCachePurgerOptionsValidator>(sectionPath, slot)
+        );
+    }
 
     /// <summary>
     /// Adds a named zone, resolvable as a keyed <see cref="ICloudflareCachePurger"/> under <paramref name="name"/> or

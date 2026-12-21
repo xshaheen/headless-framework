@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Api;
 
@@ -18,8 +19,12 @@ namespace Headless.Api;
 /// convenience overload appends to this list rather than replacing it.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class HostTenantIdentifierSourceOptions
 {
+    /// <summary>The canonical configuration section path for host tenant identifier options (<c>Headless:Api:MultiTenancy:Host</c>).</summary>
+    public const string SectionPath = "Headless:Api:MultiTenancy:Host";
+
     /// <summary>
     /// The host templates to match, in priority order. Must contain at least one parseable template
     /// (validated at startup). Every entry is compiled once by the source.

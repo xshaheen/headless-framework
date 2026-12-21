@@ -23,6 +23,32 @@ public static class SetupAzureEmail
     {
         /// <summary>
         /// Selects Azure Communication Services Email as the default email provider, binding
+        /// <see cref="AzureCommunicationEmailOptions"/> from the
+        /// <see cref="AzureCommunicationEmailOptions.SectionPath"/> (<c>Headless:Emails:Azure</c>) configuration
+        /// section.
+        /// </summary>
+        /// <returns>The same builder for chaining.</returns>
+        /// <remarks>
+        /// Configuration binding supports only the connection-string and endpoint + access-key auth modes.
+        /// Managed-identity (<see cref="AzureCommunicationEmailOptions.TokenCredential"/>) auth requires a
+        /// delegate overload, since a credential cannot be bound from configuration.
+        /// </remarks>
+        public HeadlessEmailsSetupBuilder UseAzure()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddEmailsCore(services, name: null, static (s, n) =>
+                    s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(
+                        AzureCommunicationEmailOptions.SectionPath,
+                        n
+                    )
+                )
+            );
+
+            return setup;
+        }
+
+        /// <summary>
+        /// Selects Azure Communication Services Email as the default email provider, binding
         /// <see cref="AzureCommunicationEmailOptions"/> from the supplied configuration section.
         /// </summary>
         /// <param name="configuration">The configuration section to bind provider options from.</param>
@@ -164,6 +190,27 @@ public static class SetupAzureEmailNamed
 {
     extension(HeadlessEmailInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Azure Communication Services Email for this named instance, binding
+        /// <see cref="AzureCommunicationEmailOptions"/> from the <c>Headless:Emails:Azure:{name}</c> configuration
+        /// section. Named instances read only their own sub-section and never inherit values from the default
+        /// section.
+        /// </summary>
+        /// <returns>The instance builder for chaining.</returns>
+        public HeadlessEmailInstanceBuilder UseAzure()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(AzureCommunicationEmailOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupAzureEmail.AddEmailsCore(services, name, (s, n) =>
+                    s.Configure<AzureCommunicationEmailOptions, AzureCommunicationEmailOptionsValidator>(sectionPath, n)
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>
         /// Uses Azure Communication Services Email for this named instance, binding
         /// <see cref="AzureCommunicationEmailOptions"/> from the supplied configuration section. The instance

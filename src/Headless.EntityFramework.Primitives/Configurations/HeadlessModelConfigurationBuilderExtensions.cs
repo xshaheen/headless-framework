@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.Domain;
 using Headless.EntityFramework;
 using Headless.Primitives;
@@ -19,7 +20,7 @@ public static class HeadlessModelConfigurationBuilderExtensions
 {
     /// <summary>
     /// Registers default column precision rules and value converters for the Headless primitive types
-    /// (<c>MoneyAmount</c>, <c>Month</c>, <c>UserId</c>, <c>AccountId</c>, <c>Locales</c>,
+    /// (<c>MoneyAmount</c>, <c>Month</c>, <c>UserId</c>, <c>AccountId</c>, <c>LocalizedText</c>,
     /// <c>ExtraProperties</c>, <c>File</c>, <c>Image</c>) and configures <see cref="decimal"/> precision
     /// and <see cref="Enum"/> string storage globally.
     /// </summary>
@@ -36,7 +37,34 @@ public static class HeadlessModelConfigurationBuilderExtensions
         // change to be saved. A structural one avoids serializing the value on every change-detection pass.
         b.Properties<File>().HaveConversion<JsonValueConverter<File>, FileValueComparer>();
         b.Properties<Image>().HaveConversion<JsonValueConverter<Image>, ImageValueComparer>();
-        b.Properties<Locales>().HaveConversion<LocalesValueConverter, LocalesValueComparer>();
+        b.Properties<LocalizedText>().HaveConversion<LocalizedTextValueConverter, LocalizedTextValueComparer>();
         b.Properties<ExtraProperties>().HaveConversion<ExtraPropertiesValueConverter, ExtraPropertiesValueComparer>();
+    }
+
+    /// <summary>
+    /// Registers the <see cref="LocalizedText"/> value converter, value comparer, and provider-aware model
+    /// finalization convention (<see cref="HeadlessLocalizedTextModelConvention"/>) for a plain
+    /// <see cref="DbContext"/> that does not inherit from <c>HeadlessDbContext</c>.
+    /// </summary>
+    /// <param name="configurationBuilder">The model configuration builder from <c>ConfigureConventions</c>.</param>
+    /// <param name="providerName">
+    /// The EF Core provider name (<c>Database.ProviderName</c>), such as <c>"Npgsql.EntityFrameworkCore.PostgreSQL"</c>,
+    /// <c>"Microsoft.EntityFrameworkCore.SqlServer"</c>, or <c>"Microsoft.EntityFrameworkCore.Sqlite"</c>.
+    /// </param>
+    /// <returns>The configuration builder, for chaining.</returns>
+    [PublicAPI]
+    public static ModelConfigurationBuilder AddHeadlessLocalizedText(
+        this ModelConfigurationBuilder configurationBuilder,
+        string? providerName
+    )
+    {
+        Argument.IsNotNull(configurationBuilder);
+
+        configurationBuilder
+            .Properties<LocalizedText>()
+            .HaveConversion<LocalizedTextValueConverter, LocalizedTextValueComparer>();
+        configurationBuilder.Conventions.Add(_ => new HeadlessLocalizedTextModelConvention(providerName));
+
+        return configurationBuilder;
     }
 }

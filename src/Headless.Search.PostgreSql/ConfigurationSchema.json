@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Search": {
+          "type": "object",
+          "properties": {
+            "PostgreSql": {
+              "type": "object",
+              "description": "Connection and schema options for the PostgreSQL search provider.",
+              "properties": {
+                "ConnectionString": {
+                  "type": "string",
+                  "description": "Gets or sets the connection string of the database that receives the search functions. Required; the parameterless UsePostgreSql() takes the one AddPostgreSqlSql registered.",
+                  "default": ""
+                },
+                "Schema": {
+                  "type": "string",
+                  "description": "Gets or sets the schema that holds the search functions. The default is HeadlessStorageDefaults.Schema (headless). EF Core models that map the function must name the same schema.",
+                  "default": "headless"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

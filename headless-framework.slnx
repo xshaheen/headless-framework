@@ -213,6 +213,7 @@
         <Project Path="tests\Headless.SchemaRunner.Sqlite.Tests.Integration\Headless.SchemaRunner.Sqlite.Tests.Integration.csproj" />
         <Project Path="tests\Headless.SchemaRunner.Tests.Harness\Headless.SchemaRunner.Tests.Harness.csproj" />
         <Project Path="tests\Headless.Storage.SharedSchema.Tests.Integration\Headless.Storage.SharedSchema.Tests.Integration.csproj" />
+        <Project Path="tests\Headless.Storage.SharedSchema.Tests.Unit\Headless.Storage.SharedSchema.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/DistributedLocks/">
         <Project Path="src\Headless.DistributedLocks.Abstractions\Headless.DistributedLocks.Abstractions.csproj" />
@@ -242,12 +243,14 @@
         <Project Path="src\Headless.Emails\Headless.Emails.csproj" />
         <Project Path="src\Headless.Emails.Dev\Headless.Emails.Dev.csproj" />
         <Project Path="src\Headless.Emails.Mailkit\Headless.Emails.Mailkit.csproj" />
+        <Project Path="src\Headless.Emails.Resend\Headless.Emails.Resend.csproj" />
     </Folder>
     <Folder Name="/Emails/Tests/">
         <Project Path="tests/Headless.Emails.Composition.Tests.Unit/Headless.Emails.Composition.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Emails.Azure.Tests.Unit/Headless.Emails.Azure.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Emails.Aws.Tests.Unit/Headless.Emails.Aws.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Emails.Mailkit.Tests.Unit/Headless.Emails.Mailkit.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Emails.Resend.Tests.Unit/Headless.Emails.Resend.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Emails.Providers.Tests.Unit\Headless.Emails.Providers.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/Encryption/">
@@ -313,6 +316,15 @@
         <Project Path="tests/Headless.Generator.Primitives.Tests.Unit/Headless.Generator.Primitives.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Generator.Resources.Tests.Unit/Headless.Generator.Resources.Tests.Unit.csproj" />
         <Project Path="tests/Headless.SourceGenerators.Tests.Harness/Headless.SourceGenerators.Tests.Harness.csproj" />
+    </Folder>
+    <Folder Name="/HtmlRendering/">
+        <Project Path="src/Headless.HtmlRendering.Abstractions/Headless.HtmlRendering.Abstractions.csproj" />
+        <Project Path="src/Headless.HtmlRendering/Headless.HtmlRendering.csproj" />
+        <Project Path="src/Headless.HtmlRendering.Testing/Headless.HtmlRendering.Testing.csproj" />
+    </Folder>
+    <Folder Name="/HtmlRendering/Tests/">
+        <Project Path="tests/Headless.HtmlRendering.Tests.Harness/Headless.HtmlRendering.Tests.Harness.csproj" />
+        <Project Path="tests/Headless.HtmlRendering.Tests.Unit/Headless.HtmlRendering.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/Identities/">
         <Project Path="src\Headless.Identity.Storage.EntityFramework\Headless.Identity.Storage.EntityFramework.csproj" />
@@ -382,6 +394,7 @@
         <Project Path="src/Headless.Jobs.EntityFramework.PostgreSql/Headless.Jobs.EntityFramework.PostgreSql.csproj" />
         <Project Path="src/Headless.Jobs.EntityFramework.SqlServer/Headless.Jobs.EntityFramework.SqlServer.csproj" />
         <Project Path="src/Headless.Jobs.SourceGenerator/Headless.Jobs.SourceGenerator.csproj" />
+        <Project Path="src/Headless.Jobs.Testing/Headless.Jobs.Testing.csproj" />
     </Folder>
     <Folder Name="/Sandboxes/">
         <Project Path="sandboxes/Headless.Dashboards.Sandbox/Headless.Dashboards.Sandbox.csproj" />
@@ -402,6 +415,7 @@
         <Project Path="tests/Headless.Jobs.EntityFramework.Tests.Harness/Headless.Jobs.EntityFramework.Tests.Harness.csproj" />
         <Project Path="tests/Headless.Jobs.Tests.Chaos/Headless.Jobs.Tests.Chaos.csproj" />
         <Project Path="tests/Headless.Jobs.SourceGenerator.Tests.Unit/Headless.Jobs.SourceGenerator.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Jobs.Testing.Tests.Unit/Headless.Jobs.Testing.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Jobs.Tests.Harness/Headless.Jobs.Tests.Harness.csproj" />
     </Folder>
     <Folder Name="/Kernel/">
@@ -422,6 +436,7 @@
         <Project Path="src\Headless.Hashing.Argon2\Headless.Hashing.Argon2.csproj" />
         <Project Path="src\Headless.NetTopologySuite\Headless.NetTopologySuite.csproj" />
         <Project Path="src\Headless.Testing.AspNetCore\Headless.Testing.AspNetCore.csproj" />
+        <Project Path="src\Headless.Testing.Database\Headless.Testing.Database.csproj" />
         <Project Path="src\Headless.Testing.Testcontainers\Headless.Testing.Testcontainers.csproj" />
         <Project Path="src\Headless.Testing\Headless.Testing.csproj" />
     </Folder>
@@ -445,8 +460,9 @@
         <Project Path="tests\Headless.Chaos.Tests.Harness\Headless.Chaos.Tests.Harness.csproj" />
         <Project Path="tests\Headless.Testing.AspNetCore.Tests.TestHost\Headless.Testing.AspNetCore.Tests.TestHost.csproj" />
         <Project Path="benchmarks\Headless.Testing.Benchmarks\Headless.Testing.Benchmarks.csproj" />
-        <Project Path="tests\Headless.Testing.AspNetCore.Tests.Integration\Headless.Testing.AspNetCore.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Testing.AspNetCore.Tests.Unit\Headless.Testing.AspNetCore.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Testing.Database.Tests.Integration\Headless.Testing.Database.Tests.Integration.csproj" />
+        <Project Path="tests\Headless.Testing.Database.Tests.Unit\Headless.Testing.Database.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Testing.Tests.Unit\Headless.Testing.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Testing.Testcontainers.Tests.Integration\Headless.Testing.Testcontainers.Tests.Integration.csproj" />
     </Folder>
@@ -583,6 +599,25 @@
         <Project Path="tests\Headless.EntityFramework.Testing.Tests.Unit\Headless.EntityFramework.Testing.Tests.Unit.csproj" />
         <Project Path="tests\Headless.EntityFramework.Tests.Integration\Headless.EntityFramework.Tests.Integration.csproj" />
         <Project Path="tests\Headless.EntityFramework.Tests.Unit\Headless.EntityFramework.Tests.Unit.csproj" />
+    </Folder>
+    <Folder Name="/Notifications/">
+        <Project Path="src\Headless.Notifications.Abstractions\Headless.Notifications.Abstractions.csproj" />
+        <Project Path="src\Headless.Notifications\Headless.Notifications.csproj" />
+        <Project Path="src\Headless.Notifications.InMemory\Headless.Notifications.InMemory.csproj" />
+        <Project Path="src\Headless.Notifications.PostgreSql\Headless.Notifications.PostgreSql.csproj" />
+        <Project Path="src\Headless.Notifications.SqlServer\Headless.Notifications.SqlServer.csproj" />
+        <Project Path="src\Headless.Notifications.AspNetCore\Headless.Notifications.AspNetCore.csproj" />
+        <Project Path="src\Headless.Notifications.Dashboard\Headless.Notifications.Dashboard.csproj" />
+        <Project Path="src\Headless.Notifications.Testing\Headless.Notifications.Testing.csproj" />
+    </Folder>
+    <Folder Name="/Notifications/Tests/">
+        <Project Path="tests\Headless.Notifications.Tests.Harness\Headless.Notifications.Tests.Harness.csproj" />
+        <Project Path="tests\Headless.Notifications.Tests.Unit\Headless.Notifications.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Notifications.InMemory.Tests.Unit\Headless.Notifications.InMemory.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Notifications.AspNetCore.Tests.Unit\Headless.Notifications.AspNetCore.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Notifications.Dashboard.Tests.Unit\Headless.Notifications.Dashboard.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Notifications.PostgreSql.Tests.Integration\Headless.Notifications.PostgreSql.Tests.Integration.csproj" />
+        <Project Path="tests\Headless.Notifications.SqlServer.Tests.Integration\Headless.Notifications.SqlServer.Tests.Integration.csproj" />
     </Folder>
     <Folder Name="/Payments/">
         <Project Path="src\Headless.Payments.Paymob\Headless.Payments.Paymob.csproj" />
@@ -730,6 +765,12 @@
         <Project Path="tests\Headless.Sms.VictoryLink.Tests.Unit\Headless.Sms.VictoryLink.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Sms.Vodafone.Tests.Unit\Headless.Sms.Vodafone.Tests.Unit.csproj" />
     </Folder>
+    <Folder Name="/ConfigurationSchema/">
+        <Project Path="src/Headless.ConfigurationSchema.Generator/Headless.ConfigurationSchema.Generator.csproj" />
+    </Folder>
+    <Folder Name="/ConfigurationSchema/Tests/">
+        <Project Path="tests/Headless.ConfigurationSchema.Generator.Tests.Unit/Headless.ConfigurationSchema.Generator.Tests.Unit.csproj" />
+    </Folder>
     <Folder Name="/Solution Items/">
         <File Path=".editorconfig" />
         <File Path=".gitattributes" />
@@ -740,6 +781,24 @@
         <File Path="global.json" />
         <File Path="nuget.config" />
         <File Path="README.md" />
+    </Folder>
+    <Folder Name="/Tabular/">
+        <Project Path="src/Headless.Tabular.Abstractions/Headless.Tabular.Abstractions.csproj" />
+        <Project Path="src/Headless.Tabular/Headless.Tabular.csproj" />
+        <Project Path="src/Headless.Tabular.Imports.Abstractions/Headless.Tabular.Imports.Abstractions.csproj" />
+        <Project Path="src/Headless.Tabular.Imports/Headless.Tabular.Imports.csproj" />
+        <Project Path="src/Headless.Tabular.Imports.Sql/Headless.Tabular.Imports.Sql.csproj" />
+        <Project Path="src/Headless.Tabular.Imports.InMemory/Headless.Tabular.Imports.InMemory.csproj" />
+        <Project Path="src/Headless.Tabular.Imports.PostgreSql/Headless.Tabular.Imports.PostgreSql.csproj" />
+        <Project Path="src/Headless.Tabular.Imports.SqlServer/Headless.Tabular.Imports.SqlServer.csproj" />
+    </Folder>
+    <Folder Name="/Tabular/Tests/">
+        <Project Path="tests/Headless.Tabular.Tests.Unit/Headless.Tabular.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Tabular.Imports.Tests.Harness/Headless.Tabular.Imports.Tests.Harness.csproj" />
+        <Project Path="tests/Headless.Tabular.Imports.Tests.Unit/Headless.Tabular.Imports.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Tabular.Imports.InMemory.Tests.Unit/Headless.Tabular.Imports.InMemory.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Tabular.Imports.PostgreSql.Tests.Integration/Headless.Tabular.Imports.PostgreSql.Tests.Integration.csproj" />
+        <Project Path="tests/Headless.Tabular.Imports.SqlServer.Tests.Integration/Headless.Tabular.Imports.SqlServer.Tests.Integration.csproj" />
     </Folder>
     <Folder Name="/UnitOfWork/">
         <Project Path="src/Headless.UnitOfWork.Abstractions/Headless.UnitOfWork.Abstractions.csproj" />

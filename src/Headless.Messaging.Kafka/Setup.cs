@@ -33,6 +33,21 @@ public static class SetupMessagingKafka
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
+        /// Registers Apache Kafka as the message transport, binding and validating
+        /// <see cref="KafkaMessagingOptions"/> from the <see cref="KafkaMessagingOptions.SectionPath"/>
+        /// (<c>Headless:Messaging:Kafka</c>) configuration section.
+        /// </summary>
+        /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
+        public MessagingSetupBuilder UseKafka()
+        {
+            return _RegisterKafka(setup, static services =>
+                services.Configure<KafkaMessagingOptions, KafkaMessagingOptionsValidator>(
+                    KafkaMessagingOptions.SectionPath
+                )
+            );
+        }
+
+        /// <summary>
         /// Registers Apache Kafka as the message transport, connecting to the given bootstrap servers.
         /// </summary>
         /// <param name="bootstrapServers">

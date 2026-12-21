@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Api;
 
@@ -25,8 +26,12 @@ namespace Headless.Api;
 /// </para>
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class HeaderTenantIdentifierSourceOptions
 {
+    /// <summary>The canonical configuration section path for header tenant identifier options (<c>Headless:Api:MultiTenancy:Header</c>).</summary>
+    public const string SectionPath = "Headless:Api:MultiTenancy:Header";
+
     /// <summary>
     /// The default header name: <c>X-Tenant</c>. Deliberately not <c>X-Tenant-Id</c> — the value is a
     /// public identifier the catalog canonicalizes, never a tenant id.

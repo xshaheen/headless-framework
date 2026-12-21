@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Messaging.Transport;
 using StackExchange.Redis;
 
@@ -13,8 +14,22 @@ namespace Headless.Messaging.Redis;
 /// When <see cref="Configuration"/> is <see langword="null"/> and no endpoints are specified,
 /// a post-configure step defaults the connection to <c>localhost</c> on the standard Redis port.
 /// </remarks>
+[ConfigurationSchema(
+    SectionPath,
+    ExclusionPaths = [
+        nameof(Configuration),
+        nameof(ConnectionMultiplexer),
+        nameof(CustomHeadersBuilder),
+        nameof(OnConsumeError),
+    ]
+)]
 public sealed class RedisMessagingOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Redis Streams messaging options (<c>Headless:Messaging:Redis</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:Redis";
+
     /// <summary>
     /// The native StackExchange.Redis connection options for a connection the transport opens and owns. Leave it
     /// <see langword="null"/> to share <see cref="ConnectionMultiplexer"/> or the <see cref="IConnectionMultiplexer"/>

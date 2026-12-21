@@ -18,6 +18,24 @@ public static class SetupAttemptLimiter
     extension(IServiceCollection services)
     {
         /// <summary>
+        /// Registers <see cref="IAttemptLimiter"/> and binds <see cref="AttemptLimiterOptions"/> from the canonical
+        /// <see cref="AttemptLimiterOptions.SectionPath"/> (<c>Headless:RateLimiting</c>) configuration section.
+        /// Options are validated at host startup.
+        /// </summary>
+        /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
+        /// <exception cref="OptionsValidationException">
+        /// Thrown at host startup when <see cref="AttemptLimiterOptions.SubjectKey"/> is missing or shorter than
+        /// <see cref="AttemptLimiterOptions.MinSubjectKeyBytes"/>.
+        /// </exception>
+        public IServiceCollection AddAttemptLimiter()
+        {
+            services.Configure<AttemptLimiterOptions, AttemptLimiterOptionsValidator>(
+                AttemptLimiterOptions.SectionPath
+            );
+            return services._AddAttemptLimiterCore();
+        }
+
+        /// <summary>
         /// Registers <see cref="IAttemptLimiter"/> and binds <see cref="AttemptLimiterOptions"/> from the supplied
         /// configuration section. Options are validated at host startup.
         /// </summary>

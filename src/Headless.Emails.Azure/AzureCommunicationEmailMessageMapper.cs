@@ -34,15 +34,34 @@ internal static class AzureCommunicationEmailMessageMapper
         // ACS senderAddress is a bare string; the sender's display name is not carried.
         var message = new EmailMessage(request.From.EmailAddress, recipients, content);
 
+        foreach (var replyTo in request.ReplyTo)
+        {
+            message.ReplyTo.Add(_ToEmailAddress(replyTo));
+        }
+
+        foreach (var (name, value) in request.Headers)
+        {
+            message.Headers[name] = value;
+        }
+
         foreach (var attachment in request.Attachments)
         {
-            message.Attachments.Add(
-                new EmailAttachment(
-                    attachment.Name,
-                    EmailAttachmentContentType.Resolve(attachment.Name),
-                    BinaryData.FromBytes(attachment.File)
-                )
+            var contentType = attachment.ContentType is { Length: > 0 } explicitType
+                ? explicitType
+                : EmailAttachmentContentType.Resolve(attachment.Name);
+
+            var emailAttachment = new EmailAttachment(
+                attachment.Name,
+                contentType,
+                BinaryData.FromBytes(attachment.File)
             );
+
+            if (EmailAttachmentContentId.Normalize(attachment.ContentId) is { } contentId)
+            {
+                emailAttachment.ContentId = contentId;
+            }
+
+            message.Attachments.Add(emailAttachment);
         }
 
         return message;

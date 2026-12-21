@@ -198,6 +198,50 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
     }
 
     [Fact]
+    public async Task should_deserialize_depends_on_and_is_security_critical_for_root_and_child_permissions()
+    {
+        // given
+        var groupRecord = _CreateGroupRecord("Orders");
+        var parentRecord = new PermissionDefinitionRecord(
+            Guid.NewGuid(),
+            "Orders",
+            "Orders.View",
+            parentName: null,
+            displayName: "View Orders",
+            isEnabled: true
+        );
+        var childRecord = new PermissionDefinitionRecord(
+            Guid.NewGuid(),
+            "Orders",
+            "Orders.Refund",
+            parentName: "Orders.View",
+            displayName: "Refund Orders",
+            isEnabled: true,
+            providers: null,
+            isSecurityCritical: true,
+            dependsOn: """["Orders.View","Payments.View"]"""
+        );
+
+        _SetupCacheForNewStamp();
+        _repository.GetGroupsListAsync(AbortToken).Returns([groupRecord]);
+        _repository.GetPermissionsListAsync(AbortToken).Returns([parentRecord, childRecord]);
+
+        // when
+        var parent = await _sut.GetOrDefaultAsync("Orders.View", AbortToken);
+        var child = await _sut.GetOrDefaultAsync("Orders.Refund", AbortToken);
+
+        // then
+        parent.Should().NotBeNull();
+        parent!.IsSecurityCritical.Should().BeFalse();
+        parent.DependsOn.Should().BeEmpty();
+
+        child.Should().NotBeNull();
+        child!.Parent.Should().BeSameAs(parent);
+        child.IsSecurityCritical.Should().BeTrue();
+        child.DependsOn.Should().Equal("Orders.View", "Payments.View");
+    }
+
+    [Fact]
     public async Task should_handle_empty_database()
     {
         // given
@@ -312,6 +356,62 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
                 Arg.Any<CancellationToken>()
             );
         _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_update_stored_record_when_only_advisory_metadata_changes()
+    {
+        // given — the DB holds the permission with default metadata; static code adds DependsOn and IsSecurityCritical
+        var lease = Substitute.For<IDistributedLease>();
+        _distributedLockProvider
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(lease);
+        _cache
+            .GetAsync<string>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new CacheValue<string>(null, false));
+        _staticStore.GetGroupsAsync(Arg.Any<CancellationToken>()).Returns([]);
+
+        var storedGroup = _CreateGroupRecord("Orders");
+        var storedPermission = _CreatePermissionRecord("Orders.Refund", "Orders");
+        var declaredGroup = _CreateGroupRecord("Orders");
+        var declaredPermission = new PermissionDefinitionRecord(
+            Guid.NewGuid(),
+            "Orders",
+            "Orders.Refund",
+            parentName: null,
+            displayName: "Orders.Refund",
+            isEnabled: true,
+            providers: null,
+            isSecurityCritical: true,
+            dependsOn: """["Orders.View"]"""
+        );
+
+        _serializer
+            .Serialize(Arg.Any<IReadOnlyCollection<PermissionGroupDefinition>>())
+            .Returns(([declaredGroup], (IReadOnlyCollection<PermissionDefinitionRecord>)[declaredPermission]));
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([storedGroup]);
+        _repository.GetPermissionsListAsync(Arg.Any<CancellationToken>()).Returns([storedPermission]);
+
+        // when
+        await _sut.SaveAsync(AbortToken);
+
+        // then — stored record is patched in place with the new advisory metadata and persisted as an update
+        await _repository
+            .Received(1)
+            .SaveAsync(
+                Arg.Is<List<PermissionGroupDefinitionRecord>>(static l => l.Count == 0),
+                Arg.Is<List<PermissionGroupDefinitionRecord>>(static l => l.Count == 0),
+                Arg.Is<List<PermissionGroupDefinitionRecord>>(static l => l.Count == 0),
+                Arg.Is<List<PermissionDefinitionRecord>>(static l => l.Count == 0),
+                Arg.Is<List<PermissionDefinitionRecord>>(l =>
+                    l.Count == 1
+                    && l[0].Id == storedPermission.Id
+                    && l[0].IsSecurityCritical
+                    && l[0].DependsOn == """["Orders.View"]"""
+                ),
+                Arg.Is<List<PermissionDefinitionRecord>>(static l => l.Count == 0),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     #endregion

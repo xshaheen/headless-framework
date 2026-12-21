@@ -29,13 +29,15 @@ builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<AppDbC
 
 Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an endpoint with the permission name as the policy name: `[Authorize("Orders.Edit")]`.
 
-**Verify:** `dotnet app.dll check` runs the startup validators and exits 1 with `check failed: …` when a prerequisite is missing (`MissingRequiredServiceException`) or the EF model lacks the permission entities. After the deployment runs `seed`, `dotnet app.dll seed verify` prints `Current` for `PermissionDefinitions`.
+**Verify:** `dotnet app.dll check` runs the startup validators and exits 1 with `check failed: …` when a prerequisite is missing (`MissingRequiredServiceException`), the EF model lacks the permission entities, or the static permission definitions contain a duplicate name, unknown `DependsOn` target, or dependency cycle. After the deployment runs `seed`, `dotnet app.dll seed verify` prints `Current` for `PermissionDefinitions`.
 
 ## Agent Rules
 
 - Inject `IPermissionManager` to read or write grants. Do not write your own permission checks.
 - Check one permission with `GetAsync(name, currentUser)` and read `result.IsGranted`, or call `IsGrantedAsync(currentUser, name)` for a `bool`. An undefined or disabled permission returns not granted. It does not throw.
 - Define permissions in an `IPermissionDefinitionProvider` with `context.AddGroup("Orders").AddChild("Orders.Edit")`. The method is `AddChild`. There is no `AddPermission`.
+- Treat `Parent` / `AddChild` as display and structural grouping only, and treat `DependsOn` and `IsSecurityCritical` as advisory metadata for role editors, audits, and tests. `IPermissionManager` evaluates each permission flat and independently: neither `Parent` nor `DependsOn` implies a grant, denies a child, or blocks `SetAsync`.
+- Declare advisory prerequisites with `AddDependency` or `AddDependencies` and mark high-risk permissions with `WithSecurityCritical()` (or `IsSecurityCritical = true`). Static definitions fail host startup and `dotnet app.dll check` if any `DependsOn` name is undefined or forms a cycle; multi-parent DAGs and diamonds are allowed.
 - Register each definition provider with `services.AddPermissionDefinitionProvider<T>()`.
 - Grant with `GrantToUserAsync` or `GrantToRoleAsync`. Deny explicitly with `RevokeFromUserAsync` or `RevokeFromRoleAsync`. Remove every record of a user or role with `DeleteAsync(providerName, providerKey)`, several subjects in one batch with `DeleteAsync(providerName, providerKeys)`, or every composite key sharing a literal prefix (such as `"{workspaceId}:"`) with `DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix)`.
 - Pass `PermissionGrantProviderNames.User` or `PermissionGrantProviderNames.Role` as `providerName`, not a string literal.
@@ -59,9 +61,13 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an 
 
 ### Permission Definitions and Groups
 
-A permission definition has a unique `Name`, an optional `DisplayName`, `IsEnabled` (a disabled permission is never granted), `Providers` (the grant providers that may read or write it; empty allows all), and an `ExtraProperties` bag for your own metadata.
+A permission definition has a unique `Name`, an optional `DisplayName`, `IsEnabled` (a disabled permission is never granted), `Providers` (the grant providers that may read or write it; empty allows all), advisory `DependsOn` prerequisite names, an advisory `IsSecurityCritical` flag (default `false`), and an `ExtraProperties` bag for your own metadata.
 
-Permissions form a tree. A group, created with `context.AddGroup(name, displayName)`, is the top-level container. `group.AddChild("Orders.View")` adds a root permission, and `permission.AddChild("Orders.View.Detail")` nests a child. You cannot construct a group or a definition directly.
+Groups and `AddChild` build a tree for display and structural grouping only. A group, created with `context.AddGroup(name, displayName)`, is the top-level container. `group.AddChild("Orders.View")` adds a root permission, and `permission.AddChild("Orders.View.Detail")` nests a child under `Parent`. You cannot construct a group or a definition directly.
+
+`IPermissionManager` evaluates every permission flat and independently. Nesting under `Parent` and declaring `DependsOn` never implicitly grant, deny, or reject a write in `IsGrantedAsync`, `GetAsync`, or `SetAsync`. A child granted without its parent or dependencies still resolves granted, and an explicitly `Prohibited` child stays prohibited even when its parent or dependencies are granted.
+
+Use `AddDependency`, `AddDependencies`, and `RemoveDependency` to record advisory workflow prerequisites for role editors and template-closure tests, and use `WithSecurityCritical()` (or `IsSecurityCritical = true`) to badge high-risk, PII, secret-bearing, or owner-equivalent permissions. When static definitions are built (at host startup, on `dotnet app.dll check`, or on first store access), `StaticPermissionDefinitionStore` throws `InvalidOperationException` if any `DependsOn` target is undefined or if the `DependsOn` graph contains a cycle (self-cycle or multi-hop). Multi-parent DAGs and diamond shapes are valid.
 
 ```csharp
 public sealed class OrderPermissionProvider : IPermissionDefinitionProvider
@@ -71,11 +77,14 @@ public sealed class OrderPermissionProvider : IPermissionDefinitionProvider
         var group = context.AddGroup("Orders", displayName: "Order Management");
 
         var view = group.AddChild("Orders.View");
-        view.AddChild("Orders.View.Detail"); // nested child
+        view.AddChild("Orders.View.Detail"); // display grouping only
 
-        group.AddChild("Orders.Create");
-        group.AddChild("Orders.Edit");
-        group.AddChild("Orders.Delete");
+        group.AddChild("Orders.Create").AddDependency("Orders.View");
+        group.AddChild("Orders.Edit").AddDependency("Orders.View");
+        group
+            .AddChild("Orders.Delete")
+            .AddDependencies("Orders.View", "Orders.Edit")
+            .WithSecurityCritical();
     }
 }
 ```
@@ -228,7 +237,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 
 ### Static vs. Dynamic Definition Store
 
-The static store builds the catalog once, on first use, from every registered `IPermissionDefinitionProvider`.
+The static store builds and validates the catalog once from every registered `IPermissionDefinitionProvider`. A zero-I/O startup validator runs it during host startup and `dotnet app.dll check`, failing fast on duplicate names, unknown `DependsOn` targets, or dependency cycles.
 
 The dynamic store reads definitions from the database. It is off by default (`IsDynamicPermissionStoreEnabled = false`). Turn it on only when definitions must change at runtime without a redeploy. It caches definitions in process for `DynamicDefinitionsMemoryCacheExpiration` (default 30 seconds), then checks a distributed stamp that other instances bump.
 
@@ -276,7 +285,7 @@ dotnet add package Headless.Permissions.Abstractions
 - `PermissionManagerExtensions`: `IsGrantedAsync` (one name returns `bool`, several return `MultiplePermissionGrantResult`), `GrantToUserAsync`, `RevokeFromUserAsync`, `SetToUserAsync`, `GrantToRoleAsync`, `RevokeFromRoleAsync`, `SetToRoleAsync`, `UnsetForUserAsync`, and `UnsetForRoleAsync` (each accepts a single name or an `IReadOnlyCollection<string>` batch).
 - `unit.Permissions`: the unit-bound writer. See [Writing grants inside a unit of work](#writing-grants-inside-a-unit-of-work).
 - `IPermissionDefinitionProvider` and `IPermissionDefinitionContext`: `AddGroup(name, displayName)`, `GetGroup`, `GetGroupOrDefault`, `RemoveGroup`, and `GetPermissionOrDefault`. Create groups only through `AddGroup`.
-- `PermissionGroupDefinition` and `PermissionDefinition`: both have `AddChild`. A definition also has `RemoveChild(name)` and `Providers`.
+- `PermissionGroupDefinition` and `PermissionDefinition`: both have `AddChild`. A definition also has `RemoveChild(name)`, `Providers`, `DependsOn` (`AddDependency`, `AddDependencies`, `RemoveDependency`), and `IsSecurityCritical` (`WithSecurityCritical`).
 - `IPermissionDefinitionManager`: `FindAsync`, `GetPermissionsAsync`, and `GetGroupsAsync`.
 - `GrantedPermissionResult`: `Name`, `IsGranted`, and `Providers` (each a `GrantPermissionProvider` with `Name` and the `Keys`, user id or role names, that granted it).
 - `MultiplePermissionGrantResult`: `Grants` (name to granted), an indexer by name, `AllGranted`, and `AllProhibited`.
@@ -500,7 +509,7 @@ builder.Services.AddHeadlessPermissions(setup =>
 
 #### PermissionsStorageOptions
 
-Configure schema and table names with `setup.ConfigureStorage(...)`, or bind the `Headless:Permissions:Storage` section with its `IConfiguration` overload:
+Configure schema and table names with `setup.ConfigureStorage()` (binding `Headless:Permissions:Storage`), `setup.ConfigureStorage(...)`, or its `IConfiguration` overload. Bind `PermissionManagementOptions` from `Headless:Permissions` with `setup.ConfigureManagement()` or `setup.ConfigureManagement(IConfiguration)`:
 
 ```csharp
 builder.Services.AddHeadlessPermissions(setup =>
@@ -672,9 +681,9 @@ builder.Services.AddHeadlessPermissions(setup =>
 });
 ```
 
-`UsePostgreSql` takes a connection string, an `IConfiguration` section, an `Action<PostgreSqlPermissionsOptions>`, an `Action<PostgreSqlPermissionsOptions, IServiceProvider>`, or nothing. With no argument it uses the connection from `AddPostgreSqlSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
+`UsePostgreSql` takes a connection string, an `IConfiguration` section, an `Action<PostgreSqlPermissionsOptions>`, an `Action<PostgreSqlPermissionsOptions, IServiceProvider>`, or nothing. With no argument it binds `Headless:Permissions:Storage:PostgreSql` when present and falls back to the connection from `AddPostgreSqlSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
 
-Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies the steps `Permissions/1` (tables) and `Permissions/2` (indexes) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
+Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies steps `Permissions/1` (tables), `Permissions/2` (indexes), `Permissions/3` (tenant-led grant index), and `Permissions/4` (advisory metadata columns on definitions) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
 
 **Verify:** `dotnet app.dll resources verify` reports `Ok` for the schema resource ([Resource provisioning](utilities.md#resource-provisioning)).
 
@@ -727,9 +736,9 @@ builder.Services.AddHeadlessPermissions(setup =>
 });
 ```
 
-`UseSqlServer` takes a connection string, an `IConfiguration` section, an `Action<SqlServerPermissionsOptions>`, an `Action<SqlServerPermissionsOptions, IServiceProvider>`, or nothing. With no argument it uses the connection from `AddSqlServerSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
+`UseSqlServer` takes a connection string, an `IConfiguration` section, an `Action<SqlServerPermissionsOptions>`, an `Action<SqlServerPermissionsOptions, IServiceProvider>`, or nothing. With no argument it binds `Headless:Permissions:Storage:SqlServer` when present and falls back to the connection from `AddSqlServerSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
 
-Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies one step, `Permissions/1`, with the tables, indexes, and table types, through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies it and fails, naming `resources provision`, when it is missing.
+Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies steps `Permissions/1` (tables and indexes), `Permissions/2` (ordinal tenant collation), `Permissions/3` (tenant-led grant index), and `Permissions/4` (advisory metadata columns on definitions) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
 
 **Verify:** `dotnet app.dll resources verify` reports `Ok` for the schema resource ([Resource provisioning](utilities.md#resource-provisioning)).
 

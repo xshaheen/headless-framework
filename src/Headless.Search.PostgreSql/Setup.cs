@@ -17,20 +17,25 @@ public static class SetupSearchPostgreSql
     extension(HeadlessSearchSetupBuilder setup)
     {
         /// <summary>
-        /// Configures PostgreSQL as the search provider using the connection registered by <c>AddPostgreSqlSql</c>, so
-        /// one connection string serves every feature that shares the database.
+        /// Configures PostgreSQL as the search provider, binding <see cref="PostgreSqlSearchOptions" /> from the
+        /// <see cref="PostgreSqlSearchOptions.SectionPath" /> (<c>Headless:Search:PostgreSql</c>) configuration
+        /// section when <see cref="IConfiguration" /> is registered in DI, and falling back to the shared connection
+        /// registered by <c>AddPostgreSqlSql</c> when <see cref="PostgreSqlSearchOptions.ConnectionString" /> is
+        /// left unset.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
-        /// Options resolution throws <see cref="InvalidOperationException"/> when <c>AddPostgreSqlSql</c> was not
-        /// called or registered another provider's connection. Chain <see cref="AddArabicSearch" /> or
+        /// When neither <c>Headless:Search:PostgreSql</c> nor <c>AddPostgreSqlSql</c> supplies a connection, options
+        /// resolution throws <see cref="InvalidOperationException"/> (when the section is absent) or
+        /// <see cref="OptionsValidationException"/> naming <c>Headless:Search:PostgreSql:ConnectionString</c> (when
+        /// the section is present without a connection string). Chain <see cref="AddArabicSearch" /> or
         /// <see cref="AddSearchFunction" /> to provision SQL normalization functions via <c>resources provision</c>.
         /// </remarks>
         public HeadlessSearchSetupBuilder UsePostgreSql()
         {
-            return setup.UsePostgreSql(
-                (options, services) => options.ConnectionString = services.GetPostgreSqlConnectionString()
-            );
+            setup.RegisterExtension(new PostgreSqlSearchOptionsExtension());
+
+            return setup;
         }
 
         /// <summary>Configures PostgreSQL as the search provider using <paramref name="connectionString" />.</summary>
@@ -124,6 +129,26 @@ public static class SetupSearchPostgreSql
         }
 
         /// <summary>
+        /// Registers the PostgreSQL <c>localized_text_v1(jsonb)</c> flatten function as a schema-runner contribution,
+        /// created by <c>resources provision</c> and verified at host start. Pair with
+        /// <c>HasLocalizedTextSearchKey</c>, <c>HasArabicSearchKey</c>, or <c>HasNormalizedSearchKey</c> over
+        /// <c>LocalizedText</c> columns in EF Core.
+        /// </summary>
+        /// <returns>The builder, to allow chaining.</returns>
+        public HeadlessSearchSetupBuilder AddLocalizedTextSearch()
+        {
+            setup.RegisterPostProviderAction(static services =>
+                services.AddHeadlessSchemaContribution(static sp =>
+                    PostgreSqlLocalizedTextSearchSchemaContribution.Create(
+                        sp.GetRequiredService<IOptions<PostgreSqlSearchOptions>>().Value
+                    )
+                )
+            );
+
+            return setup;
+        }
+
+        /// <summary>
         /// Registers a custom <see cref="SearchRuleSet" /> as an immutable PostgreSQL normalization function provisioned
         /// by <c>resources provision</c> and verified at host start.
         /// </summary>
@@ -166,9 +191,15 @@ public static class SetupSearchPostgreSql
 
     private sealed class PostgreSqlSearchOptionsExtension : ISearchProviderOptionsExtension
     {
+        private readonly bool _bindDefaultSection;
         private readonly IConfiguration? _configuration;
         private readonly Action<PostgreSqlSearchOptions>? _configure;
         private readonly Action<PostgreSqlSearchOptions, IServiceProvider>? _configureWithServices;
+
+        public PostgreSqlSearchOptionsExtension()
+        {
+            _bindDefaultSection = true;
+        }
 
         public PostgreSqlSearchOptionsExtension(IConfiguration configuration)
         {
@@ -187,7 +218,30 @@ public static class SetupSearchPostgreSql
 
         public void AddServices(IServiceCollection services)
         {
-            if (_configuration is not null)
+            if (_bindDefaultSection)
+            {
+                services
+                    .AddOptions<PostgreSqlSearchOptions, PostgreSqlSearchOptionsValidator>()
+                    .Configure<IServiceProvider>(
+                        static (options, sp) =>
+                        {
+                            var section = sp.GetService<IConfiguration>()
+                                ?.GetSection(PostgreSqlSearchOptions.SectionPath);
+                            section?.Bind(options);
+
+                            if (string.IsNullOrWhiteSpace(options.ConnectionString))
+                            {
+                                var hasSharedFactory = sp.GetService<ISqlConnectionFactory>() is not null;
+                                if (hasSharedFactory || section is null || !section.Exists())
+                                {
+                                    options.ConnectionString = sp.GetPostgreSqlConnectionString();
+                                }
+                            }
+                        }
+                    )
+                    .TrackConfigurationSection(PostgreSqlSearchOptions.SectionPath);
+            }
+            else if (_configuration is not null)
             {
                 services.Configure<PostgreSqlSearchOptions, PostgreSqlSearchOptionsValidator>(_configuration);
             }

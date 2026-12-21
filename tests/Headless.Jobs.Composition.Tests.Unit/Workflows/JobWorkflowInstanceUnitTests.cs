@@ -16,19 +16,45 @@ namespace Tests.Workflows;
 
 public sealed class JobWorkflowInstanceUnitTests : TestBase
 {
+    private sealed class NoArgStepJob : IJob
+    {
+        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+    }
+
     [Fact]
     public void named_sets_workflow_name_and_validates_contract_name()
     {
-        var workflow = JobWorkflow.Start(new OrderStep("a")).Named("order-fulfilment").Build();
+        var at = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        var workflow = JobWorkflow.Named("order-fulfilment").Start(new OrderStep("a")).Build();
         workflow.Name.Should().Be("order-fulfilment");
+
+        var timed = JobWorkflow.Named("timed-fulfilment").Start(new OrderStep("a"), at).Build();
+        timed.Name.Should().Be("timed-fulfilment");
+        timed.Root.ExecutionTime.Should().Be(at);
+
+        var noArg = JobWorkflow.Named("no-arg-flow").Start<NoArgStepJob>().Build();
+        noArg.Name.Should().Be("no-arg-flow");
+        noArg.Root.JobType.Should().Be<NoArgStepJob>();
+
+        var noArgTimed = JobWorkflow.Named("no-arg-timed").Start<NoArgStepJob>(at).Build();
+        noArgTimed.Name.Should().Be("no-arg-timed");
+        noArgTimed.Root.JobType.Should().Be<NoArgStepJob>();
+        noArgTimed.Root.ExecutionTime.Should().Be(at);
+
+        // String payloads never collide with workflow naming.
+        var stringPayload = JobWorkflow.Named("str-flow").Start("raw-payload").Build();
+        stringPayload.Name.Should().Be("str-flow");
+        stringPayload.Root.Payload.Should().Be("raw-payload");
 
         var unnamed = JobWorkflow.Start(new OrderStep("a")).Build();
         unnamed.Name.Should().BeNull();
 
-        var blank = () => JobWorkflow.Start(new OrderStep("a")).Named("   ");
+        var blank = () => JobWorkflow.Named("   ");
         blank.Should().Throw<ArgumentException>();
 
-        var padded = () => JobWorkflow.Start(new OrderStep("a")).Named(" padded");
+        var padded = () => JobWorkflow.Named(" padded");
         padded.Should().Throw<ArgumentException>();
     }
 
@@ -62,6 +88,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
     public async Task workflow_enqueue_rejects_mixed_tenants_before_writing()
     {
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddHeadlessJobs(jobs =>
@@ -185,6 +212,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
     public async Task decorated_time_job_manager_still_persists_workflow_instances_and_enforces_scope()
     {
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddHeadlessJobs(jobs =>
@@ -222,8 +250,8 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
 
             // Workflow enqueue, read, and cancel must still persist and manage the workflow instance.
             var valid = JobWorkflow
-                .Start(new OrderStep("r"), new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero))
                 .Named("decorated-wf")
+                .Start(new OrderStep("r"), new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero))
                 .Build();
             var wfId = await scheduler.EnqueueAsync(valid, AbortToken);
 
@@ -244,6 +272,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
     public async Task schedule_middleware_cannot_inject_reserved_workflow_completion_function_or_workflow_id()
     {
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddTransient<InjectCompletionFunctionMiddleware>();
@@ -283,6 +312,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
     {
         var observer = new RecordingStateObserver();
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton<IJobStateObserver>(observer);
@@ -381,6 +411,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
     {
         var observer = new RecordingStateObserver();
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton<IJobStateObserver>(observer);
@@ -508,6 +539,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
         var observer = new RecordingStateObserver();
         var exhaustedCallbackInvoked = false;
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton<IJobStateObserver>(observer);

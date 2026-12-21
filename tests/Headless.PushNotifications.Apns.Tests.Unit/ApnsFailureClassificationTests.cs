@@ -98,6 +98,20 @@ public sealed class ApnsFailureClassificationTests : TestBase
 
         // then
         result.FailureKind.Should().Be(kind);
+        result
+            .Response.FailureKind.Should()
+            .Be(
+                kind switch
+                {
+                    ApnsFailureKind.DeviceTokenInvalid => PushFailureKind.InvalidToken,
+                    ApnsFailureKind.Authentication => PushFailureKind.AuthFailure,
+                    ApnsFailureKind.Configuration => PushFailureKind.Configuration,
+                    ApnsFailureKind.Payload => PushFailureKind.InvalidPayload,
+                    ApnsFailureKind.Throttled => PushFailureKind.RateLimited,
+                    ApnsFailureKind.ServerError or ApnsFailureKind.Transport => PushFailureKind.Transient,
+                    _ => PushFailureKind.Unknown,
+                }
+            );
         result.StatusCode.Should().Be((HttpStatusCode)status);
         result.Reason.Should().Be(reason);
     }
@@ -285,6 +299,7 @@ public sealed class ApnsFailureClassificationTests : TestBase
         // then
         result.Response.IsUnregistered().Should().BeTrue();
         result.Response.FailureError.Should().BeNull();
+        result.Response.FailureKind.Should().Be(PushFailureKind.InvalidToken);
         result.FailureKind.Should().Be(ApnsFailureKind.DeviceTokenInvalid);
     }
 

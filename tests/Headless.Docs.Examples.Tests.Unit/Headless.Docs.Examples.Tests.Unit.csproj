@@ -31,6 +31,7 @@
     <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework\Headless.Jobs.EntityFramework.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework.PostgreSql\Headless.Jobs.EntityFramework.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework.SqlServer\Headless.Jobs.EntityFramework.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Jobs.Testing\Headless.Jobs.Testing.csproj" />
     <ProjectReference Include="..\..\src\Headless.Leases.Dashboard\Headless.Leases.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Aws\Headless.Messaging.Aws.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.AzureServiceBus\Headless.Messaging.AzureServiceBus.csproj" />
@@ -55,6 +56,9 @@
     <ProjectReference Include="..\..\src\Headless.Messaging.Storage.SqlServer\Headless.Messaging.Storage.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Testing\Headless.Messaging.Testing.csproj" />
     <ProjectReference Include="..\..\src\Headless.MultiTenancy\Headless.MultiTenancy.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Notifications\Headless.Notifications.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Notifications.Dashboard\Headless.Notifications.Dashboard.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Notifications.PostgreSql\Headless.Notifications.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.RateLimiting.Dashboard\Headless.RateLimiting.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sequences.Dashboard\Headless.Sequences.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sequences.PostgreSql\Headless.Sequences.PostgreSql.csproj" />

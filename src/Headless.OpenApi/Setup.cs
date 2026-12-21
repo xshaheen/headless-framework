@@ -223,6 +223,7 @@ public static class SetupHeadlessOpenApi
         var fluentValidation = new FluentValidationSchemaTransformer();
         // Schema transformers each walk the whole schema tree in turn, so a later one sees the earlier ones' output.
         options.AddSchemaTransformer(new PrimitiveSchemaTransformer());
+        options.AddSchemaTransformer(new LocalizedTextSchemaTransformer());
         options.AddSchemaTransformer(_XmlComments);
         options.AddSchemaTransformer(new NumberSchemaTransformer());
         options.AddSchemaTransformer(fluentValidation);

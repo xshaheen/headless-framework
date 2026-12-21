@@ -48,9 +48,11 @@ public sealed class HeadlessEntitySaveEntryProcessor(
                 }
 
                 _TrySetConcurrencyStamp(entry);
+                HeadlessLocalizedSearchSync.SyncEntry(entry);
                 break;
             case EntityState.Modified:
                 _TrySetConcurrencyStamp(entry);
+                HeadlessLocalizedSearchSync.SyncEntry(entry);
                 break;
         }
     }

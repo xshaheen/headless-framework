@@ -78,6 +78,26 @@ public static class SetupApnsPushNotifications
 
     extension(HeadlessPushNotificationsSetupBuilder setup)
     {
+        /// <summary>
+        /// Selects APNs, binding and validating <see cref="ApnsOptions"/> from the
+        /// <see cref="ApnsOptions.SectionPath"/> (<c>Headless:PushNotifications:Apns</c>) configuration section.
+        /// </summary>
+        /// <returns>The same builder, for chaining.</returns>
+        public HeadlessPushNotificationsSetupBuilder UseApns()
+        {
+            setup.RegisterDefaultProvider(services =>
+                AddApnsCore(
+                    services,
+                    name: null,
+                    static (s, n) => s.Configure<ApnsOptions, ApnsOptionsValidator>(ApnsOptions.SectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return setup;
+        }
+
         /// <summary>Selects APNs, binding and validating <see cref="ApnsOptions"/> from configuration.</summary>
         /// <param name="configuration">Configuration section containing <see cref="ApnsOptions"/> values.</param>
         /// <param name="configureClient">
@@ -509,6 +529,30 @@ public static class SetupApnsPushNotificationsNamed
 {
     extension(HeadlessPushNotificationsInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses APNs for this named instance, binding and validating <see cref="ApnsOptions"/> from the
+        /// <c>Headless:PushNotifications:Apns:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder, for chaining.</returns>
+        public HeadlessPushNotificationsInstanceBuilder UseApns()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(ApnsOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+                SetupApnsPushNotifications.AddApnsCore(
+                    services,
+                    name,
+                    (s, n) => s.Configure<ApnsOptions, ApnsOptionsValidator>(sectionPath, n),
+                    configureClient: null,
+                    configureResilience: null
+                )
+            );
+
+            return instance;
+        }
+
         /// <summary>Uses APNs for this named instance, binding and validating <see cref="ApnsOptions"/> from configuration.</summary>
         /// <param name="configuration">Configuration section containing <see cref="ApnsOptions"/> values.</param>
         /// <param name="configureClient">

@@ -65,6 +65,7 @@ app.MapScalarOpenApi();
 | Kind | Transformer behavior |
 |---|---|
 | Schema | Headless primitives (`IPrimitive<T>`: `MoneyAmount`, `Month`, `AccountId`, `UserId`, and every generated primitive) become their underlying JSON type, inlined rather than published as components. A collection of them (`IReadOnlyList<UserId>`) gets that type as its `items`, which the native generator leaves out |
+| Schema | `LocalizedText` (`Headless.Primitives`) becomes a named `LocalizedText` object component with string `additionalProperties` (`{ "type": "object", "additionalProperties": { "type": "string" } }`), matching `LocalizedTextJsonConverter`. Collections (`IReadOnlyList<LocalizedText>`) and dictionaries (`Dictionary<string, LocalizedText>`) get that component as their `items` or `additionalProperties` |
 | Schema | Numbers become plain `integer` or `number`. The Headless web JSON options read numbers from strings, so the native generator writes `["integer", "string"]` plus a digits pattern. The string alternative and its pattern are removed, except where `JsonNumberHandling.WriteAsString` applies (property, declaring type, or options), because those numbers are written as strings |
 | Schema | FluentValidation rules become constraints (see below) |
 | Schema | Every non-nullable property joins the object's `required` set |
@@ -340,6 +341,8 @@ Their error responses come from the transformers like any other operation's, so 
 - The element of a collection (`IReadOnlyList<T>` items) is always published non-nullable by the native generator, whatever the argument.
 
 **Primitives are inlined.** A type that implements `IPrimitive<T>` serializes as its underlying value through its own converter, which the native generator cannot see through. Its schema becomes the underlying JSON type and format (`MoneyAmount` is `number`/`decimal`, `Month` is `integer`/`int32`, `AccountId` and `UserId` are `string`), nullable for `T?`, and it gets no component. A string primitive with `[StringLength(min, max)]` (`Headless.Generator.Primitives`) also gets `minLength` and `maxLength`, unless the attribute sets `validate: false`. A primitive that wraps another primitive (`Price : IPrimitive<Amount>`) takes the innermost value's type and format, and the tightest `[StringLength]` bounds across the chain, because a value must pass every primitive in it. Nothing else about a primitive reaches the document. Primitives from every assembly need no registration.
+
+**`LocalizedText` publishes as a string-map component.** `LocalizedText` (`Headless.Primitives`) serializes through `LocalizedTextJsonConverter` as a flat JSON object mapping BCP-47 culture tags to strings (`{"ar":"...","en":"..."}`) and does not implement `IPrimitive<T>`. Headless publishes its `LocalizedText` component with `"type": "object"` and `"additionalProperties": { "type": "string" }` (no `properties`), preserving its XML summary, nullable `oneOf: [$ref, null]` properties, and typed `items` / `additionalProperties` on collections and dictionaries of `LocalizedText`. When a custom `CreateSchemaReferenceId` returns `null` for `LocalizedText`, the object map is inlined instead (with `"type": ["object", "null"]` on nullable properties).
 
 **FluentValidation rules.** The type's `IValidator<T>` is resolved from the document-generation scope. Rules map to schema keywords as follows:
 

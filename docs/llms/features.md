@@ -42,7 +42,7 @@ builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbCont
 - Call `AddHeadlessFeatures(setup => ...)` once with one storage provider (`UseEntityFramework`, `UsePostgreSql`, or `UseSqlServer`). A second, different storage provider throws at startup. Calling `AddHeadlessFeatures` again with the same provider is safe.
 - Register `ICache`, `IDistributedLock`, `IGuidGenerator`, and `TimeProvider`. The start fails with `MissingRequiredServiceException` when the cache is missing. Registration order does not matter.
 - Use the hybrid cache (`UseHybrid`) in production. Every feature gate reads the value cache. On `UseRedis` alone, each feature check is one network round trip, and a second check of the same name in the same request repeats it. [Permissions](permissions.md#grant-store-and-caching) gives the round-trip count of a whole tenant-scoped request.
-- Tune options inside the `AddHeadlessFeatures` block: `setup.ConfigureManagement(...)` for `FeatureManagementOptions`, `setup.ConfigureStorage(...)` for schema and table names. `ConfigureStorage(IConfiguration)` binds the `Headless:Features:Storage` section. `services.Configure<FeatureManagementOptions>(...)` also works in any order.
+- Tune options inside the `AddHeadlessFeatures` block: `setup.ConfigureManagement(...)` for `FeatureManagementOptions` (parameterless `ConfigureManagement()` binds `Headless:Features`, plus `IConfiguration` and delegate overloads) and `setup.ConfigureStorage(...)` for schema and table names (parameterless `ConfigureStorage()` binds `Headless:Features:Storage`, plus `IConfiguration` and delegate overloads). `services.Configure<FeatureManagementOptions>(...)` also works in any order.
 - For EF storage, register a singleton `IDbContextFactory<TContext>` and call `modelBuilder.ConfigureHeadlessFeatures(this)` in `OnModelCreating`. `AddDbContextFactory`, `AddPooledDbContextFactory`, `AddHeadlessDbContext`, and `AddHeadlessDbContextPool` all register a singleton factory. A scoped or transient factory fails the start with `InvalidServiceLifetimeException`.
 - For PostgreSQL or SQL Server storage, run `resources provision` (or `deploy`) at deploy time. The host start never creates tables. It verifies them and fails when a step is missing. See [Resource provisioning](utilities.md#resource-provisioning).
 - Run the `seed` verb to save definitions to the database. Do not call `IDynamicFeatureDefinitionStore.SaveAsync` yourself. See [Definition seeding](#definition-seeding).
@@ -51,7 +51,7 @@ builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbCont
 - `SetAsync` with `forceToSet: false` (the default) stores nothing when the value equals what the next lower provider supplies. Pass `forceToSet: true` to persist the value anyway. `GrantAsync` and `RevokeAsync` always force.
 - To write several features atomically, call `SetAsync(values, providerName, providerKey)` with an `IReadOnlyDictionary<string, string?>`. See [Writing values](#writing-values).
 - For an edit form that must not overwrite another admin's save, read with `GetVersionedAsync(names, providerName, providerKey)` and save with `SetVersionedAsync(values, providerName, providerKey, version)`. A stale save throws `VersionMismatchException` (a subclass of `ConflictException`) with `g:feature_version_mismatch` (`FeatureErrors.Codes.FeatureVersionMismatch`, namespace `Headless.Features.Resources`). Over HTTP, the Headless API exception handler maps it to 412 `g:precondition_failed` when the endpoint accepted an `If-Match` tag, and to 409 `g:feature_version_mismatch` otherwise. See [Editing a group with optimistic concurrency](#editing-a-group-with-optimistic-concurrency).
-- `DeleteAsync(providerName, providerKey)` removes every value of one provider key, for example every override of a deleted tenant. It skips read-only providers.
+- `DeleteAsync(providerName, providerKey)` removes every value each writable provider stores for one provider key in a single batch (including values whose definition no longer exists), for example every override of a deleted tenant. It skips read-only providers.
 - `FeatureDefinition.Providers` limits which providers may hold a value. An empty list allows all. A write through another provider throws `ConflictException` with error code `g:feature_provider_not_allowed` (`FeatureErrors.Codes.FeatureProviderNotAllowed`), and reads ignore a value another provider holds. A feature limited to `Edition` cannot be overridden by a tenant value.
 - Gate HTTP endpoints with `[RequiresFeature("Name")]`, `.WithMetadata(new RequiresFeatureAttribute("Name"))`, or `.RequireAuthorization(policy => policy.RequireFeatures("Name"))`. A disabled feature returns 403 (401 for an anonymous caller). `IFeatureManager.EnsureEnabledAsync` in application code throws `ConflictException` instead, returned as 409. See [Gating HTTP endpoints](#gating-http-endpoints).
 - Never combine `[AllowAnonymous]` with a feature gate. `[AllowAnonymous]` skips all authorization, feature requirements included.
@@ -410,7 +410,7 @@ The validator rejects an empty lock key and a zero or negative expiry.
 
 #### FeaturesStorageOptions
 
-Set schema and table names through `setup.ConfigureStorage(...)`, or bind them from `Headless:Features:Storage`:
+Set schema and table names through `setup.ConfigureStorage(...)`, or bind them from `Headless:Features:Storage` with `setup.ConfigureStorage()` (or its `IConfiguration` overload). Bind `FeatureManagementOptions` from `Headless:Features` with `setup.ConfigureManagement()` (or its `IConfiguration` overload):
 
 ```csharp
 services.AddHeadlessFeatures(setup =>
@@ -483,9 +483,9 @@ Widen the column before, or with, the code that writes longer values. Narrowing 
 
 Implement `IFeatureValueReadProvider` (read-only) or `IFeatureValueProvider` (read-write) and register it with `services.AddFeatureValueProvider<T>()` (highest priority) or `services.AddFeatureValueProviderBelow<T, THigher>()` (directly below `THigher`), as [Resolution order](#resolution-order) describes. `AddFeatureValueProvider<T>()` is idempotent by type.
 
-- Implement `IFeatureValueReadProvider.GetAllAsync`. Every multi-name read (`GetAllAsync(featureNames)`, `GetAllAsync(providerName, …)`, multi-name `IsEnabledAsync` and `EnsureEnabledAsync`) asks each provider once with the whole batch through it. Without it, the provider's features disappear from bulk results.
-- `IFeatureValueProvider.SetAllAsync` defaults to one `SetAsync` or `ClearAsync` per entry. Override it when your source can apply a batch atomically.
-- To join a unit of work, override `GetOrDefaultEnlistedAsync` (defaults to the ordinary read), `SetAllEnlistedAsync`, and `DeleteAllEnlistedAsync` (both default to throwing `NotSupportedException`). A custom `IFeatureValueRecordRepository` likewise implements `GetListEnlistedAsync` and `SaveEnlistedAsync`.
+- Implement `IFeatureValueReadProvider.GetAllAsync`. Every multi-name read (`GetAllAsync(featureNames)`, `GetAllAsync(providerName, …)`, multi-name `IsEnabledAsync` and `EnsureEnabledAsync`, and batched fallback comparisons) asks each provider once with the whole batch through it. Without it, the provider's features disappear from bulk results.
+- `IFeatureValueProvider.SetAllAsync` defaults to one `SetAsync` or `ClearAsync` per entry; override it when your source can apply a batch atomically. Implement `IFeatureValueProvider.DeleteAllAsync` to delete every value stored under a provider key in one operation.
+- To join a unit of work, override `GetAllEnlistedAsync` (and `GetOrDefaultEnlistedAsync`, both defaulting to their ordinary reads), `SetAllEnlistedAsync`, and `DeleteAllEnlistedAsync` (both default to throwing `NotSupportedException`). A custom `IFeatureValueRecordRepository` likewise implements `GetListEnlistedAsync` and `SaveEnlistedAsync`.
 
 ### Client-visible features
 
@@ -647,7 +647,7 @@ builder.Services.AddHeadlessFeatures(setup =>
 });
 ```
 
-`UsePostgreSql()` with no argument uses the connection from `AddPostgreSqlSql`; see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features). The other overloads take a connection string, an `IConfiguration` section bound to `PostgreSqlFeaturesOptions`, an `Action<PostgreSqlFeaturesOptions>`, or an `Action<PostgreSqlFeaturesOptions, IServiceProvider>`.
+`UsePostgreSql()` with no argument binds `Headless:Features:Storage:PostgreSql` when present and falls back to the connection from `AddPostgreSqlSql`; see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features). The other overloads take a connection string, an `IConfiguration` section bound to `PostgreSqlFeaturesOptions`, an `Action<PostgreSqlFeaturesOptions>`, or an `Action<PostgreSqlFeaturesOptions, IServiceProvider>`.
 
 **Verify:** `dotnet app.dll resources provision` creates the tables, and `dotnet app.dll resources verify` then succeeds. A host started before provisioning fails at startup because the schema step is missing.
 
@@ -704,7 +704,7 @@ builder.Services.AddHeadlessFeatures(setup =>
 });
 ```
 
-`UseSqlServer()` with no argument uses the connection from `AddSqlServerSql`; see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features). The other overloads take a connection string, an `IConfiguration` section bound to `SqlServerFeaturesOptions`, an `Action<SqlServerFeaturesOptions>`, or an `Action<SqlServerFeaturesOptions, IServiceProvider>`.
+`UseSqlServer()` with no argument binds `Headless:Features:Storage:SqlServer` when present and falls back to the connection from `AddSqlServerSql`; see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features). The other overloads take a connection string, an `IConfiguration` section bound to `SqlServerFeaturesOptions`, an `Action<SqlServerFeaturesOptions>`, or an `Action<SqlServerFeaturesOptions, IServiceProvider>`.
 
 **Verify:** `dotnet app.dll resources provision` creates the tables, and `dotnet app.dll resources verify` then succeeds. A host started before provisioning fails at startup because the schema step is missing.
 

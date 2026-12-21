@@ -82,6 +82,50 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(_cronOccurrences.TryGetValue(id, out var occurrence) ? _Summary(occurrence) : null);
     }
 
+    public Task<IReadOnlyDictionary<Guid, JobRunSummary>> GetJobRunsAsync(
+        JobRunKind kind,
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(ids);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (ids.Count == 0)
+        {
+            return Task.FromResult<IReadOnlyDictionary<Guid, JobRunSummary>>(new Dictionary<Guid, JobRunSummary>());
+        }
+
+        var result = new Dictionary<Guid, JobRunSummary>(ids.Count);
+
+        if (kind == JobRunKind.TimeJob)
+        {
+            foreach (var id in ids)
+            {
+                if (
+                    !result.ContainsKey(id)
+                    && _timeJobs.TryGetValue(id, out var job)
+                    && !JobContract.IsWorkflowCompletionFunction(job.Function)
+                )
+                {
+                    result[id] = _Summary(job);
+                }
+            }
+        }
+        else
+        {
+            foreach (var id in ids)
+            {
+                if (!result.ContainsKey(id) && _cronOccurrences.TryGetValue(id, out var occurrence))
+                {
+                    result[id] = _Summary(occurrence);
+                }
+            }
+        }
+
+        return Task.FromResult<IReadOnlyDictionary<Guid, JobRunSummary>>(result);
+    }
+
     public Task<CronJobOccurrenceEntity<TCronJob>?> GetCronJobOccurrenceByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default
@@ -238,21 +282,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         // Removes only the row the check read: a write since then swapped in another instance.
-        if (
-            !_TryRemoveSlotRow(
-                _cronOccurrences,
-                _cronOccurrenceSlotCandidates,
-                new KeyValuePair<Guid, CronJobOccurrenceEntity<TCronJob>>(occurrenceId, occurrence),
-                _IsSlotCandidate(occurrence)
-            )
-        )
-        {
-            return Task.FromResult(false);
-        }
-
-        _RemoveAttempts(_occurrenceAttempts, occurrenceId);
-
-        return Task.FromResult(true);
+        return Task.FromResult(
+            _TryRemoveOccurrence(new KeyValuePair<Guid, CronJobOccurrenceEntity<TCronJob>>(occurrenceId, occurrence))
+        );
     }
 
     public Task<bool> RemoveCancelRequestedTimeJobAsync(Guid jobId, CancellationToken cancellationToken = default)
@@ -314,18 +346,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult<int?>(null);
             }
 
-            lock (_cronJobIdIndexLock)
+            if (!_TryRemoveCronJobLocked(cronJobId, out var removed))
             {
-                if (!_TryRemoveCronJob(cronJobId))
-                {
-                    return Task.FromResult<int?>(null);
-                }
-
-                _cronJobIds.Remove(cronJobId);
+                return Task.FromResult<int?>(null);
             }
-
-            // The relational store cascades occurrences and their attempts; this store removes them itself.
-            var removed = occurrences.Count(occurrence => _TryRemoveOccurrence(occurrence.Id));
 
             return Task.FromResult<int?>(removed);
         }
@@ -647,6 +671,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             CausationId = job.CausationId,
             TraceParent = job.TraceParent,
             TenantId = job.TenantId,
+            Culture = job.Culture,
+            UICulture = job.UICulture,
             Description = job.Description,
             ParentId = job.ParentId,
             WorkflowId = job.WorkflowId,
@@ -689,6 +715,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             CausationId = occurrence.CausationId,
             TraceParent = occurrence.TraceParent,
             TenantId = occurrence.TenantId,
+            Culture = occurrence.Culture,
+            UICulture = occurrence.UICulture,
             CronJobId = occurrence.CronJobId,
         };
     }

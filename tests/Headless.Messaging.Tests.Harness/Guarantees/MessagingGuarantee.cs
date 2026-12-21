@@ -212,6 +212,12 @@ public static class MessagingGuarantees
             realSystem: false,
             "A transient storage outage during dispatch, retry, or inbox admission loses no row and spends no retry budget."
         ),
+        _Bound(
+            "MSG-RETRY-11",
+            GuaranteeArea.DispatchRetry,
+            realSystem: false,
+            "A publish the transport refuses for good ends Failed after one send, whatever the retry strategy says, fires OnTerminal once with PermanentFailure, and does not hold up the messages beside it."
+        ),
         // Leases and the storage clock
         _Bound(
             "MSG-LEASE-01",

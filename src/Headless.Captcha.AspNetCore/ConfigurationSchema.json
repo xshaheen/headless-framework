@@ -1,0 +1,62 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Captcha": {
+          "type": "object",
+          "properties": {
+            "AspNetCore": {
+              "type": "object",
+              "description": "Where the CAPTCHA filters read the client token from, how much they read, and which verifier an endpoint without its own provider name uses. Configure it with AddHeadlessCaptchaAspNetCore.",
+              "properties": {
+                "AllowFormToken": {
+                  "type": "boolean",
+                  "description": "Whether the filters read the token from an application/x-www-form-urlencoded body when the header is absent. Defaults to true. When false, the filters read no body at all, AllowMultipartFormToken included.",
+                  "default": true
+                },
+                "AllowMultipartFormToken": {
+                  "type": "boolean",
+                  "description": "Whether the filters also read the token from a multipart/form-data body. Defaults to false, because reading a multipart body buffers every uploaded file before the token is checked. Applies only when AllowFormToken is true, and uses the application's own form limits.",
+                  "default": false
+                },
+                "DefaultProviderName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The named provider an endpoint without its own provider name verifies against, resolved through GetVerifier. Defaults to null: the default (unkeyed) ICaptchaVerifier."
+                },
+                "FormFieldNames": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The form fields the filters read the token from, in order, when the header is absent. Left empty, it becomes [\"cf-turnstile-response\", \"g-recaptcha-response\"], the fields the Turnstile and reCAPTCHA widgets post."
+                },
+                "HeaderName": {
+                  "type": "string",
+                  "description": "The request header the filters read the token from first. Defaults to CaptchaAspNetCoreOptions.DefaultHeaderName.",
+                  "default": "X-Captcha-Token"
+                },
+                "MaxFormBodyBytes": {
+                  "type": "integer",
+                  "description": "The largest application/x-www-form-urlencoded body, in bytes, the filters read to find the token. Defaults to 64 KiB. A larger body is refused with 400Codes.InvalidCaptcha.",
+                  "default": 65536
+                },
+                "MaxTokenLength": {
+                  "type": "integer",
+                  "description": "The longest token, in characters, the filters send to the provider. Defaults to 4096. A longer token is refused with 400Codes.InvalidCaptcha without calling the provider.",
+                  "default": 4096
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

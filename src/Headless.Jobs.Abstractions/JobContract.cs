@@ -12,6 +12,9 @@ public static class JobContract
     /// <summary>Maximum schema-version length in UTF-16 code units.</summary>
     public const int VersionMaxLength = 100;
 
+    /// <summary>Maximum culture tag length in UTF-16 code units for <c>Culture</c> and <c>UICulture</c>.</summary>
+    public const int CultureMaxLength = 128;
+
     /// <summary>The initial payload schema version used when a contract does not declare another version.</summary>
     public const string InitialVersion = "1";
 

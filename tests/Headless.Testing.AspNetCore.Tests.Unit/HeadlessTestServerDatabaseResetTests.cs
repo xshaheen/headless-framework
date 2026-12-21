@@ -3,6 +3,7 @@
 using System.Data.Common;
 using System.Net.Sockets;
 using Headless.Testing.AspNetCore;
+using Headless.Testing.Database;
 using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
 
@@ -88,7 +89,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
                 connectionProviderCalls++;
                 return connectionProviderCalls == 1 ? connection : new SqliteConnection("Data Source=:memory:");
             };
-            opt.DbAdapter = Respawn.DbAdapter.Sqlite;
         });
 
         var callCount = 0;
@@ -123,7 +123,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
                 connectionProviderCalls++;
                 return connectionProviderCalls == 1 ? connection : new SqliteConnection("Data Source=:memory:");
             };
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
             options.AdditionalTransientExceptionFilter = exception => exception is InvalidOperationException;
         });
 
@@ -151,7 +150,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
         _server.ConfigureDatabaseReset(options =>
         {
             options.ConnectionProvider = _ => connection;
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
         });
 
         var callCount = 0;
@@ -185,7 +183,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
                 connections.Add(connection);
                 return connection;
             };
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
         });
 
         await _server.InitializeAsync();
@@ -242,7 +239,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
                 providerCalls++;
                 return connection;
             };
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
             options.RetryDelay = _ => TimeSpan.FromTicks(-1);
         });
         _server.ResetAction = (_, _, _) => throw new IOException();
@@ -263,7 +259,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
         _server.ConfigureDatabaseReset(options =>
         {
             options.ConnectionProvider = _ => connection;
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
             options.RetryDelay = _ =>
             {
                 cancellation.Cancel();
@@ -294,7 +289,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
         _server.ConfigureDatabaseReset(options =>
         {
             options.ConnectionProvider = _ => connection;
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
             options.MaxAttempts = 1;
         });
         var failure = new IOException();
@@ -326,7 +320,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
         _server.ConfigureDatabaseReset(options =>
         {
             options.ConnectionProvider = _ => new SqliteConnection(connectionString);
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
             if (maxAttempts.HasValue)
             {
                 options.MaxAttempts = maxAttempts.Value;
@@ -370,7 +363,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
         {
             options.ConnectionProvider = _ =>
                 ++providerCalls == 1 ? failedConnection : new SqliteConnection(connectionString);
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
         });
 
         await _server.InitializeAsync();
@@ -409,7 +401,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
                     2 => failedReplacement,
                     _ => new SqliteConnection(connectionString),
                 };
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
         });
         var resetCalls = 0;
         _server.ResetAction = (_, _, _) =>
@@ -448,7 +439,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
                 providerCalls++;
                 return new SqliteConnection(connectionString);
             };
-            options.DbAdapter = Respawn.DbAdapter.Sqlite;
             options.MaxAttempts = 4;
             options.RetryDelay = failedAttempt =>
             {
@@ -486,7 +476,6 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
         _server.ConfigureDatabaseReset(opt =>
         {
             opt.ConnectionProvider = _ => connection;
-            opt.DbAdapter = Respawn.DbAdapter.Sqlite;
         });
 
         var capturedToken = CancellationToken.None;

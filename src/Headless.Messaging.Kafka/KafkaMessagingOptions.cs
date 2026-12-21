@@ -2,14 +2,21 @@
 
 using Confluent.Kafka;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Messaging.Kafka;
 
 /// <summary>
 /// Configuration options for the Apache Kafka messaging transport.
 /// </summary>
+[ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(CustomHeadersBuilder)])]
 public sealed class KafkaMessagingOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Apache Kafka messaging options (<c>Headless:Messaging:Kafka</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:Kafka";
+
     /// <summary>
     /// Raw librdkafka configuration key/value pairs that are merged into the producer and
     /// consumer configuration before connecting. Topic-level parameters use the

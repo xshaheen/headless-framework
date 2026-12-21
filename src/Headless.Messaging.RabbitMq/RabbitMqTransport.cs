@@ -50,10 +50,11 @@ internal sealed class RabbitMqTransport(
                 $"The {message.Body.Length}-byte body of message '{message.Id}' exceeds the {_connectionChannelPool.MaxMessageBodySize}-byte limit a RabbitMQ consumer can receive (ConnectionFactory.MaxInboundMessageBodySize)."
             );
 
-            return OperateResult.Failed(new PublisherSentFailedException(description));
+            return BrokerFailures.MessageTooLarge(description);
         }
 
         IChannel? channel = null;
+        var publishing = false;
         try
         {
             if (_lane == MessageLane.Queue)
@@ -91,6 +92,7 @@ internal sealed class RabbitMqTransport(
             // A Queue-lane message must reach its queue, so the broker returns one it cannot route instead of dropping
             // it, and with publisher confirms the client fails the publish. A Bus message with no subscribed identity
             // has nobody to reach, which is not a failure.
+            publishing = true;
             await channel
                 .BasicPublishAsync(
                     _exchange,
@@ -138,8 +140,23 @@ internal sealed class RabbitMqTransport(
                 Description = ex.Message,
             };
 
-            return IsBrokerUnreachable(ex)
-                ? OperateResult.BrokerUnreachable(wrapperEx, errors)
+            if (IsBrokerUnreachable(ex))
+            {
+                return OperateResult.BrokerUnreachable(wrapperEx, errors);
+            }
+
+            // Without publisher confirms a publish returns before the broker answers, so the channel close it causes
+            // can reach a later publish that rented the same channel. Only a close this send awaited belongs to this
+            // message: a queue declare is a round trip, and a confirmed publish waits for the broker.
+            var refusalIsThisMessages = !publishing || _connectionChannelPool.PublishConfirms;
+
+            if (publishing && refusalIsThisMessages && IsMessageRejected(ex))
+            {
+                return BrokerFailures.MessageRejected(ex.Message, ex, errors);
+            }
+
+            return refusalIsThisMessages && IsAccessDenied(ex)
+                ? OperateResult.Permanent(wrapperEx, errors)
                 : OperateResult.Failed(wrapperEx, errors);
         }
         finally
@@ -172,6 +189,25 @@ internal sealed class RabbitMqTransport(
         return exception is OperationInterruptedException { ShutdownReason: { } reason }
             && (reason.Initiator == ShutdownInitiator.Library || reason.ReplyCode == Constants.ConnectionForced);
     }
+
+    // The broker closes the channel with 406 PRECONDITION_FAILED when a published message breaks one of its rules, a
+    // body over max_message_size among them, so the same message fails every time. Only a close the publish itself
+    // caused counts: a queue declared with other arguments also answers 406, and that is topology a deploy fixes.
+    internal static bool IsMessageRejected(Exception exception) =>
+        exception
+            is OperationInterruptedException
+            {
+                ShutdownReason: { Initiator: ShutdownInitiator.Peer, ReplyCode: Constants.PreconditionFailed },
+            };
+
+    // 403 ACCESS_REFUSED: the user may not write to the exchange or configure the queue, which no resend fixes until an
+    // operator grants the permission. A missing exchange (404 NOT_FOUND) is not here: it may still be provisioned.
+    internal static bool IsAccessDenied(Exception exception) =>
+        exception
+            is OperationInterruptedException
+            {
+                ShutdownReason: { Initiator: ShutdownInitiator.Peer, ReplyCode: Constants.AccessRefused },
+            };
 }
 
 internal static partial class RabbitMqTransportLog

@@ -94,6 +94,15 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         return Store.GetJobRunAsync(id, cancellationToken);
     }
 
+    public Task<IReadOnlyDictionary<Guid, JobRunSummary>> GetRunsAsync(
+        JobRunKind kind,
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken
+    )
+    {
+        return Store.GetJobRunsAsync(kind, ids, cancellationToken);
+    }
+
     public async Task<IReadOnlyList<Guid>> GetChildIdsAsync(Guid timeJobId, CancellationToken cancellationToken)
     {
         var children = await GetChildrenAsync(timeJobId, cancellationToken).ConfigureAwait(false);
@@ -215,6 +224,40 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
     public async Task<CronJobEntity?> GetCronJobAsync(Guid id, CancellationToken cancellationToken)
     {
         return await Store.GetCronJobByIdAsync(id, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyDictionary<Guid, CronJobEntity>> GetCronJobsByIdsAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(ids);
+
+        if (ids.Count == 0)
+        {
+            return new Dictionary<Guid, CronJobEntity>();
+        }
+
+        Guid[] distinctIds = [.. ids.Distinct()];
+        var result = new Dictionary<Guid, CronJobEntity>(distinctIds.Length);
+
+        const int chunkSize = 500;
+        for (var offset = 0; offset < distinctIds.Length; offset += chunkSize)
+        {
+            var chunk =
+                offset == 0 && distinctIds.Length <= chunkSize
+                    ? distinctIds
+                    : distinctIds[offset..Math.Min(offset + chunkSize, distinctIds.Length)];
+
+            var rows = await Store.GetCronJobsAsync(x => chunk.Contains(x.Id), cancellationToken).ConfigureAwait(false);
+
+            foreach (var row in rows)
+            {
+                result[row.Id] = row;
+            }
+        }
+
+        return result;
     }
 
     public async Task<IReadOnlyList<CronJobEntity>> GetCronJobsAsync(CancellationToken cancellationToken)
@@ -477,6 +520,8 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             Retries = source.Retries,
             RetryIntervals = source.RetryIntervals?.ToArray(),
             TenantId = source.TenantId,
+            Culture = source.Culture,
+            UICulture = source.UICulture,
             OnNodeDeath = source.OnNodeDeath,
         };
 
@@ -576,6 +621,8 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
                 CausationId = claimed.CausationId,
                 TraceParent = claimed.TraceParent,
                 TenantId = claimed.TenantId,
+                Culture = claimed.Culture,
+                UICulture = claimed.UICulture,
                 JobId = claimed.Id,
                 Type = JobType.CronJobOccurrence,
                 Retries = claimed.CronJob.Retries,

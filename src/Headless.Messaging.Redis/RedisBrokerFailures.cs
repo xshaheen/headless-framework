@@ -26,4 +26,29 @@ internal static class RedisBrokerFailures
                         or RedisErrorKind.MasterDown,
                 }
         || BrokerFailures.IsConnectivity(exception);
+
+    /// <summary>
+    /// Whether the server refused the command for the connection's user (<c>NOPERM</c>, <c>NOAUTH</c>, or a wrong
+    /// password), which no resend fixes until an operator grants the permission. A body over the server's
+    /// <c>proto-max-bulk-len</c> is not classified: the server reports it only as free text.
+    /// </summary>
+    public static bool IsAccessDenied(Exception exception) =>
+        exception
+            is RedisServerException
+            {
+                Kind: RedisErrorKind.NoPermission or RedisErrorKind.NoAuth or RedisErrorKind.WrongPass,
+            };
+
+    /// <summary>Builds the result of a send that failed with <paramref name="exception"/>.</summary>
+    public static OperateResult SendFailed(Exception exception)
+    {
+        var failure = new PublisherSentFailedException(exception.Message, exception);
+
+        if (IsUnreachable(exception))
+        {
+            return OperateResult.BrokerUnreachable(failure);
+        }
+
+        return IsAccessDenied(exception) ? OperateResult.Permanent(failure) : OperateResult.Failed(failure);
+    }
 }

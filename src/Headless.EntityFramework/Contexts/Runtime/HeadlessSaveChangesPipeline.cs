@@ -798,6 +798,11 @@ internal sealed class HeadlessSaveChangesPipeline(
                 : _SnapshotEntries(context);
         saveContext.TrackedEntries = entries;
 
+        foreach (var entry in entries)
+        {
+            HeadlessLocalizedSearchSync.SyncEntry(entry);
+        }
+
         _ValidateFinalTenantWrites(saveContext, entries);
         auditEntries.Value = auditPersistence.CaptureEntries(entries, saveContext);
     }

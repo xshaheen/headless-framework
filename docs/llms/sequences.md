@@ -346,7 +346,7 @@ builder.Services.AddHeadlessSequences(setup => setup.UsePostgreSql(connectionStr
 // or: setup.UsePostgreSql(options => { options.ConnectionString = cs; options.Schema = "numbering"; });
 ```
 
-The parameterless overloads and the shared `headless` schema are described in [sql.md § Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features).
+The parameterless overloads (`UsePostgreSql()`, `UseSqlServer()`, `UseSqlite()`) bind `Headless:Sequences:{Provider}` (`PostgreSqlSequencesOptions.SectionPath`, `SqlServerSequencesOptions.SectionPath`, `SqliteSequencesOptions.SectionPath`) when present and fall back to the shared `Add*Sql` connection when `ConnectionString` is not set there; see [sql.md § Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features) and [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). Each relational sequences provider ships a generated `ConfigurationSchema.json` for `appsettings.json` completion.
 
 Gap-free units begin over a PostgreSQL connection or an EF `DbContext` (`AddUnitOfWork()` or the EF unit-of-work package).
 
@@ -384,7 +384,7 @@ builder.Services.AddHeadlessSequences(setup => setup.UseSqlServer(connectionStri
 // or reuse the connection from services.AddSqlServerSql(connectionString): setup.UseSqlServer();
 ```
 
-The parameterless overloads and the shared `headless` schema are described in [sql.md § Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features).
+The parameterless overloads (`UsePostgreSql()`, `UseSqlServer()`, `UseSqlite()`) bind `Headless:Sequences:{Provider}` (`PostgreSqlSequencesOptions.SectionPath`, `SqlServerSequencesOptions.SectionPath`, `SqliteSequencesOptions.SectionPath`) when present and fall back to the shared `Add*Sql` connection when `ConnectionString` is not set there; see [sql.md § Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features) and [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). Each relational sequences provider ships a generated `ConfigurationSchema.json` for `appsettings.json` completion.
 
 Gap-free units begin over a SQL Server connection or an EF `DbContext` (`AddUnitOfWork()` or the EF unit-of-work package).
 

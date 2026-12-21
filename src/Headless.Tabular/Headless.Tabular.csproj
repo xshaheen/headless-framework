@@ -1,0 +1,23 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Zero-database CSV and .xlsx format and workbook layer for Headless: guarded CsvHelper and Sylvan.Data.Excel readers, multi-sheet workbook reader, zero-dependency streaming .xlsx table and template workbook writers, inflated-byte zip-bomb protection, and stream exports.</Description>
+    <PackageTags>headless;tabular;csv;xlsx;excel;workbook;template;export;dotnet</PackageTags>
+    <RootNamespace>Headless.Tabular</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Tabular.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="CsvHelper" />
+    <PackageReference Include="FluentValidation" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+    <PackageReference Include="Sylvan.Data.Excel" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Tabular.Abstractions\Headless.Tabular.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

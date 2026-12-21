@@ -1,7 +1,7 @@
 # Headless Testing benchmarks
 
-Measures one `DatabaseReset.ResetAsync` on PostgreSQL, under Respawn's own adapter (`DbAdapter.Postgres`, a truncate
-of every table) and under `HeadlessDbAdapter.PostgresDirtyTables` (a truncate of the tables holding rows).
+Measures one `DatabaseReset.ResetAsync` on PostgreSQL across all three first-party `PostgreSqlResetStrategy` modes
+(`ReplicaDelete`, `DirtyTruncate`, and `OrderedDelete`).
 
 The schema has 150 tables, each with an identity primary key, a secondary index, and a text column; the last 100 each
 reference an earlier table. Before every reset the iteration setup writes one row into `DirtyTables` tables (0, 3, 30,
@@ -21,13 +21,14 @@ recognize.
 
 ## Results
 
-PostgreSQL 18.1 in a local container, .NET 10.0.15 on Arm64, `BENCH_JOB=medium` (2 launches, 15 iterations each):
+PostgreSQL 18.7 in a local container, .NET 10 on Arm64, 100-table schema (20 parents, 60 children, 18 leaves, 2 cycle
+tables, plus 2 preserved tables), 30 measured iterations per case after 5 warmups:
 
-| Dirty tables | `DbAdapter.Postgres` | `HeadlessDbAdapter.PostgresDirtyTables` |
-| ---: | ---: | ---: |
-| 0 | 58.1 ms | 2.5 ms |
-| 3 | 56.7 ms | 6.5 ms |
-| 30 | 54.3 ms | 35.6 ms |
-| 150 | 50.6 ms | 50.4 ms |
+| Dirty tables | Former Respawn `TRUNCATE ALL` | `ReplicaDelete` (default) | `DirtyTruncate` |
+| ---: | ---: | ---: | ---: |
+| 0 | 20.7 ms | 1.0 ms | 1.9 ms |
+| 3 | 20.8 ms | 1.9 ms | 3.4 ms |
+| 30 | 20.0 ms | 2.2 ms | 12.0 ms |
+| 100 | 19.4 ms | 2.2 ms | 20.1 ms |
 
 Each iteration is one reset, so BenchmarkDotNet's advice to raise an iteration above 100 ms does not apply.

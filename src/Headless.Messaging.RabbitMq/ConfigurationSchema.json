@@ -1,0 +1,186 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Messaging.RabbitMq.RabbitMqMessagingOptions": {
+      "type": "object",
+      "description": "Configuration options for the RabbitMQ messaging transport.",
+      "properties": {
+        "ChannelPoolSize": {
+          "type": "integer",
+          "description": "The most AMQP channels the publish pool holds and hands out at once. Defaults to 15. A publish rents a channel for its duration, so this also caps the publishes in flight on one connection: a publisher that waits on broker confirms under load raises it, a host that wants fewer channels on the broker lowers it.",
+          "default": 15
+        },
+        "ExchangeName": {
+          "type": "string",
+          "description": "The base exchange name used for lane-qualified exchanges. Defaults to RabbitMqMessagingOptions.DefaultExchangeName. When the messaging version is not \"v1\", the version suffix is appended before the lane suffix (for example \"messaging.default.router.v2.bus\").",
+          "default": "messaging.default.router"
+        },
+        "HostName": {
+          "type": "string",
+          "description": "The broker hostname to connect to. For cluster connectivity, supply a comma-separated list of hostnames (for example \"192.168.1.111,192.168.1.112\"). Defaults to \"localhost\".",
+          "default": "localhost"
+        },
+        "Password": {
+          "type": "string",
+          "description": "Password used to authenticate to the broker. Required — must be configured explicitly with no default value. The validator rejects \"guest\" for production safety."
+        },
+        "Port": {
+          "type": "integer",
+          "description": "The TCP port to connect on. Use -1 (default) to let the client choose the default AMQP port (5672) or the TLS port when TLS is configured.",
+          "default": -1
+        },
+        "PublishConfirms": {
+          "type": "boolean",
+          "description": "When true (default), enables publisher confirms on the AMQP channel so that a publish completes only after the broker acknowledges it, and fails when the broker negatively acknowledges it or returns an unroutable Queue-lane message. Turning it off trades those guarantees for lower publish latency: a publish then succeeds once the client has written it to the socket, even when the broker drops it.",
+          "default": true
+        },
+        "QueueArguments": {
+          "type": "object",
+          "description": "Optional AMQP x-arguments applied when queues are declared. These are passed as the x-arguments map in the AMQP 0-9-1 queue.declare method.",
+          "properties": {
+            "DeliveryLimit": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "description": "Sets the x-delivery-limit declaration argument: how many times a quorum queue redelivers a message that is returned to it before it drops the message, or dead-letters it when EnableDeadLettering is on. Only quorum queues honor it, so it requires QueueType\"quorum\". Defaults to null (the broker default is used)."
+            },
+            "EnableDeadLettering": {
+              "type": "boolean",
+              "description": "When true, every shared queue dead-letters to a direct exchange named {lane exchange}.dlx, and the transport declares a headless_dlq.{queue} queue that keeps what it receives. For long names the suffix is a stable hash of the live queue name. A malformed envelope the consumer rejects without requeue, a message the messaging core poisons on arrival, a message whose MessageTTL expires, and a message past DeliveryLimit then land there instead of being dropped. Defaults to false. Nothing in the framework consumes a dead-letter queue.",
+              "default": false
+            },
+            "MessageTTL": {
+              "type": "integer",
+              "description": "Sets the x-message-ttl declaration argument — the time in milliseconds before a message is discarded. Defaults to 864,000,000 ms (10 days). Every-instance queues do not use it: they hold per-process state and always discard a message after 60 seconds.",
+              "default": 864000000
+            },
+            "QueueMode": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Sets the x-queue-mode declaration argument. Use \"lazy\" to keep messages on disk and reduce memory pressure. Defaults to null (the broker default is used)."
+            },
+            "QueueType": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Sets the x-queue-type declaration argument. Use \"quorum\" for replicated, durable queues or \"stream\" for append-only log semantics. Defaults to null (the broker default \"classic\" is used)."
+            }
+          },
+          "additionalProperties": false
+        },
+        "UserName": {
+          "type": "string",
+          "description": "Username used to authenticate to the broker. Required — must be configured explicitly with no default value. The validator rejects \"guest\" for production safety."
+        },
+        "VirtualHost": {
+          "type": "string",
+          "description": "The RabbitMQ virtual host to access on this connection. Defaults to RabbitMqMessagingOptions.DefaultVHost (\"/\").",
+          "default": "/"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Messaging": {
+          "type": "object",
+          "properties": {
+            "RabbitMq": {
+              "type": "object",
+              "description": "Configuration options for the RabbitMQ messaging transport.",
+              "properties": {
+                "ChannelPoolSize": {
+                  "type": "integer",
+                  "description": "The most AMQP channels the publish pool holds and hands out at once. Defaults to 15. A publish rents a channel for its duration, so this also caps the publishes in flight on one connection: a publisher that waits on broker confirms under load raises it, a host that wants fewer channels on the broker lowers it.",
+                  "default": 15
+                },
+                "ExchangeName": {
+                  "type": "string",
+                  "description": "The base exchange name used for lane-qualified exchanges. Defaults to RabbitMqMessagingOptions.DefaultExchangeName. When the messaging version is not \"v1\", the version suffix is appended before the lane suffix (for example \"messaging.default.router.v2.bus\").",
+                  "default": "messaging.default.router"
+                },
+                "HostName": {
+                  "type": "string",
+                  "description": "The broker hostname to connect to. For cluster connectivity, supply a comma-separated list of hostnames (for example \"192.168.1.111,192.168.1.112\"). Defaults to \"localhost\".",
+                  "default": "localhost"
+                },
+                "Password": {
+                  "type": "string",
+                  "description": "Password used to authenticate to the broker. Required — must be configured explicitly with no default value. The validator rejects \"guest\" for production safety."
+                },
+                "Port": {
+                  "type": "integer",
+                  "description": "The TCP port to connect on. Use -1 (default) to let the client choose the default AMQP port (5672) or the TLS port when TLS is configured.",
+                  "default": -1
+                },
+                "PublishConfirms": {
+                  "type": "boolean",
+                  "description": "When true (default), enables publisher confirms on the AMQP channel so that a publish completes only after the broker acknowledges it, and fails when the broker negatively acknowledges it or returns an unroutable Queue-lane message. Turning it off trades those guarantees for lower publish latency: a publish then succeeds once the client has written it to the socket, even when the broker drops it.",
+                  "default": true
+                },
+                "QueueArguments": {
+                  "type": "object",
+                  "description": "Optional AMQP x-arguments applied when queues are declared. These are passed as the x-arguments map in the AMQP 0-9-1 queue.declare method.",
+                  "properties": {
+                    "DeliveryLimit": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "Sets the x-delivery-limit declaration argument: how many times a quorum queue redelivers a message that is returned to it before it drops the message, or dead-letters it when EnableDeadLettering is on. Only quorum queues honor it, so it requires QueueType\"quorum\". Defaults to null (the broker default is used)."
+                    },
+                    "EnableDeadLettering": {
+                      "type": "boolean",
+                      "description": "When true, every shared queue dead-letters to a direct exchange named {lane exchange}.dlx, and the transport declares a headless_dlq.{queue} queue that keeps what it receives. For long names the suffix is a stable hash of the live queue name. A malformed envelope the consumer rejects without requeue, a message the messaging core poisons on arrival, a message whose MessageTTL expires, and a message past DeliveryLimit then land there instead of being dropped. Defaults to false. Nothing in the framework consumes a dead-letter queue.",
+                      "default": false
+                    },
+                    "MessageTTL": {
+                      "type": "integer",
+                      "description": "Sets the x-message-ttl declaration argument — the time in milliseconds before a message is discarded. Defaults to 864,000,000 ms (10 days). Every-instance queues do not use it: they hold per-process state and always discard a message after 60 seconds.",
+                      "default": 864000000
+                    },
+                    "QueueMode": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Sets the x-queue-mode declaration argument. Use \"lazy\" to keep messages on disk and reduce memory pressure. Defaults to null (the broker default is used)."
+                    },
+                    "QueueType": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Sets the x-queue-type declaration argument. Use \"quorum\" for replicated, durable queues or \"stream\" for append-only log semantics. Defaults to null (the broker default \"classic\" is used)."
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "UserName": {
+                  "type": "string",
+                  "description": "Username used to authenticate to the broker. Required — must be configured explicitly with no default value. The validator rejects \"guest\" for production safety."
+                },
+                "VirtualHost": {
+                  "type": "string",
+                  "description": "The RabbitMQ virtual host to access on this connection. Defaults to RabbitMqMessagingOptions.DefaultVHost (\"/\").",
+                  "default": "/"
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Messaging.RabbitMq.RabbitMqMessagingOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

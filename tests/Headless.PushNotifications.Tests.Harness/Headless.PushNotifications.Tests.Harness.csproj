@@ -5,6 +5,9 @@
     <IsTestHarnessProject>true</IsTestHarnessProject>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="NJsonSchema" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.PushNotifications.Abstractions\Headless.PushNotifications.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>

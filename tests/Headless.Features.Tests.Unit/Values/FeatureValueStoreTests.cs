@@ -737,6 +737,53 @@ public sealed class FeatureValueStoreTests : TestBase
         _cache.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_delete_all_records_in_a_scope_in_one_batch_and_sync_cache()
+    {
+        // given
+        const string providerName = "Tenant";
+        const string providerKey = "tenant-123";
+        List<FeatureValueRecord> records =
+        [
+            new(Guid.NewGuid(), "Feature1", "true", providerName, providerKey),
+            new(Guid.NewGuid(), "Feature2", "false", providerName, providerKey),
+            new(Guid.NewGuid(), "Feature3", "10", providerName, providerKey),
+        ];
+
+        _repository.GetListAsync(providerName, providerKey, AbortToken).Returns(records);
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), providerName, providerKey, Arg.Any<CancellationToken>())
+            .Returns([]);
+
+        // when
+        var removed = await _sut.DeleteAsync(providerName, providerKey, AbortToken);
+
+        // then
+        removed.Should().BeEquivalentTo(["Feature1", "Feature2", "Feature3"]);
+        await _repository.Received(1).GetListAsync(providerName, providerKey, AbortToken);
+        await _repository.Received(1).DeleteAsync(records, AbortToken);
+        await _repository
+            .DidNotReceive()
+            .FindAllAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_return_empty_and_skip_delete_when_scope_has_no_records()
+    {
+        // given
+        _repository.GetListAsync("Tenant", "empty-tenant", AbortToken).Returns([]);
+
+        // when
+        var removed = await _sut.DeleteAsync("Tenant", "empty-tenant", AbortToken);
+
+        // then
+        removed.Should().BeEmpty();
+        await _repository
+            .DidNotReceive()
+            .DeleteAsync(Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(), Arg.Any<CancellationToken>());
+        _cache.ReceivedCalls().Should().BeEmpty();
+    }
+
     #endregion DeleteAsync
 
     #region Surrounding white space
@@ -756,6 +803,7 @@ public sealed class FeatureValueStoreTests : TestBase
         "set-all-names",
         "set-all-provider-key",
         "delete-provider-key",
+        "delete-scope-provider-key",
     ];
 
     [Theory]
@@ -787,6 +835,7 @@ public sealed class FeatureValueStoreTests : TestBase
                     AbortToken
                 ),
             "delete-provider-key" => async () => await _sut.DeleteAsync("Reports", "Tenant", "acme ", AbortToken),
+            "delete-scope-provider-key" => async () => await _sut.DeleteAsync("Tenant", "acme ", AbortToken),
             _ => throw new ArgumentOutOfRangeException(nameof(call), call, null),
         };
 

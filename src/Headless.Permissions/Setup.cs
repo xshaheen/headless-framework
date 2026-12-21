@@ -125,8 +125,6 @@ public static class SetupPermissions
             static name => new PermissionsStorageProviderRegistration(name)
         );
 
-        serviceCollection.Configure<PermissionsStorageOptions>(options => setup.StorageOptions.CopyTo(options));
-
         foreach (var extension in setup.Extensions)
         {
             extension.AddServices(serviceCollection);
@@ -181,6 +179,7 @@ public static class SetupPermissions
          */
         services.TryAddSingleton<IPermissionDefinitionSerializer, PermissionDefinitionSerializer>();
         services.TryAddSingleton<IStaticPermissionDefinitionStore, StaticPermissionDefinitionStore>();
+        services.AddStartupValidator<PermissionDefinitionsStartupValidator>();
         services.TryAddSingleton<IDynamicPermissionDefinitionStore>(static sp => new DynamicPermissionDefinitionStore(
             sp.GetRequiredService<IPermissionDefinitionRecordRepository>(),
             sp.GetRequiredService<IStaticPermissionDefinitionStore>(),

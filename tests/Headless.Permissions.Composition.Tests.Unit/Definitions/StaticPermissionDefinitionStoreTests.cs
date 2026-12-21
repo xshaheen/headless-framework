@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Permissions;
 using Headless.Testing.Tests;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -119,7 +121,155 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
 
     #endregion
 
+    #region Dependency Graph & Startup Validation
+
+    [Fact]
+    public async Task should_throw_when_permission_depends_on_unknown_permission()
+    {
+        // given
+        var sut = _CreateStoreForProvider(new UnknownDependencyPermissionProvider());
+
+        // when
+        var getAll = () => sut.GetAllPermissionsAsync(AbortToken);
+        var getGroups = () => sut.GetGroupsAsync(AbortToken);
+        var getOne = () => sut.GetOrDefaultPermissionAsync("Orders.Refund", AbortToken);
+
+        // then
+        await getAll
+            .Should()
+            .ThrowExactlyAsync<InvalidOperationException>()
+            .WithMessage("*Orders.Refund*Payments.Missing*");
+        await getGroups
+            .Should()
+            .ThrowExactlyAsync<InvalidOperationException>()
+            .WithMessage("*Orders.Refund*Payments.Missing*");
+        await getOne
+            .Should()
+            .ThrowExactlyAsync<InvalidOperationException>()
+            .WithMessage("*Orders.Refund*Payments.Missing*");
+    }
+
+    [Fact]
+    public async Task should_throw_when_permission_depends_on_itself()
+    {
+        // given
+        var sut = _CreateStoreForProvider(new SelfCyclePermissionProvider());
+
+        // when
+        var act = () => sut.GetAllPermissionsAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("*A -> A*");
+    }
+
+    [Fact]
+    public async Task should_throw_when_dependency_graph_contains_indirect_cycle()
+    {
+        // given — X -> A -> B -> C -> A (cycle omits the non-cycle prefix X)
+        var sut = _CreateStoreForProvider(new IndirectCyclePermissionProvider());
+
+        // when
+        var act = () => sut.GetAllPermissionsAsync(AbortToken);
+
+        // then
+        var exception = (await act.Should().ThrowExactlyAsync<InvalidOperationException>()).Which;
+        exception.Message.Should().Contain("A -> B -> C -> A");
+        exception.Message.Should().NotContain("X ->");
+    }
+
+    [Fact]
+    public async Task should_allow_diamond_and_multi_parent_dependency_dag()
+    {
+        // given — D -> [B, C], B -> [A], C -> [A], plus an independent child with multi-parent deps
+        var sut = _CreateStoreForProvider(new DiamondDagPermissionProvider());
+
+        // when
+        var permissions = await sut.GetAllPermissionsAsync(AbortToken);
+        var d = await sut.GetOrDefaultPermissionAsync("D", AbortToken);
+
+        // then
+        permissions.Should().HaveCount(4);
+        d.Should().NotBeNull();
+        d!.DependsOn.Should().Equal("B", "C");
+        d.IsSecurityCritical.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_throw_on_duplicate_permission_name_when_get_groups_is_called_first()
+    {
+        // given
+        var sut = _CreateStoreForProvider(new DuplicateNamePermissionProvider());
+
+        // when
+        var act = () => sut.GetGroupsAsync(AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowExactlyAsync<InvalidOperationException>()
+            .WithMessage("*Duplicate permission name: Orders.View*");
+    }
+
+    [Fact]
+    public async Task should_fail_startup_validator_when_static_dependency_graph_is_invalid()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddPermissionDefinitionProvider<IndirectCyclePermissionProvider>();
+        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<StartupValidatorDbContext>());
+        await using var provider = services.BuildServiceProvider();
+
+        var validator = provider
+            .GetServices<IHeadlessStartupValidator>()
+            .Single(static v => v is PermissionDefinitionsStartupValidator);
+
+        // when
+        var act = () => validator.ValidateAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("*A -> B -> C -> A*");
+    }
+
+    [Fact]
+    public async Task should_pass_startup_validator_when_static_dependency_graph_is_valid()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddPermissionDefinitionProvider<DiamondDagPermissionProvider>();
+        services.AddHeadlessPermissions(setup => setup.UseEntityFramework<StartupValidatorDbContext>());
+        await using var provider = services.BuildServiceProvider();
+
+        var validator = provider
+            .GetServices<IHeadlessStartupValidator>()
+            .Single(static v => v is PermissionDefinitionsStartupValidator);
+
+        // when
+        var act = () => validator.ValidateAsync(AbortToken);
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    #endregion
+
     #region Helpers
+
+    private static StaticPermissionDefinitionStore _CreateStoreForProvider<TProvider>(TProvider provider)
+        where TProvider : class, IPermissionDefinitionProvider
+    {
+        var serviceProvider = Substitute.For<IServiceProvider>();
+        serviceProvider.GetService(typeof(TProvider)).Returns(provider);
+
+        var scope = Substitute.For<IServiceScope>();
+        scope.ServiceProvider.Returns(serviceProvider);
+
+        var scopeFactory = Substitute.For<IServiceScopeFactory>();
+        scopeFactory.CreateScope().Returns(scope);
+
+        var providersOptions = new PermissionManagementProvidersOptions();
+        providersOptions.DefinitionProviders.Add<TProvider>();
+
+        return new StaticPermissionDefinitionStore(scopeFactory, Options.Create(providersOptions));
+    }
 
     private StaticPermissionDefinitionStore _CreateStoreWithProviders(params IPermissionDefinitionProvider[] providers)
     {
@@ -201,6 +351,61 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
             parent.AddChild("Child2");
         }
     }
+
+    private sealed class UnknownDependencyPermissionProvider : IPermissionDefinitionProvider
+    {
+        public void Define(IPermissionDefinitionContext context)
+        {
+            var group = context.AddGroup("Orders");
+            group.AddChild("Orders.Refund").AddDependency("Payments.Missing");
+        }
+    }
+
+    private sealed class SelfCyclePermissionProvider : IPermissionDefinitionProvider
+    {
+        public void Define(IPermissionDefinitionContext context)
+        {
+            var group = context.AddGroup("Cycle");
+            group.AddChild("A").AddDependency("A");
+        }
+    }
+
+    private sealed class IndirectCyclePermissionProvider : IPermissionDefinitionProvider
+    {
+        public void Define(IPermissionDefinitionContext context)
+        {
+            var group = context.AddGroup("Cycle");
+            group.AddChild("X").AddDependency("A");
+            group.AddChild("A").AddDependency("B");
+            group.AddChild("B").AddDependency("C");
+            group.AddChild("C").AddDependency("A");
+        }
+    }
+
+    private sealed class DiamondDagPermissionProvider : IPermissionDefinitionProvider
+    {
+        public void Define(IPermissionDefinitionContext context)
+        {
+            var group = context.AddGroup("Dag");
+            var a = group.AddChild("A");
+            a.AddChild("B").AddDependency("A");
+            group.AddChild("C").AddDependency("A");
+            group.AddChild("D").AddDependencies("B", "C").WithSecurityCritical();
+        }
+    }
+
+    private sealed class DuplicateNamePermissionProvider : IPermissionDefinitionProvider
+    {
+        public void Define(IPermissionDefinitionContext context)
+        {
+            var group = context.AddGroup("Orders");
+            group.AddChild("Orders.View");
+            group.AddChild("Orders.View");
+        }
+    }
+
+    private sealed class StartupValidatorDbContext(DbContextOptions<StartupValidatorDbContext> options)
+        : DbContext(options);
 
     #endregion
 }

@@ -21,6 +21,7 @@
     <ProjectReference Include="..\..\src\Headless.Cluster.Dashboard\Headless.Cluster.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Coordination.PostgreSql\Headless.Coordination.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.DevInbox.Dashboard\Headless.DevInbox.Dashboard.csproj" />
+    <ProjectReference Include="..\..\src\Headless.HtmlRendering\Headless.HtmlRendering.csproj" />
     <ProjectReference Include="..\..\src\Headless.Idempotency.Dashboard\Headless.Idempotency.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Idempotency.InMemory\Headless.Idempotency.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.Idempotency.PostgreSql\Headless.Idempotency.PostgreSql.csproj" />
@@ -35,6 +36,9 @@
     <ProjectReference Include="..\..\src\Headless.Messaging.Storage.InMemory\Headless.Messaging.Storage.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Storage.PostgreSql\Headless.Messaging.Storage.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.InMemory\Headless.Messaging.InMemory.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Notifications.Dashboard\Headless.Notifications.Dashboard.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Notifications.InMemory\Headless.Notifications.InMemory.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Notifications.PostgreSql\Headless.Notifications.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.RateLimiting.Dashboard\Headless.RateLimiting.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sequences.Dashboard\Headless.Sequences.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sequences.Sqlite\Headless.Sequences.Sqlite.csproj" />

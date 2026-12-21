@@ -83,10 +83,11 @@ internal sealed class CacheIdempotencyRecordStore(
 
     #region Read
 
-    public async ValueTask<IdempotencyRecordState> LockOrInsertAsync(
+    public async ValueTask<IdempotencyRecordState> LockOrAdmitAsync(
         IUnitOfWork unitOfWork,
         IdempotencyRecordKey key,
         IdempotencyFingerprint fingerprint,
+        TimeSpan leaseDuration,
         TimeSpan retention,
         CancellationToken cancellationToken = default
     )
@@ -102,24 +103,31 @@ internal sealed class CacheIdempotencyRecordStore(
             return _State(entry, now, inserted: false);
         }
 
-        // Nothing is written yet: an absent record is always admitted next, and that admission inserts it only if the
-        // key is still absent, so a concurrent insert makes it retry rather than overwrite.
-        var inserted = new CacheIdempotencyEntry(
+        // Absent key: draw a generation and insert the already-admitted entry via TryInsertAsync so a concurrent
+        // writer causes a conflict retry rather than an overwrite.
+        var generation = await _NextGenerationAsync(stored: null, cancellationToken).ConfigureAwait(false);
+        now = timeProvider.GetUtcNow();
+        var leaseExpiresAt = _Add(now, leaseDuration);
+        var retentionUntil = _Add(now, retention);
+
+        var admitted = new CacheIdempotencyEntry(
             IdempotencyRecordStatus.Pending,
             fingerprint.Algorithm,
             fingerprint.Hash.ToArray(),
-            Generation: null,
-            LeaseExpiresAt: null,
+            generation,
+            leaseExpiresAt,
             Result: null,
             ResultContract: null,
-            _Add(now, retention),
+            retentionUntil,
             RecoveryPoint: null,
             RecoveryState: null,
             RecoveryContract: null,
-            HighestGeneration: null
+            HighestGeneration: generation
         );
 
-        return _State(inserted, now, inserted: true);
+        await _SwapAsync(unit, key, expected: null, admitted, now, cancellationToken).ConfigureAwait(false);
+
+        return _State(admitted, now, inserted: true);
     }
 
     public async ValueTask<IdempotencyRecordState?> LockAsync(
@@ -173,7 +181,8 @@ internal sealed class CacheIdempotencyRecordStore(
             keep ? record!.RecoveryPoint : null,
             keep ? record!.RecoveryState : null,
             keep ? record!.RecoveryContract : null,
-            HighestGeneration: generation
+            HighestGeneration: generation,
+            keep ? record!.Tags : null
         );
 
         await _SwapAsync(unit, key, read, admitted, now, cancellationToken).ConfigureAwait(false);
@@ -193,13 +202,18 @@ internal sealed class CacheIdempotencyRecordStore(
     {
         Argument.IsNotNull(contract);
         var unit = _Owned(unitOfWork);
-        var read = unit.Read(key, "complete");
-        var record = _RequireGeneration(read, key, generation, "complete");
+        var (raw, record) = await _ReadAsync(key, cancellationToken).ConfigureAwait(false);
         var now = timeProvider.GetUtcNow();
+        var status = _Classify(record, now, generation);
+
+        if (status != IdempotentLeaseStatus.Current)
+        {
+            throw new StaleAdmissionException(key.ToKey(), generation, status);
+        }
 
         // The completing generation is kept, so a second completion by the same attempt finds its own completed record
         // and is refused instead of overwriting the stored result.
-        var completed = record with
+        var completed = record! with
         {
             Status = IdempotencyRecordStatus.Completed,
             LeaseExpiresAt = null,
@@ -211,7 +225,12 @@ internal sealed class CacheIdempotencyRecordStore(
             RecoveryContract = null,
         };
 
-        await _SwapAsync(unit, key, read, completed, now, cancellationToken).ConfigureAwait(false);
+        await _SwapAsync(unit, key, raw, completed, now, cancellationToken).ConfigureAwait(false);
+
+        if (completed.Tags is { Length: > 0 } tags)
+        {
+            await _IndexTagsAsync(key, tags, completed, now, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     public async ValueTask SetRecoveryPointAsync(
@@ -225,20 +244,26 @@ internal sealed class CacheIdempotencyRecordStore(
     )
     {
         var unit = _Owned(unitOfWork);
-        var read = unit.Read(key, "set the recovery point of");
-        var record = _RequireGeneration(read, key, generation, "set the recovery point of");
+        var (raw, record) = await _ReadAsync(key, cancellationToken).ConfigureAwait(false);
+        var now = timeProvider.GetUtcNow();
+        var status = _Classify(record, now, generation);
 
-        var recorded = record with
+        if (status != IdempotentLeaseStatus.Current)
+        {
+            throw new StaleAdmissionException(key.ToKey(), generation, status);
+        }
+
+        var recorded = record! with
         {
             RecoveryPoint = point,
             RecoveryState = state.ToArray(),
             RecoveryContract = contract,
         };
 
-        await _SwapAsync(unit, key, read, recorded, timeProvider.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+        await _SwapAsync(unit, key, raw, recorded, now, cancellationToken).ConfigureAwait(false);
     }
 
-    public async ValueTask ReleaseAsync(
+    public async ValueTask<IdempotentLeaseStatus> ReleaseAsync(
         IUnitOfWork unitOfWork,
         IdempotencyRecordKey key,
         long generation,
@@ -247,11 +272,16 @@ internal sealed class CacheIdempotencyRecordStore(
     )
     {
         var unit = _Owned(unitOfWork);
-        var read = unit.Read(key, "release");
-        var record = _RequireGeneration(read, key, generation, "release");
+        var (raw, record) = await _ReadAsync(key, cancellationToken).ConfigureAwait(false);
         var now = timeProvider.GetUtcNow();
+        var status = _Classify(record, now, generation);
 
-        var released = record with
+        if (status != IdempotentLeaseStatus.Current)
+        {
+            return status;
+        }
+
+        var released = record! with
         {
             Status = IdempotencyRecordStatus.Pending,
             Generation = null,
@@ -261,7 +291,9 @@ internal sealed class CacheIdempotencyRecordStore(
             RetentionUntil = _Extend(record.RetentionUntil, now, retention),
         };
 
-        await _SwapAsync(unit, key, read, released, now, cancellationToken).ConfigureAwait(false);
+        await _SwapAsync(unit, key, raw, released, now, cancellationToken).ConfigureAwait(false);
+
+        return IdempotentLeaseStatus.Released;
     }
 
     #endregion
@@ -420,6 +452,161 @@ internal sealed class CacheIdempotencyRecordStore(
 
     #endregion
 
+    #region Tags and result replacement
+
+    public async ValueTask AddTagsAsync(
+        IUnitOfWork unitOfWork,
+        IdempotencyRecordKey key,
+        long generation,
+        IReadOnlyList<string> tags,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(tags);
+        var unit = _Owned(unitOfWork);
+        var (raw, record) = await _ReadAsync(key, cancellationToken).ConfigureAwait(false);
+        var now = timeProvider.GetUtcNow();
+        var status = _Classify(record, now, generation);
+
+        if (status != IdempotentLeaseStatus.Current)
+        {
+            throw new StaleAdmissionException(key.ToKey(), generation, status);
+        }
+
+        var merged = new HashSet<string>(record!.Tags ?? [], StringComparer.Ordinal);
+        var added = false;
+
+        foreach (var tag in tags)
+        {
+            if (merged.Add(tag))
+            {
+                added = true;
+            }
+        }
+
+        var updated = added ? record with { Tags = [.. merged] } : record;
+
+        if (added)
+        {
+            await _SwapAsync(unit, key, raw, updated, now, cancellationToken).ConfigureAwait(false);
+        }
+
+        await _IndexTagsAsync(key, tags, updated, now, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async ValueTask<bool> ReplaceResultAsync(
+        IUnitOfWork unitOfWork,
+        IdempotencyRecordKey key,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(contract);
+        var unit = _Owned(unitOfWork);
+        var (raw, record) = await _ReadAsync(key, cancellationToken).ConfigureAwait(false);
+
+        if (
+            record is not { Status: IdempotencyRecordStatus.Completed }
+            || (
+                expectedContract is not null
+                && !string.Equals(record.ResultContract, expectedContract, StringComparison.Ordinal)
+            )
+        )
+        {
+            return false;
+        }
+
+        var updated = record with { Result = result.ToArray(), ResultContract = contract };
+        await _SwapAsync(unit, key, raw, updated, timeProvider.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+
+        return true;
+    }
+
+    public async ValueTask<int> ReplaceResultsByTagAsync(
+        IUnitOfWork unitOfWork,
+        string tenantId,
+        string tag,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(tenantId);
+        Argument.IsNotNull(tag);
+        Argument.IsNotNull(contract);
+        _ = _Owned(unitOfWork);
+
+        var tagKey = _TagKey(tenantId, tag);
+        var members = await cache.GetAllSetMembersAsync<string>(tagKey, cancellationToken).ConfigureAwait(false);
+
+        if (!members.HasValue || members.Value is null || members.Value.Count == 0)
+        {
+            return 0;
+        }
+
+        var replacementBytes = result.ToArray();
+        var replaced = 0;
+        List<string>? staleKeys = null;
+
+        foreach (var memberKey in members.Value)
+        {
+            var recordKey = new IdempotencyRecordKey(tenantId, memberKey);
+
+            for (var attempt = 1; ; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var (raw, record) = await _ReadAsync(recordKey, cancellationToken).ConfigureAwait(false);
+
+                if (record is null || !_HasTag(record, tag))
+                {
+                    // The record expired, was evicted, or was reset in place for a new operation; prune the stale index entry.
+                    (staleKeys ??= []).Add(memberKey);
+                    break;
+                }
+
+                if (
+                    record.Status != IdempotencyRecordStatus.Completed
+                    || (
+                        expectedContract is not null
+                        && !string.Equals(record.ResultContract, expectedContract, StringComparison.Ordinal)
+                    )
+                )
+                {
+                    break;
+                }
+
+                var updated = record with { Result = replacementBytes, ResultContract = contract };
+
+                if (
+                    await _TrySwapAsync(recordKey, raw, updated, timeProvider.GetUtcNow(), cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                {
+                    replaced++;
+                    break;
+                }
+
+                if (attempt >= _MaxRenewAttempts)
+                {
+                    throw new IdempotencyRecordConflictException(recordKey);
+                }
+            }
+        }
+
+        if (staleKeys is { Count: > 0 })
+        {
+            await cache.SetRemoveAsync(tagKey, staleKeys, expiration: null, cancellationToken).ConfigureAwait(false);
+        }
+
+        return replaced;
+    }
+
+    #endregion
+
     #region Helpers
 
     /// <summary>The cache key of <paramref name="key" />'s record.</summary>
@@ -436,6 +623,41 @@ internal sealed class CacheIdempotencyRecordStore(
     internal static string GenerationKey(string keyPrefix)
     {
         return keyPrefix + "generation";
+    }
+
+    /// <summary>The cache set key indexing records tagged with <paramref name="tag" /> in <paramref name="tenantId" />.</summary>
+    internal static string TagKey(string keyPrefix, string tenantId, string tag)
+    {
+        // Length-prefixed, so no tenant and tag can run together into another tag set's key.
+        return string.Create(CultureInfo.InvariantCulture, $"{keyPrefix}tag:{tenantId.Length}:{tenantId}{tag}");
+    }
+
+    private string _TagKey(string tenantId, string tag)
+    {
+        return TagKey(_keyPrefix, tenantId, tag);
+    }
+
+    private async ValueTask _IndexTagsAsync(
+        IdempotencyRecordKey key,
+        IEnumerable<string> tags,
+        CacheIdempotencyEntry record,
+        DateTimeOffset now,
+        CancellationToken cancellationToken
+    )
+    {
+        var lifetime = _Lifetime(record, now);
+
+        foreach (var tag in tags)
+        {
+            await cache
+                .SetAddAsync(_TagKey(key.TenantId, tag), [key.Key], lifetime, cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static bool _HasTag(CacheIdempotencyEntry record, string tag)
+    {
+        return record.Tags is { Length: > 0 } tags && Array.IndexOf(tags, tag) >= 0;
     }
 
     private string _RecordKey(IdempotencyRecordKey key)
@@ -601,22 +823,28 @@ internal sealed class CacheIdempotencyRecordStore(
         );
     }
 
-    private CacheIdempotencyEntry _RequireGeneration(
-        byte[]? read,
-        IdempotencyRecordKey key,
-        long generation,
-        string verb
-    )
+    private static IdempotentLeaseStatus _Classify(CacheIdempotencyEntry? record, DateTimeOffset now, long generation)
     {
-        var record = read is null ? null : CacheIdempotencyEntry.Deserialize(_RecordKey(key), read);
+        if (record is null)
+        {
+            return IdempotentLeaseStatus.Stale;
+        }
 
-        // The caller read the record in this unit and checked its generation, so reaching here means it skipped that.
-        return record is not null && record.Generation == generation
-            ? record
-            : throw new InvalidOperationException(
-                $"Could not {verb} the idempotency record '{key.Key}': it was not found at the expected generation "
-                    + "inside the unit that read it."
-            );
+        // Only the generation that released the record sees Released; an earlier superseded attempt is Stale, matching
+        // the relational and in-memory stores' RowLeaseRules semantics.
+        if (record is { Status: IdempotencyRecordStatus.Pending, Generation: null })
+        {
+            return record.HighestGeneration == generation
+                ? IdempotentLeaseStatus.Released
+                : IdempotentLeaseStatus.Stale;
+        }
+
+        return IdempotencyLeaseClassifier.Classify(
+            record.Status,
+            record.Generation,
+            record.LeaseExpiresAt > now,
+            generation
+        );
     }
 
     private static DateTimeOffset _Extend(DateTimeOffset current, DateTimeOffset now, TimeSpan retention)

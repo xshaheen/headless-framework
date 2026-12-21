@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 namespace Headless.Hosting;
@@ -11,8 +12,15 @@ namespace Headless.Hosting;
 /// <c>Headless:HealthChecks:{name}</c>; a check nobody configures keeps the defaults. Code wins over configuration.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class HeadlessHealthCheckOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for per-check health check options (<c>Headless:HealthChecks</c>).
+    /// Configure individual checks under <c>Headless:HealthChecks:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:HealthChecks";
+
     /// <summary>
     /// Whether the check is registered at all. <see langword="false" /> removes it from every health endpoint, for
     /// example <c>Headless:HealthChecks:cache-redis:Enabled = false</c> for a deployment that does not want its Redis

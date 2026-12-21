@@ -3,6 +3,7 @@
 using Azure.Core;
 using Azure.Messaging.ServiceBus;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Messaging.AzureServiceBus;
 
@@ -15,8 +16,18 @@ namespace Headless.Messaging.AzureServiceBus;
 /// universally required, and the validator enforces that exactly one authentication mode is configured.
 /// Mixing both authentication modes is not supported.
 /// </remarks>
+[ConfigurationSchema(
+    SectionPath,
+    ExclusionPaths = [nameof(ClientOptions), nameof(TokenCredential), nameof(CustomHeadersBuilder), nameof(SqlFilters)]
+)]
 public sealed class AzureServiceBusMessagingOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Azure Service Bus messaging options
+    /// (<c>Headless:Messaging:AzureServiceBus</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Messaging:AzureServiceBus";
+
     /// <summary>The default topic path used for messaging (<c>"messaging"</c>).</summary>
     public const string DefaultTopicPath = "messaging";
 

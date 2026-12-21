@@ -8,6 +8,7 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
@@ -45,5 +46,8 @@
       Link="JobsDependencies\SqlServer.json"
       CopyToOutputDirectory="PreserveNewest"
     />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\src\Headless.Jobs.Dashboard\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
   </ItemGroup>
 </Project>

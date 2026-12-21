@@ -132,6 +132,7 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
             });
 
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(5));

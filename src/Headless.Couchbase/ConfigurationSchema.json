@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Couchbase": {
+          "type": "object",
+          "description": "Resilience options for ICouchbaseManager operations. Controls the Polly retry pipeline (linear back-off with jitter plus an overall timeout) that guards every mutating manager operation.",
+          "properties": {
+            "MaxRetries": {
+              "type": "integer",
+              "description": "Gets or sets the maximum number of retries, in addition to the original attempt. Defaults to 3. Must be positive.",
+              "default": 3
+            },
+            "RetryDelay": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets the base delay between retries. The back-off is linear (each delay grows by this value) with jitter applied. Defaults to 500 milliseconds. Must not be negative.",
+              "default": "00:00:00.5000000"
+            },
+            "Timeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets the overall timeout applied around each manager operation, including all its retries. Defaults to 10 seconds. Must be greater than 10 milliseconds and less than 24 hours (Polly's timeout bounds).",
+              "default": "00:00:10"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

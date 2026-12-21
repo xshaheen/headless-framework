@@ -120,6 +120,44 @@ public sealed class NatsTransportTests : TestBase
             .And.Contain("resources provision");
     }
 
+    [Theory]
+    [InlineData(NatsTransport.JetStreamMessageTooLargeErrCode, true)]
+    [InlineData(10077, false)]
+    public async Task should_end_only_a_publish_the_stream_refused_as_too_large_for_good(int errCode, bool permanent)
+    {
+        // given - the stream answers the publish with an API error instead of a sequence
+        var connection = _CreateConnection(call =>
+            ValueTask.FromResult(
+                new NatsMsg<PubAckResponse>(
+                    call.ArgAt<string>(0),
+                    replyTo: null,
+                    size: 0,
+                    headers: null,
+                    data: new PubAckResponse
+                    {
+                        Error = new ApiError
+                        {
+                            Code = 400,
+                            ErrCode = errCode,
+                            Description = "refused",
+                        },
+                    },
+                    connection: null
+                )
+            )
+        );
+        _pool.GetConnection().Returns(connection);
+        await using var transport = new NatsTransport(_logger, _pool, _provisioner);
+
+        // when
+        var result = await transport.SendAsync(_CreateTransportMessage("msg-123", "orders.placed"), AbortToken);
+
+        // then
+        result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().Be(permanent);
+        result.IsBrokerUnreachable.Should().BeFalse();
+    }
+
     [Fact]
     public async Task should_return_failed_result_when_a_cancellation_the_caller_did_not_request_ends_the_publish()
     {

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Blobs.S3;
 
@@ -15,8 +16,16 @@ namespace Headless.Blobs.S3;
 /// <c>AWSOptions</c> when an endpoint needs a different combination.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class S3CompatibleBlobStorageOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for S3-compatible blob storage options
+    /// (<c>Headless:Blobs:S3Compatible</c>). Default registrations bind this section; named registrations bind
+    /// <c>Headless:Blobs:S3Compatible:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Blobs:S3Compatible";
+
     /// <summary>Absolute endpoint URL, for example <c>https://minio.internal:9000</c>. Required.</summary>
     public string ServiceUrl { get; set; } = string.Empty;
 

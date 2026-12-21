@@ -104,5 +104,27 @@ public sealed class MessagePublishOptionsBaseEqualityTests
         (system with { }).GetHashCode().Should().Be(system.GetHashCode());
     }
 
+    [Theory]
+    [InlineData("culture")]
+    [InlineData("uiCulture")]
+    public void should_include_culture_overrides_in_options_value_semantics(string field)
+    {
+        var baseline = new PublishOptions { Culture = "en-US", UICulture = "ar-EG" };
+        var changed = string.Equals(field, "culture", StringComparison.Ordinal)
+            ? baseline with
+            {
+                Culture = "fr-FR",
+            }
+            : baseline with
+            {
+                UICulture = "de-DE",
+            };
+
+        baseline.Should().NotBe(changed);
+        baseline.GetHashCode().Should().NotBe(changed.GetHashCode());
+        (baseline with { }).Should().Be(baseline);
+        (baseline with { }).GetHashCode().Should().Be(baseline.GetHashCode());
+    }
+
     private sealed record SampleResponse(string Status);
 }

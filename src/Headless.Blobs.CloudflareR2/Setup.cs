@@ -23,6 +23,24 @@ public static class SetupCloudflareR2Blob
 {
     extension(HeadlessBlobsSetupBuilder setup)
     {
+        /// <summary>
+        /// Uses Cloudflare R2 as the default (unkeyed) <see cref="IBlobStorage"/>, binding
+        /// <see cref="R2BlobStorageOptions"/> from the <see cref="R2BlobStorageOptions.SectionPath"/>
+        /// (<c>Headless:Blobs:CloudflareR2</c>) configuration section.
+        /// </summary>
+        public HeadlessBlobsSetupBuilder UseCloudflareR2()
+        {
+            setup.RegisterDefaultProvider(services =>
+            {
+                services.Configure<R2BlobStorageOptions, R2BlobStorageOptionsValidator>(
+                    R2BlobStorageOptions.SectionPath
+                );
+                _AddBlobsDefaultCore(services);
+            });
+
+            return setup;
+        }
+
         /// <summary>Uses Cloudflare R2 as the default (unkeyed) <see cref="IBlobStorage"/>, reusing the S3 engine behind an R2-tuned client.</summary>
         public HeadlessBlobsSetupBuilder UseCloudflareR2(Action<R2BlobStorageOptions> setupAction)
         {
@@ -280,6 +298,25 @@ public static class SetupCloudflareR2BlobNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Cloudflare R2 for this named instance, binding <see cref="R2BlobStorageOptions"/> from the
+        /// <c>Headless:Blobs:CloudflareR2:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        public HeadlessBlobInstanceBuilder UseCloudflareR2()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(R2BlobStorageOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<R2BlobStorageOptions, R2BlobStorageOptionsValidator>(sectionPath, name);
+                SetupCloudflareR2Blob.AddBlobsNamedCore(services, name);
+            });
+
+            return instance;
+        }
+
         /// <summary>Uses Cloudflare R2 for this named instance, resolvable as a keyed <see cref="IBlobStorage"/> or through <see cref="IBlobStorageProvider"/>.</summary>
         public HeadlessBlobInstanceBuilder UseCloudflareR2(Action<R2BlobStorageOptions> setupAction)
         {

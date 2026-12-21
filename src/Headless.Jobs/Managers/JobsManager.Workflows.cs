@@ -19,7 +19,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
     {
         Argument.IsNotNull(root);
         JobIntentFingerprint.RejectOrdinaryMutation(root);
-        _RejectReservedWorkflowFieldsOnTree(root);
+        _RejectReservedWorkflowFieldsOnTree(root, allowStepMetadata: true);
 
         return _AddWorkflowCoreAsync(root, workflowName, unitOfWork, cancellationToken);
     }
@@ -98,7 +98,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         try
         {
             await _RunSchedulePipelineAsync(root, cancellationToken).ConfigureAwait(false);
-            _RejectReservedWorkflowFieldsOnTree(root);
+            _RejectReservedWorkflowFieldsOnTree(root, allowStepMetadata: true);
             _StampTimeJobTree(root, now, assignIds: false, traceParent);
             _ResolveChainTenants(root);
 
@@ -110,6 +110,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             _EnsureValidRetries(root);
             _EnsureValidJoinGroups(root);
             _EnsureWorkflowSingleTenantScope(root);
+            _EnsureWorkflowRequestBounds(root);
 
             var workflowId = root.Id;
             _StampWorkflowId(root, workflowId);
@@ -141,6 +142,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 ContractVersion = JobContract.InitialVersion,
                 WorkflowId = workflowId,
                 TenantId = root.TenantId,
+                Culture = root.Culture,
+                UICulture = root.UICulture,
                 CorrelationId = root.CorrelationId,
                 TraceParent = traceParent,
                 ParentId = null,
@@ -252,7 +255,26 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         }
     }
 
-    private static void _RejectReservedWorkflowFieldsOnTree(TTimeJob root)
+    private void _EnsureWorkflowRequestBounds(TTimeJob root)
+    {
+        var pending = new Stack<TTimeJob>();
+        pending.Push(root);
+
+        while (pending.TryPop(out var node))
+        {
+            if (node.Request is { Length: > 0 } payload)
+            {
+                JobsHelper.EnsureStoredRequestWithinLimit(payload, _maxRequestBytes);
+            }
+
+            foreach (var child in node.Children)
+            {
+                pending.Push(child);
+            }
+        }
+    }
+
+    private static void _RejectReservedWorkflowFieldsOnTree(TTimeJob root, bool allowStepMetadata = false)
     {
         var visited = new HashSet<TTimeJob>(ReferenceEqualityComparer.Instance);
         var pending = new Stack<TTimeJob>();
@@ -268,6 +290,31 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             if (node.WorkflowId is not null)
             {
                 throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
+            }
+
+            if (allowStepMetadata)
+            {
+                if (node.StepName is not null)
+                {
+                    JobContract.ValidateName(node.StepName);
+                }
+
+                if ((node.ResultName is null) != (node.ResultVersion is null))
+                {
+                    throw new JobValidatorException(
+                        $"Workflow step '{node.Function}' must specify both ResultName and ResultVersion or neither."
+                    );
+                }
+
+                if (node.ResultName is not null)
+                {
+                    JobContract.ValidateName(node.ResultName);
+                    JobContract.ValidateVersion(node.ResultVersion!);
+                }
+            }
+            else if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(node))
+            {
+                throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
             }
 
             if (JobContract.IsWorkflowCompletionFunction(node.Function))

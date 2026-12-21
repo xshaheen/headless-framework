@@ -28,6 +28,7 @@ public class JobsDbContext<TTimeJob, TCronJob> : DbContext
             new CronJobOccurrenceConfigurations<TCronJob>(schema, style, contractCollation)
         );
         WorkflowInstanceConfigurations.Configure(modelBuilder, schema, style, contractCollation);
+        JobValueConfigurations.Configure(modelBuilder, schema, style, contractCollation);
         base.OnModelCreating(modelBuilder);
         JobsKeyedModelConfiguration.Configure<TTimeJob>(modelBuilder, this);
         JobsOccurrenceModelConfiguration.Configure(modelBuilder, typeof(CronJobOccurrenceEntity<TCronJob>), this);
@@ -38,7 +39,12 @@ public class JobsDbContext<TTimeJob, TCronJob> : DbContext
             schema,
             style
         );
-        JobsLeaseModelConfiguration.Configure(modelBuilder, this);
+        JobsLeaseModelConfiguration.Configure(
+            modelBuilder,
+            typeof(TTimeJob),
+            typeof(CronJobOccurrenceEntity<TCronJob>),
+            this
+        );
     }
 }
 

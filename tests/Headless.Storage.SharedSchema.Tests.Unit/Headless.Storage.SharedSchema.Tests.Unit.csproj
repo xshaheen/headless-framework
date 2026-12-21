@@ -1,0 +1,44 @@
+<Project Sdk="Headless.NET.Sdk.Test">
+  <PropertyGroup>
+    <RootNamespace>Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3.mtp-v2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.AuditLog.Storage.PostgreSql\Headless.AuditLog.Storage.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.AuditLog.Storage.SqlServer\Headless.AuditLog.Storage.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Caching.InMemory\Headless.Caching.InMemory.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Coordination.PostgreSql\Headless.Coordination.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Coordination.SqlServer\Headless.Coordination.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Coordination.Sqlite\Headless.Coordination.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\Headless.DistributedLocks.PostgreSql\Headless.DistributedLocks.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.DistributedLocks.SqlServer\Headless.DistributedLocks.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Encryption.PostgreSql\Headless.Encryption.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Encryption.SqlServer\Headless.Encryption.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Features.Storage.PostgreSql\Headless.Features.Storage.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Features.Storage.SqlServer\Headless.Features.Storage.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Fencing.PostgreSql\Headless.Fencing.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Fencing.SqlServer\Headless.Fencing.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Fencing.Sqlite\Headless.Fencing.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Idempotency.PostgreSql\Headless.Idempotency.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Idempotency.SqlServer\Headless.Idempotency.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Idempotency.Sqlite\Headless.Idempotency.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Messaging\Headless.Messaging.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Messaging.Storage.PostgreSql\Headless.Messaging.Storage.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Messaging.Storage.SqlServer\Headless.Messaging.Storage.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Permissions.Storage.PostgreSql\Headless.Permissions.Storage.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Permissions.Storage.SqlServer\Headless.Permissions.Storage.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Search.PostgreSql\Headless.Search.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sequences.PostgreSql\Headless.Sequences.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sequences.SqlServer\Headless.Sequences.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sequences.Sqlite\Headless.Sequences.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Settings.Storage.PostgreSql\Headless.Settings.Storage.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Settings.Storage.SqlServer\Headless.Settings.Storage.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sql.PostgreSql\Headless.Sql.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sql.SqlServer\Headless.Sql.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sql.Sqlite\Headless.Sql.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+</Project>

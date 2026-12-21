@@ -195,6 +195,7 @@ public sealed class TransportTopologyStartupCheckTests : TestBase
     private static IHost _BuildHost(Action<IServiceCollection> configure, RecordingProvisioner provisioner)
     {
         return new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 // Keeps the test from installing the process-wide Ctrl+C / ProcessExit handlers ConsoleLifetime adds.

@@ -53,6 +53,13 @@ internal interface IJobsDashboardReader
     /// <summary>Returns the run, a time job or a cron occurrence, or <see langword="null"/> when none has the id.</summary>
     Task<JobRunSummary?> GetRunAsync(Guid id, CancellationToken cancellationToken);
 
+    /// <summary>Returns the runs of <paramref name="kind"/> matching <paramref name="ids"/>, keyed by identifier.</summary>
+    Task<IReadOnlyDictionary<Guid, JobRunSummary>> GetRunsAsync(
+        JobRunKind kind,
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Returns the ids of a time job's children; empty for a cron occurrence or a job with none.</summary>
     Task<IReadOnlyList<Guid>> GetChildIdsAsync(Guid timeJobId, CancellationToken cancellationToken);
 
@@ -90,6 +97,12 @@ internal interface IJobsDashboardReader
     );
 
     Task<CronJobEntity?> GetCronJobAsync(Guid id, CancellationToken cancellationToken);
+
+    /// <summary>Returns the cron jobs matching <paramref name="ids"/>, keyed by identifier.</summary>
+    Task<IReadOnlyDictionary<Guid, CronJobEntity>> GetCronJobsByIdsAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken
+    );
 
     Task<IReadOnlyList<CronJobEntity>> GetCronJobsAsync(CancellationToken cancellationToken);
 

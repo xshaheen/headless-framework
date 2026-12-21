@@ -299,7 +299,9 @@ public static partial class JobsCoordinationFixtureExtensions
         var (heartbeat, suspicion, dead, deadRetention) = membershipTimings
             ?? (HeartbeatInterval, SuspicionThreshold, DeadThreshold, DeadRetentionWindow);
 
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
         // IMPORTANT: Coordination must be registered before Jobs so the durable store's require-a-provider

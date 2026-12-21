@@ -26,7 +26,7 @@ builder.Services.AddHeadlessSms(setup =>
     }
     else
     {
-        setup.UseTwilio(builder.Configuration.GetSection("Sms:Twilio"));
+        setup.UseTwilio();
     }
 });
 ```
@@ -60,11 +60,13 @@ builder.Services.AddHeadlessSms(setup =>
 ```csharp
 builder.Services.AddHeadlessSms(setup =>
 {
-    setup.UseTwilio(builder.Configuration.GetSection("Sms:Twilio")); // default (optional)
-    setup.AddNamed("otp", i => i.UseCequens(builder.Configuration.GetSection("Sms:Otp"))); // keyed "otp"
-    setup.AddNamed("marketing", i => i.UseInfobip(builder.Configuration.GetSection("Sms:Bulk"))); // keyed "marketing"
+    setup.UseTwilio(); // default (optional), binds Headless:Sms:Twilio
+    setup.AddNamed("otp", i => i.UseCequens()); // keyed "otp", binds Headless:Sms:Cequens:otp
+    setup.AddNamed("marketing", i => i.UseInfobip()); // keyed "marketing", binds Headless:Sms:Infobip:marketing
 });
 ```
+
+Every SMS provider package ships a generated `ConfigurationSchema.json` for `appsettings.json` completion and typo checking under `Headless:Sms:{Provider}` (`*Options.SectionPath`), with strict validation for named `Headless:Sms:{Provider}:{name}` sub-sections; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). Parameterless `Use*()` overloads bind those canonical sections on both default and named builders (named instances read only their own sub-section and never inherit default values), while `IConfiguration` and delegate overloads remain available for custom sections or code configuration.
 
 - The default resolves as the unkeyed `ISmsSender`, and as the unkeyed `IBulkSmsSender` when the provider supports bulk. Every sender is a singleton.
 - A named sender resolves as a keyed `ISmsSender` under its name, and through `ISmsSenderProvider`. A bulk-capable named sender also registers a keyed `IBulkSmsSender` that forwards to the same instance.
@@ -206,27 +208,34 @@ The AWS SNS provider. One recipient per send; no bulk sender.
 dotnet add package Headless.Sms.Aws
 ```
 
-`UseAwsSns` takes the provider options (`IConfiguration`, `Action<AwsSnsSmsOptions>`, or `Action<AwsSnsSmsOptions, IServiceProvider>`) and an optional `AWSOptions`. Without `AWSOptions`, the AWS SDK's default configuration and credential chain apply.
+`UseAwsSns` has a convention overload `UseAwsSns(AWSOptions? awsOptions = null)` that binds `Headless:Sms:Aws` (`AwsSnsSmsOptions.SectionPath`) for the default sender and `Headless:Sms:Aws:{name}` for named senders (without inheriting default values), plus `IConfiguration`, `Action<AwsSnsSmsOptions>`, and `Action<AwsSnsSmsOptions, IServiceProvider>` overloads with optional `AWSOptions`. Without `AWSOptions`, the AWS SDK's default configuration and credential chain apply. `Headless.Sms.Aws` ships a generated `ConfigurationSchema.json` under `Headless:Sms:Aws`.
 
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
 var awsOptions = builder.Configuration.GetAWSOptions();
 
-builder.Services.AddHeadlessSms(setup => setup.UseAwsSns(builder.Configuration.GetSection("Sms:Aws"), awsOptions));
+builder.Services.AddHeadlessSms(setup =>
+{
+    setup.UseAwsSns(awsOptions); // binds Headless:Sms:Aws
+    setup.AddNamed("sns", i => i.UseAwsSns(awsOptions)); // binds Headless:Sms:Aws:sns
+});
 
-// Or in code:
+// Or bind a custom section / configure in code:
+// setup.UseAwsSns(builder.Configuration.GetSection("Sms:Aws"), awsOptions);
 // setup.UseAwsSns(options => { options.SenderId = "MyApp"; options.MaxPrice = 0.05m; }, awsOptions);
-
-// As a named sender, keyed "sns":
-// setup.AddNamed("sns", i => i.UseAwsSns(builder.Configuration.GetSection("Sms:Aws"), awsOptions));
 ```
 
 ```json
 {
-  "Sms": {
-    "Aws": {
-      "SenderId": "MyApp",
-      "MaxPrice": null
+  "Headless": {
+    "Sms": {
+      "Aws": {
+        "SenderId": "MyApp",
+        "MaxPrice": null,
+        "sns": {
+          "SenderId": "MyAppAlerts"
+        }
+      }
     }
   },
   "AWS": {
@@ -262,32 +271,36 @@ The Cequens provider, with single and bulk sends.
 dotnet add package Headless.Sms.Cequens
 ```
 
-Every HTTP provider's `Use*` call takes the options (`IConfiguration`, `Action<TOptions>`, or `Action<TOptions, IServiceProvider>`), then optional `configureClient` (`Action<HttpClient>`) and `configureResilience` (`Action<HttpStandardResilienceOptions>`).
+Every HTTP provider exposes a parameterless `Use*()` overload that binds its canonical `Headless:Sms:{Provider}` (`*Options.SectionPath`) section for default senders and `Headless:Sms:{Provider}:{name}` for named senders (without inheriting default values), plus `IConfiguration`, `Action<TOptions>`, and `Action<TOptions, IServiceProvider>` overloads with optional `configureClient` (`Action<HttpClient>`) and `configureResilience` (`Action<HttpStandardResilienceOptions>`). `Headless.Sms.Cequens` ships a generated `ConfigurationSchema.json` under `Headless:Sms:Cequens` (`CequensSmsOptions.SectionPath`).
 
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddHeadlessSms(setup => setup.UseCequens(builder.Configuration.GetSection("Sms:Cequens")));
+builder.Services.AddHeadlessSms(setup =>
+{
+    setup.UseCequens(); // binds Headless:Sms:Cequens
+    setup.AddNamed("otp", i => i.UseCequens()); // binds Headless:Sms:Cequens:otp
+});
 
-// Or in code:
+// Or bind a custom section / configure in code:
+// setup.UseCequens(builder.Configuration.GetSection("Sms:Cequens"));
 // setup.UseCequens(options =>
 // {
-//     options.ApiKey = builder.Configuration["Sms:Cequens:ApiKey"]!;
+//     options.ApiKey = builder.Configuration["Headless:Sms:Cequens:ApiKey"]!;
 //     options.UserName = "your-username";
 //     options.SenderName = "MyApp";
 // });
-
-// As a named sender with its own token cache, keyed "otp":
-// setup.AddNamed("otp", i => i.UseCequens(builder.Configuration.GetSection("Sms:CequensOtp")));
 ```
 
 ```json
 {
-  "Sms": {
-    "Cequens": {
-      "ApiKey": "your-api-key",
-      "UserName": "your-username",
-      "SenderName": "MyApp"
+  "Headless": {
+    "Sms": {
+      "Cequens": {
+        "ApiKey": "your-api-key",
+        "UserName": "your-username",
+        "SenderName": "MyApp"
+      }
     }
   }
 }
@@ -324,23 +337,28 @@ The Connekio provider, with single and bulk sends.
 dotnet add package Headless.Sms.Connekio
 ```
 
+`UseConnekio()` binds `Headless:Sms:Connekio` (`ConnekioSmsOptions.SectionPath`) for default senders and `Headless:Sms:Connekio:{name}` for named senders. `Headless.Sms.Connekio` ships a generated `ConfigurationSchema.json` under `Headless:Sms:Connekio`.
+
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddHeadlessSms(setup => setup.UseConnekio(builder.Configuration.GetSection("Sms:Connekio")));
-
-// As a named sender, keyed "marketing":
-// setup.AddNamed("marketing", i => i.UseConnekio(builder.Configuration.GetSection("Sms:ConnekioBulk")));
+builder.Services.AddHeadlessSms(setup =>
+{
+    setup.UseConnekio(); // binds Headless:Sms:Connekio
+    setup.AddNamed("marketing", i => i.UseConnekio()); // binds Headless:Sms:Connekio:marketing
+});
 ```
 
 ```json
 {
-  "Sms": {
-    "Connekio": {
-      "UserName": "your-username",
-      "Password": "your-password",
-      "AccountId": "your-account-id",
-      "Sender": "MyApp"
+  "Headless": {
+    "Sms": {
+      "Connekio": {
+        "UserName": "your-username",
+        "Password": "your-password",
+        "AccountId": "your-account-id",
+        "Sender": "MyApp"
+      }
     }
   }
 }
@@ -389,7 +407,7 @@ if (builder.Environment.IsDevelopment())
 }
 ```
 
-`UseDevelopment` has the usual overloads: `()`, `(string filePath)`, `(IConfiguration)`, `(Action<DevSmsOptions>)`, and `(Action<DevSmsOptions, IServiceProvider>)`. Each one is on the setup builder and on a named instance, and registers the sender as both `ISmsSender` and `IBulkSmsSender`.
+`UseDevelopment` has the usual overloads: `()`, `(string filePath)`, `(IConfiguration)`, `(Action<DevSmsOptions>)`, and `(Action<DevSmsOptions, IServiceProvider>)`. Each one is on the setup builder and on a named instance, and registers the sender as both `ISmsSender` and `IBulkSmsSender`. Parameterless `UseDevelopment()` binds `Headless:Sms:Dev` (`DevSmsOptions.SectionPath`) for the default sender and `Headless:Sms:Dev:{name}` for named senders (without inheriting default values) when `IConfiguration` is registered, and uses defaults otherwise. `Headless.Sms.Dev` ships a generated `ConfigurationSchema.json` under `Headless:Sms:Dev`.
 
 **Verify:** resolve `ISmsCaptureStore`, send one message, and assert that `store.Query(new())` returns it with your text. With a file path, the file contains the destination and the text.
 
@@ -438,7 +456,7 @@ builder.Services.AddHeadlessSms(setup =>
     }
     else
     {
-        setup.UseTwilio(builder.Configuration.GetSection("Sms:Twilio"));
+        setup.UseTwilio();
     }
 });
 
@@ -473,7 +491,7 @@ Pass a finite timeout. Zero checks one snapshot. The whole wait uses real time e
 
 - `UseDevelopment` captures each message, appends it to `FilePath` when one is set, and returns `Succeeded(id)` with the capture id as `ProviderMessageId`. A file that cannot be written returns `Failed` with the I/O error, and the capture records it in `FailureError`.
 - Both senders implement `ISmsSender` and `IBulkSmsSender`, and both validate the request: a null destination or empty text throws, and nothing is captured.
-- The store lives in memory for the life of the process. A restart empties it. Nothing gates it on the environment, so register `UseDevelopment` only in development.
+- The store lives in memory for the life of the process. A restart empties it. A `Production` host that registers `UseDevelopment` fails to start on the `Sms.Dev` [production guard](utilities.md#production-guard) rule, so register it only in development.
 - `UseNoop()` discards every message, captures nothing, and returns `Succeeded()`.
 
 ---
@@ -488,22 +506,27 @@ The Infobip provider, with single and bulk sends and per-recipient results.
 dotnet add package Headless.Sms.Infobip
 ```
 
+`UseInfobip()` binds `Headless:Sms:Infobip` (`InfobipSmsOptions.SectionPath`) for default senders and `Headless:Sms:Infobip:{name}` for named senders. `Headless.Sms.Infobip` ships a generated `ConfigurationSchema.json` under `Headless:Sms:Infobip`.
+
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddHeadlessSms(setup => setup.UseInfobip(builder.Configuration.GetSection("Sms:Infobip")));
-
-// As a named sender, keyed "marketing":
-// setup.AddNamed("marketing", i => i.UseInfobip(builder.Configuration.GetSection("Sms:InfobipBulk")));
+builder.Services.AddHeadlessSms(setup =>
+{
+    setup.UseInfobip(); // binds Headless:Sms:Infobip
+    setup.AddNamed("marketing", i => i.UseInfobip()); // binds Headless:Sms:Infobip:marketing
+});
 ```
 
 ```json
 {
-  "Sms": {
-    "Infobip": {
-      "ApiKey": "your-api-key",
-      "BasePath": "https://XXXXXXXX.api.infobip.com",
-      "Sender": "MyApp"
+  "Headless": {
+    "Sms": {
+      "Infobip": {
+        "ApiKey": "your-api-key",
+        "BasePath": "https://XXXXXXXX.api.infobip.com",
+        "Sender": "MyApp"
+      }
     }
   }
 }
@@ -536,29 +559,34 @@ The Twilio provider. One recipient per send; no bulk sender.
 dotnet add package Headless.Sms.Twilio
 ```
 
+`UseTwilio()` binds `Headless:Sms:Twilio` (`TwilioSmsOptions.SectionPath`) for default senders and `Headless:Sms:Twilio:{name}` for named senders. `Headless.Sms.Twilio` ships a generated `ConfigurationSchema.json` under `Headless:Sms:Twilio`.
+
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddHeadlessSms(setup => setup.UseTwilio(builder.Configuration.GetSection("Sms:Twilio")));
-
-// As a named sender with its own Twilio client, keyed "marketing":
-// setup.AddNamed("marketing", i => i.UseTwilio(builder.Configuration.GetSection("Sms:TwilioMarketing")));
+builder.Services.AddHeadlessSms(setup =>
+{
+    setup.UseTwilio(); // binds Headless:Sms:Twilio
+    setup.AddNamed("marketing", i => i.UseTwilio()); // binds Headless:Sms:Twilio:marketing
+});
 ```
 
 ```json
 {
-  "Sms": {
-    "Twilio": {
-      "Sid": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "AuthToken": "your-auth-token",
-      "From": "+12025551234",
-      "MessagingServiceSid": null,
-      "StatusCallbackUrl": "https://api.example.com/webhooks/twilio/status",
-      "StatusCallbackMessageIdQueryParameter": "send",
-      "ValidityPeriod": "00:05:00",
-      "SmartEncoded": true,
-      "ContentRetention": "Discard",
-      "AddressRetention": "Obfuscate"
+  "Headless": {
+    "Sms": {
+      "Twilio": {
+        "Sid": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "AuthToken": "your-auth-token",
+        "From": "+12025551234",
+        "MessagingServiceSid": null,
+        "StatusCallbackUrl": "https://api.example.com/webhooks/twilio/status",
+        "StatusCallbackMessageIdQueryParameter": "send",
+        "ValidityPeriod": "00:05:00",
+        "SmartEncoded": true,
+        "ContentRetention": "Discard",
+        "AddressRetention": "Obfuscate"
+      }
     }
   }
 }
@@ -593,6 +621,7 @@ builder.Services.AddHeadlessSms(setup => setup.UseTwilio(builder.Configuration.G
 - **Failure classification and PII safety.** Every failure returns a code-only `FailureError` (`twilio:{code}`, `twilio:http-{status}`, `twilio:connection`, or `twilio:unknown`) and logs only that code and `FailureKind`, never Twilio's error text or HTML error bodies that can echo the destination number. Status `401`, `403`, or codes `20003`, `20005`, `20008` return `AuthFailure`; documented invalid, unreachable, unpermitted-region, landline, or opted-out recipient codes (`21211`, `21214`, `21408`, `21610`, `21612`, `21614`, `30006`) return `InvalidRecipient`; sender and account configuration codes (`21212`, `21606`, `21659`, `21660`, `21703`, `21704`, and the Message Redaction refusals `30029`, `30030`) return `Configuration`; status `429` or code `20429` returns `RateLimited`; HTTP `5xx` responses (including non-JSON edge responses captured before SDK parsing) and pre-send connection errors return `Transient`; other failures return `Unknown`.
 - **Webhook verification.** `UseTwilio` registers `ITwilioWebhookValidator` (unkeyed for the default sender, keyed for each named instance). Pass the incoming request's raw query string, form parameters, and `X-Twilio-Signature` header (`TwilioWebhookValidator.SignatureHeaderName`) to `Validate(...)`. Verification reconstructs the signed URL from the configured `StatusCallbackUrl` plus the raw query string so reverse proxies and path prefixes do not break signatures.
 - **Client.** The default sender registers `ITwilioRestClient` only if none is registered yet, so a client you register first wins. A named sender builds its own keyed client from its own options.
+- **HTTP transport.** Each sender's named `HttpClient` keeps the primary handler you configure for it (`services.AddHttpClient(...).ConfigurePrimaryHttpMessageHandler(...)`), before or after `UseTwilio`. The client lives as long as the app, so a `SocketsHttpHandler` with no `PooledConnectionLifetime` gets a 2-minute bound and DNS changes still take effect. A lifetime you set is kept. An `HttpClientHandler` or other handler type has no lifetime to bound, so a busy pooled connection never recycles and can keep a stale DNS address. Configure a `SocketsHttpHandler` when the Twilio endpoint can move. Redirects are always off (`AllowAutoRedirect = false`) on a `SocketsHttpHandler` or `HttpClientHandler`, because following one would resend the credentials and the send to another origin.
 
 ---
 
@@ -606,22 +635,27 @@ The VictoryLink provider, with single and bulk sends.
 dotnet add package Headless.Sms.VictoryLink
 ```
 
+`UseVictoryLink()` binds `Headless:Sms:VictoryLink` (`VictoryLinkSmsOptions.SectionPath`) for default senders and `Headless:Sms:VictoryLink:{name}` for named senders. `Headless.Sms.VictoryLink` ships a generated `ConfigurationSchema.json` under `Headless:Sms:VictoryLink`.
+
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddHeadlessSms(setup => setup.UseVictoryLink(builder.Configuration.GetSection("Sms:VictoryLink")));
-
-// As a named sender, keyed "otp":
-// setup.AddNamed("otp", i => i.UseVictoryLink(builder.Configuration.GetSection("Sms:VictoryLinkOtp")));
+builder.Services.AddHeadlessSms(setup =>
+{
+    setup.UseVictoryLink(); // binds Headless:Sms:VictoryLink
+    setup.AddNamed("otp", i => i.UseVictoryLink()); // binds Headless:Sms:VictoryLink:otp
+});
 ```
 
 ```json
 {
-  "Sms": {
-    "VictoryLink": {
-      "UserName": "your-username",
-      "Password": "your-password",
-      "Sender": "MyApp"
+  "Headless": {
+    "Sms": {
+      "VictoryLink": {
+        "UserName": "your-username",
+        "Password": "your-password",
+        "Sender": "MyApp"
+      }
     }
   }
 }
@@ -654,23 +688,28 @@ The Vodafone Egypt enterprise SMS provider (web2sms), with single and bulk sends
 dotnet add package Headless.Sms.Vodafone
 ```
 
+`UseVodafone()` binds `Headless:Sms:Vodafone` (`VodafoneSmsOptions.SectionPath`) for default senders and `Headless:Sms:Vodafone:{name}` for named senders. `Headless.Sms.Vodafone` ships a generated `ConfigurationSchema.json` under `Headless:Sms:Vodafone`.
+
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddHeadlessSms(setup => setup.UseVodafone(builder.Configuration.GetSection("Sms:Vodafone")));
-
-// As a named sender, keyed "promo":
-// setup.AddNamed("promo", i => i.UseVodafone(builder.Configuration.GetSection("Sms:VodafonePromo")));
+builder.Services.AddHeadlessSms(setup =>
+{
+    setup.UseVodafone(); // binds Headless:Sms:Vodafone
+    setup.AddNamed("promo", i => i.UseVodafone()); // binds Headless:Sms:Vodafone:promo
+});
 ```
 
 ```json
 {
-  "Sms": {
-    "Vodafone": {
-      "AccountId": "your-account-id",
-      "Password": "your-password",
-      "SecureHash": "your-secure-hash",
-      "Sender": "MyApp"
+  "Headless": {
+    "Sms": {
+      "Vodafone": {
+        "AccountId": "your-account-id",
+        "Password": "your-password",
+        "SecureHash": "your-secure-hash",
+        "Sender": "MyApp"
+      }
     }
   }
 }

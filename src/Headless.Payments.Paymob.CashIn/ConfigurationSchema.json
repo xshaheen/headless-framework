@@ -1,0 +1,76 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Payments": {
+          "type": "object",
+          "properties": {
+            "Paymob": {
+              "type": "object",
+              "properties": {
+                "CashIn": {
+                  "type": "object",
+                  "description": "Configuration options for the Paymob Accept (CashIn) integration.",
+                  "properties": {
+                    "ApiBaseUrl": {
+                      "type": "string",
+                      "description": "Base URL for the legacy Paymob Accept API. Defaults to https://accept.paymobsolutions.com/api.",
+                      "default": "https://accept.paymobsolutions.com/api"
+                    },
+                    "ApiKey": {
+                      "type": "string",
+                      "description": "The merchant API key used to authenticate requests against the legacy Paymob Accept API. Obtain this from the Paymob dashboard under Settings > Account Info."
+                    },
+                    "CreateIntentionUrl": {
+                      "type": "string",
+                      "description": "Endpoint URL for the Intention API (newer unified checkout flow). Defaults to https://accept.paymob.com/v1/intention/.",
+                      "default": "https://accept.paymob.com/v1/intention/"
+                    },
+                    "ExpirationPeriod": {
+                      "type": "integer",
+                      "description": "Default expiration period for payment keys, in seconds. Must be greater than 60. Defaults to 3600 (60 minutes).",
+                      "default": 3600
+                    },
+                    "Hmac": {
+                      "type": "string",
+                      "description": "The HMAC secret key used to verify the integrity of callback submissions from Paymob. Every transaction and token callback is signed with this key; use IPaymobCashInBroker.Validate to verify incoming webhooks."
+                    },
+                    "IframeBaseUrl": {
+                      "type": "string",
+                      "description": "Base URL used to construct the hosted card-payment iframe embed URL. Defaults to https://accept.paymob.com/api/acceptance/iframes.",
+                      "default": "https://accept.paymob.com/api/acceptance/iframes"
+                    },
+                    "RefundUrl": {
+                      "type": "string",
+                      "description": "Endpoint URL used to submit refund requests. Defaults to https://accept.paymob.com/api/acceptance/void_refund/refund.",
+                      "default": "https://accept.paymob.com/api/acceptance/void_refund/refund"
+                    },
+                    "SecretKey": {
+                      "type": "string",
+                      "description": "The merchant secret key used to authenticate requests against the Intention API. This is separate from ApiKey and is issued alongside the intention-flow integration."
+                    },
+                    "TokenRefreshBuffer": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "Controls how early the cached authentication token is refreshed before it expires. Must be positive and less than 60 minutes. Defaults to 55 minutes, which renews the token 5 minutes before Paymob's 60-minute token lifetime ends.",
+                      "default": "00:55:00"
+                    },
+                    "VoidRefundUrl": {
+                      "type": "string",
+                      "description": "Endpoint URL used to submit void requests. Defaults to https://accept.paymob.com/api/acceptance/void_refund/void.",
+                      "default": "https://accept.paymob.com/api/acceptance/void_refund/void"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

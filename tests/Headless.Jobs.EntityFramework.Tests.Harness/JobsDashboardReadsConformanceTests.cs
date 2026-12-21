@@ -129,6 +129,43 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         });
 
     [Fact]
+    public virtual Task get_job_runs_batches_by_kind_and_omits_missing_ids() =>
+        _RunAsync("reads-batch", async (store, _, ct) =>
+        {
+            var at = _Minute(-60);
+            var cron = await _SeedCronAsync(ct);
+            var t1 = await _AddTimeJobAsync(store, JobStatus.Succeeded, at, ct);
+            var t2 = await _AddTimeJobAsync(store, JobStatus.Failed, at.AddMinutes(1), ct);
+            var o1 = await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, at.AddMinutes(2), ct);
+            var o2 = await _AddOccurrenceAsync(store, cron, JobStatus.Failed, at.AddMinutes(3), ct);
+            var missing = Guid.NewGuid();
+
+            var timeRuns = await store.GetJobRunsAsync(JobRunKind.TimeJob, [t1, t2, t1, missing, o1], ct);
+            var occRuns = await store.GetJobRunsAsync(JobRunKind.CronJobOccurrence, [o1, o2, o2, missing, t1], ct);
+            var emptyRuns = await store.GetJobRunsAsync(JobRunKind.TimeJob, [], ct);
+
+            // Over 500 distinct IDs exercises the parameter-limit chunking loop.
+            var chunkedQuery = new List<Guid>(505) { t1 };
+            for (var i = 0; i < 503; i++)
+            {
+                chunkedQuery.Add(Guid.NewGuid());
+            }
+            chunkedQuery.Add(t2);
+            var chunkedRuns = await store.GetJobRunsAsync(JobRunKind.TimeJob, chunkedQuery, ct);
+
+            timeRuns.Keys.Should().BeEquivalentTo([t1, t2]);
+            timeRuns[t1].Status.Should().Be(JobStatus.Succeeded);
+            timeRuns[t2].Status.Should().Be(JobStatus.Failed);
+            chunkedRuns.Keys.Should().BeEquivalentTo([t1, t2]);
+
+            occRuns.Keys.Should().BeEquivalentTo([o1, o2]);
+            occRuns[o1].Status.Should().Be(JobStatus.Succeeded);
+            occRuns[o2].Status.Should().Be(JobStatus.Failed);
+
+            emptyRuns.Should().BeEmpty();
+        });
+
+    [Fact]
     public virtual Task a_count_over_ten_thousand_rows_stops_at_ten_thousand_and_reports_capped() =>
         _RunAsync("reads-count", async (store, _, ct) =>
         {

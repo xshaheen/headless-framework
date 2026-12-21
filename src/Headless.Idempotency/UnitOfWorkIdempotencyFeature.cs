@@ -39,15 +39,29 @@ internal sealed class UnitOfWorkIdempotencyFeature(IdempotencyRequestResolver re
         _Enlist(unitOfWork, isWrite: true, drawsGeneration: true);
 
         var record = await store
-            .LockOrInsertAsync(unitOfWork, recordKey, fingerprint, keep, cancellationToken)
+            .LockOrAdmitAsync(unitOfWork, recordKey, fingerprint, lease, keep, cancellationToken)
             .ConfigureAwait(false);
 
         var publicKey = recordKey.ToKey();
 
+        // A newly inserted row is already admitted in the same store call, so no second round-trip is needed.
+        if (record.Inserted)
+        {
+            return IdempotentAdmission.Admitted(
+                publicKey,
+                fingerprint,
+                record.Generation!.Value,
+                record.LeaseExpiresAt!.Value,
+                isTakeover: false,
+                keep,
+                recoveryPoint: null
+            );
+        }
+
         // Past retention the stored outcome no longer binds the key and the record is reused as if new, whatever
         // fingerprint or result it held. A live attempt keeps it bound even then: its lease may have been renewed past
         // the retention, and resetting the record under it would hand the key to a second attempt.
-        if (!record.Inserted && (!record.IsRetentionElapsed || record.IsHeld))
+        if (!record.IsRetentionElapsed || record.IsHeld)
         {
             if (!fingerprint.Matches(record.Fingerprint))
             {
@@ -71,15 +85,14 @@ internal sealed class UnitOfWorkIdempotencyFeature(IdempotencyRequestResolver re
         }
 
         // A pending record that still names an attempt means that attempt ended without completing or releasing (it
-        // crashed or outlived its lease), so its partial side effects may exist. A released or just-inserted record
-        // names none.
-        var isTakeover = record is { Inserted: false, Status: IdempotencyRecordStatus.Pending, Generation: not null };
+        // crashed or outlived its lease), so its partial side effects may exist. A released record names none.
+        var isTakeover = record is { Status: IdempotencyRecordStatus.Pending, Generation: not null };
 
         // The new attempt resumes the earlier one only when it runs the same operation: a pending record still bound
         // to the key. A record reset after its retention is a new operation, possibly for another request, so its
         // earlier recovery point is dropped rather than handed to it. Reaching here with a bound record means it is
         // pending and no live attempt holds it (a crashed, stalled, or released attempt).
-        var resumes = !record.Inserted && !record.IsRetentionElapsed;
+        var resumes = !record.IsRetentionElapsed;
         var recoveryPoint = resumes ? record.RecoveryPoint : null;
 
         var grant = await store
@@ -114,10 +127,8 @@ internal sealed class UnitOfWorkIdempotencyFeature(IdempotencyRequestResolver re
 
         _Enlist(unitOfWork, isWrite: true);
 
-        // Owning the key is the attempt's last proof that its result is the outcome: an expired lease may already be
-        // taken over, and a completed attempt already stored the result a retry must not overwrite.
-        await _LockOwnRecordAsync(unitOfWork, recordKey, admission, cancellationToken).ConfigureAwait(false);
-
+        // Owning the key is the attempt's last proof that its result is the outcome: the store verifies the fence
+        // atomically under the row's update-intent lock and throws StaleAdmissionException on any refusal.
         await store
             .CompleteAsync(unitOfWork, recordKey, generation, result, contract, keep, cancellationToken)
             .ConfigureAwait(false);
@@ -139,10 +150,8 @@ internal sealed class UnitOfWorkIdempotencyFeature(IdempotencyRequestResolver re
 
         _Enlist(unitOfWork, isWrite: true);
 
-        // Fenced like a completion: an attempt that lost the key must not tell the one that took it over where to
-        // resume, since its step may be one the new owner is about to redo differently.
-        await _LockOwnRecordAsync(unitOfWork, recordKey, admission, cancellationToken).ConfigureAwait(false);
-
+        // Fenced like a completion: the store checks ownership atomically under the row lock so an attempt that lost
+        // the key cannot overwrite where the new owner should resume.
         await store
             .SetRecoveryPointAsync(unitOfWork, recordKey, generation, point, state, contract, cancellationToken)
             .ConfigureAwait(false);
@@ -160,30 +169,11 @@ internal sealed class UnitOfWorkIdempotencyFeature(IdempotencyRequestResolver re
 
         _Enlist(unitOfWork, isWrite: true);
 
-        var record = await store.LockAsync(unitOfWork, recordKey, cancellationToken).ConfigureAwait(false);
-        var status = record?.ClassifyFor(generation) ?? IdempotentLeaseStatus.Stale;
-
-        if (status != IdempotentLeaseStatus.Current)
-        {
-            // A released record reports success again, so a retried release that already committed is not an error;
-            // every other refusal writes nothing.
-            return status;
-        }
-
-        try
-        {
-            await store
-                .ReleaseAsync(unitOfWork, recordKey, generation, admission.Retention!.Value, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (StaleAdmissionException refused)
-        {
-            // The lease ran out between the lock read above and the store's write, which refused it and wrote nothing;
-            // a release answers that with a status, as it does when the lock read already saw the lease expired.
-            return refused.Reason;
-        }
-
-        return IdempotentLeaseStatus.Released;
+        // The store checks ownership atomically under the row lock: a released record reports Released again without
+        // writing, and every other refusal returns its status without writing.
+        return await store
+            .ReleaseAsync(unitOfWork, recordKey, generation, admission.Retention!.Value, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public async ValueTask FenceAsync(
@@ -198,6 +188,63 @@ internal sealed class UnitOfWorkIdempotencyFeature(IdempotencyRequestResolver re
         _Enlist(unitOfWork, isWrite: false);
 
         await _LockOwnRecordAsync(unitOfWork, recordKey, admission, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async ValueTask AddTagsAsync(
+        IUnitOfWork unitOfWork,
+        IdempotentAdmission admission,
+        IReadOnlyCollection<string> tags,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        var recordKey = IdempotencyRequestResolver.ResolveAdmitted(admission);
+        var validatedTags = IdempotencyRequestResolver.ValidateTags(tags);
+        var generation = admission.Generation!.Value;
+
+        _Enlist(unitOfWork, isWrite: true);
+
+        await store
+            .AddTagsAsync(unitOfWork, recordKey, generation, validatedTags, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async ValueTask<bool> ReplaceResultAsync(
+        IUnitOfWork unitOfWork,
+        string key,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        var recordKey = resolver.ResolveReplaceByKey(key, contract, expectedContract);
+
+        _Enlist(unitOfWork, isWrite: true);
+
+        return await store
+            .ReplaceResultAsync(unitOfWork, recordKey, result, contract, expectedContract, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async ValueTask<int> ReplaceResultsByTagAsync(
+        IUnitOfWork unitOfWork,
+        string tag,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        var tenantId = resolver.ResolveReplaceByTag(tag, contract, expectedContract);
+
+        _Enlist(unitOfWork, isWrite: true);
+
+        return await store
+            .ReplaceResultsByTagAsync(unitOfWork, tenantId, tag, result, contract, expectedContract, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private static IdempotentAdmission _Replay(

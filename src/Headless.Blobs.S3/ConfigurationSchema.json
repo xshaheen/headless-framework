@@ -1,0 +1,228 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Blobs.S3.S3BlobStorageOptions": {
+      "type": "object",
+      "description": "Configuration for the AWS S3 blob storage provider.",
+      "properties": {
+        "CacheControl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Cache-Control header applied to uploaded objects. Defaults to must-revalidate, max-age=7776000 (90 days). Set to null or empty to omit the header so an edge CDN or origin cache rule governs caching instead.",
+          "default": "must-revalidate, max-age=7776000"
+        },
+        "DisablePayloadSigning": {
+          "type": "boolean",
+          "description": "When true, AWS Signature Version 4 payload signing is disabled for uploads. Required for endpoints that reject signed payloads (for example Cloudflare R2). Default is false.",
+          "default": false
+        },
+        "HealthCheckContainerName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A bucket the readiness check lists one key of (ListObjectsV2, needs s3:ListBucket on it), instead of listing the account's buckets (ListBuckets, needs s3:ListAllMyBuckets). Set it when the credentials are scoped to one bucket, or to prove that bucket exists. Default: null, list one page of buckets."
+        },
+        "MaxBulkParallelism": {
+          "type": "integer",
+          "description": "Maximum degree of parallelism for bulk operations. Default is 10.",
+          "default": 10
+        },
+        "PublicContainerBaseUrls": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Maps container names to absolute HTTPS public base URLs (for example a CloudFront or custom-domain origin). When non-empty, the resolved IBlobStorage also implements IPublicUrlBlobStorage; unmapped containers return null from GetPublicUrl."
+        },
+        "UseChunkEncoding": {
+          "type": "boolean",
+          "description": "When true (the default), uploads use chunked Transfer-Encoding, which allows streaming without a known Content-Length. Set to false when the S3-compatible endpoint rejects chunked encoding (for example Cloudflare R2).",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Headless.Blobs.S3.S3CompatibleBlobStorageOptions": {
+      "type": "object",
+      "description": "Configuration for an S3-compatible endpoint (MinIO, Ceph RGW, Garage, SeaweedFS, and similar) reached through the AWS S3 engine.",
+      "properties": {
+        "AccessKeyId": {
+          "type": "string",
+          "description": "Access key id. Required.",
+          "default": ""
+        },
+        "AllowInsecureHttp": {
+          "type": "boolean",
+          "description": "Allows a plaintext http://ServiceUrl. Defaults to false, so a local-development endpoint cannot silently ship credentials and data unencrypted to production.",
+          "default": false
+        },
+        "AuthenticationRegion": {
+          "type": "string",
+          "description": "Region used to sign requests. Defaults to us-east-1, the region MinIO and most S3-compatible servers assume when none is configured on the server.",
+          "default": "us-east-1"
+        },
+        "CacheControl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Cache-Control header applied to uploaded objects. Defaults to must-revalidate, max-age=7776000 (90 days). Set to null or empty to omit the header.",
+          "default": "must-revalidate, max-age=7776000"
+        },
+        "HealthCheckContainerName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A bucket the readiness check lists one key of (ListObjectsV2, needs s3:ListBucket on it), instead of listing the account's buckets (ListBuckets, needs s3:ListAllMyBuckets). Set it when the credentials are scoped to one bucket, or to prove that bucket exists. Default: null, list one page of buckets."
+        },
+        "MaxBulkParallelism": {
+          "type": "integer",
+          "description": "Maximum degree of parallelism for bulk operations. Default is 10.",
+          "default": 10
+        },
+        "PublicContainerBaseUrls": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Maps container names to absolute HTTPS public base URLs. When non-empty, the resolved IBlobStorage also implements IPublicUrlBlobStorage; unmapped containers return null from GetPublicUrl."
+        },
+        "SecretAccessKey": {
+          "type": "string",
+          "description": "Secret access key. Required.",
+          "default": ""
+        },
+        "ServiceUrl": {
+          "type": "string",
+          "description": "Absolute endpoint URL, for example https://minio.internal:9000. Required.",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Blobs": {
+          "type": "object",
+          "properties": {
+            "S3": {
+              "type": "object",
+              "description": "Configuration for the AWS S3 blob storage provider.",
+              "properties": {
+                "CacheControl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Cache-Control header applied to uploaded objects. Defaults to must-revalidate, max-age=7776000 (90 days). Set to null or empty to omit the header so an edge CDN or origin cache rule governs caching instead.",
+                  "default": "must-revalidate, max-age=7776000"
+                },
+                "DisablePayloadSigning": {
+                  "type": "boolean",
+                  "description": "When true, AWS Signature Version 4 payload signing is disabled for uploads. Required for endpoints that reject signed payloads (for example Cloudflare R2). Default is false.",
+                  "default": false
+                },
+                "HealthCheckContainerName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "A bucket the readiness check lists one key of (ListObjectsV2, needs s3:ListBucket on it), instead of listing the account's buckets (ListBuckets, needs s3:ListAllMyBuckets). Set it when the credentials are scoped to one bucket, or to prove that bucket exists. Default: null, list one page of buckets."
+                },
+                "MaxBulkParallelism": {
+                  "type": "integer",
+                  "description": "Maximum degree of parallelism for bulk operations. Default is 10.",
+                  "default": 10
+                },
+                "PublicContainerBaseUrls": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Maps container names to absolute HTTPS public base URLs (for example a CloudFront or custom-domain origin). When non-empty, the resolved IBlobStorage also implements IPublicUrlBlobStorage; unmapped containers return null from GetPublicUrl."
+                },
+                "UseChunkEncoding": {
+                  "type": "boolean",
+                  "description": "When true (the default), uploads use chunked Transfer-Encoding, which allows streaming without a known Content-Length. Set to false when the S3-compatible endpoint rejects chunked encoding (for example Cloudflare R2).",
+                  "default": true
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Blobs.S3.S3BlobStorageOptions"
+              }
+            },
+            "S3Compatible": {
+              "type": "object",
+              "description": "Configuration for an S3-compatible endpoint (MinIO, Ceph RGW, Garage, SeaweedFS, and similar) reached through the AWS S3 engine.",
+              "properties": {
+                "AccessKeyId": {
+                  "type": "string",
+                  "description": "Access key id. Required.",
+                  "default": ""
+                },
+                "AllowInsecureHttp": {
+                  "type": "boolean",
+                  "description": "Allows a plaintext http://ServiceUrl. Defaults to false, so a local-development endpoint cannot silently ship credentials and data unencrypted to production.",
+                  "default": false
+                },
+                "AuthenticationRegion": {
+                  "type": "string",
+                  "description": "Region used to sign requests. Defaults to us-east-1, the region MinIO and most S3-compatible servers assume when none is configured on the server.",
+                  "default": "us-east-1"
+                },
+                "CacheControl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Cache-Control header applied to uploaded objects. Defaults to must-revalidate, max-age=7776000 (90 days). Set to null or empty to omit the header.",
+                  "default": "must-revalidate, max-age=7776000"
+                },
+                "HealthCheckContainerName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "A bucket the readiness check lists one key of (ListObjectsV2, needs s3:ListBucket on it), instead of listing the account's buckets (ListBuckets, needs s3:ListAllMyBuckets). Set it when the credentials are scoped to one bucket, or to prove that bucket exists. Default: null, list one page of buckets."
+                },
+                "MaxBulkParallelism": {
+                  "type": "integer",
+                  "description": "Maximum degree of parallelism for bulk operations. Default is 10.",
+                  "default": 10
+                },
+                "PublicContainerBaseUrls": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Maps container names to absolute HTTPS public base URLs. When non-empty, the resolved IBlobStorage also implements IPublicUrlBlobStorage; unmapped containers return null from GetPublicUrl."
+                },
+                "SecretAccessKey": {
+                  "type": "string",
+                  "description": "Secret access key. Required.",
+                  "default": ""
+                },
+                "ServiceUrl": {
+                  "type": "string",
+                  "description": "Absolute endpoint URL, for example https://minio.internal:9000. Required.",
+                  "default": ""
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Blobs.S3.S3CompatibleBlobStorageOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

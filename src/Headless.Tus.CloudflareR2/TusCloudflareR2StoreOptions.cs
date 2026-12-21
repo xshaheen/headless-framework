@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Tus;
 
@@ -15,8 +16,15 @@ namespace Headless.Tus;
 /// <see cref="TusS3Provider.R2"/>.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class TusCloudflareR2StoreOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for TUS Cloudflare R2 store options
+    /// (<c>Headless:Tus:CloudflareR2</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Tus:CloudflareR2";
+
     /// <summary>Cloudflare account id used to build the R2 S3 endpoint. Required.</summary>
     public string AccountId { get; set; } = "";
 
@@ -38,31 +46,49 @@ public sealed class TusCloudflareR2StoreOptions
     /// </summary>
     public string? EndpointUrl { get; set; }
 
-    /// <inheritdoc cref="TusS3StoreOptions.Bucket"/>
+    /// <summary>The Cloudflare R2 bucket that holds the uploads. Required.</summary>
     public string Bucket { get; set; } = "";
 
-    /// <inheritdoc cref="TusS3StoreOptions.Prefix"/>
+    /// <summary>The key prefix the store owns inside <see cref="Bucket"/>. Defaults to <c>uploads/</c>.</summary>
     public string Prefix { get; set; } = "uploads/";
 
-    /// <inheritdoc cref="TusS3StoreOptions.PartSize"/>
+    /// <summary>
+    /// The part size, in bytes, for an upload whose length is deferred or small enough to fit the part budget at this
+    /// size. Defaults to 8 MiB and must be at least 5 MiB.
+    /// </summary>
     public int PartSize { get; set; } = 8 * 1024 * 1024;
 
-    /// <inheritdoc cref="TusS3StoreOptions.MaxPartSize"/>
+    /// <summary>
+    /// The largest part size, in bytes, the store picks for a large upload of known length. Defaults to 64 MiB; must
+    /// be at least <see cref="PartSize"/> and at most 1 GiB.
+    /// </summary>
     public int MaxPartSize { get; set; } = 64 * 1024 * 1024;
 
-    /// <inheritdoc cref="TusS3StoreOptions.MaxConcurrentPartUploads"/>
+    /// <summary>The number of parts one PATCH request uploads in parallel. Defaults to 2; must be at least 1.</summary>
     public int MaxConcurrentPartUploads { get; set; } = 2;
 
-    /// <inheritdoc cref="TusS3StoreOptions.PartClaimWindow"/>
+    /// <summary>
+    /// How many part numbers a PATCH request reserves with one state write before uploading parts. Defaults to 64;
+    /// must be between 1 and 250.
+    /// </summary>
     public int PartClaimWindow { get; set; } = 64;
 
-    /// <inheritdoc cref="TusS3StoreOptions.MaxTailSegments"/>
+    /// <summary>
+    /// The number of tail segments an upload may hold before the store folds them into a part. Defaults to 16; must
+    /// be at least 1.
+    /// </summary>
     public int MaxTailSegments { get; set; } = 16;
 
-    /// <inheritdoc cref="TusS3StoreOptions.PersistTimeout"/>
+    /// <summary>
+    /// How long the store keeps trying to persist bytes it already received after the client disconnects. Defaults
+    /// to 30 seconds; must be positive.
+    /// </summary>
     public TimeSpan PersistTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
-    /// <inheritdoc cref="TusS3StoreOptions.MultipartUploadLifetime"/>
+    /// <summary>
+    /// How long R2 keeps an incomplete multipart upload before aborting it, when a custom bucket lifecycle rule
+    /// overrides R2's 7-day default. <see langword="null"/> uses R2's 7-day window.
+    /// </summary>
     public TimeSpan? MultipartUploadLifetime { get; set; }
 
     /// <summary>

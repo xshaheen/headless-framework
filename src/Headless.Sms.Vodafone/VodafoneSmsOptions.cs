@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Sms.Vodafone;
 
@@ -11,8 +12,15 @@ namespace Headless.Sms.Vodafone;
 /// The signature covers the account id, password, sender name, recipient MSISDN, and SMS text.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class VodafoneSmsOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Vodafone Egypt SMS options (<c>Headless:Sms:Vodafone</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Sms:Vodafone:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Sms:Vodafone";
+
     /// <summary>The Vodafone Egypt SMS submission endpoint. Defaults to the Vodafone Egypt production URL.</summary>
     public string SendSmsEndpoint { get; set; } = "https://e3len.vodafone.com.eg/web2sms/sms/submit/";
 

@@ -181,6 +181,35 @@ services.AddHeadlessMessaging(setup =>
 
 **Verify:** the `describe` output shows the tuned values (`concurrency`, `sequential`, `rateLimit`, `circuitBreaker`, `failurePolicy`, `batch`) and, under `ConsumeOnly`, `consumeOnly: listed` or `not-listed` per competing consumer. See [Host manifest](operations.md#host-manifest).
 
+### Read effective settings in code
+
+When a startup check or a test needs a consumer's resolved settings, read them from `IConsumerRegistry`, not by parsing the `describe` JSON. Each `ConsumerMetadata` entry carries the values after `Tune`, configuration, and the host default resolve:
+
+- `Sequential` is `true` when `Tune` or `Sequential` configuration made the consumer handle one message per routing affinity key at a time.
+- `FailurePolicy` is the resolved `FailurePolicyDefinition`: the `Tune` policy, else the declared one, else the host default, with `FailurePolicy:*` configuration applied over it. It is `null` for an every-instance consumer, which never retries.
+- `Concurrency`, `InboxRetention`, `EveryInstance`, and `TransportName` carry their resolved values too.
+
+The registry is read-only, and every value is immutable. Read it after the host is built; the entries do not change at run time.
+
+```csharp
+var registry = provider.GetRequiredService<IConsumerRegistry>();
+
+foreach (var consumer in registry.GetAll())
+{
+    if (consumer.FailurePolicy is { TotalAttempts: > 10 })
+    {
+        throw new InvalidOperationException($"{consumer.ConsumerIdentity} retries more than 10 times.");
+    }
+
+    if (consumer.MessageName == "orders.order-placed" && !consumer.Sequential)
+    {
+        throw new InvalidOperationException($"{consumer.ConsumerIdentity} must handle orders sequentially.");
+    }
+}
+```
+
+**Verify:** in a test, build the host's service provider and assert `Sequential` and `FailurePolicy` on the entry whose `ConsumerIdentity` you tuned.
+
 ## Batch consumers
 
 A batch consumer implements `IConsumeBatch<T>` instead of `IConsume<T>`. The host gathers admitted messages into batches and calls the handler once per batch, so a projection, a bulk insert, or a bulk API call writes once instead of once per message. It works on every transport and every storage. Choose it for high-volume messages whose handling costs one round trip each. Keep `IConsume<T>` for work that must run one message at a time.
@@ -251,7 +280,7 @@ builder.Services.AddHeadlessMessaging(setup =>
 
 ### How a batch forms
 
-- **Grouping.** A batch holds messages of one consumer identity, one message type, and one tenant. Messages with no tenant form batches of their own. A class that implements `IConsumeBatch<A>` and `IConsumeBatch<B>` gets separate batches of `A` and `B`.
+- **Grouping.** A batch holds messages of one consumer identity, one message type, and one tenant. Messages with no tenant form batches of their own. A class that implements `IConsumeBatch<A>` and `IConsumeBatch<B>` gets separate batches of `A` and `B`. Batches are not split by culture; each member `ConsumeContext` exposes `Culture` and `UICulture` so the handler can wrap per-item work with `CultureHelper.Use(...)` when needed.
 - **Closing.** A batch closes and goes to the handler at the first of these:
   - it holds `maxSize` messages;
   - `maxWait` has passed since its first message arrived. The wait is a maximum age, not a quiet period: later messages never extend it;

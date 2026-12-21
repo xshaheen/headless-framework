@@ -84,6 +84,91 @@ public static class JobsHelper
         return _CompressIfEnabled(serialized, options);
     }
 
+    internal static byte[] CreateBoundedJobRequest(
+        object data,
+        Type inputType,
+        JobsRequestSerializationOptions options,
+        int maxUncompressedBytes
+    )
+    {
+        Argument.IsNotNull(data);
+        Argument.IsNotNull(inputType);
+        Argument.IsNotNull(options);
+        Argument.IsPositive(maxUncompressedBytes);
+
+        if (data is byte[] existingBytes)
+        {
+            if (_HasGZipSentinel(existingBytes))
+            {
+                _EnsureCompressedRequestWithinLimit(existingBytes, maxUncompressedBytes);
+                return existingBytes;
+            }
+
+            if (existingBytes.Length > maxUncompressedBytes)
+            {
+                throw _RequestSizeExceeded(existingBytes.Length, maxUncompressedBytes);
+            }
+
+            return _CompressIfEnabled(existingBytes, options);
+        }
+
+        var serialized = JsonSerializer.SerializeToUtf8Bytes(data, options.SerializerOptions.GetTypeInfo(inputType));
+        if (serialized.Length > maxUncompressedBytes)
+        {
+            throw _RequestSizeExceeded(serialized.Length, maxUncompressedBytes);
+        }
+
+        return _CompressIfEnabled(serialized, options);
+    }
+
+    internal static void EnsureStoredRequestWithinLimit(byte[] payload, int maxUncompressedBytes)
+    {
+        Argument.IsNotNull(payload);
+        Argument.IsPositive(maxUncompressedBytes);
+
+        if (_HasGZipSentinel(payload))
+        {
+            _EnsureCompressedRequestWithinLimit(payload, maxUncompressedBytes);
+            return;
+        }
+
+        if (payload.Length > maxUncompressedBytes)
+        {
+            throw _RequestSizeExceeded(payload.Length, maxUncompressedBytes);
+        }
+    }
+
+    private static void _EnsureCompressedRequestWithinLimit(byte[] payload, int maxUncompressedBytes)
+    {
+        using var memoryStream = _OpenCompressedPayload(payload);
+        using var gzipStream = new GZipStream(memoryStream, CompressionMode.Decompress);
+        var buffer = new byte[8192];
+        long total = 0;
+
+        while (true)
+        {
+            var read = gzipStream.Read(buffer);
+            if (read == 0)
+            {
+                break;
+            }
+
+            total += read;
+            if (total > maxUncompressedBytes)
+            {
+                throw _RequestSizeExceeded(total, maxUncompressedBytes);
+            }
+        }
+    }
+
+    private static InvalidOperationException _RequestSizeExceeded(long size, int maxUncompressedBytes) =>
+        new(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Serialized job request size ({size} bytes) exceeds the configured maximum of {maxUncompressedBytes} bytes."
+            )
+        );
+
     // Short-circuits when the caller already handed us the final byte representation: compression-off passes any
     // byte[] through verbatim, and compression-on passes an already-signed GZip payload through untouched.
     private static bool _TryPassThroughBytes(
@@ -104,11 +189,11 @@ public static class JobsHelper
 
     private static byte[] _CompressIfEnabled(byte[] serialized, JobsRequestSerializationOptions options)
     {
-        if (!options.UseGZipCompression)
-        {
-            return serialized;
-        }
+        return options.UseGZipCompression ? CompressUtf8Bytes(serialized) : serialized;
+    }
 
+    internal static byte[] CompressUtf8Bytes(byte[] serialized)
+    {
         Span<byte> compressedBytes;
         using (var memoryStream = new MemoryStream())
         {
@@ -291,11 +376,11 @@ public static class JobsHelper
         }
     }
 
-    private static MemoryStream _OpenCompressedPayload(byte[] gzipBytes)
+    internal static MemoryStream OpenCompressedPayload(byte[] gzipBytes)
     {
         var payloadLength = gzipBytes.Length - _GZipSignature.Length;
 
-        if (!_HasGZipSentinel(gzipBytes))
+        if (!HasGZipSentinel(gzipBytes))
         {
             throw new InvalidOperationException("The bytes are not GZip compressed.");
         }
@@ -305,9 +390,13 @@ public static class JobsHelper
         return new MemoryStream(gzipBytes, index: 0, count: payloadLength, writable: false, publiclyVisible: false);
     }
 
-    private static bool _HasGZipSentinel(byte[] bytes)
+    internal static bool HasGZipSentinel(byte[] bytes)
     {
         return bytes.Length >= _GZipSignature.Length
             && bytes.AsSpan(bytes.Length - _GZipSignature.Length).SequenceEqual(_GZipSignature);
     }
+
+    private static MemoryStream _OpenCompressedPayload(byte[] gzipBytes) => OpenCompressedPayload(gzipBytes);
+
+    private static bool _HasGZipSentinel(byte[] bytes) => HasGZipSentinel(bytes);
 }

@@ -1,0 +1,311 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Net;
+using System.Security.Claims;
+using System.Text;
+using Headless.Dashboard;
+using Headless.Fencing;
+using Headless.Notifications;
+using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Tests;
+
+public sealed class NotificationsEndpointsTests : TestBase
+{
+    private static readonly Guid _Id1 = Guid.Parse("01950000-0000-7000-8000-000000000001");
+    private static readonly Guid _Id2 = Guid.Parse("01950000-0000-7000-8000-000000000002");
+    private static readonly Guid _Id3 = Guid.Parse("01950000-0000-7000-8000-000000000003");
+    private static readonly Guid _Id4 = Guid.Parse("01950000-0000-7000-8000-000000000004");
+
+    [Fact]
+    public async Task should_return_per_status_counts_filtered_by_scope_and_metadata()
+    {
+        // given
+        await using var host = await NotificationsHost.StartAsync(AbortToken);
+        host.FakeInspector!.Records.AddRange([
+            NotificationsHost.Record(_Id1, tenantId: "acme", sendStatus: NotificationSendStatus.Sent),
+            NotificationsHost.Record(
+                _Id2,
+                tenantId: "acme",
+                channel: NotificationChannels.Sms,
+                sendStatus: NotificationSendStatus.Failed,
+                deliveryStatus: NotificationDeliveryStatus.None
+            ),
+            NotificationsHost.Record(
+                _Id3,
+                tenantId: "",
+                channel: NotificationChannels.Push,
+                sendStatus: NotificationSendStatus.Unknown,
+                deliveryStatus: NotificationDeliveryStatus.None
+            ),
+            NotificationsHost.Record(
+                _Id4,
+                tenantId: "globex",
+                sendStatus: NotificationSendStatus.Denied,
+                deliveryStatus: NotificationDeliveryStatus.None,
+                denialReason: "user_opted_out"
+            ),
+        ]);
+
+        // when
+        var (allStatus, allBody) = await host.GetAsync("/counts", AbortToken);
+        var (ignoredStatus, ignoredBody) = await host.GetAsync("/counts?sendStatus=Failed", AbortToken);
+        var (hostStatus, hostBody) = await host.GetAsync("/counts?scope=host", AbortToken);
+        var (tenantStatus, tenantBody) = await host.GetAsync("/counts?scope=tenant&tenant=acme", AbortToken);
+
+        // then
+        allStatus.Should().Be(HttpStatusCode.OK);
+        allBody.GetProperty("total").GetProperty("count").GetInt32().Should().Be(4);
+        allBody.GetProperty("sent").GetProperty("count").GetInt32().Should().Be(1);
+        allBody.GetProperty("failed").GetProperty("count").GetInt32().Should().Be(1);
+        allBody.GetProperty("unknown").GetProperty("count").GetInt32().Should().Be(1);
+        allBody.GetProperty("denied").GetProperty("count").GetInt32().Should().Be(1);
+
+        ignoredStatus.Should().Be(HttpStatusCode.OK);
+        ignoredBody.GetProperty("total").GetProperty("count").GetInt32().Should().Be(4);
+        ignoredBody.GetProperty("sent").GetProperty("count").GetInt32().Should().Be(1);
+
+        hostStatus.Should().Be(HttpStatusCode.OK);
+        hostBody.GetProperty("total").GetProperty("count").GetInt32().Should().Be(1);
+        hostBody.GetProperty("unknown").GetProperty("count").GetInt32().Should().Be(1);
+
+        tenantStatus.Should().Be(HttpStatusCode.OK);
+        tenantBody.GetProperty("total").GetProperty("count").GetInt32().Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_page_sends_with_keyset_cursors_and_clamp_limit()
+    {
+        // given
+        await using var host = await NotificationsHost.StartAsync(AbortToken);
+        host.FakeInspector!.Records.AddRange([
+            NotificationsHost.Record(_Id1, createdAt: NotificationsHost.Now.AddMinutes(-3)),
+            NotificationsHost.Record(_Id2, createdAt: NotificationsHost.Now.AddMinutes(-2)),
+            NotificationsHost.Record(_Id3, createdAt: NotificationsHost.Now.AddMinutes(-1)),
+        ]);
+
+        // when
+        var (firstStatus, firstBody) = await host.GetAsync("/sends?limit=2", AbortToken);
+        var nextCursor = firstBody.GetProperty("nextCursor").GetString();
+        var (secondStatus, secondBody) = await host.GetAsync(
+            $"/sends?limit=2&after={Uri.EscapeDataString(nextCursor!)}",
+            AbortToken
+        );
+        var (clampedHighStatus, _) = await host.GetAsync("/sends?limit=9999", AbortToken);
+        var highPageSize = host.FakeInspector.LastPageSize;
+        var (clampedLowStatus, _) = await host.GetAsync("/sends?limit=0", AbortToken);
+        var lowPageSize = host.FakeInspector.LastPageSize;
+        var (clampedNegStatus, _) = await host.GetAsync("/sends?limit=-5", AbortToken);
+        var negPageSize = host.FakeInspector.LastPageSize;
+
+        // then
+        firstStatus.Should().Be(HttpStatusCode.OK);
+        firstBody.GetProperty("items").GetArrayLength().Should().Be(2);
+        firstBody.GetProperty("items")[0].GetProperty("id").GetString().Should().Be(_Id3.ToString("D"));
+        firstBody.GetProperty("items")[1].GetProperty("id").GetString().Should().Be(_Id2.ToString("D"));
+        nextCursor.Should().NotBeNullOrWhiteSpace();
+
+        secondStatus.Should().Be(HttpStatusCode.OK);
+        secondBody.GetProperty("items").GetArrayLength().Should().Be(1);
+        secondBody.GetProperty("items")[0].GetProperty("id").GetString().Should().Be(_Id1.ToString("D"));
+        secondBody.GetProperty("nextCursor").ValueKind.Should().Be(JsonValueKind.Null);
+
+        clampedHighStatus.Should().Be(HttpStatusCode.OK);
+        highPageSize.Should().Be(200);
+        clampedLowStatus.Should().Be(HttpStatusCode.OK);
+        lowPageSize.Should().Be(1);
+        clampedNegStatus.Should().Be(HttpStatusCode.OK);
+        negPageSize.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_filter_sends_by_every_supported_query_field()
+    {
+        // given
+        await using var host = await NotificationsHost.StartAsync(AbortToken);
+        host.FakeInspector!.Records.AddRange([
+            NotificationsHost.Record(
+                _Id1,
+                tenantId: "acme",
+                eventId: "evt-1",
+                notificationType: "orders.shipped",
+                channel: NotificationChannels.Sms,
+                recipientKind: "customer",
+                recipientId: "c-42",
+                locale: "ar-EG",
+                sendStatus: NotificationSendStatus.Sent,
+                deliveryStatus: NotificationDeliveryStatus.Delivered
+            ),
+            NotificationsHost.Record(
+                _Id2,
+                tenantId: "acme",
+                eventId: "evt-2",
+                notificationType: "orders.cancelled",
+                channel: NotificationChannels.Email,
+                recipientKind: "user",
+                recipientId: "u-9",
+                locale: "en-US",
+                sendStatus: NotificationSendStatus.Failed,
+                deliveryStatus: NotificationDeliveryStatus.Bounced
+            ),
+        ]);
+
+        // when
+        var (status, body) = await host.GetAsync(
+            "/sends?scope=tenant&tenant=acme&eventId=evt-1&notificationType=orders.shipped&channel=sms&recipientKind=customer&recipientId=c-42&locale=ar-EG&sendStatus=Sent&deliveryStatus=Delivered",
+            AbortToken
+        );
+
+        // then
+        status.Should().Be(HttpStatusCode.OK);
+        body.GetProperty("items").GetArrayLength().Should().Be(1);
+        body.GetProperty("items")[0].GetProperty("id").GetString().Should().Be(_Id1.ToString("D"));
+    }
+
+    [Fact]
+    public async Task should_return_single_send_detail_without_exposing_callback_token()
+    {
+        // given
+        const string secretToken = "super-secret-callback-token-192bit";
+        await using var host = await NotificationsHost.StartAsync(AbortToken);
+        host.FakeInspector!.Records.Add(
+            NotificationsHost.Record(
+                _Id1,
+                callbackToken: secretToken,
+                failureKind: "Timeout",
+                failureError: "Provider timed out",
+                sendStatus: NotificationSendStatus.Unknown,
+                leaseState: RowLeaseState.Abandoned
+            )
+        );
+
+        // when
+        var (status, body) = await host.GetAsync($"/sends/{_Id1:D}", AbortToken);
+
+        // then
+        status.Should().Be(HttpStatusCode.OK);
+        body.GetProperty("id").GetString().Should().Be(_Id1.ToString("D"));
+        body.GetProperty("hasCallbackToken").GetBoolean().Should().BeTrue();
+        body.TryGetProperty("callbackToken", out _).Should().BeFalse();
+        body.GetRawText().Should().NotContain(secretToken);
+        body.GetProperty("leaseState").GetString().Should().Be("Abandoned");
+    }
+
+    [Fact]
+    public async Task should_return_not_found_for_an_unknown_send_id()
+    {
+        // given
+        await using var host = await NotificationsHost.StartAsync(AbortToken);
+
+        // when
+        var (status, body) = await host.GetAsync($"/sends/{_Id1:D}", AbortToken);
+
+        // then
+        status.Should().Be(HttpStatusCode.NotFound);
+        body.GetProperty("detail").GetString().Should().Contain("No notification send");
+    }
+
+    [Theory]
+    [InlineData("/sends?scope=invalid", "scope")]
+    [InlineData("/sends?tenant=acme", "tenant")]
+    [InlineData("/sends?scope=host&tenant=acme", "tenant")]
+    [InlineData("/sends?scope=tenant", "tenant")]
+    [InlineData("/sends?sendStatus=99", "sendStatus")]
+    [InlineData("/sends?sendStatus=Bogus", "sendStatus")]
+    [InlineData("/sends?deliveryStatus=1", "deliveryStatus")]
+    [InlineData("/sends?deliveryStatus=Bogus", "deliveryStatus")]
+    [InlineData("/sends?after=not-a-cursor", "after")]
+    [InlineData("/sends?limit=abc", "limit")]
+    [InlineData("/sends?channel=%20email", "channel")]
+    [InlineData("/sends?channel=email%00", "channel")]
+    [InlineData("/sends?locale=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "locale")]
+    [InlineData("/sends/not-a-guid", "id")]
+    [InlineData("/sends/00000000-0000-0000-0000-000000000000", "id")]
+    [InlineData("/counts?scope=invalid", "scope")]
+    [InlineData("/counts?deliveryStatus=Bogus", "deliveryStatus")]
+    public async Task should_refuse_invalid_query_and_route_inputs_with_400_naming_the_field(string path, string field)
+    {
+        // given
+        await using var host = await NotificationsHost.StartAsync(AbortToken);
+
+        // when
+        var (status, body) = await host.GetAsync(path, AbortToken);
+
+        // then
+        status.Should().Be(HttpStatusCode.BadRequest);
+        body.GetProperty("errors").TryGetProperty(field, out _).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("/counts")]
+    [InlineData("/sends")]
+    [InlineData("/sends/01950000-0000-7000-8000-000000000001")]
+    public async Task should_return_503_with_fixed_message_when_store_throws_without_leaking_exception_text(string path)
+    {
+        // given
+        await using var host = await NotificationsHost.StartAsync(AbortToken);
+        host.FakeInspector!.Fault = new InvalidOperationException("SELECT * FROM notification_sends password=secret");
+
+        // when
+        var (status, body) = await host.GetAsync(path, AbortToken);
+
+        // then
+        status.Should().Be(HttpStatusCode.ServiceUnavailable);
+        body.GetProperty("detail").GetString().Should().Be(NotificationsEndpoints.Unavailable);
+        body.GetRawText().Should().NotContain("password=secret");
+    }
+
+    [Fact]
+    public async Task should_report_sidebar_counts_and_resolve_exact_send_guid_only()
+    {
+        // given
+        await using var host = await NotificationsHost.StartAsync(AbortToken);
+        host.FakeInspector!.Records.AddRange([
+            NotificationsHost.Record(_Id1, notificationType: "orders.shipped", channel: NotificationChannels.Email),
+            NotificationsHost.Record(_Id2, notificationType: "orders.shipped", channel: NotificationChannels.Sms),
+        ]);
+
+        var cookie = await host.SignInAsync("viewer", AbortToken);
+
+        // when: sidebar count via shell counts endpoint
+        using var countsResponse = await host.SendAsync(
+            HttpMethod.Get,
+            "/headless/api/counts?product=platform",
+            cookie,
+            AbortToken
+        );
+        var countsBody = JsonDocument.Parse(await countsResponse.Content.ReadAsStringAsync(AbortToken)).RootElement;
+
+        // when: exact GUID resolve via shell resolve endpoint
+        using var matchContent = new StringContent($$"""{"query":"{{_Id1:D}}"}""", Encoding.UTF8, "application/json");
+        using var matchResponse = await host.SendAsync(
+            HttpMethod.Post,
+            "/headless/api/resolve",
+            cookie,
+            AbortToken,
+            matchContent
+        );
+        var matchBody = JsonDocument.Parse(await matchResponse.Content.ReadAsStringAsync(AbortToken)).RootElement;
+
+        // when: non-GUID text resolves nothing
+        var module = host.App.Services.GetRequiredService<NotificationsModule>();
+        var nonGuidMatches = await module.ResolveAsync(
+            new DashboardResolveRequest { Query = "orders.shipped", User = new ClaimsPrincipal() },
+            AbortToken
+        );
+
+        // then
+        countsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        countsBody.GetProperty("counts").GetProperty("sends").GetProperty("count").GetInt32().Should().Be(2);
+
+        matchResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var moduleItems = matchBody.GetProperty("modules")[0].GetProperty("items");
+        moduleItems.GetArrayLength().Should().Be(1);
+        moduleItems[0].GetProperty("target").GetProperty("kind").GetString().Should().Be("notification-send");
+        moduleItems[0].GetProperty("target").GetProperty("id").GetString().Should().Be(_Id1.ToString("D"));
+
+        nonGuidMatches.Should().BeEmpty();
+        module.Should().NotBeAssignableTo<IDashboardCommandSource>();
+    }
+}

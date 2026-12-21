@@ -157,10 +157,11 @@ dotnet add package Headless.RateLimiting
 
 ```csharp
 builder.Services.AddHeadlessCaching(setup => setup.UseRedis(builder.Configuration.GetSection("Redis")));
-builder.Services.AddAttemptLimiter(builder.Configuration.GetSection("AttemptLimiter"));
+builder.Services.AddAttemptLimiter(); // binds Headless:RateLimiting (AttemptLimiterOptions.SectionPath)
+// or bind a custom section: builder.Services.AddAttemptLimiter(builder.Configuration.GetSection("AttemptLimiter"));
 ```
 
-`AddAttemptLimiter` also accepts `Action<AttemptLimiterOptions>` and `Action<AttemptLimiterOptions, IServiceProvider>`.
+`AddAttemptLimiter` has a parameterless overload that binds `Headless:RateLimiting` (`AttemptLimiterOptions.SectionPath`), plus `IConfiguration`, `Action<AttemptLimiterOptions>`, and `Action<AttemptLimiterOptions, IServiceProvider>` overloads. `Headless.RateLimiting` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 The default `ICache` is usually tuned as a cache, with LRU eviction and no persistence. An evicted or lost counter reopens its budget, so point the counters at a store that does not evict and survives restarts with a named instance:
 

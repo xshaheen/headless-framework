@@ -41,6 +41,8 @@ app.MapHeadlessDashboard();
 
 **Verify:** a signed-in viewer's `GET {base}/api/sequences/summary` (by default `/headless/api/sequences/summary`) answers `200` with `total` equal to the number of stored counters, and the Platform tab's sidebar shows Sequences with that count.
 
+`AddSequences()` binds `Headless:Sequences:Dashboard` (`SequencesDashboardOptions.SectionPath`) when `IConfiguration` is registered, or uses defaults. `Headless.Sequences.Dashboard` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion).
+
 | `SequencesDashboardOptions` member | Default | Description |
 | --- | --- | --- |
 | `ViewPolicy`, `OperatePolicy` | the shell's | As for every module. The module has no operate action, so only `ViewPolicy` guards a route. A white-space name fails options validation at startup. |

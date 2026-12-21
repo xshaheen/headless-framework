@@ -15,6 +15,26 @@ public static class SetupPaymobCashIn
     internal const string HttpClientName = "Headless:PaymobCashIn";
 
     /// <summary>
+    /// Registers Paymob CashIn services by binding <see cref="PaymobCashInOptions"/> from the
+    /// <see cref="PaymobCashInOptions.SectionPath"/> (<c>Headless:Payments:Paymob:CashIn</c>) configuration section.
+    /// </summary>
+    /// <param name="services">The <see cref="IServiceCollection"/> to add the services to.</param>
+    /// <returns>The <see cref="IServiceCollection"/> so that additional calls can be chained.</returns>
+    /// <remarks>
+    /// Registers <c>IPaymobCashInAuthenticator</c> as a singleton (token cache is process-scoped) and
+    /// <c>IPaymobCashInBroker</c> as scoped. Options are validated on startup.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
+    public static IServiceCollection AddPaymobCashIn(this IServiceCollection services)
+    {
+        Argument.IsNotNull(services);
+
+        services.Configure<PaymobCashInOptions, PaymobCashInOptionsValidator>(PaymobCashInOptions.SectionPath);
+
+        return _AddPaymobCashInCore(services);
+    }
+
+    /// <summary>
     /// Registers Paymob CashIn services using an inline configuration delegate.
     /// </summary>
     /// <param name="services">The <see cref="IServiceCollection"/> to add the services to.</param>

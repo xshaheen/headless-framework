@@ -1,0 +1,20 @@
+{
+  "name": "Tabular",
+  "namespace": "Headless.Tabular",
+  "prefix": "g",
+  "errors": {
+    "tabular_unsupported_format": "The tabular file format '{@format}' is not supported. Upload a CSV or .xlsx file.",
+    "tabular_invalid_encoding": "The file is not valid UTF-8 text. Save the file as UTF-8 or select its encoding explicitly.",
+    "tabular_unsupported_encoding": "The text encoding '{@encoding}' is not supported or registered on this host.",
+    "tabular_byte_limit_exceeded": "The file exceeds the maximum allowed size of {@maxBytes} bytes.",
+    "tabular_row_limit_exceeded": "The file exceeds the maximum allowed count of {@maxRows} rows.",
+    "tabular_column_limit_exceeded": "The file exceeds the maximum allowed count of {@maxColumns} columns.",
+    "tabular_record_length_exceeded": "Row {@rowNumber} exceeds the maximum allowed length of {@maxRecordLength} characters.",
+    "tabular_zip_entry_limit_exceeded": "The .xlsx archive contains more than the maximum allowed {@maxEntries} entries.",
+    "tabular_zip_uncompressed_limit_exceeded": "The .xlsx archive exceeds the maximum allowed uncompressed size of {@maxUncompressedBytes} bytes.",
+    "tabular_zip_ratio_exceeded": "The .xlsx archive exceeds the maximum allowed compression ratio of {@maxCompressionRatio}.",
+    "tabular_invalid_archive": "The file is not a valid .xlsx workbook archive.",
+    "tabular_sheet_not_found": "The worksheet '{@sheet}' was not found in the workbook.",
+    "tabular_malformed_record": "Row {@rowNumber} is malformed and could not be parsed."
+  }
+}

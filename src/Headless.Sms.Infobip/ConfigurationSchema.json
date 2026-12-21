@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Headless.Sms.Infobip.InfobipSmsOptions": {
+      "type": "object",
+      "description": "Options for the Infobip SMS provider.",
+      "properties": {
+        "ApiKey": {
+          "type": "string",
+          "description": "The Infobip API key used for authentication (passed as the Authorization: App {ApiKey} header by the SDK)."
+        },
+        "BasePath": {
+          "type": "string",
+          "description": "The personal base URL for the Infobip account, for example https://<your-id>.api.infobip.com. Found on the Infobip web portal under API keys."
+        },
+        "Sender": {
+          "type": "string",
+          "description": "The registered sender name or number shown to recipients."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Sms": {
+          "type": "object",
+          "properties": {
+            "Infobip": {
+              "type": "object",
+              "description": "Options for the Infobip SMS provider.",
+              "properties": {
+                "ApiKey": {
+                  "type": "string",
+                  "description": "The Infobip API key used for authentication (passed as the Authorization: App {ApiKey} header by the SDK)."
+                },
+                "BasePath": {
+                  "type": "string",
+                  "description": "The personal base URL for the Infobip account, for example https://<your-id>.api.infobip.com. Found on the Infobip web portal under API keys."
+                },
+                "Sender": {
+                  "type": "string",
+                  "description": "The registered sender name or number shown to recipients."
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/Headless.Sms.Infobip.InfobipSmsOptions"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

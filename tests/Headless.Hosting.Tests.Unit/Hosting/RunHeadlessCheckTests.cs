@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using FluentValidation;
 using Headless.Hosting;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
@@ -120,6 +122,39 @@ public sealed class RunHeadlessCheckTests : TestBase
     }
 
     [Fact]
+    public async Task should_name_configuration_key_on_check_stderr_when_section_bound_option_is_invalid()
+    {
+        // given
+        var probes = 0;
+
+        // when
+        var run = await HostConsoleRun.CheckAsync(
+            builder =>
+            {
+                builder.Configuration.AddInMemoryCollection([new("Sms:Twilio:From", "")]);
+                builder
+                    .Services.AddHealthChecks()
+                    .AddCheck("orders-db", () =>
+                    {
+                        probes++;
+
+                        return HealthCheckResult.Healthy();
+                    });
+                builder.Services.Configure<SampleSmsOptions, SampleSmsOptionsValidator>(
+                    builder.Configuration.GetSection("Sms:Twilio")
+                );
+            },
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(1);
+        probes.Should().Be(0);
+        run.StandardOutput.Should().BeEmpty();
+        run.StandardError.Should().Contain("check failed:").And.Contain("Sms:Twilio:From");
+    }
+
+    [Fact]
     public async Task should_never_start_a_hosted_service_while_checking()
     {
         // given
@@ -173,6 +208,19 @@ public sealed class RunHeadlessCheckTests : TestBase
     {
         public Task ValidateAsync(CancellationToken cancellationToken) =>
             Task.FromException(new InvalidOperationException(message));
+    }
+
+    private sealed class SampleSmsOptions
+    {
+        public string? From { get; set; }
+    }
+
+    private sealed class SampleSmsOptionsValidator : AbstractValidator<SampleSmsOptions>
+    {
+        public SampleSmsOptionsValidator()
+        {
+            RuleFor(x => x.From).NotEmpty().WithMessage("From is required.");
+        }
     }
 
     private sealed class RecordingHostedService : IHostedService

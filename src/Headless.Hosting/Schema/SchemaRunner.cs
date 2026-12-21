@@ -638,12 +638,14 @@ public sealed partial class SchemaRunner(
     )
     {
         var registered = new Dictionary<(string Feature, string Version), string>();
+        var superseded = new Dictionary<(string Feature, string Version), IReadOnlyList<string>>();
 
         foreach (var contribution in contributions)
         {
             foreach (var step in contribution.Steps)
             {
                 registered[(contribution.Feature, step.Version)] = SchemaRunnerChecksum.ForStep(step);
+                superseded[(contribution.Feature, step.Version)] = step.SupersededChecksums;
             }
         }
 
@@ -666,7 +668,11 @@ public sealed partial class SchemaRunner(
                     )
                 );
             }
-            else if (!string.Equals(expected, row.Checksum, StringComparison.Ordinal))
+            else if (
+                !string.Equals(expected, row.Checksum, StringComparison.Ordinal)
+                // A database that ran a text a release shipped by mistake holds a released step, not drift.
+                && !superseded[(row.Feature, row.Version)].Contains(row.Checksum, StringComparer.Ordinal)
+            )
             {
                 mismatches.Add(
                     new(schema, row.Feature, row.Version, SchemaMismatchKind.Checksum, expected, row.Checksum)

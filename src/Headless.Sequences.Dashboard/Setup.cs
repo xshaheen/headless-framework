@@ -16,7 +16,9 @@ public static class SetupSequencesDashboard
     extension(HeadlessDashboardSetupBuilder dashboard)
     {
         /// <summary>
-        /// Adds the Sequences module to the unified dashboard under <see cref="SequencesDashboardOptions.ModuleId"/>, in
+        /// Adds the Sequences module to the unified dashboard under <see cref="SequencesDashboardOptions.ModuleId"/>,
+        /// binding <see cref="SequencesDashboardOptions"/> from <see cref="SequencesDashboardOptions.SectionPath"/>
+        /// (<c>Headless:Sequences:Dashboard</c>) when <see cref="IConfiguration"/> is registered, in
         /// the Platform product: a read-only list of every stored counter across host and tenant scopes, with its
         /// value, partitions, policy, last formatted number, and next reset.
         /// </summary>
@@ -29,7 +31,11 @@ public static class SetupSequencesDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>sequences</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddSequences()
         {
-            return dashboard.AddSequences(static _ => { });
+            dashboard.Services.ConfigureOptionalSection<SequencesDashboardOptions, SequencesDashboardOptionsValidator>(
+                SequencesDashboardOptions.SectionPath
+            );
+
+            return _AddSequencesModule(dashboard);
         }
 
         /// <summary>Adds the Sequences module configured by <paramref name="setupAction"/>.</summary>

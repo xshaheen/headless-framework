@@ -14,6 +14,8 @@ internal static class PostgreSqlIdempotencySchemaContribution
 {
     public const string StepVersion = "1";
 
+    public const string TagsStepVersion = "2";
+
     public static SchemaContribution Create(
         RelationalIdempotencyOptions options,
         IdempotencyStorageOptions storageOptions
@@ -84,6 +86,21 @@ internal static class PostgreSqlIdempotencySchemaContribution
             CREATE INDEX IF NOT EXISTS {name("IX_IdempotencyRecords_RetentionUntil")} ON {t.Table} ({t.RetentionUntil});
             """;
 
+        var tagsSql = $"""
+            CREATE TABLE IF NOT EXISTS {t.TagsTable} (
+                {t.TenantId} varchar({IdempotencyFieldLimits.TenantIdMaxLength}) COLLATE "C" NOT NULL,
+                {t.Key} varchar({IdempotencyFieldLimits.KeyMaxLength}) COLLATE "C" NOT NULL,
+                {t.Tag} varchar({IdempotencyFieldLimits.TagMaxLength}) COLLATE "C" NOT NULL,
+                CONSTRAINT {name("PK_IdempotencyRecordTags")} PRIMARY KEY ({t.TenantId}, {t.Tag}, {t.Key}),
+                CONSTRAINT {name("FK_IdempotencyRecordTags_Record")} FOREIGN KEY ({t.TenantId}, {t.Key})
+                    REFERENCES {t.Table} ({t.TenantId}, {t.Key}) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS {name(
+                "IX_IdempotencyRecordTags_Record"
+            )} ON {t.TagsTable} ({t.TenantId}, {t.Key});
+            """;
+
         return new SchemaContribution(
             feature: "Idempotency",
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -92,8 +109,14 @@ internal static class PostgreSqlIdempotencySchemaContribution
             steps:
             [
                 new SchemaStep(StepVersion, "Create the generation sequence, record table, and retention index.", sql),
+                new SchemaStep(TagsStepVersion, "Create the record tags table and record lookup index.", tagsSql),
             ],
-            objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]
+            objects:
+            [
+                SchemaObject.Sequence(t.SequenceName),
+                SchemaObject.Table(t.TableName),
+                SchemaObject.Table(t.TagsTableName),
+            ]
         );
     }
 }

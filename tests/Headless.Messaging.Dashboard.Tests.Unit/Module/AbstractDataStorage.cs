@@ -151,6 +151,11 @@ public abstract class AbstractDataStorage : IDataStorage
         CancellationToken cancellationToken
     );
 
+    public abstract ValueTask<IReadOnlyList<ReceivedRowResult>> ReserveReceiveAttemptsAsync(
+        IReadOnlyList<MediumMessage> messages,
+        CancellationToken cancellationToken
+    );
+
     public abstract ValueTask<IReadOnlyList<ReceivedRowResult>> RenewReceiveLeasesAsync(
         IReadOnlyList<MediumMessage> messages,
         TimeSpan leaseDuration,

@@ -32,6 +32,18 @@ public sealed class ConsumeContextTests
         context.ResponseType.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_reject_whitespace_culture_and_ui_culture(string blank)
+    {
+        var setCulture = () => _CreateContext() with { Culture = blank };
+        var setUICulture = () => _CreateContext() with { UICulture = blank };
+
+        setCulture.Should().Throw<ArgumentException>();
+        setUICulture.Should().Throw<ArgumentException>();
+    }
+
     [Fact]
     public void should_keep_last_response_when_set_multiple_times()
     {

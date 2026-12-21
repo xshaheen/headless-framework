@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
     <!-- The package leaves the native libvips choice to the application; the tests take the bundled binaries. -->
     <PackageReference Include="NetVips.Native" />
@@ -15,5 +16,12 @@
     <ProjectReference Include="..\..\src\Headless.Imaging.NetVips\Headless.Imaging.NetVips.csproj" />
     <ProjectReference Include="..\..\src\Headless.Imaging\Headless.Imaging.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\src\Headless.Imaging\ConfigurationSchema.json" Link="Imaging.ConfigurationSchema.json" />
+    <None
+      Include="..\..\src\Headless.Imaging.NetVips\ConfigurationSchema.json"
+      Link="NetVips.ConfigurationSchema.json"
+    />
   </ItemGroup>
 </Project>

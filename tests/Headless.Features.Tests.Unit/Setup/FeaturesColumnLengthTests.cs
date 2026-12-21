@@ -6,6 +6,7 @@ using Headless.Hosting;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -202,6 +203,31 @@ public sealed class FeaturesColumnLengthTests : TestBase
                 .Throw<OptionsValidationException>()
                 .WithMessage("*FeatureValues (*1702 bytes*1700-byte*FeatureValuesProviderKeyMaxLength*");
         }
+    }
+
+    [Fact]
+    public void should_name_configuration_key_when_storage_options_bound_from_section_are_invalid()
+    {
+        // given
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { ["Features:Storage:Schema"] = "bad schema!" }
+            )
+            .Build();
+        var services = new ServiceCollection();
+        services.AddHeadlessFeatures(setup =>
+        {
+            setup.ConfigureStorage(configuration.GetSection("Features:Storage"));
+            setup.UseEntityFramework<RegistrationDbContext>();
+        });
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<FeaturesStorageOptions>>().Value;
+
+        // then
+        act.Should().Throw<OptionsValidationException>().WithMessage("*Features:Storage:Schema*");
     }
 
     private static ServiceProvider _Provider(Action<FeaturesStorageOptions> configure)

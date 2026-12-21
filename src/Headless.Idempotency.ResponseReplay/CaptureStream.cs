@@ -47,8 +47,8 @@ internal sealed class CaptureStream : Stream
     /// <param name="inner">The stream the captured bytes are forwarded to.</param>
     /// <param name="cap">The most bytes captured.</param>
     /// <param name="responseHeaders">
-    /// The response headers whose <c>Content-Encoding</c> is read the moment the first byte or flush leaves this
-    /// stream; see <see cref="ContentEncodingOfCapture"/>.
+    /// The response headers whose <c>Content-Encoding</c> and <c>Cache-Control</c> are read the moment the first byte or
+    /// flush leaves this stream; see <see cref="ContentEncodingOfCapture"/> and <see cref="CacheControlOfCapture"/>.
     /// </param>
     internal CaptureStream(Stream inner, int cap, IHeaderDictionary? responseHeaders = null)
         : this(inner, cap, ArrayPool<byte>.Shared.Rent(Math.Min(cap, 4096)), responseHeaders) { }
@@ -72,6 +72,14 @@ internal sealed class CaptureStream : Stream
     /// output and not the capture. Meaningful only when <see cref="Forwarded"/> is true.
     /// </summary>
     public StringValues ContentEncodingOfCapture { get; private set; }
+
+    /// <summary>
+    /// The <c>Cache-Control</c> the response carried when the first write or flush left this stream, before the
+    /// response started. Middleware wrapping this one can fill a missing value from a <c>Response.OnStarting</c>
+    /// callback (<c>UseNoCacheWhenMissingCacheHeaders</c> adds <c>no-store</c>), so the started response's header says
+    /// what that middleware chose, not what the endpoint asked for. Meaningful only when <see cref="Forwarded"/> is true.
+    /// </summary>
+    public StringValues CacheControlOfCapture { get; private set; }
 
     /// <summary>True when writes exceeded the cap; captured bytes are incomplete.</summary>
     public bool TruncatedCapture { get; private set; }
@@ -227,6 +235,7 @@ internal sealed class CaptureStream : Stream
 
         Forwarded = true;
         ContentEncodingOfCapture = _responseHeaders?.ContentEncoding ?? default;
+        CacheControlOfCapture = _responseHeaders?.CacheControl ?? default;
     }
 
     private void _AppendToBuffer(ReadOnlySpan<byte> data)

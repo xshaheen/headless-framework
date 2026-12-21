@@ -106,6 +106,23 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : ISet
     }
 
     /// <inheritdoc/>
+    public Task<List<SettingValue>> GetAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        SettingDefinition[] settings,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        return Store.GetAllEnlistedAsync(
+            unitOfWork,
+            settings.Select(x => x.Name).ToHashSet(StringComparer.Ordinal),
+            Name,
+            NormalizeProviderKey(providerKey),
+            cancellationToken
+        );
+    }
+
+    /// <inheritdoc/>
     public Task SetAllEnlistedAsync(
         IUnitOfWork unitOfWork,
         IReadOnlyList<KeyValuePair<SettingDefinition, string?>> values,

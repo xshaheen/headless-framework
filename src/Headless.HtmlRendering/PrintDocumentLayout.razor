@@ -1,0 +1,29 @@
+@inherits HtmlComponentBase
+<!DOCTYPE html>
+<html lang="@ResolvedLang" dir="@ResolvedDirection">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+@if (!string.IsNullOrEmpty(Title))
+{
+<title>@Title</title>
+}
+<style>@((MarkupString)BaseCss)</style>
+@if (!string.IsNullOrWhiteSpace(CustomCss))
+{
+<style>@((MarkupString)ValidatedCustomCss)</style>
+}
+@HeadContent
+</head>
+<body>
+@if (Header is not null)
+{
+<header class="print-header">@Header</header>
+}
+<main class="print-body">@ChildContent</main>
+@if (Footer is not null)
+{
+<footer class="print-footer">@Footer</footer>
+}
+</body>
+</html>

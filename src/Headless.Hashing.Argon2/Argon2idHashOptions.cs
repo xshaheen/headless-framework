@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Hashing;
 
@@ -10,8 +11,12 @@ namespace Headless.Hashing;
 /// OWASP baseline already uses a single lane.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class Argon2idHashOptions
 {
+    /// <summary>The canonical configuration section path for Argon2id options (<c>Headless:SecretHasher:Argon2id</c>).</summary>
+    public const string SectionPath = "Headless:SecretHasher:Argon2id";
+
     /// <summary>
     /// Gets or sets the memory size in KiB. Must be between <see cref="SecretHashLimits.MinArgon2idMemorySize" /> and
     /// <see cref="SecretHashLimits.MaxArgon2idMemorySize" />. Defaults to 19,456 (19 MiB, the OWASP baseline).

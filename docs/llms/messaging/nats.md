@@ -17,6 +17,8 @@ Use this transport for subject-based routing on NATS JetStream. Both lanes run o
 dotnet add package Headless.Messaging.Nats
 ```
 
+`UseNats()` binds `NatsMessagingOptions` from `Headless:Messaging:Nats` (`NatsMessagingOptions.SectionPath`) when `IConfiguration` is registered, alongside the bootstrap-servers string, `IConfiguration`, `Action<NatsMessagingOptions>`, and `Action<NatsMessagingOptions, IServiceProvider>` overloads. `Headless.Messaging.Nats` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion under `Headless:Messaging:Nats`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion).
+
 ```csharp
 setup.UseNats(options =>
 {

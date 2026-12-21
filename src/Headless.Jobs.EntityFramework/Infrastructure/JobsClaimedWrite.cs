@@ -22,8 +22,8 @@ namespace Headless.Jobs.Infrastructure;
 internal static class JobsClaimedWrite
 {
     /// <summary>Applies <paramref name="set"/> on <paramref name="row"/> through the transition <paramref name="state"/> calls for.</summary>
-    /// <returns>Whether the row took the write.</returns>
-    public static async Task<bool> ApplyAsync(
+    /// <returns>Whether the write was applied freshly, replayed on an already-settled generation, or rejected.</returns>
+    public static async Task<ClaimedWriteOutcome> ApplyAsync(
         FencedRowTable<Guid> table,
         DbContext context,
         FencedRow<Guid> row,
@@ -38,32 +38,33 @@ internal static class JobsClaimedWrite
         var writesStatus = state.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status));
 
         // A terminal status ends the run, so it ends the lease as settled; a retry of the same settlement reports
-        // success, so a write whose commit landed but whose answer was lost does not read as refused.
+        // Replayed so the caller acknowledges it without re-running fresh-only side effects (step results, attempts).
         if (writesStatus && ChainRunConditionRules.IsTerminal(state.Status))
         {
-            if (state.RequireNotCancelRequested && state.Type == JobType.TimeJob)
-            {
-                var notCancelled = NotCancelledWorkflowOrGroupCondition(set);
-                var conditioned = await FencedRows
-                    .SettleAsync<Guid, bool>(
-                        table,
-                        connection,
-                        transaction,
-                        row,
-                        set.ToWrite(notCancelled),
-                        static (_, _) => ValueTask.FromResult(true),
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-
-                return conditioned.IsAccepted || conditioned.Before?.Status == LeaseFenceStatus.Settled;
-            }
-
+            var condition =
+                state.RequireNotCancelRequested && state.Type == JobType.TimeJob
+                    ? NotCancelRequestedCondition(set)
+                    : null;
             var settled = await FencedRows
-                .SettleAsync(table, connection, transaction, row, set.ToWrite(), cancellationToken)
+                .SettleAsync<Guid, bool>(
+                    table,
+                    connection,
+                    transaction,
+                    row,
+                    set.ToWrite(condition),
+                    static (_, _) => ValueTask.FromResult(true),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
-            return settled == LeaseSettlementStatus.Settled;
+            if (settled.IsAccepted)
+            {
+                return ClaimedWriteOutcome.Applied;
+            }
+
+            return settled.Before?.Status == LeaseFenceStatus.Settled
+                ? ClaimedWriteOutcome.Replayed
+                : ClaimedWriteOutcome.Rejected;
         }
 
         // Back to Idle, or an explicit lock release, hands the row back so the next claim can take it at once.
@@ -72,48 +73,50 @@ internal static class JobsClaimedWrite
             || state.PropertiesToUpdate.Contains(nameof(JobExecutionState.ReleaseLock))
         )
         {
-            if (state.RequireNotCancelRequested && state.Type == JobType.TimeJob)
-            {
-                var notCancelled = NotCancelledWorkflowOrGroupCondition(set);
-                var conditioned = await FencedRows
-                    .ReleaseAsync<Guid, bool>(
-                        table,
-                        connection,
-                        transaction,
-                        row,
-                        set.ToWrite(notCancelled),
-                        static (_, _) => ValueTask.FromResult(true),
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-
-                return conditioned.IsAccepted || conditioned.Before?.Status == LeaseFenceStatus.Released;
-            }
-
+            var condition =
+                state.RequireNotCancelRequested && state.Type == JobType.TimeJob
+                    ? NotCancelRequestedCondition(set)
+                    : null;
             var released = await FencedRows
-                .ReleaseAsync(table, connection, transaction, row, set.ToWrite(), cancellationToken)
+                .ReleaseAsync<Guid, bool>(
+                    table,
+                    connection,
+                    transaction,
+                    row,
+                    set.ToWrite(condition),
+                    static (_, _) => ValueTask.FromResult(true),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
-            return released == LeaseSettlementStatus.Released;
+            if (released.IsAccepted)
+            {
+                return ClaimedWriteOutcome.Applied;
+            }
+
+            return released.Before?.Status == LeaseFenceStatus.Released
+                ? ClaimedWriteOutcome.Replayed
+                : ClaimedWriteOutcome.Rejected;
         }
 
         // A start must find the row not yet running, so a duplicate start of the same claim cannot restart it. The SQL
         // restates ChainRunConditionRules.CanStart: a claimed row is Queued, and a chain child claimed under its root's
         // lease is still Idle. Cron occurrences have no parent column and are always claimed Queued.
-        var condition = writesStatus && state.Status == JobStatus.InProgress ? _StartCondition(set, state.Type) : null;
+        var startCondition =
+            writesStatus && state.Status == JobStatus.InProgress ? _StartCondition(set, state.Type) : null;
         var written = await FencedRows
             .WriteAsync<Guid, bool>(
                 table,
                 connection,
                 transaction,
                 row,
-                set.ToWrite(condition),
+                set.ToWrite(startCondition),
                 static (_, _) => ValueTask.FromResult(true),
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        return written.IsAccepted;
+        return written.IsAccepted ? ClaimedWriteOutcome.Applied : ClaimedWriteOutcome.Rejected;
     }
 
     private static string _StartCondition(JobsRowSet set, JobType type)
@@ -129,6 +132,17 @@ internal static class JobsClaimedWrite
         var idle = set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle);
 
         return $"({queued} OR ({status} = {idle} AND {set.Column(nameof(TimeJobEntity.ParentId))} IS NOT NULL))";
+    }
+
+    /// <summary>
+    /// SQL condition rejecting any time job row whose cancellation has already been requested.
+    /// </summary>
+    internal static string NotCancelRequestedCondition(JobsRowSet set)
+    {
+        var cancelRequested = set.Column(nameof(TimeJobEntity.CancelRequested));
+        var isTrue = set.Parameter(nameof(TimeJobEntity.CancelRequested), value: true);
+
+        return $"NOT ({cancelRequested} = {isTrue})";
     }
 
     /// <summary>

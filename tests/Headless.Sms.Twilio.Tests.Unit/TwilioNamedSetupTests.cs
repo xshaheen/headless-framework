@@ -53,9 +53,24 @@ public sealed class TwilioNamedSetupTests
         provider.GetRequiredService<ITwilioRestClient>().AccountSid.Should().Be("AC0000000000000000000000000000001");
 
         var httpOptions = provider.GetRequiredService<IOptionsMonitor<HttpClientFactoryOptions>>();
-        httpOptions.Get("Headless:TwilioSms:otp").HttpMessageHandlerBuilderActions.Should().NotBeEmpty();
+        var otpHttpOptions = httpOptions.Get("Headless:TwilioSms:otp");
+        otpHttpOptions.HttpMessageHandlerBuilderActions.Should().NotBeEmpty();
+        otpHttpOptions.HandlerLifetime.Should().Be(Timeout.InfiniteTimeSpan);
         httpOptions.Get("Headless:TwilioSms:marketing").HttpMessageHandlerBuilderActions.Should().NotBeEmpty();
+        httpOptions.Get("Headless:TwilioSms:marketing").HandlerLifetime.Should().Be(Timeout.InfiniteTimeSpan);
         httpOptions.Get("Headless:TwilioSms:unregistered").HttpMessageHandlerBuilderActions.Should().BeEmpty();
+
+        var builder = provider.GetRequiredService<HttpMessageHandlerBuilder>();
+        builder.Name = "Headless:TwilioSms:otp";
+        foreach (var action in otpHttpOptions.HttpMessageHandlerBuilderActions)
+        {
+            action(builder);
+        }
+
+        using var primaryHandler = builder.PrimaryHandler;
+        var sockets = primaryHandler.Should().BeOfType<SocketsHttpHandler>().Subject;
+        sockets.PooledConnectionLifetime.Should().Be(TimeSpan.FromMinutes(2));
+        sockets.AllowAutoRedirect.Should().BeFalse();
     }
 
     [Fact]

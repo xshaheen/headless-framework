@@ -972,34 +972,22 @@ internal sealed partial class RelationalDataStorage
         return messages;
     }
 
-    public async ValueTask<IReadOnlyList<MediumMessage>> ClaimDelayedMessagesAsync(
-        CancellationToken cancellationToken = default
-    )
+    /// <summary>
+    /// Renders the delayed-status claim once using a constant <c>'Delayed'</c> literal so PostgreSQL proves
+    /// partial-index implication for <c>idx_messaging_published_delayed</c> and SQL Server seeks cleanly without an OR.
+    /// </summary>
+    private string _RenderClaimDelayed()
     {
-        // One claim statement moves due delayed (and stale queued) rows to Queued and leases them past their due
-        // time, skipping rows another replica holds. Due time and lease are both the database's clock.
         var scope = FencedRows.GrantScope(_t.PublishedLease, _ClaimPrefix);
-        var holder = LeaseHolder;
-        var sql = scope.RenderClaim(
+        return scope.RenderClaim(
             $"""
             {_t.Version}=@Version
             AND {_t.IntentType} IN (0, 1)
-            AND (
-                ({_t.StatusName}=@DelayedStatusName AND {_t.ExpiresAt} < {_dialect.ShiftByDuration(
-                SqlDialectTokens.Now,
-                "Lookahead"
-            )})
-                OR ({_t.StatusName}=@QueuedStatusName AND {_t.ExpiresAt} < {_dialect.ShiftByDuration(
-                SqlDialectTokens.Now,
-                "Lookback",
-                subtract: true
-            )})
-            )
-            AND {_terminalGuard}
+            AND {_t.StatusName}='{nameof(StatusName.Delayed)}'
+            AND {_t.ExpiresAt} < {_dialect.ShiftByDuration(SqlDialectTokens.Now, "Lookahead")}
             """,
             [_t.ExpiresAt, _t.Id],
-            // A stale Queued row claimed again only changes its lease, so only a Delayed row's marker moves.
-            $"{_t.StatusName}=@QueuedStatusName, {_t.ChangedAt}=CASE WHEN {_t.StatusName} = @QueuedStatusName THEN {_t.ChangedAt} ELSE {_dialect.NextChangeMarker(_t.ChangedAt)} END",
+            $"{_t.StatusName}='{nameof(StatusName.Queued)}', {_t.StampChange}",
             [
                 _t.Content,
                 _t.IntentType,
@@ -1016,6 +1004,55 @@ internal sealed partial class RelationalDataStorage
                 _ClaimPrefix + "Duration"
             )
         );
+    }
+
+    /// <summary>
+    /// Renders the stale-queued claim once using a constant <c>'Queued'</c> literal so PostgreSQL proves
+    /// partial-index implication for <c>idx_messaging_published_version_expires_at_queued</c> and SQL Server seeks
+    /// cleanly without an OR.
+    /// </summary>
+    private string _RenderClaimStaleQueued()
+    {
+        var scope = FencedRows.GrantScope(_t.PublishedLease, _ClaimPrefix);
+        return scope.RenderClaim(
+            $"""
+            {_t.Version}=@Version
+            AND {_t.IntentType} IN (0, 1)
+            AND {_t.StatusName}='{nameof(StatusName.Queued)}'
+            AND {_t.ExpiresAt} < {_dialect.ShiftByDuration(SqlDialectTokens.Now, "Lookback", subtract: true)}
+            """,
+            [_t.ExpiresAt, _t.Id],
+            // A stale Queued row claimed again only changes its lease, so its change marker stays untouched.
+            $"{_t.StatusName}='{nameof(StatusName.Queued)}'",
+            [
+                _t.Content,
+                _t.IntentType,
+                _t.Retries,
+                _t.InlineAttempts,
+                _t.Added,
+                _t.ExpiresAt,
+                _t.LeaseTakeoverCount,
+                _t.Transport,
+            ],
+            "BatchSize",
+            deadlineExpression: _dialect.ShiftByDuration(
+                $"CASE WHEN {_t.ExpiresAt} > {SqlDialectTokens.Now} THEN {_t.ExpiresAt} ELSE {SqlDialectTokens.Now} END",
+                _ClaimPrefix + "Duration"
+            )
+        );
+    }
+
+    public async ValueTask<IReadOnlyList<MediumMessage>> ClaimDelayedMessagesAsync(
+        CancellationToken cancellationToken = default
+    )
+    {
+        // Two bounded claim statements inside one transaction move stale Queued rows and due Delayed rows to Queued
+        // and lease them past their due time, skipping rows another replica holds. Splitting by constant status literal
+        // lets each branch use its own partial/filtered index instead of scanning retained terminal rows. Stale Queued
+        // rows are already past due, so they claim first and Delayed rows fill the remaining batch capacity.
+        var scope = FencedRows.GrantScope(_t.PublishedLease, _ClaimPrefix);
+        var holder = LeaseHolder;
+        var batchSize = Options.SchedulerBatchSize;
 
         // The transaction commits without the caller's token: an engine may commit after accepting COMMIT even when
         // the client then observes cancellation, and the claim must not lose winners it already leased.
@@ -1030,37 +1067,43 @@ internal sealed partial class RelationalDataStorage
                         .ExecuteReaderAsync(
                             connection,
                             transaction,
-                            sql,
+                            ClaimStaleQueuedSqlForTest,
                             CommandTimeoutSeconds,
                             command =>
                             {
                                 _BindVersion(command);
-                                _dialect.AddParameter(
-                                    command,
-                                    "DelayedStatusName",
-                                    _StatusType,
-                                    nameof(StatusName.Delayed)
-                                );
-                                _dialect.AddParameter(
-                                    command,
-                                    "QueuedStatusName",
-                                    _StatusType,
-                                    nameof(StatusName.Queued)
-                                );
-                                _dialect.AddDuration(command, "Lookahead", DelayedMessageLookahead);
                                 _dialect.AddDuration(command, "Lookback", _QueuedMessageLookback);
-                                _dialect.AddParameter(
-                                    command,
-                                    "BatchSize",
-                                    SqlColumnType.Int32,
-                                    Options.SchedulerBatchSize
-                                );
+                                _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, batchSize);
                                 scope.Bind(command, Options.RetryPolicy.DispatchTimeout, holder);
                             },
                             (reader, token) => _ReadDelayedClaimAsync(reader, holder, poisonMessages, token),
                             ct
                         )
                         .ConfigureAwait(false);
+
+                    var remaining = batchSize - messages.Count;
+                    if (remaining > 0)
+                    {
+                        var delayed = await RelationalCommand
+                            .ExecuteReaderAsync(
+                                connection,
+                                transaction,
+                                ClaimDelayedSqlForTest,
+                                CommandTimeoutSeconds,
+                                command =>
+                                {
+                                    _BindVersion(command);
+                                    _dialect.AddDuration(command, "Lookahead", DelayedMessageLookahead);
+                                    _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, remaining);
+                                    scope.Bind(command, Options.RetryPolicy.DispatchTimeout, holder);
+                                },
+                                (reader, token) => _ReadDelayedClaimAsync(reader, holder, poisonMessages, token),
+                                ct
+                            )
+                            .ConfigureAwait(false);
+
+                        messages.AddRange(delayed);
+                    }
 
                     await _MarkPoisonMessagesTerminalAsync(connection, transaction, _publishedTable, poisonMessages, ct)
                         .ConfigureAwait(false);

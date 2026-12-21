@@ -41,6 +41,13 @@
     "file_unexpected_signature": "The file type is not allowed.",
     "file_greater_than_or_equal_to": "The size of '{{PropertyName}}' must be at least {{MinSize}} MB. You uploaded {{TotalLength}} MB.",
     "file_less_than_or_equal_to": "The size of '{{PropertyName}}' must be at most {{MaxSize}} MB. You uploaded {{TotalLength}} MB.",
-    "file_unexpected_content_type": "The content type of '{{PropertyName}}' must be one of {{ContentTypes}}."
+    "file_unexpected_content_type": "The content type of '{{PropertyName}}' must be one of {{ContentTypes}}.",
+    "missing_translation": "{{PropertyName}} must contain at least one translation.",
+    "missing_required_culture": "{{PropertyName}} must include a translation for '{{Culture}}'.",
+    "missing_required_cultures": "{{PropertyName}} is missing required translations for: {{MissingCultures}}.",
+    "translation_max_length": "The '{{Culture}}' translation of {{PropertyName}} must be at most {{MaxLength}} characters (found {{TotalLength}}).",
+    "translation_min_length": "The '{{Culture}}' translation of {{PropertyName}} must be at least {{MinLength}} characters (found {{TotalLength}}).",
+    "disallowed_culture": "{{PropertyName}} contains an unsupported culture '{{Culture}}'. Allowed cultures: {{AllowedCultures}}.",
+    "invalid_localized_culture": "{{PropertyName}} contains an unrecognized culture '{{Culture}}'."
   }
 }

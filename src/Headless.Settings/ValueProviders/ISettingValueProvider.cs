@@ -174,12 +174,12 @@ public interface ISettingValueReadProvider
 
     /// <summary>
     /// Returns the stored value for <paramref name="setting"/> as seen inside <paramref name="unitOfWork" />'s
-    /// transaction. <c>SettingManager</c> uses it for the inherited-value comparison of an enlisted write, so a value
-    /// the unit already wrote is seen.
+    /// transaction.
     /// </summary>
     /// <remarks>
     /// The default is <see cref="GetOrDefaultAsync"/>, which is right for a provider whose values do not live in the
-    /// unit's database (configuration, definition defaults). A provider that reads that database overrides it.
+    /// unit's database (configuration, definition defaults). A provider that reads that database overrides both this
+    /// member and <see cref="GetAllEnlistedAsync"/>, which <c>SettingManager</c> calls for batched fallback reads.
     /// </remarks>
     /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
     /// <param name="setting">The setting definition to look up.</param>
@@ -194,5 +194,29 @@ public interface ISettingValueReadProvider
     )
     {
         return GetOrDefaultAsync(setting, providerKey, cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns the stored values for all <paramref name="settings"/> as seen inside <paramref name="unitOfWork" />'s
+    /// transaction. <c>SettingManager</c> uses it for batched inherited-value comparisons of an enlisted write, so
+    /// values the unit already wrote are seen.
+    /// </summary>
+    /// <remarks>
+    /// The default is <see cref="GetAllAsync"/>, which is right for a provider whose values do not live in the unit's
+    /// database (configuration, definition defaults). A provider that reads that database overrides it.
+    /// </remarks>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="settings">The setting definitions to look up.</param>
+    /// <param name="providerKey">Optional scoping key (e.g. tenant or user identifier).</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>A list of <see cref="SettingValue"/> entries; a <see langword="null"/> <c>Value</c> indicates no stored entry.</returns>
+    Task<List<SettingValue>> GetAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        SettingDefinition[] settings,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        return GetAllAsync(settings, providerKey, cancellationToken);
     }
 }

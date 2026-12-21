@@ -368,7 +368,10 @@ internal sealed class MessageSender : IMessageSender
 
         _TracingError(traceHandle, transportMsg, message.Lane, brokerAddress, result);
 
-        return MessagingRetryAttempt.Retryable(OperateResult.Failed(result.Exception!));
+        // A refusal the transport marked permanent ends the row now: resending the same message cannot succeed.
+        return result.IsPermanent
+            ? MessagingRetryAttempt.Permanent(OperateResult.Permanent(result.Exception!))
+            : MessagingRetryAttempt.Retryable(OperateResult.Failed(result.Exception!));
     }
 
     // Serialization and storage failures happen outside the transport call, so only what the transport itself failed

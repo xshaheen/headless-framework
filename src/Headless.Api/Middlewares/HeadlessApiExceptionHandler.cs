@@ -171,6 +171,13 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     statusCode = StatusCodes.Status428PreconditionRequired;
                     break;
 
+                // A typed version read (IIfMatchContext.GetRequiredUInt32) on a tag that does not decode as that
+                // version answers the same 400 an IfMatchValidator rejection writes before a handler runs.
+                case IfMatchInvalidException:
+                    problemDetails = PreconditionProblems.Unsupported(problemDetailsCreator);
+                    statusCode = StatusCodes.Status400BadRequest;
+                    break;
+
                 // A precondition the request carried evaluated to false, such as If-None-Match: * on a create-only
                 // write whose resource already exists. Only the handler knows the resource exists, so it throws.
                 case PreconditionFailedException:

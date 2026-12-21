@@ -812,6 +812,7 @@
           "Headless.Dashboard": "[1.0.0, )",
           "Headless.Emails.Dev": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
+          "Headless.HtmlRendering.Abstractions": "[1.0.0, )",
           "Headless.PushNotifications.Dev": "[1.0.0, )",
           "Headless.Sms.Dev": "[1.0.0, )"
         }
@@ -1025,6 +1026,12 @@
           "OpenTelemetry.Api": "[1.21.0, )"
         }
       },
+      "headless.htmlrendering.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )"
+        }
+      },
       "headless.http.resilience": {
         "type": "Project",
         "dependencies": {
@@ -1145,6 +1152,13 @@
       },
       "headless.jobs.sourcegenerator": {
         "type": "Project"
+      },
+      "headless.jobs.testing": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Jobs": "[1.0.0, )",
+          "Microsoft.Extensions.TimeProvider.Testing": "[10.11.1, )"
+        }
       },
       "headless.leases.dashboard": {
         "type": "Project",
@@ -1349,6 +1363,68 @@
           "Headless.Primitives": "[1.0.0, )"
         }
       },
+      "headless.notifications": {
+        "type": "Project",
+        "dependencies": {
+          "FluentValidation": "[12.2.0, )",
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Context.Abstractions": "[1.0.0, )",
+          "Headless.Emails.Abstractions": "[1.0.0, )",
+          "Headless.Extensions": "[1.0.0, )",
+          "Headless.Fencing.Abstractions": "[1.0.0, )",
+          "Headless.Fencing.Sql": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Jobs": "[1.0.0, )",
+          "Headless.Jobs.Abstractions": "[1.0.0, )",
+          "Headless.Messaging.Abstractions": "[1.0.0, )",
+          "Headless.Messaging.Queue.Abstractions": "[1.0.0, )",
+          "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
+          "Headless.Notifications.Abstractions": "[1.0.0, )",
+          "Headless.PushNotifications.Abstractions": "[1.0.0, )",
+          "Headless.Reliability.Abstractions": "[1.0.0, )",
+          "Headless.Serializer.Json": "[1.0.0, )",
+          "Headless.Sms.Abstractions": "[1.0.0, )",
+          "Headless.Sql": "[1.0.0, )",
+          "Headless.Sql.Abstractions": "[1.0.0, )",
+          "Headless.UnitOfWork": "[1.0.0, )",
+          "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
+        }
+      },
+      "headless.notifications.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Emails.Abstractions": "[1.0.0, )",
+          "Headless.Extensions": "[1.0.0, )",
+          "Headless.Fencing.Abstractions": "[1.0.0, )",
+          "Headless.PushNotifications.Abstractions": "[1.0.0, )",
+          "Headless.Sms.Abstractions": "[1.0.0, )",
+          "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
+        }
+      },
+      "headless.notifications.dashboard": {
+        "type": "Project",
+        "dependencies": {
+          "FluentValidation": "[12.2.0, )",
+          "Headless.Dashboard": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Notifications.Abstractions": "[1.0.0, )"
+        }
+      },
+      "headless.notifications.postgresql": {
+        "type": "Project",
+        "dependencies": {
+          "FluentValidation": "[12.2.0, )",
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Extensions": "[1.0.0, )",
+          "Headless.Fencing.Abstractions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Notifications": "[1.0.0, )",
+          "Headless.Sql.PostgreSql": "[1.0.0, )",
+          "Headless.UnitOfWork": "[1.0.0, )",
+          "Npgsql": "[10.0.4, )"
+        }
+      },
       "headless.primitives": {
         "type": "Project",
         "dependencies": {
@@ -1360,7 +1436,9 @@
         "type": "Project",
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
-          "Headless.PushNotifications.Abstractions": "[1.0.0, )"
+          "Headless.PushNotifications.Abstractions": "[1.0.0, )",
+          "Polly.Core": "[8.9.1, )",
+          "Polly.RateLimiting": "[8.9.1, )"
         }
       },
       "headless.pushnotifications.abstractions": {

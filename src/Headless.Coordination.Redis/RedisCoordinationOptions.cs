@@ -1,13 +1,20 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Coordination.Redis;
 
 /// <summary>Options for the Redis coordination backing store.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class RedisCoordinationOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Redis coordination options (<c>Headless:Coordination:Redis</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Coordination:Redis";
+
     /// <summary>
     /// How often the background cleanup service scans for and deletes Redis keys belonging to node
     /// incarnations that have expired beyond <see cref="RedisKnownNodeRetention"/>. Must be positive.

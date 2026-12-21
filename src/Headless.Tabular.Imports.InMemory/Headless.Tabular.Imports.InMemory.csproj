@@ -1,0 +1,18 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>In-process (single-instance) import-run ledger provider for Headless.Tabular.Imports, using RowLeaseRules and resource-less unit-of-work enlistment for local development and tests without any database dependency.</Description>
+    <PackageTags>headless;tabular;imports;in-memory;testing;dotnet</PackageTags>
+    <RootNamespace>Headless.Tabular.Imports.InMemory</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Tabular.Imports.InMemory.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Tabular.Imports.Tests.Harness" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\Headless.Fencing.Abstractions\Headless.Fencing.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Tabular.Imports\Headless.Tabular.Imports.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork\Headless.UnitOfWork.csproj" />
+  </ItemGroup>
+</Project>

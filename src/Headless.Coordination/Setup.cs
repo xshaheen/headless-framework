@@ -2,12 +2,16 @@
 
 using System.ComponentModel;
 using Headless.Checks;
+using Headless.ConfigurationSchema;
 using Headless.Context;
+using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Serializer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+
+[assembly: ConfigurationSchema(CoordinationOptions.SectionPath, typeof(CoordinationOptions))]
 
 namespace Headless.Coordination;
 

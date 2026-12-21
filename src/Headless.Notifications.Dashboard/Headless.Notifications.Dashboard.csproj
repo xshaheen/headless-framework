@@ -1,0 +1,40 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>The Notifications module of the Headless dashboard: a read-only view of the notification send ledger across host and tenant scopes, with per-status counts, filtered keyset paging, and send detail inspection.</Description>
+    <PackageTags>headless;notifications;dispatch;ledger;dashboard;dotnet</PackageTags>
+    <RootNamespace>Headless.Notifications</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Notifications.Dashboard.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="FluentValidation" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Dashboard\Headless.Dashboard.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Notifications.Abstractions\Headless.Notifications.Abstractions.csproj" />
+  </ItemGroup>
+  <!--
+    The front end is the Notifications dashboard module, a member of the repository-root pnpm workspace. Its build
+    writes wwwroot/dist/modules/notifications, which embeds as
+    Headless.Notifications.wwwroot.dist.modules.notifications.* (NotificationsAssets), then holds the module to its
+    size budgets and writes .build-complete last, so a build whose budget step failed is not up to date. The stamp
+    itself is not embedded.
+  -->
+  <ItemGroup>
+    <DashboardSpaInput Include="$(MSBuildProjectDirectory)/wwwroot/budget.json" />
+  </ItemGroup>
+  <PropertyGroup>
+    <DashboardSpaBuildStamp>$(MSBuildProjectDirectory)/wwwroot/dist/.build-complete</DashboardSpaBuildStamp>
+  </PropertyGroup>
+  <Target Name="_ExcludeDashboardSpaBuildStamp" AfterTargets="_EmbedDashboardSpa">
+    <ItemGroup>
+      <EmbeddedResource Remove="wwwroot/dist/.build-complete" />
+    </ItemGroup>
+  </Target>
+  <Import Project="$(MSBuildThisFileDirectory)..\..\eng\DashboardSpa.targets" />
+</Project>

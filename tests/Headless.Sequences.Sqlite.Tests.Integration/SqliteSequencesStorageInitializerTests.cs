@@ -156,7 +156,9 @@ public sealed class SqliteSequencesStorageInitializerTests(SqliteSequencesFixtur
 
     private static IHost _CreateHost(Action<SqliteSequencesOptions> configure, bool setupResources = true)
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
 
         if (setupResources)
         {

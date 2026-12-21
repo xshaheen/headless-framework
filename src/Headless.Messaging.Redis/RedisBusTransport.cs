@@ -47,11 +47,7 @@ internal sealed class RedisBusTransport(
         }
         catch (Exception ex)
         {
-            var failure = new PublisherSentFailedException(ex.Message, ex);
-
-            return RedisBrokerFailures.IsUnreachable(ex)
-                ? OperateResult.BrokerUnreachable(failure)
-                : OperateResult.Failed(failure);
+            return RedisBrokerFailures.SendFailed(ex);
         }
     }
 
