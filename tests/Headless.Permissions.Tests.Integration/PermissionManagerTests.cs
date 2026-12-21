@@ -494,6 +494,43 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         (await permissionManager.GetAsync(first, user, cancellationToken: AbortToken)).IsGranted.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_evaluate_child_and_dependent_permissions_independently_with_deny_wins()
+    {
+        // given — Orders.Refund has Parent = Orders.Manage, DependsOn = [Orders.Manage, Payments.View], IsSecurityCritical = true
+        await Fixture.ResetAsync();
+        using var host = CreateHost(b =>
+            b.Services.AddPermissionDefinitionProvider<HierarchyAndDependencyPermissionProvider>()
+        );
+        await using var scope = host.Services.CreateAsyncScope();
+        var permissionManager = scope.ServiceProvider.GetRequiredService<IPermissionManager>();
+        var userId = new UserId("user-flat");
+        var user = new TestCurrentUser
+        {
+            IsAuthenticated = true,
+            UserId = userId,
+            WritableRoles = { "RefundAgent" },
+        };
+
+        // when — grant only the child permission without its parent or dependencies
+        await permissionManager.GrantToRoleAsync("Orders.Refund", "RefundAgent", AbortToken);
+
+        // then — child resolves granted independently while parent and dependency stay ungranted
+        (await permissionManager.IsGrantedAsync(user, "Orders.Refund", AbortToken)).Should().BeTrue();
+        (await permissionManager.IsGrantedAsync(user, "Orders.Manage", AbortToken)).Should().BeFalse();
+        (await permissionManager.IsGrantedAsync(user, "Payments.View", AbortToken)).Should().BeFalse();
+
+        // when — grant parent and dependency to role, but explicitly prohibit the child on the user
+        await permissionManager.GrantToRoleAsync("Orders.Manage", "RefundAgent", AbortToken);
+        await permissionManager.GrantToRoleAsync("Payments.View", "RefundAgent", AbortToken);
+        await permissionManager.RevokeFromUserAsync("Orders.Refund", userId, AbortToken);
+
+        // then — explicit prohibition wins regardless of granted parent and dependencies
+        (await permissionManager.IsGrantedAsync(user, "Orders.Manage", AbortToken)).Should().BeTrue();
+        (await permissionManager.IsGrantedAsync(user, "Payments.View", AbortToken)).Should().BeTrue();
+        (await permissionManager.IsGrantedAsync(user, "Orders.Refund", AbortToken)).Should().BeFalse();
+    }
+
     [UsedImplicitly]
     private sealed class Host1PermissionsDefinitionProvider : IPermissionDefinitionProvider
     {
@@ -534,6 +571,18 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
             {
                 context.AddGroup(item);
             }
+        }
+    }
+
+    [UsedImplicitly]
+    private sealed class HierarchyAndDependencyPermissionProvider : IPermissionDefinitionProvider
+    {
+        public void Define(IPermissionDefinitionContext context)
+        {
+            var orders = context.AddGroup("Orders");
+            var manage = orders.AddChild("Orders.Manage");
+            orders.AddChild("Payments.View");
+            manage.AddChild("Orders.Refund").AddDependencies("Orders.Manage", "Payments.View").WithSecurityCritical();
         }
     }
 }

@@ -179,6 +179,7 @@ public static class SetupPermissions
          */
         services.TryAddSingleton<IPermissionDefinitionSerializer, PermissionDefinitionSerializer>();
         services.TryAddSingleton<IStaticPermissionDefinitionStore, StaticPermissionDefinitionStore>();
+        services.AddStartupValidator<PermissionDefinitionsStartupValidator>();
         services.TryAddSingleton<IDynamicPermissionDefinitionStore>(static sp => new DynamicPermissionDefinitionStore(
             sp.GetRequiredService<IPermissionDefinitionRecordRepository>(),
             sp.GetRequiredService<IStaticPermissionDefinitionStore>(),

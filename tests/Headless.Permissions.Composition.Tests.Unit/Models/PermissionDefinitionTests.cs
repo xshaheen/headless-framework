@@ -20,6 +20,8 @@ public sealed class PermissionDefinitionTests : TestBase
         permission.Name.Should().Be("TestPermission");
         permission.DisplayName.Should().Be("TestPermission");
         permission.IsEnabled.Should().BeTrue();
+        permission.DependsOn.Should().BeEmpty();
+        permission.IsSecurityCritical.Should().BeFalse();
     }
 
     [Fact]
@@ -168,6 +170,64 @@ public sealed class PermissionDefinitionTests : TestBase
         permission.Providers.Should().HaveCount(2);
         permission.Providers.Should().Contain("Provider1");
         permission.Providers.Should().Contain("Provider2");
+    }
+
+    [Fact]
+    public void should_add_deduplicated_dependencies_in_order_and_chain_security_critical()
+    {
+        // given
+        var group = new PermissionGroupDefinition("Orders");
+        var permission = group.AddChild("Orders.Refund");
+
+        // when
+        var returned = permission
+            .AddDependency("Orders.View")
+            .AddDependencies("Payments.View", "Orders.View", "orders.view")
+            .WithSecurityCritical();
+
+        // then
+        returned.Should().BeSameAs(permission);
+        permission.DependsOn.Should().Equal("Orders.View", "Payments.View", "orders.view");
+        permission.IsSecurityCritical.Should().BeTrue();
+
+        permission.WithSecurityCritical(false).Should().BeSameAs(permission);
+        permission.IsSecurityCritical.Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_remove_existing_dependency_and_ignore_absent_name()
+    {
+        // given
+        var group = new PermissionGroupDefinition("Orders");
+        var permission = group.AddChild("Orders.Refund").AddDependencies("Orders.View", "Payments.View");
+
+        // when
+        var returned = permission.RemoveDependency("Orders.View").RemoveDependency("Missing.Permission");
+
+        // then
+        returned.Should().BeSameAs(permission);
+        permission.DependsOn.Should().Equal("Payments.View");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_reject_null_or_whitespace_dependency_names(string? invalidName)
+    {
+        // given
+        var group = new PermissionGroupDefinition("Orders");
+        var permission = group.AddChild("Orders.Refund");
+
+        // when
+        var addSingle = () => permission.AddDependency(invalidName!);
+        var addMany = () => permission.AddDependencies("Orders.View", invalidName!);
+        var remove = () => permission.RemoveDependency(invalidName!);
+
+        // then
+        addSingle.Should().Throw<ArgumentException>();
+        addMany.Should().Throw<ArgumentException>();
+        remove.Should().Throw<ArgumentException>();
     }
 
     [Fact]

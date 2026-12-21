@@ -10,29 +10,36 @@ namespace Tests;
 
 /// <summary>
 /// A database a released build provisioned: 0.64.0 shipped the index step with a grant index on the provider alone,
-/// and 0.65.0 through 0.68.0 shipped the same step edited to lead that index with the tenant. Both verify, and
-/// provisioning leaves the tenant-led index, and only it, on both.
+/// 0.65.0 through 0.68.0 shipped the same step edited to lead that index with the tenant, and 0.69.0 shipped step 3
+/// before the advisory-metadata columns step. Each verifies and provisions cleanly to the current schema, keeping
+/// existing rows intact with default advisory metadata.
 /// </summary>
 [Collection<PostgreSqlPermissionsFixture>]
 public sealed class PostgreSqlPermissionsReleasedStepUpgradeTests(PostgreSqlPermissionsFixture fixture) : TestBase
 {
     private const string _IndexesStep = "2";
     private const string _TenantProviderIndexStep = "3";
+    private const string _AdvisoryMetadataStep = "4";
 
     [Theory]
     [InlineData("0.64.0")]
     [InlineData("0.65.0")]
+    [InlineData("0.69.0")]
     public async Task should_verify_and_provision_a_database_a_released_build_provisioned(string release)
     {
-        // given: a database at the steps the release shipped
+        // given: a database at the steps the release shipped, containing a legacy definition row
         var schema = $"perm_up_{Guid.NewGuid():N}"[..24];
         await using var provider = _Services(schema);
         var current = provider.GetRequiredService<SchemaContribution>();
         var shipped = _Shipped(current, release);
+        string[] expectedMissing = string.Equals(release, "0.69.0", StringComparison.Ordinal)
+            ? [_AdvisoryMetadataStep]
+            : [_TenantProviderIndexStep, _AdvisoryMetadataStep];
 
         try
         {
             await new SchemaRunner([shipped]).ApplyAsync(AbortToken);
+            await _InsertLegacyDefinitionAsync(schema);
             var runner = new SchemaRunner([current]);
 
             // when
@@ -40,34 +47,38 @@ public sealed class PostgreSqlPermissionsReleasedStepUpgradeTests(PostgreSqlPerm
             var provisioned = await runner.ApplyAsync(AbortToken);
             var after = await runner.RunAsync(SchemaRunnerMode.Verify, AbortToken);
 
-            // The runner re-runs a step after a race and an exported script may run twice, so the step runs again
-            // on its own result.
-            await _ExecuteAsync(
-                current
-                    .Steps.Single(static s =>
-                        string.Equals(s.Version, _TenantProviderIndexStep, StringComparison.Ordinal)
-                    )
-                    .Sql
-            );
+            // The runner re-runs a step after a race and an exported script may run twice, so each newly applied step
+            // must be idempotent on its own result.
+            foreach (var stepVersion in expectedMissing)
+            {
+                await _ExecuteAsync(
+                    current.Steps.Single(s => string.Equals(s.Version, stepVersion, StringComparison.Ordinal)).Sql
+                );
+            }
 
-            // then: the release's history holds no changed step, provisioning adds the index step alone, and the
-            // provider index leads with the tenant
+            // then: the release's history holds no changed step, provisioning adds only the missing steps,
+            // the provider index leads with the tenant, and the legacy row reads back with default advisory metadata
             before
                 .Should()
-                .ContainSingle()
-                .Which.Should()
-                .Match<SchemaMismatch>(m =>
-                    m.Kind == SchemaMismatchKind.Missing && m.Version == _TenantProviderIndexStep
-                );
+                .AllSatisfy(m => m.Kind.Should().Be(SchemaMismatchKind.Missing))
+                .And.Subject.Select(static m => m.Version)
+                .Should()
+                .Equal(expectedMissing);
             provisioned.Mismatches.Should().BeEmpty();
             provisioned
                 .AppliedSteps.Should()
-                .Equal(new SchemaAppliedStep(schema, current.Feature, _TenantProviderIndexStep));
+                .Equal(expectedMissing.Select(v => new SchemaAppliedStep(schema, current.Feature, v)));
             after.Should().BeEmpty();
             (await _IndexColumnsAsync(schema, "ix_permission_grants_tenant_id_provider_name_provider_key"))
                 .Should()
                 .Equal("tenant_id", "provider_name", "provider_key");
             (await _IndexColumnsAsync(schema, "ix_permission_grants_provider_name_provider_key")).Should().BeEmpty();
+
+            var repository = provider.GetRequiredService<IPermissionDefinitionRecordRepository>();
+            var stored = (await repository.GetPermissionsListAsync(AbortToken)).Should().ContainSingle().Subject;
+            stored.Name.Should().Be("Legacy.Read");
+            stored.IsSecurityCritical.Should().BeFalse();
+            stored.DependsOn.Should().BeNull();
         }
         finally
         {
@@ -88,15 +99,17 @@ public sealed class PostgreSqlPermissionsReleasedStepUpgradeTests(PostgreSqlPerm
         return services.BuildServiceProvider();
     }
 
-    // The contribution as the release built it: no tenant-index step, and, from 0.65.0, the index step with the
-    // tenant-led provider index it shipped in place of the 0.64.0 one.
+    // The contribution as the release built it: 0.69.0 omits only step 4; 0.64.0 and 0.65.0 omit steps 3 and 4, and
+    // 0.65.0 shipped step 2 with the tenant-led provider index in place of the 0.64.0 one.
     private static SchemaContribution _Shipped(SchemaContribution current, string release)
     {
-        var steps = current
-            .Steps.Where(static s => !string.Equals(s.Version, _TenantProviderIndexStep, StringComparison.Ordinal))
-            .ToList();
+        var omitted = string.Equals(release, "0.69.0", StringComparison.Ordinal)
+            ? new HashSet<string>(StringComparer.Ordinal) { _AdvisoryMetadataStep }
+            : new HashSet<string>(StringComparer.Ordinal) { _TenantProviderIndexStep, _AdvisoryMetadataStep };
 
-        if (!string.Equals(release, "0.64.0", StringComparison.Ordinal))
+        var steps = current.Steps.Where(s => !omitted.Contains(s.Version)).ToList();
+
+        if (string.Equals(release, "0.65.0", StringComparison.Ordinal))
         {
             var index = steps.FindIndex(static s => string.Equals(s.Version, _IndexesStep, StringComparison.Ordinal));
             var restored = steps[index];
@@ -124,6 +137,18 @@ public sealed class PostgreSqlPermissionsReleasedStepUpgradeTests(PostgreSqlPerm
             steps,
             hostStateTables: current.HostStateTables,
             objects: current.Objects
+        );
+    }
+
+    private async Task _InsertLegacyDefinitionAsync(string schema)
+    {
+        await _ExecuteAsync(
+            $$"""
+            INSERT INTO "{{schema}}"."permission_definitions"
+                ("id", "group_name", "name", "display_name", "is_enabled", "parent_name", "providers", "extra_properties")
+            VALUES
+                ('{{Guid.NewGuid()}}', 'Legacy', 'Legacy.Read', 'Legacy Read', TRUE, NULL, NULL, '{}');
+            """
         );
     }
 

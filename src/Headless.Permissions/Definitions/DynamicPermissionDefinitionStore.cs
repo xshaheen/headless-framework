@@ -251,9 +251,18 @@ public sealed class DynamicPermissionDefinitionStore(
 
         permissionCache[permission.Name] = permission;
 
+        permission.IsSecurityCritical = permissionRecord.IsSecurityCritical;
+
         if (!permissionRecord.Providers.IsNullOrWhiteSpace())
         {
             permission.Providers.AddRange(permissionRecord.Providers.Split(','));
+        }
+
+        var dependsOn = PermissionDefinitionSerializer.DeserializeDependsOn(permissionRecord.DependsOn);
+
+        if (dependsOn.Length != 0)
+        {
+            permission.AddDependencies(dependsOn);
         }
 
         foreach (var property in permissionRecord.ExtraProperties)

@@ -27,6 +27,8 @@ internal sealed class PermissionDefinitionRecordConfiguration(
         b.Property(x => x.ParentName).HasMaxLength(options.PermissionDefinitionsNameMaxLength);
         b.Property(x => x.DisplayName).HasMaxLength(options.PermissionDefinitionsDisplayNameMaxLength).IsRequired();
         b.Property(x => x.Providers).HasMaxLength(options.PermissionDefinitionsProvidersMaxLength);
+        b.Property(x => x.IsSecurityCritical);
+        b.Property(x => x.DependsOn);
         b.HasIndex(x => new { x.Name })
             .IsUnique()
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, PermissionsStorageNames.DefinitionsByName));
