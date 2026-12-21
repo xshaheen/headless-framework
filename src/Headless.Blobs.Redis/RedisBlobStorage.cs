@@ -466,6 +466,8 @@ internal sealed class RedisBlobStorage : IBlobStorage
             return [];
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         var items = paths.AsIReadOnlyList();
         var results = new BlobBulkResult[items.Count];
 

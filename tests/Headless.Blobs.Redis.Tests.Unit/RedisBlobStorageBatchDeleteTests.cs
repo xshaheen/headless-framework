@@ -152,6 +152,108 @@ public sealed class RedisBlobStorageBatchDeleteTests : TestBase
         results.Should().AllSatisfy(r => r.Result.IsFailure.Should().BeTrue());
     }
 
+    [Fact]
+    public async Task should_retry_bulk_delete_chunk_that_was_never_sent()
+    {
+        // given
+        var calls = 0;
+        _database
+            .ScriptEvaluateAsync(
+                Arg.Any<string>(),
+                Arg.Any<RedisKey[]?>(),
+                Arg.Any<RedisValue[]?>(),
+                Arg.Any<CommandFlags>()
+            )
+            .Returns(_ =>
+                ++calls == 1
+                    ? Task.FromException<RedisResult>(
+                        new RedisTimeoutException(CommandFlags.None, "queued", CommandStatus.WaitingInBacklog)
+                    )
+                    : Task.FromResult(RedisResult.Create([RedisResult.Create(1), RedisResult.Create(0)]))
+            );
+
+        await using var storage = _CreateStorage();
+
+        // when
+        var results = await storage
+            .BulkDeleteAsync("docs", ["a.txt", "b.txt"], AbortToken)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+
+        // then
+        calls.Should().Be(2);
+        results[0].Result.Value.Should().BeTrue();
+        results[1].Result.Value.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_collect_chunk_failures_into_aggregate_exception_and_continue_remaining_chunks_in_delete_all()
+    {
+        // given - 600 keys split into 2 chunks (500 + 100); first chunk fails, second chunk still runs
+        var scanEntries = new RedisResult[1200];
+
+        for (var i = 0; i < 600; i++)
+        {
+            scanEntries[i * 2] = RedisResult.Create((RedisValue)$"file-{i:D4}.txt");
+            scanEntries[(i * 2) + 1] = RedisResult.Create((RedisValue)"{}");
+        }
+
+        var deleteCalls = 0;
+        _database
+            .ScriptEvaluateAsync(
+                Arg.Any<string>(),
+                Arg.Any<RedisKey[]?>(),
+                Arg.Any<RedisValue[]?>(),
+                Arg.Any<CommandFlags>()
+            )
+            .Returns(call =>
+            {
+                if (call.ArgAt<string>(0).Contains("HSCAN", StringComparison.Ordinal))
+                {
+                    return Task.FromResult(
+                        RedisResult.Create([RedisResult.Create((RedisValue)"0"), RedisResult.Create(scanEntries)])
+                    );
+                }
+
+                if (++deleteCalls == 1)
+                {
+                    return Task.FromException<RedisResult>(
+                        new RedisTimeoutException(CommandFlags.None, "chunk 1 failed", CommandStatus.Sent)
+                    );
+                }
+
+                var argv = call.ArgAt<RedisValue[]?>(2) ?? [];
+                var outcomes = Enumerable.Repeat(RedisResult.Create(1), argv.Length).ToArray();
+
+                return Task.FromResult(RedisResult.Create(outcomes));
+            });
+
+        await using var storage = _CreateStorage();
+
+        // when
+        var act = async () => await storage.DeleteAllAsync(new BlobQuery("docs"), AbortToken);
+
+        // then
+        var ex = await act.Should().ThrowAsync<AggregateException>();
+        ex.Which.InnerExceptions.Should().ContainSingle().Which.Should().BeOfType<RedisTimeoutException>();
+        deleteCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_throw_operation_canceled_in_bulk_delete_even_when_all_paths_are_invalid()
+    {
+        // given
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        await using var storage = _CreateStorage();
+
+        // when
+        var act = async () => await storage.BulkDeleteAsync("docs", ["../escape.txt"], cts.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
     private RedisBlobStorage _CreateStorage()
     {
         _multiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object?>()).Returns(_database);

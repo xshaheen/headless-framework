@@ -642,10 +642,12 @@ public sealed partial class SshBlobStorageTests(SshBlobStorageFixture fixture) :
 
         var targetA = new BlobLocation(ContainerName, "target/sub/a.txt");
         var targetB = new BlobLocation(ContainerName, "target/b.txt");
+        var targetKeep = new BlobLocation(ContainerName, "target/keep.txt");
         var sibling = new BlobLocation(ContainerName, "sibling/c.txt");
 
         await storage.UploadContentAsync(targetA, "a", AbortToken);
         await storage.UploadContentAsync(targetB, "b", AbortToken);
+        await storage.UploadContentAsync(targetKeep, "keep", AbortToken);
         await storage.UploadContentAsync(sibling, "c", AbortToken);
 
         var siblingDir = $"{ContainerName}/sibling";
@@ -661,18 +663,21 @@ public sealed partial class SshBlobStorageTests(SshBlobStorageFixture fixture) :
 
         try
         {
-            // when - deleting by directory prefix must start at target/ and never descend into sibling/
-            var deleted = await storage.DeleteAllAsync(new BlobQuery(ContainerName, "target/"), AbortToken);
+            // when - deleting by directory + partial filename prefix, then directory prefix, never walks sibling/
+            var partialDeleted = await storage.DeleteAllAsync(new BlobQuery(ContainerName, "target/b"), AbortToken);
+            var remainingDeleted = await storage.DeleteAllAsync(new BlobQuery(ContainerName, "target/"), AbortToken);
             var missingDeleted = await storage.DeleteAllAsync(
                 new BlobQuery(ContainerName, "missing/nested/"),
                 AbortToken
             );
 
             // then
-            deleted.Should().Be(2);
+            partialDeleted.Should().Be(1);
+            remainingDeleted.Should().Be(2);
             missingDeleted.Should().Be(0);
             (await storage.ExistsAsync(targetA, AbortToken)).Should().BeFalse();
             (await storage.ExistsAsync(targetB, AbortToken)).Should().BeFalse();
+            (await storage.ExistsAsync(targetKeep, AbortToken)).Should().BeFalse();
         }
         finally
         {

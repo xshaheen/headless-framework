@@ -127,10 +127,22 @@ public sealed partial class TusFileSystemStore
         var store = _StoreFor(folder);
         await _ThrowIfMissingAsync(store, fileId, cancellationToken).ConfigureAwait(false);
 
+        var wasSeeded = Volatile.Read(ref _seedState) == 2;
+
         try
         {
             var written = await store.AppendDataAsync(fileId, stream, cancellationToken).ConfigureAwait(false);
-            _RecordAppendedBytes(folder, fileId, written);
+
+            if (wasSeeded)
+            {
+                _RecordAppendedBytes(folder, fileId, written);
+            }
+            else
+            {
+                // A cold-start seed may have run concurrently and already observed these bytes on disk; sync
+                // idempotently from FileInfo.Length rather than subtracting written a second time.
+                _SyncOffsetFromDisk(folder, fileId);
+            }
 
             return written;
         }
@@ -149,10 +161,20 @@ public sealed partial class TusFileSystemStore
         var store = _StoreFor(folder);
         await _ThrowIfMissingAsync(store, fileId, cancellationToken).ConfigureAwait(false);
 
+        var wasSeeded = Volatile.Read(ref _seedState) == 2;
+
         try
         {
             var written = await store.AppendDataAsync(fileId, pipeReader, cancellationToken).ConfigureAwait(false);
-            _RecordAppendedBytes(folder, fileId, written);
+
+            if (wasSeeded)
+            {
+                _RecordAppendedBytes(folder, fileId, written);
+            }
+            else
+            {
+                _SyncOffsetFromDisk(folder, fileId);
+            }
 
             return written;
         }
@@ -416,16 +438,25 @@ public sealed partial class TusFileSystemStore
     /// <summary>Removes an upload: tusdotnet's files, then this store's sidecars, then a cleanup claim last.</summary>
     private async Task _DeleteAsync(string folder, string fileId, CancellationToken cancellationToken)
     {
-        await _StoreFor(folder).DeleteFileAsync(fileId, cancellationToken).ConfigureAwait(false);
-
-        foreach (var extension in TusFileSystemPaths.OwnSidecars)
+        try
         {
-            File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, extension));
-        }
+            await _StoreFor(folder).DeleteFileAsync(fileId, cancellationToken).ConfigureAwait(false);
 
-        // Last: tusdotnet removes the data file first, so a delete that stops part-way leaves this claim, and the
-        // next pass finds it and removes what is left.
-        File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RemovingExtension));
-        _RecordUploadRemoved(folder, fileId);
+            foreach (var extension in TusFileSystemPaths.OwnSidecars)
+            {
+                File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, extension));
+            }
+
+            // Last: tusdotnet removes the data file first, so a delete that stops part-way leaves this claim, and the
+            // next pass finds it and removes what is left.
+            File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RemovingExtension));
+        }
+        finally
+        {
+            if (!File.Exists(Path.Combine(folder, fileId)))
+            {
+                _RecordUploadRemoved(folder, fileId);
+            }
+        }
     }
 }

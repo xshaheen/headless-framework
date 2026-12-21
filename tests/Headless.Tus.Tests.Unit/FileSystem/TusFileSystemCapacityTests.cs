@@ -5,6 +5,7 @@ using Headless.Testing.Tests;
 using Headless.Tus;
 using Headless.Tus.Internal;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Time.Testing;
 using Tests.Endpoint;
 using tusdotnet.Stores;
 
@@ -28,14 +29,14 @@ public sealed class TusFileSystemCapacityTests : TestBase
         await base.DisposeAsyncCore();
     }
 
-    private TusFileSystemStore _Store(long? floor = _Floor) =>
+    private TusFileSystemStore _Store(long? floor = _Floor, TimeProvider? timeProvider = null) =>
         _store = new TusFileSystemStore(
             new TusFileSystemStoreOptions { BaseDirectoryPath = _root.FullName, MinimumFreeBytes = floor },
             tenantScope: null,
             fileIdProvider: null,
             fileLockProvider: null,
             LoggerFactory,
-            timeProvider: null,
+            timeProvider,
             _accessor,
             _ => _free
         );
@@ -179,7 +180,8 @@ public sealed class TusFileSystemCapacityTests : TestBase
     public async Task should_seed_owed_bytes_once_and_track_subsequent_operations_incrementally()
     {
         // given - a pre-existing unfinished upload on disk created before the first capacity check
-        var store = _Store();
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var store = _Store(timeProvider: clock);
         var preExistingId = await store.CreateFileAsync(200, string.Empty, AbortToken);
 
         // when - first reserve triggers the one-time cold-start scan (1000 free - 200 owed - 100 floor = 700 available)
@@ -207,19 +209,77 @@ public sealed class TusFileSystemCapacityTests : TestBase
         }
 
         _free -= 150;
+        var probeContext = new DefaultHttpContext();
         (await _ReserveAsync(store, new DefaultHttpContext(), 201)).Should().NotBeNull();
-        (await _ReserveAsync(store, new DefaultHttpContext(), 200)).Should().BeNull();
+        (await _ReserveAsync(store, probeContext, 200)).Should().BeNull();
+
+        foreach (var reservation in probeContext.Items.Values.OfType<IDisposable>())
+        {
+            reservation.Dispose();
+        }
 
         // when - deferred upload declares a smaller final length (100 instead of 200 reserved -> 100 freed)
         await store.SetUploadLengthAsync(deferredId, 100, AbortToken);
 
-        // when - pre-existing upload is deleted (200 owed freed)
+        // then - remaining owed: 200 (preExisting) + 150 (declaredId) + 100 (deferredId) = 450; 850 - 450 - 100 = 300
+        (await _ReserveAsync(store, new DefaultHttpContext(), 301)).Should().NotBeNull();
+
+        // when - pre-existing upload is deleted (200 owed freed -> 500 available)
         await store.DeleteFileAsync(preExistingId, AbortToken);
 
-        // then - remaining owed: 150 (declaredId) + 100 (deferredId) = 250; free = 850, floor = 100 -> 500 available
-        // (note: the earlier 200 reservation on an unattached DefaultHttpContext is still pending until disposed)
-        // Only the single initial scan ran across all reserve calls.
+        // then - 850 free - 250 owed - 100 floor = 500 available, with only the single initial scan
+        (await _ReserveAsync(store, new DefaultHttpContext(), 501)).Should().NotBeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 500)).Should().BeNull();
         store.OwedScanCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_reconcile_on_refusal_after_cooldown_when_another_host_deletes_an_upload()
+    {
+        // given - an upload tracked by this host, then deleted out-of-band by another host sharing the volume
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var store = _Store(timeProvider: clock);
+        var context = new DefaultHttpContext();
+        _accessor.HttpContext = context;
+        (await _ReserveAsync(store, context, 600)).Should().BeNull();
+        var fileId = await store.CreateFileAsync(600, string.Empty, AbortToken);
+        _accessor.HttpContext = null;
+
+        // Simulate another host deleting the upload directly on disk
+        foreach (var file in Directory.EnumerateFiles(_root.FullName, fileId + "*"))
+        {
+            File.Delete(file);
+        }
+
+        // Within the cooldown, refusal does not rescan
+        (await _ReserveAsync(store, new DefaultHttpContext(), 500)).Should().NotBeNull();
+        store.OwedScanCount.Should().Be(1);
+
+        // when - cooldown elapses and a create would otherwise be refused
+        clock.Advance(TimeSpan.FromSeconds(2));
+        var refusal = await _ReserveAsync(store, new DefaultHttpContext(), 500);
+
+        // then - reconciles once from disk and admits the request
+        refusal.Should().BeNull();
+        store.OwedScanCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_not_underflow_when_checking_very_large_create_requests()
+    {
+        // given - store with existing owed bytes
+        var store = _Store();
+        var context = new DefaultHttpContext();
+        _accessor.HttpContext = context;
+        (await _ReserveAsync(store, context, 500)).Should().BeNull();
+        await store.CreateFileAsync(500, string.Empty, AbortToken);
+        _accessor.HttpContext = null;
+
+        // when - request near long.MaxValue must be refused rather than wrapping signed long arithmetic
+        var refusal = await _ReserveAsync(store, new DefaultHttpContext(), long.MaxValue);
+
+        // then
+        refusal.Should().NotBeNull();
     }
 
     [Fact]

@@ -8,6 +8,7 @@ namespace Headless.Tus;
 public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
 {
     private static readonly object _ReservationKey = new();
+    private static readonly TimeSpan _RefusalReconcileCooldown = TimeSpan.FromSeconds(1);
 
     private readonly SemaphoreSlim _capacityGate = new(1, 1);
     private readonly Lock _owedLock = new();
@@ -17,6 +18,7 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
     private long _trackedOwedBytes;
     private int _seedState; // 0 = unseeded, 1 = seeding, 2 = seeded
     private int _owedScanCount;
+    private long _lastScanUtcTicks;
 
     /// <summary>Number of full directory/sidecar scans performed to seed owed bytes (test hook).</summary>
     internal int OwedScanCount => Volatile.Read(ref _owedScanCount);
@@ -44,7 +46,14 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
 
         if (Volatile.Read(ref _seedState) == 2)
         {
-            return ValueTask.FromResult(_TryReserveFromTracked(context, bytes, floor));
+            var refusal = _TryReserveFromTracked(context, bytes, floor, out var shouldReconcile);
+
+            if (!shouldReconcile)
+            {
+                return ValueTask.FromResult(refusal);
+            }
+
+            return _ReconcileAndReserveAsync(context, bytes, floor, cancellationToken);
         }
 
         return _SeedAndReserveAsync(context, bytes, floor, cancellationToken);
@@ -72,10 +81,36 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
             _capacityGate.Release();
         }
 
-        return _TryReserveFromTracked(context, bytes, floor);
+        return _TryReserveFromTracked(context, bytes, floor, out _);
     }
 
-    private string? _TryReserveFromTracked(HttpContext context, long bytes, long floor)
+    private async ValueTask<string?> _ReconcileAndReserveAsync(
+        HttpContext context,
+        long bytes,
+        long floor,
+        CancellationToken cancellationToken
+    )
+    {
+        // On a refusal when tracked owed bytes may be stale (e.g. another host on a shared volume finished or deleted
+        // uploads), re-seed once after the cooldown so stale entries never cause permanent 507s.
+        await _capacityGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            if (_IsReconcileCooldownElapsed())
+            {
+                await _SeedOwedBytesAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _capacityGate.Release();
+        }
+
+        return _TryReserveFromTracked(context, bytes, floor, out _);
+    }
+
+    private string? _TryReserveFromTracked(HttpContext context, long bytes, long floor, out bool shouldReconcile)
     {
         // Serialize the free-space check and reservation in memory (no disk scan), so two creates that fit only
         // alone cannot both pass.
@@ -83,14 +118,17 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
         {
             var free = _availableFreeSpace(_root);
 
-            if (free - _trackedOwedBytes - _pendingBytes - bytes < floor)
+            if (!_HasCapacity(free, _trackedOwedBytes, _pendingBytes, bytes, floor))
             {
+                shouldReconcile = _trackedOwedBytes > 0 && _IsReconcileCooldownElapsed();
+
                 return string.Create(
                     CultureInfo.InvariantCulture,
                     $"The upload store has no room for {bytes} more bytes: it keeps {floor} bytes free on its volume."
                 );
             }
 
+            shouldReconcile = false;
             var reservation = new Reservation(this, bytes);
             _pendingBytes += bytes;
             context.Items[_ReservationKey] = reservation;
@@ -98,6 +136,73 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
             context.Response.RegisterForDispose(reservation);
 
             return null;
+        }
+    }
+
+    private static bool _HasCapacity(long free, long owed, long pending, long bytes, long floor)
+    {
+        return (Int128)free - owed - pending - bytes >= floor;
+    }
+
+    private bool _IsReconcileCooldownElapsed()
+    {
+        var lastTicks = Volatile.Read(ref _lastScanUtcTicks);
+
+        return lastTicks == 0 || (_timeProvider.GetUtcNow().UtcTicks - lastTicks) >= _RefusalReconcileCooldown.Ticks;
+    }
+
+    /// <summary>
+    /// Removes tracked entries whose data files no longer exist on disk (e.g. deleted by another host sharing the
+    /// volume), called from periodic cleanup so multi-host setups cannot accumulate stale entries.
+    /// </summary>
+    private void _PruneMissingTrackedUploads()
+    {
+        if (_options.MinimumFreeBytes is null || Volatile.Read(ref _seedState) != 2)
+        {
+            return;
+        }
+
+        List<string> keys;
+
+        lock (_owedLock)
+        {
+            if (_trackedUploads.Count == 0)
+            {
+                return;
+            }
+
+            keys = [.. _trackedUploads.Keys];
+        }
+
+        List<string>? missing = null;
+
+        foreach (var key in keys)
+        {
+            if (!File.Exists(key))
+            {
+                (missing ??= []).Add(key);
+            }
+        }
+
+        if (missing is null)
+        {
+            return;
+        }
+
+        lock (_owedLock)
+        {
+            if (Volatile.Read(ref _seedState) != 2)
+            {
+                return;
+            }
+
+            foreach (var key in missing)
+            {
+                if (!File.Exists(key))
+                {
+                    _RemoveTrackedUploadLocked(key);
+                }
+            }
         }
     }
 
@@ -355,6 +460,7 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
 
                         _trackedOwedBytes = totalOwed;
                         _mutatedDuringSeed = null;
+                        Volatile.Write(ref _lastScanUtcTicks, _timeProvider.GetUtcNow().UtcTicks);
                         Volatile.Write(ref _seedState, 2);
 
                         return;
