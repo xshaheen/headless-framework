@@ -48,6 +48,19 @@
     Project="$(_HeadlessResourcesGeneratorDir)buildTransitive\Headless.Generator.Resources.targets"
     Condition="'$(HeadlessUseResourcesGenerator)' == 'true'"
   />
+  <!-- A package with ConfigurationSchema.json (or /p:UpdateConfigurationSchema=true on a packable net10.0 package)
+       generates, drift-checks, and packs its configuration schema with Headless.ConfigurationSchema.Generator
+       without per-project <Import> boilerplate. scripts/project-graph.py mirrors this rule so edits to the
+       generator or eng/ConfigurationSchema*.targets only affect opted-in packages. -->
+  <PropertyGroup>
+    <EnableConfigurationSchema
+      Condition="'$(EnableConfigurationSchema)' == '' and '$(MSBuildProjectName)' != 'Headless.ConfigurationSchema.Generator' and '$(IsPackable)' != 'false' and '$(TargetFramework)' != 'netstandard2.0' and (Exists('$(MSBuildProjectDirectory)\ConfigurationSchema.json') or '$(UpdateConfigurationSchema)' == 'true')"
+      >true</EnableConfigurationSchema>
+  </PropertyGroup>
+  <Import
+    Project="$(MSBuildThisFileDirectory)..\eng\ConfigurationSchema.targets"
+    Condition="'$(EnableConfigurationSchema)' == 'true'"
+  />
   <Target Name="PinILLinkPackVersion" BeforeTargets="ProcessFrameworkReferences">
     <ItemGroup>
       <KnownILLinkPack Condition="'%(KnownILLinkPack.TargetFramework)' == 'net10.0'" ILLinkPackVersion="10.0.13" />

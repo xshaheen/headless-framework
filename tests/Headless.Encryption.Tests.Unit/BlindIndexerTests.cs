@@ -218,34 +218,43 @@ public sealed class BlindIndexerTests : TestBase
     }
 
     [Fact]
-    public async Task should_cache_scope_versions_between_candidate_lookups_and_refresh_on_rotation_or_clear()
+    public async Task should_read_the_version_list_from_the_store_on_every_candidate_call()
     {
         using var host = new EncryptionTestHost(_store);
         var context = _Tenant("charity-a");
         var v1 = await host.BlindIndexer.ComputeAsync(context, _NationalId, AbortToken);
         var listingsBefore = _store.ScopeListings;
 
-        // First candidate lookup lists the scope once; subsequent lookups hit the cache with zero store queries.
         var first = await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
         var second = await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
 
         first.Should().Equal(v1);
         second.Should().Equal(v1);
-        (_store.ScopeListings - listingsBefore).Should().Be(1);
+        (_store.ScopeListings - listingsBefore).Should().Be(2);
+    }
 
-        // Local rotation invalidates the cached version list immediately.
-        await host.Manager.RotateAsync("charity-a", DataKeyKind.Lookup, AbortToken);
-        var afterRotate = await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
-        afterRotate.Select(c => c.KeyVersion).Should().Equal(2, 1);
+    [Fact]
+    public async Task should_find_a_value_another_host_indexed_under_a_version_it_rotated_in_while_this_host_is_warm()
+    {
+        // given: host A's candidate lookups are warm at version 1
+        using var hostA = new EncryptionTestHost(_store);
+        using var hostB = new EncryptionTestHost(_store);
+        var context = _Tenant("t1");
+        await hostA.BlindIndexer.ComputeAsync(context, "x", AbortToken);
+        (await hostA.BlindIndexer.ComputeCandidatesAsync(context, "x", AbortToken))
+            .Select(c => c.KeyVersion)
+            .Should()
+            .Equal(1);
 
-        var listingsAfterRotate = _store.ScopeListings;
-        await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
-        _store.ScopeListings.Should().Be(listingsAfterRotate);
+        // when: host B rotates and indexes a new value under version 2
+        await hostB.Manager.RotateAsync("t1", DataKeyKind.Lookup, AbortToken);
+        var written = await hostB.BlindIndexer.ComputeAsync(context, "y", AbortToken);
+        var candidates = await hostA.BlindIndexer.ComputeCandidatesAsync(context, "y", AbortToken);
 
-        // Explicit cache clear forces the next lookup to re-read the store.
-        host.Services.GetRequiredService<IDataKeyCacheInvalidator>().Clear();
-        await host.BlindIndexer.ComputeCandidatesAsync(context, _NationalId, AbortToken);
-        _store.ScopeListings.Should().Be(listingsAfterRotate + 1);
+        // then: host A hashes under both versions with no cache clear, so its query finds B's row
+        written.KeyVersion.Should().Be(2);
+        candidates.Select(c => c.KeyVersion).Should().Equal(2, 1);
+        candidates.Should().Contain(written);
     }
 
     [Fact]

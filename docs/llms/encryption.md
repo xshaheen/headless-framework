@@ -456,7 +456,7 @@ builder.Services.AddHeadlessEncryption(setup =>
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `EncryptionOptions.KeyCacheDuration` | 1 hour | How long an unwrapped key, a scope's active key id, and its lookup-key version list stay cached. It bounds how long another host keeps using a shredded key, or the previous version list after a rotation or retirement. At most 1 day |
+| `EncryptionOptions.KeyCacheDuration` | 1 hour | How long an unwrapped key and a scope's active key id stay cached. It bounds how long another host keeps using a shredded key, or writing under the previous active version after a rotation. Candidate lookups read the version list from the store on every call, so this setting never delays them. At most 1 day |
 | `EncryptionOptions.KeyCacheSize` | 10,000 | The most unwrapped keys cached. Past it, the earliest-cached keys are dropped and unwrapped again on next use |
 | `LocalKeyEncryptionKeyOptions.Keys` | required | Key id → base64 of exactly 32 bytes. Keep retired keys until `RewrapAsync` returns 0 |
 | `LocalKeyEncryptionKeyOptions.ActiveKeyId` | required | Must name one of `Keys`. Wraps new data keys |

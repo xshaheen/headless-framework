@@ -29,7 +29,7 @@ builder.Services.AddHeadlessEmails(setup =>
     }
     else
     {
-        setup.UseMailkit(builder.Configuration.GetSection("Smtp"));
+        setup.UseMailkit();
     }
 });
 ```
@@ -431,7 +431,7 @@ builder.Services.AddHeadlessEmails(setup =>
     }
     else
     {
-        setup.UseMailkit(builder.Configuration.GetSection("Smtp"));
+        setup.UseMailkit();
     }
 });
 
@@ -481,7 +481,9 @@ The SMTP provider, built on MailKit, with pooled connections.
 dotnet add package Headless.Emails.Mailkit
 ```
 
-`UseMailkit` takes `IConfiguration`, `Action<MailkitSmtpOptions>`, or `Action<MailkitSmtpOptions, IServiceProvider>`.
+`UseMailkit` has a parameterless overload that binds `Headless:Emails:Mailkit` (`MailkitSmtpOptions.SectionPath`) for the default sender and `Headless:Emails:Mailkit:{name}` for named senders (without inheriting default values), plus `IConfiguration`, `Action<MailkitSmtpOptions>`, and `Action<MailkitSmtpOptions, IServiceProvider>` overloads for custom sections or code configuration.
+
+`Headless.Emails.Mailkit` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion and typo checking under `Headless:Emails:Mailkit`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 ```csharp
 using MailKit.Security;
@@ -490,33 +492,42 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddHeadlessEmails(setup =>
 {
-    setup.UseMailkit(builder.Configuration.GetSection("Smtp")); // default
-    setup.AddNamed("marketing", i => i.UseMailkit(builder.Configuration.GetSection("MarketingSmtp")));
+    setup.UseMailkit(); // binds Headless:Emails:Mailkit
+    setup.AddNamed("marketing", i => i.UseMailkit()); // binds Headless:Emails:Mailkit:marketing
 });
 
-// Or in code:
+// Or bind a custom section / configure in code:
+// setup.UseMailkit(builder.Configuration.GetSection("CustomSmtp"));
 // setup.UseMailkit(options =>
 // {
 //     options.Server = "smtp.example.com";
 //     options.Port = 587;
-//     options.User = builder.Configuration["Smtp:User"];
-//     options.Password = builder.Configuration["Smtp:Password"];
+//     options.User = builder.Configuration["Headless:Emails:Mailkit:User"];
+//     options.Password = builder.Configuration["Headless:Emails:Mailkit:Password"];
 //     options.SocketOptions = SecureSocketOptions.StartTls;
 // });
 ```
 
 ```json
 {
-  "Smtp": {
-    "Server": "smtp.example.com",
-    "Port": 587,
-    "User": "user@example.com",
-    "SocketOptions": "StartTls"
+  "Headless": {
+    "Emails": {
+      "Mailkit": {
+        "Server": "smtp.example.com",
+        "Port": 587,
+        "User": "user@example.com",
+        "SocketOptions": "StartTls",
+        "marketing": {
+          "Server": "smtp.marketing.example.com",
+          "Port": 587
+        }
+      }
+    }
   }
 }
 ```
 
-**Verify:** start the host. A missing `Server` or an out-of-range value fails the start with `OptionsValidationException`. Then send one email and assert `response.Success`. A rejected credential returns a failed response and logs at `Critical` level.
+**Verify:** start the host. A missing `Server` or an out-of-range value fails the start with `OptionsValidationException` naming `Headless:Emails:Mailkit:Server` (or `Headless:Emails:Mailkit:{name}:Server` for a named sender). Then send one email and assert `response.Success`. A rejected credential returns a failed response and logs at `Critical` level.
 
 ### Configuration
 
